@@ -194,3 +194,14 @@ plugins/        group, include, timer, logger-console, hmr
 - 发布：OCI Registry（`wkg`）或 npm/GitHub Packages
 - 安装：宿主 CLI 拉取 → 校验（digest/签名/接口/API 版本）→ 落盘 → lockfile → 权限授权
 - 路线图已相应调整（v0.2）：原 M4 拆分为「M4 插件运行时」与「M5 插件分发与市场链路」，原 M5 顺延为 M6，见 [roadmap.md](roadmap.md)
+
+## 12. 嵌入与兼容性（v0.1 补充）
+
+`cordis-rs` 定位为可嵌入的 agent 内核（harness SDK），不是自带 UI 的应用。兼容性采用「外壳 - 协议 - 内核」三层架构：
+
+- **外壳层**：Web / 服务 / 桌面 / 移动 / CLI / IM Bot，可替换。
+- **契约层**：Rust 库 API、引擎协议（HTTP+WS/JSON-RPC）、C ABI（可选），同一内核多形态暴露。
+- **内核层**：headless；所有环境相关能力通过 Host Ports 注入（LLM、Storage、Workspace、ToolExecutor/Sandbox、ApprovalPolicy、Secrets、Telemetry）。
+- 事件是结构化投影，不是 UI 状态；复用现有 dsh Web UI / dsh-go 客户端需协议兼容 facade，不绑进内核。
+
+完整内容见：[embedding-compatibility.md](embedding-compatibility.md)。

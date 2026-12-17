@@ -37,6 +37,7 @@
 - [ ] 逐条登记：能力 / dsh 行为描述 / 来源文件与测试 / Rust 处置（必须 / 可改形态 / 不适用 / 不要）/ 对应里程碑。
 - [ ] 把所有涉及生命周期、effect、配置热更新的 dsh 测试用例列入「行为基线」清单。
 - [ ] 标出开放问题（表达式语法、preset 层归属、动态插件需求是否成立、宿主语言选型）。
+- [ ] 定义最小 Embedding 契约：Rust 库 API 最小集 + 引擎协议命令/事件 + Host Ports 列表（见 [embedding-compatibility.md](embedding-compatibility.md)）。
 
 **交付物**
 - `docs/parity.md`
@@ -63,6 +64,8 @@
 - [ ] Effect：generation 归属、LIFO 清理、异步清理等待、卸载期拒绝注册、重入语义（对齐 dsh #6）。
 - [ ] 事件：emit / parallel / serial / bail / waterfall 五种派发 + context filter + 监听归属 fiber。
 - [ ] 失败隔离：单插件失败不影响其他 Fiber；失败信息可观察。
+- [ ] Host Ports 骨架：LlmProvider / Storage / Workspace / ToolExecutor / ApprovalPolicy / Secrets / Telemetry 的 trait 与默认本机实现。
+- [ ] 引擎协议 facade 最小版：HTTP+WS 的 session.prompt / watch / approve 与结构化事件（供 Web/移动外壳）。
 
 **交付物**
 - `crates/cordis-core`
