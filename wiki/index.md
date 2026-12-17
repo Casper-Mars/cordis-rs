@@ -11,6 +11,7 @@
 | [concepts/kernel-runtime](concepts/kernel-runtime.md) | 单线程逻辑内核 + 两级插件模型；确定性顺序与可逆 effect | `docs/technical-design.md#单线程逻辑运行时` |
 | [concepts/capabilities-parity](concepts/capabilities-parity.md) | 必须保留的 11 类 Cordis 能力；dsh 补丁 #6/#15/#22 是设计前提 | `docs/technical-design.md#必须保留的核心能力` |
 | [modules/loader-config](modules/loader-config.md) | 配置两段式（惰性求值 + volatile）+ entry/patch 语义 | `docs/technical-design.md#惰性求值` |
+| [modules/agent-preset](modules/agent-preset.md) | preset 是 dsh 层的 Loader 行 + 注册服务 + 会话记录；D10 定在内核之外 | `wiki/decisions.md#D10 preset 归属` |
 | [modules/wasm-plugin-runtime](modules/wasm-plugin-runtime.md) | WIT 契约 + wasmtime 加载 + 权限/限额/热换 | `docs/plugin-distribution.md#Component::from_file` |
 | [concepts/landscape](concepts/landscape.md) | 其他 cordis-rs 实现与 harness SDK 竞品；差异在插件模型与分发 | `docs/technical-design.md#背景与问题` |
 

@@ -132,6 +132,7 @@
 | UI contributions（中性 schema） | 需要外壳渲染契约，且内核不假设 DOM | M6（§6 D-9） |
 | 认证 / 限流 / 审计 / 计费 | 属于部署与外壳治理，各部署差异极大 | 部署层（§6 D-11） |
 | 租户与多会话控制面 | 内核只提供多 Runtime，路由与隔离是部署职责 | M2（列表）/ 部署层 |
+| preset / profile 组合 | 是 loader / profile 层的配置数据（D10，已签认），不是宿主能力 | M6（§6 D-4） |
 
 ## 5. M1 交付物 → 契约条目映射
 
@@ -160,7 +161,7 @@ roadmap §3 的 11 项 M1 工项逐项落点（「语义来源」用 parity 条�
 | D-1 | C ABI（第三种形态） | M6 之后 | 只在 Swift / Kotlin / C# 外壳真实出现时才需要；ABI 冻结与跨语言内存模型成本高；M6 的三个外壳 spike 用 Rust 库 + HTTP 已覆盖 | 保留为可选形态（embedding-compatibility §3.1），本契约不定义 |
 | D-2 | dsh Web UI / dsh-go 协议兼容 facade（`/api`、`/api/remote.mux`、`/dsh-go/v1/*`） | M6 之后，按复用需求 | 会把内核绑到旧协议；D13 已记第一阶段不做 | 协议只保证自有稳定契约，兼容层当可选 facade |
 | D-3 | `plugin.*` 协议命令（安装 / 启用 / 配置） | M4 / M5 | 依赖动态后端与分发链路；命令行契约在 plugin-distribution.md，协议不重复同一套语义 | 协议里不出现这些命令 |
-| D-4 | preset 管理命令 | M6 | preset 在 loader / profile 层（D10），内核不感知 | PROTO-2 的 `preset` 字段先占位，M1 只接受空值 |
+| D-4 | preset 管理命令 | M6 | preset 在 loader / profile 层（D10，已签认），内核不感知 | PROTO-2 的 `preset` 字段先占位，M1 只接受空值 |
 | D-5 | `session.control` 的插话 / 继续（steer / continue） | M6 | 语义依赖 agent loop 的 turn 队列 | M1 只有 `cancel`（PROTO-4） |
 | D-6 | `tool.result` 客户端回填（外部工具） | M6 | 需要双向工具协议；M1 的工具只在内核侧执行（PORT-4） | 事件有 EVT-6 / EVT-7（内核侧），命令后置 |
 | D-7 | 断线续传的持久化（`last_seq` 落盘） | M2 | M1 只有内存缓冲；持久化要等 Storage schema 版本化 | 协议字段 `last_seq` M1 就定，行为限同 runtime 生命周期 |
@@ -191,4 +192,4 @@ roadmap §3 的 11 项 M1 工项逐项落点（「语义来源」用 parity 条�
 - **M1**：`/v1/hello` 握手可用；同一内核的库 API 与 HTTP+WS facade 都能跑通 `session.prompt` 的流式事件与一次 `approval` 往返；移除任一 Port 实现后内核仍能编译（design 红线 6）。
 - **三个外壳 spike**（Tauri / Axum / CLI）只依赖本契约，任一外壳不需要改内核代码。
 - **变更规则**：新增命令或事件要同时改本文件与 embedding-compatibility.md 的指针；改已有字段语义升协议主版本；Port 方法只增不改（新增必须带默认语义或标为必需）。
-- **与决策的关系**：**D9 已由人签认（2026-12-17）：不做配置表达式、接受 profile 重写**（wiki/decisions.md）；契约因此不含任何表达式能力（§6 D-12），环境值走 Host 服务 / Port、服务值走 `inject` / `intercept`、条件装载走 profile 组合。**D10–D13 仍待人工签认**（见 parity.md §6）：若结论不同，D13 被否 → D-2 解禁；D11 被否 → D-3 / D-10 取消；D10 变化 → D-4 的归属随之变。其余条目不受影响。
+- **与决策的关系**：**D9 已由人签认（2026-12-17）：不做配置表达式、接受 profile 重写**（wiki/decisions.md）；契约因此不含任何表达式能力（§6 D-12），环境值走 Host 服务 / Port、服务值走 `inject` / `intercept`、条件装载走 profile 组合。**D10 已由人签认（2026-12-17）：preset 留在 loader / profile 层**——内核 API 里不出现 preset 概念，preset 的管理命令仍在 §6 D-4（M6），§4.2 把它列进「不进 Host Ports 的边界」。**D11–D13 仍待人工签认**：D13 被否 → D-2 解禁；D11 被否 → D-3 / D-10 取消。其余条目不受影响。

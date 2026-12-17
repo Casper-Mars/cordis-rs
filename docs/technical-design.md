@@ -172,7 +172,7 @@ plugins/        group, include, timer, logger-console, hmr
 2. **配置 schema 语义**：Schemastery 的 volatile、默认值推断、引用语义需要逐项对齐，避免出现「配置改了但没生效」或「不必要的重挂载」。
 3. **生命周期重入**：dsh 补丁 #6 的三类清理加固要转成 Rust 测试用例；单线程简化了并发，但重入（disposer 里再注册 effect 等）仍需显式拒绝。
 4. **动态插件的字段演进**：WIT / ABI 必须有版本策略与兼容测试；cdylib 要强制「字段只追加在末尾」。
-5. **preset 层归属**：确认 preset（角色 / 工具面 / 权限）是建在 loader 之上还是内核之上——建议保持在 loader / profile 层，内核不感知 agent 概念。
+5. **preset 层归属（已决，D10）**：留在 loader / profile 层，内核不感知 agent / preset；preset 的定义、revision 与会话记录都在 dsh 层，内核只提供 scope。
 6. **与 dsh 并行期**：在 dsh 仍跑 TS 版的阶段，两套语义需要用 parity 测试共同约束，避免长期漂移。
 
 ## 10. 结论

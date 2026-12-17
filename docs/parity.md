@@ -16,6 +16,7 @@
 - vendored 七个包**不带测试**：`vendor/{cordis,loader,include,group,timer,hmr,logger-console}` 里没有任何 `*.spec.ts`（只有 `fetch-file` 与 `im/*` 有）。行为描述的第二来源是 dsh 仓库的 18 个框架 spec、118 个用例（§8）。
 - 已知缺口 3 处：logger 服务、logger-console、entry 级 isolate/intercept 在 dsh 框架 spec 里没有直接用例（§7），这三处的基线要新写用例而不是移植。
 - D9 已定（2026-12-17，人签认）：不做配置表达式。L9 从「可改形态」改成「不要」、基线标记去掉；L8 保留解析但拒绝求值；L13 的 dump 改为输出静态组合。
+
 - 本页是对同路径旧版（提交 b1876dc，按 cordis 4.0.0-rc.7 / loader 1.0.0-rc.5 写成，来源只到文件路径、补丁按 1–22 编号）的重写：现行上游是 rc.12 / rc.9（d87fa15），处置要能按符号核对，所以按新基线重出。旧版内容仍在 git 历史里，不丢。
 
 ## 1. 口径
@@ -546,15 +547,17 @@
 
 | 编号 | 问题 | 影响条目 | 缺什么信息 | 谁定 |
 | --- | --- | --- | --- | --- |
-| O2 | preset 层归属：内核层还是 loader / profile 层 | L5、L7、M6 相关行 | 两处都能覆盖 config.plugins 时谁优先（bundle patch 还是 profile patch）没有成文裁决 | 人（crs_m0_adr） |
 | O3 | 动态插件与市场是否在范围内（决定 M4 / M5 做不做） | L10、X1 | 是否存在「运行期装第三方插件」的真实需求；只有 bundle 安装算不算 | 人（crs_m0_adr） |
 | O4 | 宿主语言 / 插件格式最终选型 | L10、X2 | Go 宿主路线是否仍是候选；.cordis/ 落盘与 Node 内部 loader 依赖哪些算协议、哪些算实现细节 | 人（crs_m0_adr） |
 | O5 | Schemastery schema 语义（volatile 之外的默认值 / 惰性 / union / transform）没有对照 | K11、L3 | 缺一份 schema 对照账本；本页只按 P8 的摘要登记了 volatile 相关语义 | 本账本范围外，建议 M2 前另开卡 |
 
 **O1 已决（2026-12-17，人签认）**：不做配置表达式——内核不实现 !!js 或受限 AST，也不提供转换器；dsh 现有 profile 接受重写（wiki/decisions.md D9）。受影响条目已收敛：L9 改「不要」，L8 / L13 / L5 / L1 措辞同步。
 
-O2–O4 是 roadmap §2 其余三个关键决策；本页只给事实与影响面，不给结论。
-wiki/decisions.md 的 D9–D13 是并行写入的记录：其中 **D9 已由人签认（2026-12-17，不做配置表达式）**，本页已按它收敛（L9 改「不要」等）；**D10–D13 仍待人工签认**，签认后受影响的是 L5 / L7（preset 归属）、L10 / X1（动态插件）、X2（宿主格式）。这一条需要人确认，agent 不做判断。
+**O2 已决（2026-12-17，人签认）**：preset 留在 loader / profile 层，内核不感知 agent / preset（wiki/decisions.md D10）。它不在七个包的账本内（属 dsh 层，见 §7 第 7 条），落地在 M6。
+
+
+O3 / O4 是 roadmap §2 其余两个关键决策；本页只给事实与影响面，不给结论。
+wiki/decisions.md 的 D9–D13 是并行写入的记录：**D9（不做配置表达式）与 D10（preset 留在 loader / profile 层）已由人签认**，本页已按它们收敛；**D11–D13 仍待人工签认**，签认后受影响的是 D-3 / D-10（动态插件）与 X2（宿主格式）。这一条需要人确认，agent 不做判断。
 
 ## 7. 缺口与未覆盖范围
 
@@ -564,6 +567,7 @@ wiki/decisions.md 的 D9–D13 是并行写入的记录：其中 **D9 已由人�
 4. **`docs/test-baseline.md` 未产出**：它是另一张卡（`crs_m0_baseline`），本页只给集合（§4）。
 5. **未执行任何 JS 测试**：本页是静态源码加文档分析；没有跑 dsh 的 vitest，也没有运行任何插件。
 6. **表达式相关的基线用例作废（D9）**：`docs/test-baseline.md` 里 T-USERP-04..06、T-DIFF-03/08、T-LV-14..16、T-DUMP-01 都是 !!js 行为，不再移植；那份清单是另一张卡的产物，本页不改它，只在这里记账。
+7. **preset / profile 是 dsh 层，不在本账本范围**：它们在 dsh 仓库的 packages/preset 与 packages/bundle 下，不在这七个包里；D10 已定它们留在 loader / profile 层，落地在 M6（见 wiki/modules/agent-preset.md）。
 
 ## 8. 复现与证据
 

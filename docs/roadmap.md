@@ -36,7 +36,7 @@
 - [ ] 通读 `deepseek-harness/vendor/{cordis,loader,include,hmr,group,timer,logger-console}` 源码与 `vendor/README.md` 的 22 条本地补丁。
 - [ ] 逐条登记：能力 / dsh 行为描述 / 来源文件与测试 / Rust 处置（必须 / 可改形态 / 不适用 / 不要）/ 对应里程碑。
 - [ ] 把所有涉及生命周期、effect、配置热更新的 dsh 测试用例列入「行为基线」清单。
-- [ ] 标出开放问题（preset 层归属、动态插件需求是否成立、宿主语言选型）；表达式已定（D9：不做）。
+- [ ] 标出开放问题（动态插件需求是否成立、宿主语言选型）；表达式已定（D9：不做）、preset 归属已定（D10：loader / profile 层）。
 - [ ] 定义最小 Embedding 契约：Rust 库 API 最小集 + 引擎协议命令/事件 + Host Ports 列表（见 [embedding-compatibility.md](embedding-compatibility.md)）。
 
 **交付物**
@@ -45,7 +45,7 @@
 
 **退出条件**
 - 每个条目都有明确处置，不存在「待定」。
-- 至少确认四个关键决策：表达式方案（已定 D9）、preset 归属、是否保留动态插件/市场、宿主语言/插件格式。
+- 至少确认四个关键决策：表达式方案（已定 D9）、preset 归属（已定 D10）、是否保留动态插件/市场、宿主语言/插件格式。
 
 **Kill criteria**
 - 若发现 dsh 核心能力高度依赖 JS 特有语义且无法用 Rust 等价表达，暂停并重新评估目标。
@@ -186,7 +186,7 @@
 **目标**：验证这套 Rust 内核能承接 dsh 的关键模型。
 
 **工作项**
-- [ ] preset 模型：角色/工具面/权限作为 loader/profile 层的组合（不进内核概念）。
+- [ ] preset 模型：角色/工具面/权限作为 loader/profile 层的组合（D10 已定：不进内核概念）。
 - [ ] profile 分层：bundle patch + user patch 叠加行为与 dsh 一致。
 - [ ] 最小 dsh 场景跑通：一个角色 preset 装配工具服务、接收事件、产出结果。
 - [ ] 语义对比报告：与 dsh TS 版在关键用例上的行为差异清单。
@@ -233,4 +233,4 @@
 - [x] 插件分发方案 v0.1 完成（`docs/plugin-distribution.md`）
 - [x] Roadmap v0.2 完成（本文件）
 - [x] M0 完成（2026-12-17）：`docs/parity.md`、`docs/test-baseline.md`、`docs/embedding-contract.md`（issue #1 已关闭）
-- 未决事项：宿主语言/插件格式最终选型、preset 归属（表达式已定 D9：不做）
+- 未决事项：宿主语言/插件格式最终选型（表达式已定 D9：不做；preset 归属已定 D10：loader / profile 层）

@@ -49,7 +49,10 @@
   - 依据：shipped bundle 里 92 处 `!!js`——49 处在 `disabled` 上、65 处读环境、32 处读 `ctx.*`（其中 22 处是 `ctx.get('profileContext')`）；三类需求分别有替代机制，不需要一门配置语言；Tier 1 插件静态链接后「避免 import」这条理由也不成立。
   - 代价：同形态的配置行变多（base 拆成每形态 patch）；失去算式表达力；dsh profile 要重写。
   - 可逆度：中——若日后必须原样运行 dsh profile，需另立转换器或在工具链侧展开，内核仍不动。退出条件：出现「必须原样运行现有 dsh profile 且无法重写」的硬需求。
-- **D10 preset 归属（待签认）**：loader/profile 层，内核不感知 agent/preset。
+- **D10 preset 归属（已签认，2026-12-17）**：preset 留在 **loader / profile 层**，内核不感知 agent / preset。preset 就是 profile 里的一条普通 Loader 行 + 一棵内存 entry 树 + 会话侧记录；内核只提供 scope 这一层底座（`inject` / `intercept` / service 查询），不为 preset 增加语义。
+  - 依据：dsh 现在的实现就是这个形状——`@deepseek-ai/dsh-agent-preset` 行声明（`config.plugins` 是子插件 entry 列表），`agentPresets` 服务把每份定义挂成内存 entry 树并按 revision 保留，会话头 `agentPreset` 与日志 `agent-preset/selected` 只是记录；内核（Context / Fiber / Effect / Event）没有 preset 概念。
+  - 代价：preset 的「revision 绑定到会话、旧会话保留旧版本」依赖 session / agent 层的 scope；没有这一层就只能降级成一次性配置组合。
+  - 可逆度：低——把 preset 提进内核会让 agent 概念污染内核的通用性。退出条件：出现「非 agent 场景也必须复用 preset 语义」的硬需求。
 - **D11 Tier 2（待签认）**：保留，官方格式 Wasm Component；cdylib 仅受信任可选。
 - **D12 宿主/插件格式（待签认）**：Rust 内核 + wasmtime；Go 方案作为备选不入仓。
 - **D13 协议兼容（待签认）**：第一阶段不做 dsh Web UI `/api` 兼容层；预留可选 facade。
@@ -60,7 +63,7 @@
 
 1. 宿主语言/插件格式最终选型（Rust+wasmtime vs Go+wasmtime-go/子进程 RPC）。
 2. ~~表达式方案（受限 AST vs 可选内嵌 JS）~~ —— 已决（D9）：不做配置表达式。
-3. preset 层归属（建议 loader/profile 层）。
+3. ~~preset 层归属~~ —— 已决（D10）：留在 loader / profile 层。
 4. 市场是否在范围内（决定 M4/M5）。
 5. 是否做 dsh Web UI 协议兼容层。
 6. iOS Wasm 解释器选择（Pulley vs wasmi）。
