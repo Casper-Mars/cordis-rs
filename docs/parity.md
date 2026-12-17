@@ -1,94 +1,620 @@
-# dsh Cordis V4 + Loader Parity Ledger
+# Parity Ledger：dsh Cordis V4 → cordis-rs 能力账本
 
-> M0 交付物 · 2026-12-17
-> 行为基线来源：`deepseek-harness/vendor`（cordis 4.0.0-rc.7 @ `56b3d4f`、loader 1.0.0-rc.5、include 1.0.4、group 1.0.0、timer 1.1.2、hmr 1.0.15、logger-console 1.0.0、schemastery 3.18.0、cosmokit 1.8.1）及 `vendor/README.md` 的 22 条本地修改。
-> 用法：本表是 Rust 实现的验收底稿；每项都有明确处置，无「待定」。
+> 状态：v1.0（M0 交付物）· 2026-12-17
+>
+> 上游基线：deepseek-harness `d87fa15ef2c744cab21b4684eb7bd3d882c36a39`，读的是 `vendor/` 下的 cordis / loader / include / group / timer / hmr / logger-console
+>
+> 关联：[roadmap.md](roadmap.md) §2 · [technical-design.md](technical-design.md) §3/§5 · [embedding-compatibility.md](embedding-compatibility.md) · [wiki/decisions.md](../wiki/decisions.md)
+>
+> 分工：本页登记「能力 → 行为 → 来源与测试 → 处置 → 里程碑」。用例级移植清单在 `docs/test-baseline.md`（`crs_m0_baseline`），最小 Embedding 契约在 `crs_m0_contract`，四个关键决策的选项与代价在 `crs_m0_adr`。
 
-## 0. M0 结论决策（2026-12-17，CTO 决策）
+## 0. 结论
 
-| 编号 | 决策 | 依据 |
-| --- | --- | --- |
-| D9 | **表达式方案**：使用受限表达式 AST（`!expr` 风格）+ 宿主函数（`env` / `platform` / `base_url` 等）；**不内嵌任意 JS 引擎**。dsh 的 `!!js` 配置需经转换器迁到新语法；转换器只覆盖常见表达式，不承诺任意 JS 语义 | 安全面/依赖面可控；Cordis 核心能力是「配置可表达式求值 + 惰性 + volatile」，不是 JS 语法兼容 |
-| D10 | **preset 归属**：preset（角色/工具面/权限/persona）留在 **loader/profile 层**，内核不感知 agent/preset 概念 | 内核保持通用；dsh 层模型只需配置组合即可表达 |
-| D11 | **保留 Tier 2 动态插件**，官方格式为 **Wasm Component**（WIT + wasmtime）；受信任 cdylib 仅作可选内部后端；按 M4/M5 推进 | 插件市场/分发是产品价值；Wasm Component 是唯一跨平台+沙箱+类型化产物 |
-| D12 | **宿主/语言/插件格式**：Rust 内核（单线程逻辑运行时）+ wasmtime；Go 方案调研作为备选不进入本仓库 | 仓库已定名 cordis-rs；需求聚焦插件框架与分发 |
-| D13 | **协议兼容策略**：第一阶段不实现 dsh Web UI 的 `/api` + `/api/remote.mux` 兼容层；以自定义稳定引擎协议为准，兼容层留作可选 facade | 避免内核被旧协议绑死；新外壳可直接用稳定协议 |
+- 能力条目 **41** 条：必须 21 · 可改形态 13 · 不适用 6 · 不要 1。没有第五类，也没有「待定」（定不了的进 §6）。
+- 行为基线集合（带标记的条目）**26** 条：生命周期 16 · effect 13 · 配置热更新 12。清单见 §4。
+- 上游本地修改日志共 **30** 条（B1–B8、U1–U4、P1–P18），逐条处置在 §5；issue #1 与仓库文档里写的「22 条本地补丁」对不上当前上游，差异也在 §5。
+- vendored 七个包**不带测试**：`vendor/{cordis,loader,include,group,timer,hmr,logger-console}` 里没有任何 `*.spec.ts`（只有 `fetch-file` 与 `im/*` 有）。行为描述的第二来源是 dsh 仓库的 18 个框架 spec、118 个用例（§8）。
+- 已知缺口 3 处：logger 服务、logger-console、entry 级 isolate/intercept 在 dsh 框架 spec 里没有直接用例（§7），这三处的基线要新写用例而不是移植。
+- 本页是对同路径旧版（提交 b1876dc，按 cordis 4.0.0-rc.7 / loader 1.0.0-rc.5 写成，来源只到文件路径、补丁按 1–22 编号）的重写：现行上游是 rc.12 / rc.9（d87fa15），处置要能按符号核对，所以按新基线重出。旧版内容仍在 git 历史里，不丢。
 
-仍开放但不阻塞 M0 的问题（记录在 `wiki/decisions.md`）：iOS Wasm 解释器选型（Pulley / wasmi）、是否替换 dsh-go 内置 Node 引擎、dsh Web UI 兼容 facade 是否实际需要。
+## 1. 口径
 
-## 1. 核心能力台账（处置：必须 / 可改形态 / 不适用 / 不要）
+### 1.1 处置四类
 
-| ID | 能力 | dsh (Cordis V4) 行为要点 | 来源 | 行为基线 | Rust 处置 | 里程碑 |
-| --- | --- | --- | --- | --- | --- | --- |
-| C01 | Context 树 | root / child / `extend(meta)` 原型继承；`ctx.fiber`；`root` 共享；traceable 代理 | `cordis/src/context.ts` | T-LIFE-*、T-BOOT-* | **必须**（Rust 用显式 `Context` handle + 作用域树，不做 Proxy） | M1 |
-| C02 | 服务注册/查找 | `reflect.provide/get/set`、服务名 + `check` 谓词、context 代理读服务、`internal/get/set` 拦截 | `cordis/src/reflect.ts`, `service.ts` | T-BOOT-* | **必须**（名字+类型化 `ServiceKey`；动态字符串查询保留） | M1 |
-| C03 | isolate | 服务名 → realm label（LocalRealm `true` 或全局 label），跨 isolate 读写互不可见；entry 级 `isolate` 选项 | `cordis/src/context.ts`, `loader/src/config/isolate.ts` | T-RELOAD-06 | **必须**（context isolate map + loader realm 语义） | M1/M2 |
-| C04 | intercept | 服务名 → 配置层；祖先层先合并；服务可用 `Config.merge` 或浅合并 | `cordis/src/context.ts`, `service.ts` | T-BOOT-* | **必须**（配置层合并规则保留） | M1 |
-| C05 | 插件形态 | function / class（含 `Service.init` / init hooks）/ object `apply`；`Config` 校验；`inject` / `provide` / `intercept` 元数据；同 callback 共享 runtime、多 fiber | `cordis/src/registry.ts`, `service.ts` | T-LIFE-01..11 | **可改形态**（Rust `Plugin` trait + SDK；保留 runtime 多 fiber 概念） | M1 |
-| C06 | 依赖注入与收敛 | `inject` 数组/对象/类继承解析；缺服务 Pending；服务上线/替换触发 refresh；`await` 选项在 loader 未完成时保持 Pending | `cordis/src/registry.ts`, `fiber.ts`, `loader/src/index.ts` | T-LIFE-07..09 | **必须**（依赖图 + Pending/Active 收敛；不做 Sort 顺序启动） | M1 |
-| C07 | Fiber 生命周期 | PENDING / LOADING / ACTIVE / FAILED / DISPOSED / UNLOADING；`internal/status`；`await()` / `restart()` / `update()` / `dispose()`；失败记录但不抛到无关方 | `cordis/src/fiber.ts` | T-LIFE-*、T-USERP-12 | **必须**（状态机与同语义；单线程 reactor 实现） | M1 |
-| C08 | Effect（可逆） | `ctx.effect()` 接受函数/Promise/Iterable/AsyncIterable；LIFO 清理；异步清理等待；owner 先注册再执行；同步 setup 失败回滚；unloading 拒绝新 effect；public disposer 单次 | `cordis/src/fiber.ts`（#6） | T-LIFE-01..11 | **必须**（generation 拥有 + 重入语义，逐条用例验收） | M1 |
-| C09 | 惰性配置解析 | fiber 激活且 inject 服务就绪后，`internal/config` waterfall 求值 raw config；provider 替换重算；pending 更新保留 raw | `cordis/src/events.ts`, `fiber.ts`, `loader/src/config/entry.ts`, `include`（#15） | T-LDR-VOL-*、T-USERP-03.. | **必须**（配置两段式） | M2 |
-| C10 | 配置更新钩子 | `internal/update` waterfall（可 veto）；`noSave` 不写回；Loader 保存经 `Config.simplify` 把运行时值写回 raw | `cordis/src/fiber.ts`, `loader/src/index.ts` | T-LDR-VOL-* | **必须**（waterfall + noSave + simplify 写回语义） | M2 |
-| C11 | 事件系统 | `emit`（同步不等待）、`parallel`（聚合错误）、`serial`（顺序 await，bail 提前停）、`bail`（同步 bail 值）、`waterfall`（next 链/veto）；指定 `this` 与 `Context.filter`；`internal/listener` 可替换注册；监听归属 fiber | `cordis/src/events.ts` | T-LIFE、T-HMR 事件相关 | **必须**（五种模式 + filter + disposer） | M1 |
-| C12 | Logger | `ctx.logger(name)`；exporter 注册/移除；格式化占位符（`%C` 等）；日志等级；exporter 释放按 id 精确（#21） | `cordis/src/logger.ts`, `logger-console/*` | T-BOOT-* | **可改形态**（保留服务 API/格式/导出语义，底层接 tracing/slog） | M1/M3 |
-| C13 | Schema/配置校验 | Schemastery：默认值、校验错误聚合、lazy/default/union/dict、volatile 引用、serialize/`simplify` 元数据；Standard Schema 兼容 | `schemastery/src/index.ts`, `cosmokit`（#22） | T-VOL-01..10、T-LDR-DIFF-* | **可改形态**（自研 `Config` derive：默认/校验/volatile/simplify；放弃 Standard Schema 包装） | M2 |
-| C14 | Loader entry 树 | EntryTree/EntryGroup：create/remove/update/resolve/resolveGroup/import/await/write；嵌套 id `:`；未知字段保留；entry 生命周期事件 `loader/entry-init` / `partial-dispose` | `loader/src/config/tree.ts`, `group.ts`, `loader/src/index.ts` | T-RELOAD-*、T-DUMP-* | **可改形态**（Rust 结构等价；插件解析器替代 Node import） | M2 |
-| C15 | Entry 配置与 patch | EntryOptions（id/name/config/group/disabled/inject + loader isolate/intercept）；patch 列表：`insert`、id 覆盖、name 断言、未命中 warn、**边插边索引**（#11）；entry 列表深拷贝 | `loader/src/config/entry.ts`, `include/src/index.ts` | T-RELOAD-01..03、T-USERP-01.. | **必须**（patch planner 保留所有语义） | M2 |
-| C16 | Include 文件树 | yaml/json 挂载；`initial` 仅 ENOENT 使用；非法文件保持 last good tree；refresh 重放 patches；读写回 `!!js` 原文；debounced/原子写+重试+teardown flush（#8/#14） | `include/src/index.ts`, `loader/src/config/utils.ts` | T-RELOAD-01..07、T-LOADERCOMP-06 | **可改形态**（文件语义保留；用 Rust 原子写/重试/队列；不依赖 Node fs） | M2/M3 |
-| C17 | Group | 嵌套 entry 组；`internal/update` 调用 update；`Service.init` 挂载并 yield stop；`EntryGroup.key` 树载体标记 | `loader/src/config/group.ts`, `group/src/index.ts` | T-RELOAD-* | **必须**（作为内置插件） | M2/M3 |
-| C18 | disabled 表达式 | entry `disabled` 支持 `!!js`，每次 mount 求值，raw 保留供写回；group 永远 enabled | `loader/src/config/entry.ts`（#18） | T-USERP-04..06 | **必须**（表达式求值 + raw 保留） | M2 |
-| C19 | 模块加载解析 | `cordis:` builtin、相对/绝对/包名 import；`unwrapExports`（default/ESM interop）；ModuleLoader internal v1/v2 检测（#19） | `loader/src/index.ts`, `config/tree.ts`, `internal.ts` | T-BOOT、T-LOADER-SHAPE | **不适用/可改形态**：Node ESM 内部 loader 检测不移植；Rust 用 `PluginResolver` 静态注册 + 可选动态后端 | M2 |
-| C20 | HMR（配置/模块） | chokidar 监听；模块依赖图分类 accepted/declined；外部模块触发 full reload；清除模块缓存重新 import；失败恢复旧模块；配置精确路径监听 | `hmr/src/index.ts`（#9/#20） | T-HMR-MOD-*、T-HMR-WATCH-* | **可改形态**：配置热重读 + Wasm 产物热换；**原生 Rust 代码热重载不做**（重建发布） | M3 |
-| C21 | Timer | `timeout` / `interval`（callback 或 Promise/AsyncIterable）/ `throttle` / `debounce` / `sleep`；全部注册为 effect 自动清理 | `timer/src/index.ts` | T-TIMER-*（新增） | **必须**（作为内置插件，语义对齐） | M3 |
-| C22 | Console logger exporter | 颜色/时间/标签宽度/levels/maxLength/showDiff；`%o/%O` inspect；注册为 exporter | `logger-console/*` | T-LOG-*（新增） | **可改形态**（保留字段与输出结构，格式化细节可 Rust 化） | M3 |
-| C23 | Cosmokit 工具 | `deepEqual`（严格/循环/URL/稀疏数组）、Time、valueMap、volatile 引用（`get/update/copy/freeze`） | `cosmokit/src/*`（#22） | T-VOL-*、T-LDR-DIFF-* | **可改形态**（Rust 自研比较/时间/引用工具，语义保留） | M1/M2 |
-| C24 | dsh preset/profile | dsh 层：preset 工具面组合、profile 分层 patch；loader 之上的业务装配 | `vendor` 外 dsh 包 | T-BOOT-PROFILE / T-PROFILE | **可改形态**（M6 集成；保持 loader/profile 层，不进内核） | M6 |
+| 处置 | 含义 | 判据 | 后果 |
+| --- | --- | --- | --- |
+| **必须** | Rust 必须给出等价语义 | dsh 行为是框架契约：去掉会破坏 profile 数据兼容、收敛顺序或确定性语义 | 落 M1–M3；带基线标记的进行为基线 |
+| **可改形态** | 能力保留，实现形态不同 | JS / Node 的某种机制在 Rust 没有对应物，但能力本身有 | 条目里写明「形态怎么改」；行为基线照旧 |
+| **不适用** | 该条是 JS / Node / 打包侧细节 | 落不成 Rust 语义，且去掉不影响能力 | 只记录、不实现、不进里程碑 |
+| **不要** | 有意不复刻 | 会把 JS 实现细节带进内核，或与设计红线冲突 | 写进设计红线，防止后来者「补回来」 |
 
-> 处置结论：核心生命周期/事件/effect/配置两段式/loader 语义全部 **必须**；Node 专属（module loader internals、npm 打包、tsconfig、i18n YAML hook）**不适用**或**不要**；日志/schema/文件写/模块解析 **可改形态**。
+定不了的不写进这四类，进 §6 并写明缺什么信息、谁来决定。
 
-## 2. dsh 22 条本地补丁逐条账本
+### 1.2 来源与测试怎么写
 
-| # | 补丁 | 行为 | 处置 | 里程碑/说明 |
+- 来源：`vendor/<包>/src/<文件>.ts#<符号>`，符号是导出类 / 方法 / 函数名（不是行号）；本地补丁用 `vendor/README.md#P8` 这种编号。
+- 测试：dsh 仓库的 spec 路径加 `it()` 标题原文。**vendored 包本身没有测试**，所以测试列指向 dsh 仓库，不指向 `vendor/`。
+
+### 1.3 基线标记
+
+三个标记，一条可多选，无标记写 “—”。语义如下：
+
+- “生命周期”：fiber 状态转移、插件装载 / 卸载、entry 树增删移、自 dispose 判定、HMR 重载顺序。
+- “effect”：effect / disposer 的归属、清理顺序、注册门、exporter 与 timer 这类「注册即副作用」的东西。
+- “配置热更新”：候选解析、volatile 提交、entry 更新决策、patch / include 重读、`!!js` 重算。
+
+筛选方式：§2 索引表的“基线”列是逐行事实源；§4 给出同一份数据生成的编号清单（两者由同一份数据生成，必须一致）。
+
+## 2. 账本索引（可筛）
+
+### A. 内核：Context / 服务 / DI / Fiber / Effect / 事件
+
+| 编号 | 能力 | 处置 | 基线 | 里程碑 |
 | --- | --- | --- | --- | --- |
-| 1 | hmr 去掉 i18n YAML 与 locales | 避免依赖 `@cordisjs/unyaml` 运行时 | **不适用** | Rust 配置描述不做 YAML i18n；M3 |
-| 2 | 所有 package.json 重生成 | scoped 名、发布元数据、exports、workspace 引用 | **不适用** | 无 npm 包；Rust crate 发布另行设计 |
-| 3 | 所有 tsconfig 重生成 | `lib/types`、项目引用 | **不适用** | TS 构建设施 |
-| 4 | 源码内部 specifier 改 `.ts` | NodeNext 安全输出 | **不适用** | TS 编译细节 |
-| 5 | tsdown 配置 | 双 ESM+CJS 输出 | **不适用** | TS 构建细节 |
-| 6 | `cordis/src/fiber.ts` 生命周期加固 | effect owner 先注册再执行、setup 失败回滚、异步清理可 join、unloading 拒绝 effect、子 fiber 注册顺序/失败隔离、重入作废 load epoch | **必须** | M1；对应 T-LIFE-01..11，全部移植 |
-| 7 | Cordis/Loader JSDoc 增补 | 文档生成用，仅注释 | **不要** | Rust 文档自写；无行为 |
-| 8 | include 容错刷新与 patch 重放 | 顶层数组校验、非法文件保留旧树、重放 patches、Include 配置更新、ENOENT 才用 initial | **必须** | M2；T-RELOAD-01..07 |
-| 9 | hmr watcher readiness 与真实路径 | realpath base、先挂监听再报 ready、Windows 短路径/别名一致性、ignoreInitial | **可改形态** | M3；Rust 用 notify/canonicalize；保留语义 |
-| 10 | Vendored Node 兼容 TS | 擦除 import、ESM/CJS 入口 | **不适用** | TS/Node 细节 |
-| 11 | include patch 语义导出 + 边插边索引 | `applyEntryPatches` 纯函数；insert 立即可被后续 patch 覆盖；不跨 include 边界；warn 跳过 | **必须** | M2；T-RELOAD-02/03、T-DUMP-01..06 |
-| 12 | loader entry activation observer | detached `Entry.init()` 处理成功/失败；fiber 保留 activation error 供审计 | **必须** | M2；失败可观察；T-BOOT audit |
-| 13 | include `writeTask` 类型放宽 | 仅类型 | **不适用** | TS 类型细节 |
-| 14 | include 持久化防抖写与重试 | 串行写队列、EACCES/EBUSY/EPERM 退避重试、await 定时器拒绝、teardown 前后 flush、terminal failure 重抛 | **可改形态** | M2/M3；T-LOADERCOMP-06 |
-| 15 | 惰性 Loader 配置解析 | raw config 保留；inject 就绪后 `internal/config` 解析；provider 替换重解析；entry root 才解析；树载体（Group/Include）保持字面量；pending 更新保留 raw；HMR 转移 raw | **必须** | M2；T-USERP-02..03、T-LDR-VOL-* |
-| 16 | cordis package 发布 src | npm 打包字段 | **不适用** | 无 npm |
-| 17 | `@deepseek-ai` rescope | 全部包名/依赖改 scope | **不适用** | 无 npm |
-| 18 | entry `disabled` 表达式 | `disabled: !!js` 每次 mount 求值；raw 保留；仅该元数据插值 | **必须** | M2；T-USERP-04..06 |
-| 19 | loader internal 运行时形态检测 | 按 `getOrCreateModuleJob`/`getModuleJobForImport` 判别 Node loader v1/v2 | **不适用** | 无 Node ESM loader；Rust `PluginResolver` |
-| 20 | loader entry fiber 身份 | 保留原始 fiber 而非 PromiseLike wrapper；配置更新/服务通知作用在同一生命周期状态 | **必须** | M1/M2；fiber identity 单一真相 |
-| 21 | logger exporter 释放 | disposer 带注册 id；移除早先 exporter 不会误删后续 exporter | **必须** | M1/M3；T-LOG-* |
-| 22 | volatile config 全链路 | cosmokit 不可变引用/严格比较/volatile 枚举与提交；schemastery `.volatile()`/默认值/序列化/校验；cordis 类型导出；loader `equalExceptVolatile`、`Entry._commitVolatile`、本地 `loader/volatile-update` 事件 | **必须**（可改形态：自研 schema/比较/引用） | M2；T-VOL-01..10、T-LDR-DIFF-*、T-LDR-VOL-* |
+| K1 | 根 Context 与子上下文 | 可改形态 | — | M1 |
+| K2 | 服务注册与隔离作用域 | 必须 | 生命周期 / effect | M1 |
+| K3 | 依赖注入与收敛 | 必须 | 生命周期 / effect | M1 |
+| K4 | Fiber 状态机与生命周期转移 | 必须 | 生命周期 / effect | M1 |
+| K5 | Effect 归属与 LIFO 清理 | 必须 | effect / 生命周期 | M1 |
+| K6 | 卸载期拒绝注册与重入清理 | 必须 | effect / 生命周期 | M1 |
+| K7 | 插件形态、运行时记录与失败隔离 | 必须 | 生命周期 | M1 |
+| K8 | 五种事件派发、filter 与监听归属 | 必须 | 生命周期 / effect | M1 |
+| K9 | 内置事件契约与移除语义 | 必须 | 生命周期 / 配置热更新 | M1 |
+| K10 | 配置两段式与候选解析 | 可改形态 | 配置热更新 / 生命周期 | M2 |
+| K11 | volatile 引用提交（跨包：cosmokit / schemastery / cordis / loader） | 必须 | 配置热更新 / effect | M2 |
+| K12 | intercept 元数据合并 | 必须 | — | M1 |
+| K13 | Logger 服务与 exporter | 可改形态 | effect | M3 |
+| K14 | 访问失败错误的堆栈裁剪（U3） | 不适用 | — | — |
+| K15 | Traceable 代理与 this 绑定 | 不要 | — | — |
+| K16 | 公开 API 文档与生成门禁（P3） | 可改形态 | — | M1 |
 
-## 3. Node/JS 专属能力处置
+### B. Loader：entry 树 / group / include / patch / 解析
 
-| 项 | 处置 | 理由 |
+| 编号 | 能力 | 处置 | 基线 | 里程碑 |
+| --- | --- | --- | --- | --- |
+| L1 | entry 选项与选项校验 | 必须 | — | M2 |
+| L2 | entry 树的 create / update / move / remove 与 store | 必须 | 生命周期 | M2 |
+| L3 | Entry.update 的差异比较与重挂 / volatile 决策 | 必须 | 生命周期 / 配置热更新 | M2 |
+| L4 | entry 级 isolate / intercept 装载 | 必须 | 配置热更新 / effect | M2 |
+| L5 | group 嵌套与子树 | 必须 | 生命周期 / 配置热更新 | M2 |
+| L6 | Include 文件挂载、写回、冲突与持久化 | 必须 | 生命周期 / 配置热更新 | M2 |
+| L7 | patch 应用与「边插边索引」 | 必须 | 配置热更新 | M2 |
+| L8 | YAML 方言与源码位置 | 可改形态 | — | M2 |
+| L9 | 配置表达式求值与求值位置（!!js） | 可改形态 | 配置热更新 | M2 |
+| L10 | 模块解析与项目 scope | 可改形态 | — | M2（静态）/ M4（动态） |
+| L11 | Loader 事件与自 dispose 判定 | 必须 | 生命周期 / 配置热更新 | M2 |
+| L12 | commit 回写与 schema simplify | 必须 | 配置热更新 | M2 |
+| L13 | --dump-config 组合等价物 | 必须 | — | M3 |
+
+### C. 核心插件：timer / hmr / logger-console
+
+| 编号 | 能力 | 处置 | 基线 | 里程碑 |
+| --- | --- | --- | --- | --- |
+| T1 | timer：timeout 与 interval | 可改形态 | effect | M3 |
+| T2 | timer：debounce / throttle 与释放后惰性 | 必须 | effect | M3 |
+| H1 | HMR：文件监听、debounce 与就绪语义 | 可改形态 | effect / 配置热更新 | M3 |
+| H2 | HMR：模块分类与受影响 entry 重载 | 可改形态 | 生命周期 | M3 |
+| H3 | HMR：失败回滚与构建错误展示 | 可改形态 | 生命周期 | M3 |
+| O1 | logger-console 的 ConsoleExporter | 可改形态 | effect | M3 |
+
+### D. 平台与打包（Node / npm / 构建）
+
+| 编号 | 能力 | 处置 | 基线 | 里程碑 |
+| --- | --- | --- | --- | --- |
+| X1 | Node 模块缓存身份（P9） | 不适用 | — | — |
+| X2 | Web 外壳的内建模块默认导入（P12） | 不适用 | — | — |
+| X3 | 构建与发布形态（B1–B7） | 不适用 | — | — |
+| X4 | 插件显示元数据（B8） | 可改形态 | — | M5 |
+| X5 | HTTP / fetch-file 的本地补丁（P14–P18） | 不适用 | — | — |
+| X6 | HMR 的 YAML locale 导入移除（P1） | 不适用 | — | — |
+
+## 3. 条目详解
+
+### A. 内核：Context / 服务 / DI / Fiber / Effect / 事件
+
+#### K1 · 根 Context 与子上下文
+
+- **dsh 行为**：根 Context 持有 isolate / intercept 两张符号表；ctx.extend(meta) 用原型继承造子上下文（不改父）；ctx[Context.root] 恒指根；Context.is() 靠全局 symbol 判型（跨 realm、跨多份 cordis）。
+- **来源**：`vendor/cordis/src/context.ts#Context.extend`、`vendor/cordis/src/context.ts#Context.is`、`vendor/cordis/src/context.ts#Context.root`、`vendor/cordis/src/utils.ts#symbols`
+- **测试**：scripts/cordis-core-rc12.spec.ts「exposes the root context through Context.root only」
+- **处置**：可改形态——原型继承 → 显式父子链 + 共享 scope 表；对外只保留 extend / isolate / intercept / root 四个入口的等价语义。
+- **边界**：extend() 的 own 属性覆盖继承属性；isolate()/intercept() 都建在 extend 上，父上下文永不被改写。
+- **基线 / 里程碑**：— / M1
+
+#### K2 · 服务注册与隔离作用域
+
+- **dsh 行为**：ctx.provide(name, value, check) 建一个 effect 注册实现，实现按 isolate label 存在 ReflectService.store；ctx.get(name, strict) 不要求 inject，strict 时只返回提供方 fiber 为 ACTIVE 的实现；ctx.isolate(name, label) 换 label（同 label 合并作用域；新作用域无 provider 时读它直接抛错，不回退注入视图）；注册与退役经 notify() 唤醒同 scope 依赖方并 emit internal/service；退役等待 impl.dependents 清空。
+- **来源**：`vendor/cordis/src/reflect.ts#ReflectService.provide`、`vendor/cordis/src/reflect.ts#ReflectService._getImpl`、`vendor/cordis/src/reflect.ts#ReflectService.notify`、`vendor/cordis/src/reflect.ts#Impl`、`vendor/cordis/src/context.ts#Context.isolate`
+- **测试**：scripts/cordis-core-rc12.spec.ts「separates own isolated provisions from the committed injection」「does not inherit the injected view across an isolation boundary」「isolates a context pinned to its parent realm label from the injected view」
+- **处置**：必须——服务表 + 作用域表是内核契约；Rust 用 ServiceKey 与字符串动态查询并存，作用域表用 Rc 共享。
+- **边界**：同一 label 下重复注册抛错；提供方非 ACTIVE 时 strict 查询返回 undefined；provide 的 disposer 是 async，要等依赖方清理完才从 provisions 移除。
+- **基线 / 里程碑**：生命周期 / effect / M1
+
+#### K3 · 依赖注入与收敛
+
+- **dsh 行为**：Inject.resolve() 把数组 / 对象 / 继承声明归一成 name→intercept-config；fiber 的 epoch 由 _revision 与每个依赖实现的 uid 拼成，任一缺失即 INACTIVE；_checkImpl 逐个校验 impl.check；_refresh → _setEpoch 决定 reload / unload；_reload 先把本轮依赖写进 fiber.committed 并登记 dependents，_unload 等依赖方卸载完再释放自己。
+- **来源**：`vendor/cordis/src/registry.ts#Inject.resolve`、`vendor/cordis/src/registry.ts#Inject`、`vendor/cordis/src/fiber.ts#Fiber._refresh`、`vendor/cordis/src/fiber.ts#Fiber._checkImpl`、`vendor/cordis/src/fiber.ts#Fiber._reload`、`vendor/cordis/src/fiber.ts#Fiber._unload`
+- **测试**：scripts/cordis-core-lifecycle.spec.ts「separates own isolated provisions from the committed injection」；scripts/cordis-core-rc12.spec.ts「settles pending and failed fibers to DISPOSED」
+- **处置**：必须——依赖驱动收敛是 Cordis 的核心语义，收敛顺序就是行为基线的判定对象。
+- **边界**：服务替换（uid 变化）会重挂整个 fiber；失败过的 fiber 只能靠 update() 恢复；依赖声明也能在 internal/plugin 通知里补（P2）。
+- **基线 / 里程碑**：生命周期 / effect / M1
+
+#### K4 · Fiber 状态机与生命周期转移
+
+- **dsh 行为**：六态 FiberState（PENDING / LOADING / ACTIVE / FAILED / DISPOSED / UNLOADING）由 uid、_error、epoch 推导；_setEpoch 只在 epoch 变化时驱动 _reload / _unload，inertia 串行化转移；_updateState 发 internal/status，且只在 ACTIVE 与非 ACTIVE 之间变化时 notify 自己提供的服务；await() 等当前转移结束并重抛启动错误；根 fiber uid=0 且 dispose() 等于 restart()；子 fiber 的 disposer 由父 fiber 的 effect 拥有，internal/plugin 发布后才解析 inject（P2）。
+- **来源**：`vendor/cordis/src/fiber.ts#FiberState`、`vendor/cordis/src/fiber.ts#Fiber._getState`、`vendor/cordis/src/fiber.ts#Fiber._updateState`、`vendor/cordis/src/fiber.ts#Fiber._setEpoch`、`vendor/cordis/src/fiber.ts#Fiber.await`、`vendor/cordis/src/fiber.ts#Fiber.dispose`
+- **测试**：scripts/cordis-core-lifecycle.spec.ts「cleans up a superseded activation failure and accepts the latest update」「publishes successful retained-instance updates and ignores stale or rejected completions」；scripts/cordis-core-rc12.spec.ts「settles pending and failed fibers to DISPOSED」
+- **处置**：必须——状态机是 M1 的验收主干，六态与转移条件都要等价。
+- **边界**：激活失败只记 _error、不自动重试；被取代的 load 仍要清理但不能覆盖新目标（P2）；uid=null 的 fiber 不能再 restart。
+- **基线 / 里程碑**：生命周期 / effect / M1
+
+#### K5 · Effect 归属与 LIFO 清理
+
+- **dsh 行为**：fiber.effect(execute, label) 立即执行，收集函数 / Promise<函数> / 同步或异步迭代器产出的 disposer；在「返回的 disposer 被调用」与「fiber 卸载」二者中先发生的那次，按注册逆序清理；多个 disposer 的异步清理是并发的（要串行必须在同一个 disposer 里 await）；_execute 支持 generator 与 async generator，每个迭代步先检查 epoch 是否失效；label 组成 EffectMeta 树供 getEffects() 诊断。
+- **来源**：`vendor/cordis/src/fiber.ts#Fiber.effect`、`vendor/cordis/src/fiber.ts#Fiber._execute`、`vendor/cordis/src/fiber.ts#Fiber._unload`、`vendor/cordis/src/fiber.ts#Fiber.getEffects`、`vendor/cordis/src/fiber.ts#EffectMeta`、`vendor/cordis/src/fiber.ts#runDisposable`、`vendor/cordis/src/fiber.ts#effectInertia`
+- **测试**：scripts/cordis-core-lifecycle.spec.ts 全 8 条；scripts/loader-volatile-update.spec.ts「keeps references on invalid updates and replaces them on mixed updates」
+- **处置**：必须——generation 拥有 + LIFO + 异步等待是设计红线 2，M1 首日前提。
+- **边界**：disposer 单次（epoch 闸门），第二次调用返回同一个 task；同步 setup 失败会回滚已收集清理（P2）；async effect 的 then 是「setup 完成后拿 disposer」。
+- **基线 / 里程碑**：effect / 生命周期 / M1
+
+#### K6 · 卸载期拒绝注册与重入清理
+
+- **dsh 行为**：assertActive()（uid 已清 → CordisError INACTIVE_EFFECT）与 state===UNLOADING 两处关注册门；wrapper 先 _disposables.push 再跑 execute，让重入卸载能等 setup 与已收集清理；同步失败移除 wrapper 并回滚；_unload 先等 provisions.dependents 归零再清自己的 disposer（依赖方 teardown 期间仍能读服务）；runDisposable 通过 effectInertia 让外层 owner 能 join 已在跑的清理。
+- **来源**：`vendor/cordis/src/fiber.ts#Fiber.effect`、`vendor/cordis/src/fiber.ts#Fiber.assertActive`、`vendor/cordis/src/fiber.ts#CordisError`、`vendor/cordis/src/fiber.ts#Fiber._unload`、`vendor/README.md#P2`
+- **测试**：scripts/cordis-core-lifecycle.spec.ts「cleans up a superseded activation failure and accepts the latest update」；scripts/cordis-core-rc12.spec.ts「settles pending and failed fibers to DISPOSED」
+- **处置**：必须——dsh 踩坑后的加固（P2），重写时必须从第一天就是设计前提。
+- **边界**：PENDING / LOADING 期间注册合法，只有 UNLOADING 拒绝；disposer 内部再注册 effect 必然失败。
+- **基线 / 里程碑**：effect / 生命周期 / M1
+
+#### K7 · 插件形态、运行时记录与失败隔离
+
+- **dsh 行为**：registry.resolve() 认函数 / 类 / {apply} 对象；同一 callback 共用一个 Plugin.Runtime（fibers 列表 + Config schema），ctx.plugin() 建 fiber 并返回 thenable；ctx.inject(deps, cb) 是 {inject, apply} 的简写；internal/plugin 发布失败会同步 dispose 子 fiber 再抛；emitPluginDisposed 对每个观察者单独 try/catch，一个监听抛错不阻断父的清理；registry.delete(plugin) 释放该插件全部 fiber。
+- **来源**：`vendor/cordis/src/registry.ts#RegistryService.plugin`、`vendor/cordis/src/registry.ts#RegistryService.resolve`、`vendor/cordis/src/registry.ts#RegistryService.inject`、`vendor/cordis/src/registry.ts#RegistryService.delete`、`vendor/cordis/src/registry.ts#Plugin.Runtime`、`vendor/cordis/src/fiber.ts#emitPluginDisposed`
+- **测试**：scripts/cordis-core-rc12.spec.ts；scripts/cordis-entry-commit.spec.ts「reports explicit Fiber saves and self-disposal but ignores child disposal」
+- **处置**：必须——插件装载入口与失败隔离是「单插件失败不影响其他 fiber」的落点。
+- **边界**：同一插件的多个 fiber 共用配置 schema 与显示名；子插件失败只记 logger；在已 disposed 的 fiber 上 ctx.plugin() 抛错。
+- **基线 / 里程碑**：生命周期 / M1
+
+#### K8 · 五种事件派发、filter 与监听归属
+
+- **dsh 行为**：emit（同步跑完所有 listener；同步异常合成一个命名事件的 AggregateError；被拒 Promise 走那个 listener 的 logger）、parallel（并发 await，共享同一个 aggregate 报错器）、serial（顺序 await，首个 bail 值即停）、bail（serial 的同步版，判据 isBailed()：非 null/false/undefined）、waterfall（末参 next，不调用即否决，next 二次调用抛错）；_resolve() 处理可选 thisArg 与 Context.filter（global 监听绕过）；dispatch() 枚举绑定回调、已 unregister 的跳过（waterfall 调 next）（U4）；on/once 是 effect、返回 disposer。
+- **来源**：`vendor/cordis/src/events.ts#EventsService.emit`、`vendor/cordis/src/events.ts#EventsService.parallel`、`vendor/cordis/src/events.ts#EventsService.serial`、`vendor/cordis/src/events.ts#EventsService.bail`、`vendor/cordis/src/events.ts#EventsService.waterfall`、`vendor/cordis/src/events.ts#EventsService.dispatch`、`vendor/cordis/src/events.ts#EventsService.on`、`vendor/cordis/src/events.ts#EventsService.once`、`vendor/cordis/src/events.ts#isBailed`、`vendor/cordis/src/events.ts#aggregate`、`vendor/cordis/src/events.ts#Hook`
+- **测试**：scripts/cordis-core-emit.spec.ts 4 条；scripts/cordis-core-events-removal.spec.ts 5 条
+- **处置**：必须——派发语义与错误聚合顺序直接决定插件可观察行为，M1 验收项。
+- **边界**：派发期间被移除的监听不再执行（U4）；internal/* 事件不触发 internal/dispatch 观察；ctx.once() 在并发 serial 派发里也只跑一次。
+- **基线 / 里程碑**：生命周期 / effect / M1
+
+#### K9 · 内置事件契约与移除语义
+
+- **dsh 行为**：internal/plugin、internal/status、internal/service、internal/update（waterfall：跳过 next 表示保留实例）、internal/commit、internal/config（waterfall：解析并校验）、internal/get 与 internal/set（waterfall）、internal/listener（bail 否决注册）、internal/dispatch；内建监听把 fiber 级 _hooks[internal/update] 组织成链（prepend 在 rc.12 会抛，DisposableList 没有 unshift——U4 记录），已被移除的 listener 在链上以 next() 让过。
+- **来源**：`vendor/cordis/src/events.ts#Events`、`vendor/cordis/src/events.ts#EventsService.constructor`、`vendor/cordis/src/fiber.ts#Fiber.update`、`vendor/cordis/src/fiber.ts#Fiber._hooks`
+- **测试**：scripts/cordis-core-events-removal.spec.ts「internal/update continues past a removed fiber listener」；scripts/loader-volatile-update.spec.ts「bypasses custom update hooks for volatile changes and retains them for mixed changes」
+- **处置**：必须——这些事件名是插件 ABI：loader / timer / hmr / logger 都挂在上面，改名等于改契约。
+- **边界**：事件名与参数形状是外部契约；internal/update 的 next 调用与否决定是否重挂。
+- **基线 / 里程碑**：生命周期 / 配置热更新 / M1
+
+#### K10 · 配置两段式与候选解析
+
+- **dsh 行为**：fiber.rawConfig 是原始输入（不求值不校验），fiber.effectiveConfig 是最近一次激活或保留实例的更新实际使用的对象；fiber.resolveConfig(candidate) 走 internal/config waterfall 并校验，是纯函数（不发布结果、不替换 raw、不提交 volatile 引用）；fiber.update(config, noSave) 先解析候选（已加载时），再 internal/commit 落原始值、写 fiber.config、走 internal/update waterfall（监听可 veto restart）；未激活的 fiber 推迟到激活时再解析（惰性，此刻 inject 已可用）；校验用 Standard Schema（~standard.validate），失败抛 ValidationError（路径格式化）。
+- **来源**：`vendor/cordis/src/fiber.ts#Fiber.rawConfig`、`vendor/cordis/src/fiber.ts#Fiber.effectiveConfig`、`vendor/cordis/src/fiber.ts#Fiber.resolveConfig`、`vendor/cordis/src/fiber.ts#Fiber.update`、`vendor/cordis/src/fiber.ts#resolveConfig`、`vendor/cordis/src/fiber.ts#ValidationError`、`vendor/README.md#P7`
+- **测试**：scripts/cordis-config-access.spec.ts 4 条
+- **处置**：可改形态——Standard Schema → Rust Config derive / serde；要保留的是四条语义：原始值保留、候选解析纯、发布点唯一、惰性解析。
+- **边界**：异步校验直接抛 TypeError（不支持）；候选解析失败不得污染 running 值；被取代的 update 不能覆盖缓存（P7）。
+- **基线 / 里程碑**：配置热更新 / 生命周期 / M2
+
+#### K11 · volatile 引用提交（跨包：cosmokit / schemastery / cordis / loader）
+
+- **dsh 行为**：用 schema 元数据 equalExceptVolatile(prev, next, schema) 判断「只有 volatile 字段变了」；只有这种情形才进 Entry._commitVolatile()：用 fiber.resolveConfig(raw) 重新解析候选、比较普通有效值，两者相同才逐个 updateVolatile(ref, source) 提交引用，并对变化的 path 发一次性 loader/volatile-update（Context.filter 限定只投给所属 fiber）；值相同不通知；非法候选只 warn 并保留旧引用；普通字段变化退回普通重挂载；raw config 保留到下次激活。
+- **来源**：`vendor/loader/src/config/diff.ts#equalExceptVolatile`、`vendor/loader/src/config/diff.ts#equal`、`vendor/loader/src/config/entry.ts#Entry._commitVolatile`、`vendor/loader/src/config/entry.ts#Entry.update`、`vendor/cordis/src/fiber.ts#Fiber.effectiveConfig`、`vendor/README.md#P8`
+- **测试**：scripts/loader-volatile-update.spec.ts 23 条（如「commits all references before one local event without remounting」「keeps references on invalid updates and replaces them on mixed updates」）；scripts/loader-config-diff.spec.ts 11 条；scripts/volatile-config.spec.ts 10 条
+- **处置**：必须——「配置改了不重挂载、只提交引用」是 dsh 的生产行为，跨四个包，必须合成一条登记。
+- **边界**：只有「changes 恰好是 config 且 fiber ACTIVE 且 ctx 原型未变」才进 volatile-only 路径；所有引用先提交再发一次事件；resolveConfig 抛错按非法候选处理。
+- **基线 / 里程碑**：配置热更新 / effect / M2
+
+#### K12 · intercept 元数据合并
+
+- **dsh 行为**：Service[symbols.resolveIntercept]() 先收集祖先 Context.intercept 表（离根近的在前），再把注入处元数据 unshift 到最前（优先级最低），用 Service[symbols.mergeIntercept] 合并（默认浅 assign，可覆盖）；ctx.intercept(name, cfg) 造子上下文加一层；inject 里声明的同名 config 也进入注入处元数据。
+- **来源**：`vendor/cordis/src/service.ts#Service[symbols.resolveIntercept]`、`vendor/cordis/src/service.ts#Service[symbols.mergeIntercept]`、`vendor/cordis/src/context.ts#Context.intercept`、`vendor/cordis/src/registry.ts#Inject`
+- **测试**：scripts/cordis-core-rc12.spec.ts「merges injected metadata under context intercepts」「merges through an overridden mergeIntercept in increasing precedence」
+- **处置**：必须——intercept 层是「按服务的配置层」，与 isolate 一起构成作用域语义。
+- **边界**：合并顺序即优先级，不是按名字覆盖；intercept 只影响其下插件，不改父上下文。
+- **基线 / 里程碑**：— / M1
+
+#### K13 · Logger 服务与 exporter
+
+- **dsh 行为**：ctx.logger(name?) 是可调用服务：名字缺省取 intercept 的 name，再缺省 hyphenate(fiber.name)，meta.fiber 是 WeakRef；四级方法的 exporter 阈值优先级是 exporter.levels[name] 再 levels.default 再 logger.level 再 INFO（默认会吞 debug）；Logger.format() 处理 %s / %d / %i / %f / %o / %O / %c / %C、首参 Error 换成 stack、按行按 maxLength（默认 10240）截断；LoggerService.exporter(exporter) 是 effect、随 fiber 释放；构造函数自带 1000 条环形 buffer；单参 Error 沿 cause 递归、AggregateError 逐条打。
+- **来源**：`vendor/cordis/src/logger.ts#LoggerService`、`vendor/cordis/src/logger.ts#LoggerService.exporter`、`vendor/cordis/src/logger.ts#Logger._method`、`vendor/cordis/src/logger.ts#Logger.format`、`vendor/cordis/src/logger.ts#LoggerLevel`、`vendor/cordis/src/logger.ts#Message`、`vendor/cordis/src/logger.ts#Exporter`
+- **测试**：无直接 spec（缺口，见 §7）；间接：packages/boot/app-boot/tests/app-boot.spec.ts「stops collecting startup diagnostics after a successful boot」（断言释放后 exporters 数量减少）
+- **处置**：可改形态——tracing + 结构化 exporter trait；保留消息字段（sn/ts/name/type/level）与阈值优先级。
+- **边界**：exporter 注册即 effect；level 缺省 INFO；内置 buffer exporter 不进入 disposal 记录（只按 overflow 裁剪）。
+- **基线 / 里程碑**：effect / M3
+
+#### K14 · 访问失败错误的堆栈裁剪（U3）
+
+- **dsh 行为**：context proxy 的 get/set trap 在结果未知前先建无栈占位 Error（createAccessError），只在失败时用 enhanceAccessError() 造原生 Error 并把栈裁到调用方；成功访问不捕获栈；internal/get、internal/set waterfall 与 accessor 钩子收到的都是这个占位符。
+- **来源**：`vendor/cordis/src/reflect.ts#enhanceAccessError`、`vendor/cordis/src/reflect.ts#createAccessError`、`vendor/cordis/src/reflect.ts#ReflectService.handler`、`vendor/README.md#U3`
+- **测试**：scripts/cordis-access-error.spec.ts 2 条
+- **处置**：不适用——这是 V8 栈帧裁剪；Rust 侧用 #[track_caller] 或显式错误原因表达「错在调用点」，不复制机制。
+- **边界**：占位符被多个钩子共享，不能当普通错误读 stack。
+- **基线 / 里程碑**：— / —
+
+#### K15 · Traceable 代理与 this 绑定
+
+- **dsh 行为**：服务/方法被 getTraceable(ctx, value) 包成 Proxy，让方法调用看到调用方（use site）的 ctx，symbols.shadow 区分 def site 与 use site；createShadow / withProps 做只读覆盖；Service[symbols.filter] 决定某服务对某 ctx 是否可见（isolate label 相同）；createCallable() 造可调用服务（如 ctx.logger()）。
+- **来源**：`vendor/cordis/src/utils.ts#getTraceable`、`vendor/cordis/src/utils.ts#createTraceable`、`vendor/cordis/src/utils.ts#withProps`、`vendor/cordis/src/utils.ts#createShadow`、`vendor/cordis/src/utils.ts#createCallable`、`vendor/cordis/src/service.ts#Service[symbols.filter]`
+- **测试**：scripts/cordis-config-access.spec.ts「uses the canonical fiber through registry wrappers and retains raw input without updating」
+- **处置**：不要——Proxy / this 绑定不复刻（design 红线 5）；Rust 用显式 ctx 参数 + ServiceKey 表达同一语义。
+- **边界**：要保留的是「服务方法拿到哪个 ctx」，不是 Proxy 机制本身。
+- **基线 / 里程碑**：— / —
+
+#### K16 · 公开 API 文档与生成门禁（P3）
+
+- **dsh 行为**：公开插件作者面的成员都带 JSDoc（@param / @returns 加处置语义、waterfall 否决、bail 条件、错误用例），网站 API 参考由这些注释生成，缺注释直接报错；该补丁 comment-only，不改变行为。
+- **来源**：`vendor/README.md#P3`、`scripts/cordis-core-api.spec.ts`
+- **测试**：scripts/cordis-core-api.spec.ts 2 条（其中「rejects a public core class without source JSDoc」）
+- **处置**：可改形态——换成 rustdoc + 文档门禁（missing_docs / 生成器检查），不复制 JSDoc 形态。
+- **边界**：注释不承担行为契约；行为契约以行为基线的用例为准。
+- **基线 / 里程碑**：— / M1
+
+### B. Loader：entry 树 / group / include / patch / 解析
+
+#### L1 · entry 选项与选项校验
+
+- **dsh 行为**：EntryOptions = id / name / config / group / disabled / inject（isolate 与 intercept 由 isolate 模块扩展）；validateOptions(options, sep, deep) 校验：name 必填字符串、group 布尔、disabled 是布尔或 !!js 节点（isJsExpr）、group:true 时 config 必须是数组、inject 是数组或对象、isolate 值只能是 true 或字符串、intercept 必须是对象；deep 时递归校验组内子项；失败抛 EntryValidationError（formatIssues / formatLocation 带源码位置）；P11 放行含 : 的显式 id（上游会报 id must not contain）；ensureId() 补随机 id（无 id 的行等于每次重挂）；Entry.id 用 EntryTree.sep 拼父树路径，但 resolve() 仍按 : 切分，含 : 的 id 不能按嵌套路径寻址。
+- **来源**：`vendor/loader/src/config/utils.ts#validateOptions`、`vendor/loader/src/config/utils.ts#EntryValidationError`、`vendor/loader/src/config/utils.ts#formatIssues`、`vendor/loader/src/config/utils.ts#isJsExpr`、`vendor/loader/src/config/tree.ts#EntryTree.ensureId`、`vendor/loader/src/config/tree.ts#EntryTree.sep`、`vendor/loader/src/config/entry.ts#Entry.id`、`vendor/loader/src/config/entry.ts#Entry.merge`、`vendor/README.md#P11`
+- **测试**：scripts/cordis-loader-rc9.spec.ts「rejects invalid options before a tree changes」「accepts explicit ids containing the separator from a file」；scripts/cordis-entry-commit.spec.ts「mounts explicit ids containing the separator without nested-path resolution」
+- **处置**：必须——profile 里已有的行（含带 : 的生成 id）必须能原样读进来，校验规则与失败位置提示都要在。
+- **边界**：校验必须先于任何树变更（失败无副作用）；组创建失败会先 _reject() 已注册 entry 再抛。
+- **基线 / 里程碑**：— / M2
+
+#### L2 · entry 树的 create / update / move / remove 与 store
+
+- **dsh 行为**：EntryTree.create() = resolveGroup 到 validateOptions(deep) 到 ensureId 到父组 data splice 到 commit({id, group, options}) 到 EntryGroup.create()；update(id, options, parent?, position?) 合并后校验，parent 变化即移动；跨树移动（U1）先 members(entry) 收集同组同树成员，再查目标 tree.store 是否已占这些 id（占用直接抛错、两棵树都不变），然后源树 unlink、目标树 splice、把成员的 store 注册与 subgroup.tree 一起转移；remove() 先 group.remove() 反注册再 commit（Loader 靠这个顺序区分「移除」与「自 dispose」）；变更报文 EntryChange 交给子类 commit()，根树（Loader）是空实现。
+- **来源**：`vendor/loader/src/config/tree.ts#EntryTree.create`、`vendor/loader/src/config/tree.ts#EntryTree.update`、`vendor/loader/src/config/tree.ts#EntryTree.remove`、`vendor/loader/src/config/tree.ts#EntryTree.resolveGroup`、`vendor/loader/src/config/tree.ts#members`、`vendor/loader/src/config/tree.ts#EntryChange`、`vendor/loader/src/config/group.ts#EntryGroup.create`、`vendor/loader/src/config/group.ts#EntryGroup.remove`、`vendor/loader/src/config/group.ts#EntryGroup.unlink`、`vendor/README.md#U1`
+- **测试**：scripts/cordis-entry-commit.spec.ts「reports assigned ids and applied options for create, update, move and remove」；scripts/cordis-include-journal.spec.ts「rejects a cross-tree move onto an id the destination already holds」「transfers the members of a group moved into the Include」
+- **处置**：必须——entry 树是配置的骨架；跨树移动的「先检查、再动」与报告形状（U1）是数据正确性的前提。
+- **边界**：跨树移动报两次（源树 remove 无 options、目标树 create 无 legacy，U1）；同树移动才带 from；文件驱动的协调不产报告。
+- **基线 / 里程碑**：生命周期 / M2
+
+#### L3 · Entry.update 的差异比较与重挂 / volatile 决策
+
+- **dsh 行为**：合并选项后：disabled 则 dispose fiber 并返回；已运行 fiber 时算 changed keys（config 用带 loose 标记的 deepEqual）；只有 changed 恰好是 [config] 且 fiber ACTIVE 且 ctx 原型未变且 equalExceptVolatile() 成立，才走 volatile-only（fiber.rawConfig = config 加 _commitVolatile()），否则发 loader/partial-dispose 再 _patchContext(pending)；_patchContext 先 setPrototypeOf(ctx, parent.ctx)，在 config 变化或 group 时先 fiber._checkImpl(name) 刷依赖再 await fiber.update(config, true)（P10），外层是 loader/patch-context waterfall；options 在多 await 之前就赋值，让同步 commit() 看到新值；init() 用 _initTask 去重，refresh() 只在没有 fiber 时补建。
+- **来源**：`vendor/loader/src/config/entry.ts#Entry.update`、`vendor/loader/src/config/entry.ts#Entry._patchContext`、`vendor/loader/src/config/entry.ts#Entry.init`、`vendor/loader/src/config/entry.ts#Entry.refresh`、`vendor/loader/src/config/entry.ts#Entry.disabled`、`vendor/loader/src/config/diff.ts#equalExceptVolatile`、`vendor/README.md#P10`
+- **测试**：scripts/cordis-config-access.spec.ts；scripts/loader-volatile-update.spec.ts「bypasses custom update hooks for volatile changes and retains them for mixed changes」「reloads real YAML and persists plain values independently of custom update hooks」
+- **处置**：必须——「什么时候不重挂」是 dsh 最重要的配置行为；判定顺序错了就会变成无谓重挂或该重挂不重挂。
+- **边界**：force 为真时即使没有 pending 也会重跑 _patchContext；disabled 判断沿 entry 父链向上走，且 group 自身恒 enabled。
+- **基线 / 里程碑**：生命周期 / 配置热更新 / M2
+
+#### L4 · entry 级 isolate / intercept 装载
+
+- **dsh 行为**：isolate 插件（loader 自带）监听 loader/entry-init，把 entry 的 isolate / intercept 表做成原型链；loader/patch-context 里生成新 isolate 表：options.isolate[name] === true 走 LocalRealm（suffix #id），字符串走 GlobalRealm（suffix @label，只在 create 时新建），再算 implementation diff（用 delimiter symbol 判断实现是否还在原作用域），swap() 写入 Context.isolate 与 Context.intercept（后者来自 options.intercept），await next() 之后才搬运 reflect.store 里的实现并 notify()，最后清掉不再需要的 delimiter；loader/partial-dispose 回收没有其他 entry 引用的 GlobalRealm。
+- **来源**：`vendor/loader/src/config/isolate.ts#isolate`、`vendor/loader/src/config/isolate.ts#Realm.access`、`vendor/loader/src/config/isolate.ts#LocalRealm`、`vendor/loader/src/config/isolate.ts#GlobalRealm`、`vendor/loader/src/config/isolate.ts#swap`、`vendor/README.md#P7`
+- **测试**：无直接 it（缺口）；间接：packages/boot/app-boot/tests/config-reload.spec.ts「lets a booted composition share one isolate realm across a group of rows」
+- **处置**：必须——profile 用 isolate / intercept 做 provider 与消费者的作用域绑定，属 M2 配置语义。
+- **边界**：找不到 provider 只 logger.warn(expected service ... to be implemented)；搬运实现要求 delimiter 一致，否则留在原位。
+- **基线 / 里程碑**：配置热更新 / effect / M2
+
+#### L5 · group 嵌套与子树
+
+- **dsh 行为**：Group extends EntryGroup（static [EntryGroup.key] = true、static initial = []）；构造绑定父树，[Service.init] 先 yield 一个 this.stop() 的 disposer 再 update(this.config)，并在 internal/update 上按新配置重排 children；EntryGroup.update(config) 用 Promise.all 对 id 做 create / update / remove（失败只 log，同级继续）；EntryTree 构造时把自身回填到 entry.subtree、EntryGroup 回填 entry.subgroup；entry.disabled 对 group 恒 false，但父链上任何 entry disabled 都让子项不启动；Loader 的 internal/config 对 fiber.runtime.callback[EntryGroup.key] 跳过 interpolate()，让子 entry 各自解析自己的表达式。
+- **来源**：`vendor/loader/src/config/group.ts#Group`、`vendor/loader/src/config/group.ts#EntryGroup`、`vendor/loader/src/config/group.ts#EntryGroup.update`、`vendor/loader/src/config/group.ts#EntryGroup.stop`、`vendor/loader/src/config/group.ts#EntryGroup.create`、`vendor/loader/src/config/entry.ts#Entry.disabled`、`vendor/loader/src/index.ts#Loader`
+- **测试**：scripts/loader-volatile-update.spec.ts「updates volatile children through Group and Include custom updates and saves ordinary config」；packages/boot/app-boot/tests/config-reload.spec.ts「lets a later patch configure or disable a row an earlier patch inserted」
+- **处置**：必须——group 是 profile 组织插件行的基本手段，子树生命周期与「子项自己解析表达式」都要保留。
+- **边界**：group 自身恒 enabled（disabled 语义与普通 entry 不同）；树载体不参与表达式插值。
+- **基线 / 里程碑**：生命周期 / 配置热更新 / M2
+
+#### L6 · Include 文件挂载、写回、冲突与持久化
+
+- **dsh 行为**：Include extends EntryTree（static inject = [loader]、static [EntryGroup.key] = true）；构造按 ctx.baseUrl 解析 config.path 成 filename（限 .json / .yaml / .yml，Windows 盘符用 pathToFileURL）并 ensureInsertIds()；commit(change) 发 loader/config-update 到 record(journal, change, parent) 到标 dirtyWrite 到 _drain()；flush() 重试未完成写入，journal 非空时抛 persistenceError 或 config file ... has N unsaved change(s)，成功后清错；stop() 置 disposed、再试一次、finally 停子树；refresh() 标 dirtyRead 并返回 flush()；_read() 把缓存与磁盘对账（reconcile），冲突项从 journal 删掉并记 config conflict ... file wins；_write() 发现内容已变会回退成 dirtyRead 重来；写失败 restore() 把批合并回 journal。
+- **来源**：`vendor/include/src/index.ts#Include`、`vendor/include/src/index.ts#Include.commit`、`vendor/include/src/index.ts#Include.flush`、`vendor/include/src/index.ts#Include.stop`、`vendor/include/src/index.ts#Include.refresh`、`vendor/include/src/index.ts#Include._read`、`vendor/include/src/index.ts#Include._write`、`vendor/include/src/index.ts#Include._drain`、`vendor/include/src/journal.ts#record`、`vendor/include/src/journal.ts#reconcile`、`vendor/include/src/journal.ts#applyJournal`、`vendor/README.md#P6`
+- **测试**：scripts/cordis-include-journal.spec.ts 10 条（如「lets the file win a conflicting config edit and reports the conflict」「retains unsaved edits across a missing or invalid file and clears failure after recovery」「persists a row moved into the Include from another tree as a complete creation」）
+- **处置**：必须——include 是「配置文件即数据」的那一层，持久化拒绝语义与冲突策略（文件赢）都是可观察契约。
+- **边界**：文件赢的策略不能反；只读或缺失文件只 warn，改动留内存；_scheduleApply() 只保留最新 pending tree；Include 不再注册 ctx.hmr.watch()（P6）。
+- **基线 / 里程碑**：生命周期 / 配置热更新 / M2
+
+#### L7 · patch 应用与「边插边索引」
+
+- **dsh 行为**：applyPatches(data, patches, warn) 先 structuredClone(data) 并 mount(data, FILE) 记 owner；按顺序处理每个 patch：insert 时目标不存在 warn，非 group warn，插入项立即 clone 并 mount（type=embedded，带 index 与 key=insert），所以同一列表后续 patch 能寻址它；非 insert 时缺 id warn、目标缺失 warn、name 不匹配 warn 并跳过；替换 group 的 config 先 unmount() 旧子项；写回前 ensureIds() 把生成的 id 写进 patch 本身并 routeJournal。
+- **来源**：`vendor/include/src/patch.ts#applyPatches`、`vendor/include/src/patch.ts#PatchIndex`、`vendor/include/src/patch.ts#ensureIds`、`vendor/include/src/patch.ts#ensureInsertIds`、`vendor/include/src/patch.ts#routeJournal`、`vendor/include/src/patch.ts#PatchResult`、`vendor/include/src/index.ts#applyEntryPatches`、`vendor/README.md#P5`
+- **测试**：scripts/cordis-entry-commit.spec.ts「detaches file entries even with no patches」「clones inserted groups and lets later patches address their descendants」；packages/boot/app-boot/tests/config-reload.spec.ts「re-applies entry patches and inserted entries on every re-read (parity with initial load)」「lets a later patch configure or disable a row an earlier patch inserted」
+- **处置**：必须——profile 分层全靠 patch 叠加；「insert 立刻可寻址」与「顺序覆盖」是可观察契约。
+- **边界**：顺序敏感（同 id 后来覆盖先来）；被替换掉的 group 子项不再能被后续 patch 命中；patch 不跨 include 边界。
+- **基线 / 里程碑**：配置热更新 / M2
+
+#### L8 · YAML 方言与源码位置
+
+- **dsh 行为**：JsExpr 是自定义 scalar tag（tag:yaml.org,2002:js，resolve 成 {__jsExpr: source}），yamlOptions = { schema: core, customTags: [JsExpr] }；parseEntryYaml() 抛第一个 error / warning / 未解析 alias（U2：unresolvedAliases() 报 Unresolved alias 或 Alias must follow its anchor 并定位行列），空文档返回 undefined；stringifyEntryYaml() 固定 singleQuote 加 aliasDuplicateObjects:false 加 lineWidth（默认 80），不支持输出 alias；entryYamlErrorPosition() 给一基行列；Include.dump() 写自己的文件时保留 alias 输出（与 stringify 不同）。
+- **来源**：`vendor/include/src/index.ts#JsExpr`、`vendor/include/src/index.ts#yamlOptions`、`vendor/include/src/index.ts#parseEntryYaml`、`vendor/include/src/index.ts#stringifyEntryYaml`、`vendor/include/src/index.ts#entryYamlErrorPosition`、`vendor/include/src/index.ts#unresolvedAliases`、`vendor/include/src/index.ts#Include.dump`、`vendor/README.md#U2`
+- **测试**：scripts/cordis-entry-yaml.spec.ts 6 条；scripts/cordis-loader-rc9.spec.ts「parses YAML 1.2 core scalars and locates syntax errors」「locates an unresolved alias as a parse error」
+- **处置**：可改形态——换成 YAML 1.2 core 加等价的自定义标签；表达式节点在 Rust 侧保留原文字符串（不做 JS eval，见 §6 O1）。
+- **边界**：未知 tag 在 parser 里只是 warning，这里当致命错误；Include.dump() 与 stringifyEntryYaml() 的 alias 策略不同，两条回写路径要各自对齐。
+- **基线 / 里程碑**：— / M2
+
+#### L9 · 配置表达式求值与求值位置（!!js）
+
+- **dsh 行为**：interpolate(ctx, value) 递归替换表达式节点（对象与数组都递归），evaluate(ctx, expr) 是 new Function(ctx, expr, with (ctx) { return eval(expr) })；求值发生在 internal/config waterfall 里、schema 校验之前（Loader 先 prepend 一个 traceValidation 监听，再注册插值监听）；允许写表达式的位置只有 entry 的 config 与 disabled（validateOptions 的 only disabled takes an expression），_resolveDisabled() 在每次 mount 决策上对 loader ctx 求值；Group / Include 这类树载体保留子表达式，交给子 entry 自己解析（注入之后）；依赖替换后 _patchContext 会重新 update，从而表达式重新求值。
+- **来源**：`vendor/loader/src/config/utils.ts#interpolate`、`vendor/loader/src/config/utils.ts#evaluate`、`vendor/loader/src/config/utils.ts#isJsExpr`、`vendor/loader/src/config/entry.ts#Entry._resolveDisabled`、`vendor/loader/src/config/entry.ts#Entry.evaluate`、`vendor/loader/src/index.ts#Loader`
+- **测试**：scripts/loader-volatile-update.spec.ts「remounts when changed expressions resolve to ordinary values different from the live config」「remounts when an ordinary parent expression removes a live reference path」；scripts/cordis-entry-yaml.spec.ts「reads and writes !!js scalars as expression nodes」
+- **处置**：可改形态——求值环境必须换（Rust 无 JS 引擎，见 §6 O1），但四条语义要留：只在这两类位置、注入之后、候选解析语义下重算、原表达式可回写。
+- **边界**：表达式求值失败会让候选解析失败（表现为一次重挂失败），不能当 volatile 处理；disabled 求值失败在 Entry.disabled 里直接抛给 mount 决策。
+- **基线 / 里程碑**：配置热更新 / M2
+
+#### L10 · 模块解析与项目 scope
+
+- **dsh 行为**：createResolve(baseUrl) 先 resolveScope()（findScope() 向上找最近的 package.json，最终路径 path.resolve() 归一 —— P13）命中模块级 cache；_createResolve() 在解析锚点写 .cordis/resolve.mjs（export default (specifier) => import.meta.resolve(specifier)）与 .cordis/.gitignore，内容相同跳过、临时文件加 rename、对 EACCES / EPERM / EBUSY 重试 10 次，写失败返 undefined 并删缓存项以便重试；EntryTree.import(name) 优先级：cordis: 前缀到 loader.builtins[name.slice(7)]（内置 cordis:include / cordis:group）到 Windows 盘符到 loader.internal 到相对路径（new URL(name, ctx.baseUrl)）到解析器；只有 ERR_MODULE_NOT_FOUND 且 importer 匹配才包成 ModuleNotFoundError（带 name 位置）。
+- **来源**：`vendor/loader/src/resolve.ts#createResolve`、`vendor/loader/src/resolve.ts#_createResolve`、`vendor/loader/src/resolve.ts#resolveScope`、`vendor/loader/src/resolve.ts#findScope`、`vendor/loader/src/config/tree.ts#EntryTree.import`、`vendor/loader/src/config/tree.ts#ModuleNotFoundError`、`vendor/loader/src/internal.ts#ModuleLoader.fromInternal`、`vendor/README.md#P13`
+- **测试**：scripts/cordis-loader-resolve.spec.ts 5 条
+- **处置**：可改形态——Node 解析器加生成 helper 文件换成 Rust 的 PluginResolver（静态注册加可选动态后端）；保留「按项目 scope 缓存解析、找不到报在 name 位置」。
+- **边界**：cordis: 内置名是数据契约（profile 里就写 cordis:include）；loader.internal 依赖 --expose-internals，见 §7。
+- **基线 / 里程碑**：— / M2（静态）/ M4（动态）
+
+#### L11 · Loader 事件与自 dispose 判定
+
+- **dsh 行为**：声明 6 个事件：exit、loader/config-update、loader/entry-init、loader/partial-dispose(entry, legacy, active)、loader/volatile-update(paths)（emit，只投给所属 fiber）、loader/patch-context(entry, next)（waterfall）；Loader 构造注册 5 组监听：internal/config 两段（traceValidation 前置加 interpolate）、internal/commit（回写 options.config 并 commit）、internal/update（只对 entry 根 fiber 打 reload 日志）、internal/plugin（设 fiber.entry、Inject.resolve 合并 entry 的 inject，再做 8 分支自 dispose 判定：只有「fiber 新建 / 不被 loader 跟踪 / 子插件 / 插件删除 / 树销毁 / 父正在 UNLOADING / 已被 remove 反注册 / entry 已 disabled」全不命中，才把 options.disabled 写回并 commit）；Loader[Service.check] 支持 inject: {loader: {await: true}} 让依赖方等所有 task；locate(fiber) 找所属 entry id；unwrapExports() 归一 ESM / CJS / default 导出。
+- **来源**：`vendor/loader/src/index.ts#Loader`、`vendor/loader/src/index.ts#Loader[Service.check]`、`vendor/loader/src/index.ts#Loader.locate`、`vendor/loader/src/index.ts#Loader.unwrapExports`、`vendor/loader/src/index.ts#Loader.showLog`
+- **测试**：scripts/cordis-entry-commit.spec.ts「reports explicit Fiber saves and self-disposal but ignores child disposal」「keeps adopted entries and does not report file-driven removal or owner teardown」
+- **处置**：必须——8 分支判定决定「用户手动 dispose 一个插件」会不会被写成 disabled——是数据写入行为，不是内部细节。
+- **边界**：判定顺序本身是可观察行为；Loader.commit() 是空实现（根树只在内存）。
+- **基线 / 里程碑**：生命周期 / 配置热更新 / M2
+
+#### L12 · commit 回写与 schema simplify
+
+- **dsh 行为**：Loader 的 internal/commit 监听用 schema 的 simplify（unparse.call(schema, config)，P8 修了 this 绑定）把运行时 config 反序列化成可写文件的形状，写进 entry.options.config，再 entry.parent.tree.commit({id, group, options, legacy})；internal/update 只在 entry 根 fiber 上打 reload 日志（showLog）；entry.options 在 update 之前就赋值，保证同步 commit 看到新值。
+- **来源**：`vendor/loader/src/index.ts#Loader`、`vendor/loader/src/index.ts#Loader.showLog`、`vendor/README.md#P8`
+- **测试**：scripts/cordis-entry-commit.spec.ts「reports explicit Fiber saves and self-disposal but ignores child disposal」；scripts/loader-volatile-update.spec.ts「reloads real YAML and persists plain values independently of custom update hooks」
+- **处置**：必须——回写路径决定「改配置后文件里留下什么」，也决定 volatile 引用的回写形状（P8 的 reference-aware simplification）。
+- **边界**：回写值来自运行时 config 的反序列化，不是原始 inputs；volatile 引用要落成普通值。
+- **基线 / 里程碑**：配置热更新 / M2
+
+#### L13 · --dump-config 组合等价物
+
+- **dsh 行为**：P5 把 include 的 applyPatches 以 applyEntryPatches（带 PatchResult）导出，dsh 的 --dump-config 用同一套算法组合 patch，与真正 mount 走同一条路径；dump 原样输出 !!js 节点并附 # == 来源注释，但不承诺跨版本字节稳定。
+- **来源**：`vendor/include/src/index.ts#applyEntryPatches`、`vendor/include/src/index.ts#PatchResult`、`vendor/README.md#P5`、`packages/boot/app-boot/README.md`
+- **测试**：scripts/cordis-entry-commit.spec.ts；scripts/cordis-entry-yaml.spec.ts；packages/boot/app-boot/tests/config-reload.spec.ts
+- **处置**：必须——「不启动树就能看到生效配置」靠的是与 mount 共用同一套 patch 算法，两份实现必然漂移。
+- **边界**：输出不承诺字节稳定，但必须与 mount 结果一致。
+- **基线 / 里程碑**：— / M3
+
+### C. 核心插件：timer / hmr / logger-console
+
+#### T1 · timer：timeout 与 interval
+
+- **dsh 行为**：TimerService 构造时 ctx.mixin(timer, [timeout, interval, throttle, debounce, setTimeout, setInterval])（方法挂 ctx，服务体是 ctx.timer）；timeout(cb, delay) 返回 disposer、timeout(delay) 返回 Promise（owner 释放时 reject Context has been disposed）；interval(cb, delay) 返回 disposer、interval(delay) 返回 AsyncIterableIterator：pending 读排队、每 tick 完成一个、没有等待者的 tick 丢弃，return() / throw() / owner 释放 settle 所有 pending 读；setTimeout / setInterval 是 @deprecated 别名。
+- **来源**：`vendor/timer/src/index.ts#TimerService`、`vendor/timer/src/index.ts#TimerService.timeout`、`vendor/timer/src/index.ts#TimerService.interval`、`vendor/timer/src/index.ts#TimerService.setTimeout`
+- **测试**：scripts/cordis-timer.spec.ts「completes concurrent interval reads in order, one per tick」「settles all pending interval reads on %s」（return / throw / dispose）
+- **处置**：可改形态——tokio time 加 LocalSet；同步回调换成 Future / 取消句柄，但「释放即 settle、tick 不补发」要保留。
+- **边界**：没有 pending 读的 tick 不补发；timer 都在 ctx.effect 里注册，owner 释放后计数归零。
+- **基线 / 里程碑**：effect / M3
+
+#### T2 · timer：debounce / throttle 与释放后惰性
+
+- **dsh 行为**：_schedule(label, trigger) 维护 isDisposed 与 effect 清理，返回的 wrapper 开头检查 isDisposed 即返回（释放后调用静默 no-op，不抛错）；throttle(cb, delay, noTrailing?) 用 lastCall 算 remaining，noTrailing 丢弃延迟调用；debounce(cb, delay) 每次 clearTimeout 再重排；返回 Scheduled<F>（带 dispose()），不转发 callback 返回值。
+- **来源**：`vendor/timer/src/index.ts#TimerService._schedule`、`vendor/timer/src/index.ts#TimerService.throttle`、`vendor/timer/src/index.ts#TimerService.debounce`、`vendor/timer/src/index.ts#Scheduled`
+- **测试**：scripts/cordis-timer.spec.ts「stops throttle calls and trailing work after disposal (noTrailing=%s)」「cancels debounce work and makes both wrappers inert after owner disposal」
+- **处置**：必须——「释放后静默」是契约（调用方无法靠异常得知失效），也是 effect 归属的直接体现。
+- **边界**：isDisposed 独立于 clearTimeout；包装函数不转发返回值。
+- **基线 / 里程碑**：effect / M3
+
+#### H1 · HMR：文件监听、debounce 与就绪语义
+
+- **dsh 行为**：Hmr extends Service，依赖 loader 与 timer，构造校验 ctx.loader.internal（缺失时提示 --expose-internals is required for HMR service）；[Service.init] 用 chokidar 的 watch(root, {cwd: realpath(base), ignored: picomatch, ignoreInitial: true})（P4：就绪前先挂监听），change 事件进 ctx.debounce(partialReload, debounce 默认 100)；ready 之前 error reject、之后只 warn；只有 partialReload 成功才清 stashed；服务释放先 watcher.close()；Hmr.Config 默认 root 为 [.], debounce 100，ignored 含 **/node_modules 等。
+- **来源**：`vendor/hmr/src/index.ts#Hmr`、`vendor/hmr/src/index.ts#Hmr.Config`、`vendor/hmr/src/index.ts#Hmr.constructor`、`vendor/README.md#P4`
+- **测试**：scripts/cordis-vendor-hmr-include.spec.ts「logs a rejected Include refresh instead of leaving it unhandled」；packages/boot/hmr/tests/watch-config.spec.ts「collapses filesystem aliases before registering an exact watch」
+- **处置**：可改形态——notify / watcher crate；debounce 复用 timer 插件；ignoreInitial 等价语义要保留（启动读盘不得触发二次刷新）。
+- **边界**：配置文件的精确监听在 dsh 侧（packages/boot/hmr/src/watch-config.ts）而不是 vendor hmr，见 §7。
+- **基线 / 里程碑**：effect / 配置热更新 / M3
+
+#### H2 · HMR：模块分类与受影响 entry 重载
+
+- **dsh 行为**：analyzeChanges() 以 stashed 与 externals 为种子，沿 getLinked(url)（Node module job 的 linked 图）求闭包，得 accepted / declined，跳过 node: 与 /node_modules/；partialReload() 以 Loader entry 为原子重载单元：registry.delete(plugin) 到 registry.plugin(impl, rawConfig) 到回写 fiber.entry；命中 externals 时 loader.exit() 让宿主重启；收尾 ctx.emit(hmr/reload, reloads)，事件契约是 hmr/change(url) 与 hmr/reload(Map<Plugin, Reload>)。
+- **来源**：`vendor/hmr/src/index.ts#Hmr`、`vendor/hmr/src/index.ts#Hmr.analyzeChanges`、`vendor/hmr/src/index.ts#Hmr.partialReload`、`vendor/hmr/src/index.ts#Hmr.getLinked`、`vendor/hmr/src/index.ts#Hmr._resolve`、`vendor/hmr/src/index.ts#Reload`
+- **测试**：packages/boot/hmr/tests/modules.spec.ts（如「replaces a plugin when a linked dependency changes, excluding framework modules」「classifies dependency cycles and excludes builtins and unchanged leaf modules」）
+- **处置**：可改形态——「模块缓存加 linked job 图」换成「plan diff 到受影响 fiber 重载」；Tier 1 原生插件不热更，M3 只做配置与动态产物。
+- **边界**：框架模块不算变更；disposed 子实例交给替换它的父处理；不在 loader 下的插件不重载（dsh 判 unmanaged-plugin）。
+- **基线 / 里程碑**：生命周期 / M3
+
+#### H3 · HMR：失败回滚与构建错误展示
+
+- **dsh 行为**：partialReload() 开头 rollback = this.evict(this.accepted) 备份并清 ESM loadCache / CJS require.cache；import 失败走 handleError() 加 rollback 返回；激活失败走 rollback、按 attempts 逐个 registry.delete 新 plugin 再装回旧 plugin 并重抛；handleError() 用 isBuildFailure()（esbuild BuildFailure：errors 每项有字符串 text）识别构建错误，有 location 时用 @babel/code-frame 打码框，否则只 warn。
+- **来源**：`vendor/hmr/src/error.ts#handleError`、`vendor/hmr/src/error.ts#isBuildFailure`、`vendor/hmr/src/index.ts#Hmr.partialReload`、`packages/boot/hmr/src/index.ts#evict`
+- **测试**：packages/boot/hmr/tests/modules.spec.ts「restores cached modules and keeps the old plugin when replacement import fails」「rejects failed replacement activation and restores the prior plugin」「reports the original replacement failure when restoring the old plugin also fails」
+- **处置**：可改形态——回滚 = 保留旧 artifact 与旧 fiber；码框是可选的诊断渲染；esbuild 类型不再出现在 Rust 侧。
+- **边界**：回滚里的二次失败只 warn、不覆盖原始错误；vendor 版只还原模块缓存，把旧插件装回去是 dsh 侧补的。
+- **基线 / 里程碑**：生命周期 / M3
+
+#### O1 · logger-console 的 ConsoleExporter
+
+- **dsh 行为**：ConsoleExporter（schemastery Config：colors / maxLength / levels / showDiff / showTime / label{width,margin,align}）构造时 ctx.logger.exporter(this)；render() 拼 [I] 前缀、着色时间、Logger.code 与 Logger.color 的名字标签（label.align 为 right 走 padStart）、Logger.format() 结果与续行缩进，showDiff 追加与上一条的间隔；Node 入口把 formatters 的 o/O 换成 util.inspect，并用 supportsColor.stdout 定 colors；浏览器入口整体覆盖 export()，直接透传 args、不走 render()，所以那些配置项在浏览器下全部失效。
+- **来源**：`vendor/logger-console/src/shared.ts#ConsoleExporter`、`vendor/logger-console/src/shared.ts#ConsoleExporter.render`、`vendor/logger-console/src/index.ts#ConsoleExporter`、`vendor/logger-console/src/browser.ts#ConsoleExporter`
+- **测试**：无专门 spec（缺口，见 §7）
+- **处置**：可改形态——一个 console exporter 加结构化字段；「浏览器降级」在 Rust 侧不是运行时分支，而是外壳的呈现选择（Host Ports）。
+- **边界**：浏览器差异是构建期双入口（B4），代码里没有运行时探测；message.type 必须是四级之一（用 type[0] 当前缀）。
+- **基线 / 里程碑**：effect / M3
+
+### D. 平台与打包（Node / npm / 构建）
+
+#### X1 · Node 模块缓存身份（P9）
+
+- **dsh 行为**：Entry.moduleNamespace 保留 entry 的原始 import 结果（在导出归一之前），HMR 用它匹配 Node 缓存的模块命名空间并在成功重载后更新；EntryTree.import() 的参数与返回值不变。
+- **来源**：`vendor/loader/src/config/entry.ts#Entry.moduleNamespace`、`vendor/loader/src/config/tree.ts#EntryTree.import`、`vendor/README.md#P9`
+- **测试**：packages/boot/hmr/tests/modules.spec.ts「keeps a node_modules entry cached when it shares a runtime with a replaced source entry」
+- **处置**：不适用——这是 Node 模块缓存的身份；Rust 侧动态产物用 artifact digest 表达，Tier 1 静态插件没有热替换。
+- **边界**：—
+- **基线 / 里程碑**：— / —
+
+#### X2 · Web 外壳的内建模块默认导入（P12）
+
+- **dsh 行为**：loader/src/resolve.ts 与 loader/src/config/tree.ts 对 Node 内建模块使用默认导入，便于 Web 外壳做浏览器外部化（外壳自带模块加载器）。
+- **来源**：`vendor/loader/src/resolve.ts`、`vendor/loader/src/config/tree.ts#EntryTree.import`、`vendor/README.md#P12`
+- **测试**：无（P12 未列覆盖用例）
+- **处置**：不适用——构建形态问题；Rust 侧没有「浏览器打包外部化」这件事。
+- **边界**：—
+- **基线 / 里程碑**：— / —
+
+#### X3 · 构建与发布形态（B1–B7）
+
+- **dsh 行为**：包 manifest 重新生成（scoped 名、发布版本、exports / files、workspace 引用）、tsconfig 重生成、TS 相对 specifier 显式 .ts、tsdown 配置（双 ESM+CJS、node/browser 双入口、loader 单入口）、Node 原生 TS 兼容（擦除 import、conditional exports）、cordis 发布 src、@deepseek-ai rescope（pnpm run rescope-vendor --apply）；都是每次同步机械重放，DSH-owned。
+- **来源**：`vendor/README.md#B1`、`vendor/README.md#B2`、`vendor/README.md#B3`、`vendor/README.md#B4`、`vendor/README.md#B5`、`vendor/README.md#B6`、`vendor/README.md#B7`
+- **测试**：无
+- **处置**：不适用——全是 npm / TS 打包与命名；Rust 侧 crate 命名与发布走 cargo，不复刻。
+- **边界**：B7 的原则是「只改名字不改运行时标识」，Rust 侧没有对应物。
+- **基线 / 里程碑**：— / —
+
+#### X4 · 插件显示元数据（B8）
+
+- **dsh 行为**：timer/locale/{en,zh}.json 提供插件在 Settings 插件清单里的中英标题与描述，timer/package.json 导出并发布这两个 locale 资源。
+- **来源**：`vendor/timer/locale/en.json`、`vendor/timer/locale/zh.json`、`vendor/README.md#B8`
+- **测试**：无
+- **处置**：可改形态——做成插件 manifest 的 title / description（带 i18n 字段），随 M5 manifest 规范一起定；内核不感知文案。
+- **边界**：—
+- **基线 / 里程碑**：— / M5
+
+#### X5 · HTTP / fetch-file 的本地补丁（P14–P18）
+
+- **dsh 行为**：P14 multipart FormData 重建（undici 自己的类）；P15 用 AbortSignal.any 合并 caller signal；P16 WebSocket headers 传 entry 对象；P17 http 源码 pin 到 rc.13 并保留旧 README；P18 fetch-file 在 signal 上 abort fileTypeFromStream 嗅探。五条都属 http/ 与 fetch-file/，不在本次七个包范围内。
+- **来源**：`vendor/README.md#P14`、`vendor/README.md#P15`、`vendor/README.md#P16`、`vendor/README.md#P17`、`vendor/README.md#P18`
+- **测试**：scripts/vendor-http.spec.ts；vendor/fetch-file/tests/node.spec.ts
+- **处置**：不适用——不在本次范围（七个包之外的 HTTP 与文件抓取插件），需要时另行登记；「multipart 类归属」「signal 合并」是 undici / Node 实现细节。
+- **边界**：—
+- **基线 / 里程碑**：— / —
+
+#### X6 · HMR 的 YAML locale 导入移除（P1）
+
+- **dsh 行为**：删掉 ./locales/en-US.yml 与 zh-CN.yml 导入、Config.i18n({...}) 与 src/locales/，因为不 vendor @cordisjs/unyaml；只影响配置描述文案。
+- **来源**：`vendor/README.md#P1`、`vendor/hmr/src/index.ts#Hmr.Config`
+- **测试**：无
+- **处置**：不适用——「YAML 作为运行时模块加载钩子」这件事在 Rust 侧不存在；配置描述文案另由 X4 的 manifest 承载。
+- **边界**：—
+- **基线 / 里程碑**：— / —
+
+## 4. 行为基线（可筛集合）
+
+这三组就是 `docs/test-baseline.md` 的取数范围：
+
+- **生命周期**（16 条）：K2、K3、K4、K5、K6、K7、K8、K9、K10、L2、L3、L5、L6、L11、H2、H3
+- **effect**（13 条）：K2、K3、K4、K5、K6、K8、K11、K13、L4、T1、T2、H1、O1
+- **配置热更新**（12 条）：K9、K10、K11、L3、L4、L5、L6、L7、L9、L11、L12、H1
+
+取数说明：
+- 一条可以同时命中两组（如 K11 同时是 effect 与配置热更新），所以三组相加大于条目数。
+- 基线用例的**移植**清单（逐条 it 到 Rust 测试）在 `docs/test-baseline.md`；本页不重复用例正文，只给集合与来源。
+- 缺口（§7）里的三处没有可移植的 dsh 用例，要在 baseline 卡里新写：Logger 服务（K13）、logger-console（O1）、entry 级 isolate / intercept（L4）。
+
+## 5. 本地修改日志（30 条）逐条处置
+
+口径说明（重要）：issue #1 正文、[roadmap.md](roadmap.md) §2、[README.md](../README.md) 规划表、[technical-design.md](technical-design.md) §1/§3/§4.2/§8 都写「22 条本地补丁」，但上游 `vendor/README.md` 的 Local modifications 当前是 **30** 条：构建 B1–B8（8 条）、上游合入 U1–U4（4 条）、本地补丁 P1–P18（18 条）。“22”既不是 30 也不是 18，对不上当前上游任何一组；本页以 30 条为准。其中与七个包有关的是 B1–B8、U1–U4、P1–P13（25 条），P14–P18 属 `http/` 与 `fetch-file/`。
+
+「22 条」不是凭空来的：同路径上一版账本（提交 b1876dc）记的基线是 cordis 4.0.0-rc.7 @ 56b3d4f、loader 1.0.0-rc.5，那一代 README 按 1–22 编号列补丁，wiki 页里的 #6 / #15 / #22 就是这套老编号，按内容能对上现在的 P2 / P7 / P8（#8 include 持久化、#11 patch 索引、#18 disabled 表达式、#20 fiber 身份、#21 logger 释放同理）。当前上游改了编号体系，引用时以 B / U / P 编号为准。
+
+| 条目 | 内容（上游 README 摘要） | 处置 | 落到能力条目 |
+| --- | --- | --- | --- |
+| B1 | 全部 package.json 重新生成（scoped 名、发布版本、exports / files、workspace 引用、精确 file 列表） | 不适用 | X3 |
+| B2 | 全部 tsconfig.json 重新生成（继承根 tsconfig、emit 到 lib/types、项目引用） | 不适用 | X3 |
+| B3 | TS 源内部 specifier 改成显式 .ts；type-only 用 import type | 不适用 | X3 |
+| B4 | schemastery / logger-console / fetch-file / loader 的 tsdown 配置（双 ESM+CJS、node/browser 双入口、loader 单入口） | 不适用 | X3（浏览器双入口见 O1） |
+| B5 | vendored TS 的 Node 原生兼容（擦除 import 显式标注、conditional exports） | 不适用 | X3 |
+| B6 | cordis/package.json 增发 src（exports 里有 ./src/*） | 不适用 | X3 |
+| B7 | @deepseek-ai rescope（manifest 名、内部依赖、模块 specifier；不动运行时标识） | 不适用 | X3 |
+| B8 | timer/locale/{en,zh}.json 显示元数据加 package 导出 | 可改形态 | X4 |
+| U1 | loader/src/config/tree.ts 跨树移动（cordis#271） | 必须 | L2 |
+| U2 | include/src/index.ts 未解析 alias 报 BAD_ALIAS 并带位置（cordis#354） | 必须 | L8 |
+| U3 | cordis/src/reflect.ts 延迟构造 access 错误堆栈（cordis#280） | 不适用 | K14 |
+| U4 | cordis/src/events.ts 派发快照跳过已移除监听加 emit 聚合错误（cordis#242 / #396） | 必须 | K8、K9 |
+| P1 | hmr 移除 locales YAML 导入与 Config.i18n（不 vendor unyaml） | 不适用 | X6 |
+| P2 | cordis/src/fiber.ts 生命周期加固（effect owner 先注册、UNLOADING 拒注册、子 fiber 注册与失败隔离） | 必须 | K5、K6 |
+| P3 | JSDoc enrichment（公开 API 注释 → 网站参考生成，缺注释 hard-fail） | 可改形态 | K16 |
+| P4 | hmr watcher 就绪与 native 路径（realpath、先挂监听、ignoreInitial、双拼写比对、include 刷新拒绝记日志） | 可改形态 | H1、L6 |
+| P5 | include 导出 applyEntryPatches / parseEntryYaml / stringifyEntryYaml / entryYamlErrorPosition | 必须 | L7、L8、L13 |
+| P6 | include 持久化结果（flush / stop 拒绝语义、冲突文件赢、不再注册 ctx.hmr.watch） | 必须 | L6 |
+| P7 | 配置访问跨 Core / Loader / Include / HMR（rawConfig、resolveConfig、effectiveConfig、internal/config、树载体不插值） | 必须 | K10、L3、L4、L9 |
+| P8 | volatile 跨 cosmokit / schemastery / cordis / loader（equalExceptVolatile、_commitVolatile、simplify 绑定） | 必须 | K11、L3、L12 |
+| P9 | loader/src/config/entry.ts 模块身份 moduleNamespace（HMR 匹配 Node 缓存） | 不适用 | X1 |
+| P10 | loader 生命周期适配（合并更新前先刷依赖、disabled 更新等 dispose、失败 fiber 需显式 update） | 必须 | L3、K3 |
+| P11 | loader/src/config/utils.ts 允许含 : 的显式 id | 必须 | L1 |
+| P12 | loader/src/resolve.ts 与 tree.ts 对 Node 内建用默认导入（Web 外壳外部化） | 不适用 | X2 |
+| P13 | loader/src/resolve.ts 包作用域缓存键先 path.resolve 归一 | 可改形态 | L10 |
+| P14 | http/src/index.ts multipart FormData 重建为 undici 类 | 不适用 | X5 |
+| P15 | http 用 AbortSignal.any 合并 caller signal 与超时 signal | 不适用 | X5 |
+| P16 | http ws() 传 headers entry 对象而非外部 Headers 实例 | 不适用 | X5 |
+| P17 | http/ 源码 pin 到 rc.13 并保留旧 README | 不适用 | X5 |
+| P18 | fetch-file 在 init.signal 上 abort fileTypeFromStream 嗅探 | 不适用 | X5 |
+
+按处置分布：必须 10 · 可改形态 4 · 不适用 16 · 不要 0。
+
+## 6. 开放问题（定不了的，写清缺什么）
+
+| 编号 | 问题 | 影响条目 | 缺什么信息 | 谁定 |
+| --- | --- | --- | --- | --- |
+| O1 | 表达式方案：受限 AST 加宿主函数，还是可选内嵌 JS（仅用于表达式） | L9、K10、L8 | 是否要求「现有 dsh profile 原样可复用」；受限语法下 dshHomePath(...)、process.platform、ctx.get(...) 这类写法怎么取舍；转换器成本 | 人（crs_m0_adr） |
+| O2 | preset 层归属：内核层还是 loader / profile 层 | L5、L7、M6 相关行 | 两处都能覆盖 config.plugins 时谁优先（bundle patch 还是 profile patch）没有成文裁决 | 人（crs_m0_adr） |
+| O3 | 动态插件与市场是否在范围内（决定 M4 / M5 做不做） | L10、X1 | 是否存在「运行期装第三方插件」的真实需求；只有 bundle 安装算不算 | 人（crs_m0_adr） |
+| O4 | 宿主语言 / 插件格式最终选型 | L10、X2 | Go 宿主路线是否仍是候选；.cordis/ 落盘与 Node 内部 loader 依赖哪些算协议、哪些算实现细节 | 人（crs_m0_adr） |
+| O5 | Schemastery schema 语义（volatile 之外的默认值 / 惰性 / union / transform）没有对照 | K11、L3 | 缺一份 schema 对照账本；本页只按 P8 的摘要登记了 volatile 相关语义 | 本账本范围外，建议 M2 前另开卡 |
+
+O1–O4 就是 roadmap §2 要求的四个关键决策；本页只给事实与影响面，不给结论。
+仓库里另有 D9–D13 五条（wiki/decisions.md 的「M0 决策」区）由另一条线写入。本页不替代人工签认：如果 D9–D13 已被采纳，请把这四条按已决处理，并把 §2 里受影响的处置（L9、K10、L8、L5/L7、L10、X1、X2）从「可改形态」收敛成具体形态；若尚未签认，它们仍在 §6 挂着。这一条需要人确认，agent 不做判断。
+
+## 7. 缺口与未覆盖范围
+
+1. **未通读的包**：cosmokit、schemastery、http、element、fetch-file、im（按 issue 范围只读七个包）。凡涉及它们的条目只引用 `vendor/README.md` 的摘要（P8 的 deepEqual / volatile、P14–P18），没有逐符号登记。
+2. **测试缺口**：K13（Logger）、O1（logger-console）、L4（entry 级 isolate / intercept）在 dsh 的框架 spec 里没有直接用例；K13 与 O1 只有间接断言（exporter 数量）。这三处进基线时要新写用例。
+3. **HMR 的两层**：`vendor/hmr` 是通用监听与重载，配置文件的精确监听（watchConfig / findWatchRoot）在 `packages/boot/hmr/src/watch-config.ts`，不在七个包内；本页把 H1 记为「可改形态」，但精确监听那条链路（别名折叠、串行刷新、释放时等 running）没有逐条登记。
+4. **`docs/test-baseline.md` 未产出**：它是另一张卡（`crs_m0_baseline`），本页只给集合（§4）。
+5. **未执行任何 JS 测试**：本页是静态源码加文档分析；没有跑 dsh 的 vitest，也没有运行任何插件。
+
+## 8. 复现与证据
+
+上游源码怎么拿：
+
+```bash
+git clone --depth 1 https://github.com/deepseek-ai/deepseek-harness /tmp/dsh   # HEAD = d87fa15ef2c744cab21b4684eb7bd3d882c36a39
+git -C /tmp/dsh rev-parse HEAD
+```
+
+读到的源码规模（`vendor/<包>/src/**/*.ts` 行数）：
+
+| 包 | 源码行数 | 说明 |
 | --- | --- | --- |
-| 动态 `import()` / Node ESM loadCache / internal module jobs | **可改形态**：`PluginResolver` + 可选 Wasm/cdylib | 动态加载是宿主能力；接口改为 Resolver |
-| npm workspaces/scoped package 发布/tsconfig/tsdown | **不要** | Rust crate/OCI 分发另行设计 |
-| JS `!!js` 任意表达式 | **可改形态**：受限 AST + 宿主函数，`!!js` 转换器 | D9 |
-| Proxy 动态 `ctx[name]` | **可改形态**：类型化服务键 + 字符串动态查找 | 不做 Proxy |
-| GC / WeakMap / 循环引用 | **不适用**：Rust 所有权/arena/句柄表 | 对象生命周期由 effect/句柄管理 |
-| Node 定时器/fs/路径/URL 细节 | **可改形态**：tokio time、std::fs、url crate；保留语义 | M1–M3 |
-| 浏览器/build 相关（logger-console browser、hmr build） | **不要**（除非明确需要） | 首版只做 Node/原生宿主行为 |
+| cordis | 2929 | context / events / fiber / logger / reflect / registry / service / utils |
+| loader | 1564 | index / internal / resolve / config 下 entry、group、isolate、tree、utils、diff |
+| include | 1199 | index / journal / patch |
+| group | 3 | 只是 re-export loader 的 Group |
+| timer | 153 | TimerService |
+| hmr | 464 | index / error |
+| logger-console | 145 | shared / index / browser |
 
-## 4. 验收与后续
+本地修改日志计数（在 vendor/ 下按 B、U、P 三种条目前缀各数一次）：B 8、U 4、P 18，合计 30。
 
-- 本账本所有条目处置已定；实现时每条至少有一个 Rust 测试或明确「不适用」记录。
-- 行为用例移植清单见 [test-baseline.md](test-baseline.md)。
-- 最小 Embedding 契约见 [embedding-contract.md](embedding-contract.md)。
-- 变更规则：新增 dsh 补丁/升级 vendor 时，先更新本表与 test-baseline，再动代码。
+测试来源（dsh 仓库的框架 spec，共 18 个文件、118 个 it）：
+
+| spec | 用例数 | 覆盖 |
+| --- | --- | --- |
+| `scripts/cordis-core-api.spec.ts` | 2 | 生成器与 JSDoc 门禁 |
+| `scripts/cordis-core-lifecycle.spec.ts` | 8 | 过期激活清理、隔离投递、保留实例更新、config 身份、symbol 事件与 waterfall 重复委派 |
+| `scripts/cordis-core-rc12.spec.ts` | 9 | root context、intercept 合并、隔离不回退、pending/failed 收敛、AggregateError 命名 |
+| `scripts/cordis-config-access.spec.ts` | 4 | raw/effective 保持、候选解析纯、registry 包装下的 canonical fiber、pending 保留 |
+| `scripts/cordis-core-emit.spec.ts` | 4 | emit 全跑并聚合、symbol 事件命名、listener 拒绝走 logger、dispatch 枚举 |
+| `scripts/cordis-core-events-removal.spec.ts` | 5 | waterfall 跳过已移除、dispatch 跳过快照、internal/update 让过、once 在并发 serial 只跑一次 |
+| `scripts/cordis-access-error.spec.ts` | 2 | U3 成功不取栈、失败栈起点在调用方 |
+| `scripts/cordis-entry-commit.spec.ts` | 6 | create/update/move/remove 报告、自 dispose 报告、采纳与文件驱动移除、含 : 的 id |
+| `scripts/cordis-entry-yaml.spec.ts` | 6 | !!js 标量读写、core schema、未知 tag、重复引用全写、折行、错误定位 |
+| `scripts/cordis-include-journal.spec.ts` | 10 | 文件赢冲突、未保存修改跨坏文件保留、patch 归属、文件驱动移除与排空、匿名 id 保留、跨树移动 |
+| `scripts/cordis-loader-rc9.spec.ts` | 7 | 选项校验先于改树、含 : 的 id、Include 位置报错、未知模块、YAML 1.2 core、非 mapping、未解析 alias |
+| `scripts/cordis-loader-resolve.spec.ts` | 5 | 项目 scope 独立与并发共享、相对/URL/builtin 保真、helper 被拒后重试 |
+| `scripts/cordis-timer.spec.ts` | 4 | interval 并发读按序、return/throw/dispose settle、throttle/debounce 释放后惰性 |
+| `scripts/cordis-vendor-hmr-include.spec.ts` | 1 | include 刷新拒绝被记录而非 unhandled |
+| `scripts/loader-config-diff.spec.ts` | 11 | volatile 字段跳过、对象默认值、父表达式、稀疏数组、递归 schema 保守比较 |
+| `scripts/loader-volatile-update.spec.ts` | 23 | 引用整体提交、非法候选保留、混更重挂、YAML 实文件回写、Group/Include 子项、通知隔离 |
+| `scripts/volatile-config.spec.ts` | 10 | volatile schema 解析、快照冻结、重复包装拒绝、比较语义、非法值报路径 |
+| `scripts/cordis-config-files.spec.ts` | 1 | 找 Loader YAML 时不把翻译记录当配置 |
+
+配置表达式的规模（给 O1 一个数量感）：
+
+- yml 与 yaml 里 `!!js` 共 603 处，分布在 264 个文件（含回放快照与测试 fixture）；`packages/bundle` 内部 92 处。
+- 单文件最多：`packages/bundle/web-app/cordis.patch.yml` 19 处、`packages/bundle/base/cordis.patch.yml` 15 处、`packages/computer-use/cua-mcp/cordis.patch.yml` 9 处。
+- 实际用到的符号：process.platform、process.env.*、process.cwd()、process.getBuiltinModule(...)、dshHomePath(...)、baseUrl、ctx.get(profileContext | webStartup | headlessStartup)、Number(...)、数组与三元表达式。
+
+本机 npm 安装的 dsh 不能当源码来源（复核结果）：`@deepseek-ai/dsh` 0.2.2-rc.5 下没有 `vendor/`；它带 @deepseek-ai/cordis 4.1.0、cordis-plugin-loader 1.1.0、cordis-plugin-include 1.1.0、cordis-plugin-group 1.1.0、cordis-plugin-timer 1.2.0，与 `vendor/README.md` 清单里的版本号（cordis 4.0.0-rc.12、loader 1.0.0-rc.9、include 1.2.0、group 1.0.0、timer 1.1.4）对不上，也没有 cordis-plugin-hmr 与 cordis-plugin-logger-console（hmr 在 npm 侧是 dsh 层的 dsh-hmr）。所以本账本以 monorepo 的 vendor/ 为准。
+
+未执行：没有跑 vitest 或任何 dsh 测试；node_modules 里不找源码（已按上面的方式复核过一台机器）。
+
