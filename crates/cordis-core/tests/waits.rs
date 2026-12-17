@@ -138,6 +138,26 @@ fn dispose_waits_are_woken_by_the_executor() {
     panic!("没有执行器时，等待点自己应当能把停放的转移推到收敛");
 }
 
+/// 返工 3（minor）：一次 `update()` 只排一轮转移——`refresh()` 已经排了转移时不再补排，
+/// 不会因为「refresh + 无条件 schedule」多跑一条空轮次。
+#[test]
+fn update_schedules_a_single_transition_round() {
+    let driver = TestDriver::new();
+    let root = driver.context();
+    let fiber = root
+        .plugin(
+            TestPlugin::new("update-cadence", |_ctx| Box::pin(async { Ok(()) })),
+            Value::Null,
+        )
+        .unwrap();
+    assert!(driver.block_on(fiber.await_settled()).is_ok());
+
+    let before = driver.spawns();
+    assert!(driver.block_on(fiber.update(serde_json::json!({ "v": 1 }))).is_ok());
+    assert_eq!(driver.spawns() - before, 1, "一次 update 只排一轮转移");
+    assert_eq!(fiber.state(), FiberState::Active);
+}
+
 fn _assert_poll_once_signature(_: fn(&mut Pin<Box<dyn Future<Output = ()>>>, &std::task::Waker) -> Poll<()>) {
     let _ = poll_once::<dyn Future<Output = ()>>;
 }
