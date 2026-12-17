@@ -388,6 +388,55 @@ fn b1_sync_effect_setup_panic_converges_and_rolls_back() {
     assert_eq!(root.fiber().state(), FiberState::Active);
 }
 
+/// 返工 4（验收 minor）：`Disposer::is_disposed()` 的文档是「是否已经触发或完成清理」——
+/// owner fiber 的卸载把这条 effect 清理跑完并摘表之后，即使没人再调这个 Disposer，也要报 `true`。
+#[test]
+fn is_disposed_reports_cleanup_done_by_the_owner_fiber() {
+    let driver = TestDriver::new();
+    let root = driver.context();
+    let slot: Rc<RefCell<Option<Disposer>>> = Rc::new(RefCell::new(None));
+    let slot_in = slot.clone();
+    let cleaned = Rc::new(Cell::new(0u32));
+    let cleaned_in = cleaned.clone();
+
+    let fiber = root
+        .plugin(
+            TestPlugin::new("owns-effect", move |ctx| {
+                let slot = slot_in.clone();
+                let cleaned = cleaned_in.clone();
+                Box::pin(async move {
+                    let disposer = ctx.effect("probe", move |_scope| {
+                        let cleaned = cleaned.clone();
+                        Ok(Disposer::from_fn(move || cleaned.set(cleaned.get() + 1)))
+                    })?;
+                    *slot.borrow_mut() = Some(disposer);
+                    Ok(())
+                })
+            }),
+            Value::Null,
+        )
+        .unwrap();
+    assert!(driver.block_on(fiber.await_settled()).is_ok());
+
+    let disposer = slot
+        .borrow()
+        .clone()
+        .expect("插件把自己的 effect 的 Disposer 存了下来");
+    assert!(!disposer.is_disposed(), "还没清理");
+
+    // owner fiber 卸载：清理由内核跑完，没人再调这个 Disposer
+    driver.block_on(fiber.dispose());
+    assert_eq!(cleaned.get(), 1, "清理跑过了");
+    assert!(
+        disposer.is_disposed(),
+        "清理已完成即 true（不区分是谁触发的）"
+    );
+
+    // 之后再 dispose 它：幂等，不重跑
+    driver.block_on(disposer.dispose());
+    assert_eq!(cleaned.get(), 1, "不重跑");
+}
+
 /// 返工 3（major）：没有执行器（`Context::root()`）时，`effect_async` 的 setup 必须能被等待点
 /// 推进并收敛——不能出现「节点已入表、setup 永不开始、清理永久等 setup 屏障」的挂死。
 #[test]

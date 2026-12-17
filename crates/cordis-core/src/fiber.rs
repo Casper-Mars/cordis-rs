@@ -32,7 +32,9 @@ use crate::logger::{LogLevel, Logger};
 pub enum FiberState {
     /// 依赖未就绪，等收敛。
     Pending,
-    /// 正在激活（apply 在跑）。
+    /// 正在激活：从「激活转移排好」到「apply 收尾」都算——既包括 apply 正在跑，
+    /// 也包括已排队、还没被执行器（或等待点）驱动的那一段（没有执行器且从不 await 的 fiber
+    /// 会一直停在这一态）。
     Loading,
     /// 已激活。
     Active,
@@ -345,9 +347,12 @@ impl FiberCell {
         }
         let sig = Signal::new();
         *self.inertia.borrow_mut() = Some(sig.clone());
-        // 转移中态：这一轮是激活（epoch 就绪且这一轮还没激活过）→ 从排好转移起就算 Loading。
-        // 卸载/已 dispose 的轮次不设（uid 已清时状态仍按判定顺序第一条给出 Disposed）。
-        if self.uid.get().is_some() {
+        // 转移中态：这一轮是激活（epoch 就绪、这一轮还没激活过、而且当前没有 error）
+        // → 从排好转移起就算 Loading。有两个「不设」：
+        // - `error` 有值（Failed）：§6.4 的转移表里 Failed → Loading 只有「update() 清 error 后」一条，
+        //   所以 restart() 途中仍然报 Failed；
+        // - uid 已清（dispose）：状态按判定顺序第一条给出 Disposed。
+        if self.uid.get().is_some() && self.error.borrow().is_none() {
             let epoch = self.epoch.borrow().clone();
             if self.needs_load(&epoch) {
                 self.set_transient(FiberState::Loading);

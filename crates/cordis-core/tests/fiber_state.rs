@@ -230,8 +230,21 @@ fn s_state_03_failed_recovers_only_through_update() {
     assert_eq!(fiber.state(), FiberState::Failed);
     assert_eq!(calls.get(), 1);
 
-    // restart() 不清 error：Failed 的 fiber 不会重试
-    let outcome = driver.block_on(fiber.restart());
+    // restart() 不清 error：Failed 的 fiber 不会重试。
+    // 而且 restart 途中状态也要是 Failed（返工 4 minor）：§6.4 的转移表里
+    // Failed → Loading 只有「update() 清 error 后重算」一条。
+    let mut restarting = Box::pin(fiber.restart());
+    let (waker, _) = support::flag_waker();
+    assert!(
+        support::poll_once(&mut restarting, &waker).is_pending(),
+        "restart 还没有收敛"
+    );
+    assert_eq!(
+        fiber.state(),
+        FiberState::Failed,
+        "Failed 的 fiber 在 restart 途中仍报 Failed"
+    );
+    let outcome = driver.block_on(restarting);
     assert!(outcome.is_err(), "restart 不清 error，仍然重抛");
     assert_eq!(fiber.state(), FiberState::Failed);
     assert_eq!(calls.get(), 1, "Failed 之后 restart 不重跑 apply");

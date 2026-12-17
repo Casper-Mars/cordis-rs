@@ -43,6 +43,9 @@ struct DisposerInner {
     running: RefCell<Option<LocalBoxFuture<'static, ()>>>,
     /// panic 收口时的日志钩子（内核归属的清理都带；用户自己造的 Disposer 可以不带）。
     panic_hook: RefCell<Option<Rc<dyn Fn()>>>,
+    /// 内核归属的 effect 节点：`is_disposed` 要连它的清理状态一起看
+    /// （owner fiber 卸载也会跑这条清理，没人再调这个 Disposer）。
+    effect: RefCell<Option<Weak<EffectNode>>>,
 }
 
 enum DisposerState {
@@ -79,6 +82,7 @@ impl Disposer {
                 cleanup: RefCell::new(Some(cleanup)),
                 running: RefCell::new(None),
                 panic_hook: RefCell::new(None),
+                effect: RefCell::new(None),
             }),
         }
     }
@@ -104,14 +108,28 @@ impl Disposer {
         }
     }
 
-    /// 是否已经触发或完成清理。
+    /// 是否已经触发或完成清理（不区分是谁触发的）。
+    ///
+    /// 内核归属的 effect 还要看节点自身的清理状态：owner fiber 卸载（或别的等待点）把这条清理
+    /// 跑完并摘表之后，即使没人再调这个 Disposer，它也报 `true`。
     pub fn is_disposed(&self) -> bool {
-        !matches!(&*self.inner.state.borrow(), DisposerState::Live)
+        if !matches!(&*self.inner.state.borrow(), DisposerState::Live) {
+            return true;
+        }
+        match self.inner.effect.borrow().as_ref().and_then(|weak| weak.upgrade()) {
+            Some(node) => node.cleanup_started(),
+            None => false,
+        }
     }
 
     /// effect 节点的清理句柄：dispose 这个 Disposer 等于清掉该 effect 的整棵子树。
     pub(crate) fn for_effect(node: Rc<EffectNode>, hook: Rc<dyn Fn()>) -> Self {
-        Self::from_future(EffectCleanupWait { node }).with_panic_hook(hook)
+        let handle = Self::from_future(EffectCleanupWait {
+            node: node.clone(),
+        })
+        .with_panic_hook(hook);
+        *handle.inner.effect.borrow_mut() = Some(Rc::downgrade(&node));
+        handle
     }
 }
 
@@ -313,6 +331,11 @@ impl EffectNode {
     /// 清理是否已经跑完（回滚登记去重时用）。
     pub(crate) fn cleanup_is_done(&self) -> bool {
         matches!(&*self.cleanup.borrow(), EffectCleanupState::Done(_))
+    }
+
+    /// 清理是否已经被触发（正在跑或已完成）——`Disposer::is_disposed` 用。
+    pub(crate) fn cleanup_started(&self) -> bool {
+        !matches!(&*self.cleanup.borrow(), EffectCleanupState::Live)
     }
 
     /// 记一条 `plugin.panicked` 日志（panic 收口用）。
