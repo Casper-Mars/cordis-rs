@@ -1,16 +1,17 @@
 # cordis-rust Roadmap
 
-> 状态：草案 v0.1 · 2026-12-17
-> 配套文档：[technical-design.md](technical-design.md)
-> 原则：能力优先于形态；先内核后动态；每个里程碑有可验证退出条件。
+> 状态：草案 v0.2 · 2026-12-17
+> 配套文档：[technical-design.md](technical-design.md) · [plugin-distribution.md](plugin-distribution.md)
+> v0.2 修订：插件分发/市场从「动态后端的附属能力」提升为独立里程碑；M4/M5 从可选项改为候选主路径（待最终选型确认）。
 
 ## 0. 路线原则
 
-1. **确定性语义第一**：单线程逻辑内核，不引入 `Send` 约束；并发靠多 Runtime。
-2. **对象能力不能丢**：Tier 1 插件必须能零序列化传递服务对象与回调。
-3. **动态加载延后**：内核对动态后端只暴露 `PluginLoader` trait，M4 之前不写实现。
-4. **dsh 踩过的坑直接进设计**：补丁 #6（生命周期重入）、#15（惰性配置）、#22（volatile 配置）是 M1/M2 的验收项，不是优化项。
-5. **每阶段有 kill criteria**：发现前提不成立就停下，不硬推。
+1. **插件框架价值 = 容易使用**：插件易写不是瓶颈（AI + 流水线），**安装/升级/治理/分发**才是衡量标准。
+2. **确定性语义第一**：单线程逻辑内核，不引入强制并发约束；并发靠多 Runtime/多实例。
+3. **对象能力不能丢**：Tier 1 插件必须能零序列化传递服务对象与回调。
+4. **动态插件统一格式**：候选主路径为 Wasm Component（WIT 契约 + 单文件跨平台产物 + wasmtime 加载）；Go 宿主路线需先解决 Component Model 支持问题。
+5. **dsh 踩过的坑直接进设计**：生命周期重入（#6）、惰性配置（#15）、volatile（#22）是 M1/M2 的验收项。
+6. **每阶段有 kill criteria**：前提不成立就停，不硬推。
 
 ## 1. 里程碑总览
 
@@ -20,10 +21,12 @@
 | M1 | 内核：Context / Service / Event / Fiber / Effect + 单线程 runtime | 2–3 周 | M0 | 内核测试全绿；关键生命周期用例与 dsh 行为一致 |
 | M2 | 配置系统 + Loader | 2–3 周 | M1 | 配置 schema/惰性/volatile 与 entry 树/patch 行为通过验收 |
 | M3 | 核心插件 + HMR + CLI | 2 周 | M2 | 一份真实 profile 可启动、可热重读；`--dump-config` 可用 |
-| M4 | 动态插件后端（可选） | 2–3 周 | M3 | wasm 插件可加载/卸载/配 config；cdylib 按需 |
-| M5 | dsh 集成 spike | 1–2 周 | M2/M3 | preset/agent 模型接入，端到端链路可跑 |
+| M4 | Wasm Component 插件运行时 | 2 周 | M3 | 插件可加载/提供服务/消费服务/事件/effect/卸载/热换；权限与限额生效 |
+| M5 | 插件分发与市场链路 | 2 周 | M4 | `plugin add/upgrade/remove` 闭环；OCI 发布、签名校验、lockfile、权限授权可用 |
+| M6 | dsh 集成 spike | 1–2 周 | M2/M3 | preset/agent 模型接入，端到端链路可跑 |
 
 > 粗估以一名熟悉 Rust 异步与系统设计的工程师计；未含需求澄清与返工。
+> **M4/M5 仅在确认需要「运行期装插件 / 插件市场」时执行**；若只做内置静态插件，可直接进入 M6。
 
 ## 2. M0 · Parity Ledger（能力账本）
 
@@ -33,7 +36,7 @@
 - [ ] 通读 `deepseek-harness/vendor/{cordis,loader,include,hmr,group,timer,logger-console}` 源码与 `vendor/README.md` 的 22 条本地补丁。
 - [ ] 逐条登记：能力 / dsh 行为描述 / 来源文件与测试 / Rust 处置（必须 / 可改形态 / 不适用 / 不要）/ 对应里程碑。
 - [ ] 把所有涉及生命周期、effect、配置热更新的 dsh 测试用例列入「行为基线」清单。
-- [ ] 标出开放问题（表达式语法、preset 层归属、动态插件需求是否成立）。
+- [ ] 标出开放问题（表达式语法、preset 层归属、动态插件需求是否成立、宿主语言选型）。
 
 **交付物**
 - `docs/parity.md`
@@ -41,7 +44,7 @@
 
 **退出条件**
 - 每个条目都有明确处置，不存在「待定」。
-- 至少确认三个关键决策：表达式方案、preset 归属、是否保留 Tier 2。
+- 至少确认四个关键决策：表达式方案、preset 归属、是否保留动态插件/市场、宿主语言/插件格式。
 
 **Kill criteria**
 - 若发现 dsh 核心能力高度依赖 JS 特有语义且无法用 Rust 等价表达，暂停并重新评估目标。
@@ -121,31 +124,61 @@
 - 示例 profile 启动成功，修改配置后只有受影响 entry 重载。
 - 退出时所有 disposer 完成，无悬挂任务。
 
-## 6. M4 · 动态插件后端（可选）
+## 6. M4 · Wasm Component 插件运行时
 
-**目标**：验证「运行期加载插件」能力，但保持与内核解耦。
-
-**前置**：M0 已确认存在第三方/动态插件需求；否则本里程碑保持关闭。
+**目标**：让宿主可以在不重编自身的前提下，运行类型化、受限的第三方插件。
 
 **工作项**
-- [ ] `PluginLoader` trait 与内核对动态后端的抽象接口。
-- [ ] wasm 后端 spike：WIT world 定义（service/event/effect/config/log）、wasmtime 宿主、guest SDK。
-- [ ] 验证插件：加载、提供服务、消费服务、监听事件、注册 effect、卸载清理、配置更新。
-- [ ] 版本/兼容策略：WIT world 演进规则与兼容测试。
-- [ ] （按需）cdylib 后端：句柄 + vtable ABI、对象表、追加式布局、ABI 版本校验。
+- [ ] 定义宿主插件契约（WIT world）：插件生命周期（init/configure/start/stop）、service 提供/获取、event 订阅/派发、effect/disposer、logger、timer；对象能力用 `resource` 表达。
+- [ ] 宿主侧 wasmtime 集成：`Engine`/`Component::from_file`、`Linker`、`bindgen!` 类型化绑定、每实例 `Store`。
+- [ ] 权限与限额：按 manifest 注入 imports/WASI 能力；fuel/epoch、内存上限；缺失 import 在实例化前拒绝。
+- [ ] 插件 SDK（guest crate）：`wit-bindgen` 封装 + 常用 helper（自动 effect 登记、配置解析）。
+- [ ] 事件/回调方向：宿主事件 -> 插件回调、插件事件 -> 宿主总线的桥接。
+- [ ] Effect 语义映射：插件注册的清理回调在卸载时按序执行；插件 panic/陷阱转 fiber 失败。
+- [ ] 热换与回滚：新 component 实例化成功后再切换；失败保留旧实例。
+- [ ] API 版本校验：manifest `api` 范围与宿主 WIT 版本比对。
 
 **交付物**
-- `crates/cordis-wasm`（+ `cordis-cdylib` 可选）
-- 动态插件示例与测试
+- `crates/cordis-wasm`（宿主侧）与 `cordis-plugin-sdk`（guest 侧）
+- 示例插件 + 集成测试（加载/服务/事件/effect/卸载/热换）
 
 **退出条件**
-- 动态插件可完成「加载 → 激活 → 配置更新 → 卸载」全流程且不泄漏资源。
-- 内核代码零特化：移除动态后端时内核仍可编译运行。
+- 动态插件可完成「加载 → 激活 → 提供服务/消费服务 → 事件 → 卸载清理」全流程且不泄漏资源。
+- 缺失接口、版本不兼容、超限、panic 均被明确拦截并给出可读错误。
+- 内核零特化：移除动态后端时内核仍可编译运行。
 
 **Kill criteria**
-- wasm/wasmtime 引入的成本（体积、构建链、调试体验）超过收益时，停止并记录结论，不继续扩面。
+- 若 WIT 契约无法表达核心服务/effect 语义，或资源开销不可接受，回退为「仅原生插件」或评估子进程 RPC 方案并记录结论。
 
-## 7. M5 · dsh 集成 spike
+## 7. M5 · 插件分发与市场链路
+
+**目标**：让使用插件像 `dsh plugin add` 一样，一句命令完成安装/升级/回滚。
+
+**工作项**
+- [ ] Manifest 规范：name / version / runtime / api / entry / capabilities / config_schema / digest / signature。
+- [ ] 发布侧：`cordis plugin publish` / CI 脚本，调用 `wkg` 或 OCI 客户端把 `.wasm` 推送到 OCI registry（GHCR 等）。
+- [ ] 安装侧 CLI：`plugin add / remove / upgrade / list / enable / disable / doctor`。
+- [ ] 本地 store + `cordis.lock`：版本、来源、digest、api、capabilities。
+- [ ] 校验链：sha256 + 签名（cosign/sigstore）+ 组件接口检查（exports/imports）+ API 兼容范围。
+- [ ] 权限：manifest 请求 → 用户授权（`grants.json`）→ 实例化时最小授权；升级新增权限重新确认。
+- [ ] 升级/回滚：版本并存目录、切换指针、失败回滚；可选预编译缓存（`.cwasm`）。
+- [ ] 市场索引最小实现：搜索/元数据/版本列表（可为静态 JSON 或轻量服务）。
+- [ ] 离线/内网：本地文件安装、私有 registry、vendored 包。
+
+**交付物**
+- `cordis-cli` 插件管理子命令
+- `docs/plugin-distribution.md`
+- 发布到 GHCR 的示例插件 + 安装/升级/回滚端到端测试
+
+**退出条件**
+- `cordis plugin add <name>@<ver>` 一条命令完成拉取、校验、安装、启用。
+- 签名错误、digest 不符、接口不兼容、缺权限均能清晰失败。
+- `upgrade` 后可回滚；`remove` 清理干净。
+
+**Kill criteria**
+- 若市场/第三方分发不是实际需求，仅保留本地文件安装，停止建设索引与治理层。
+
+## 8. M6 · dsh 集成 spike
 
 **目标**：验证这套 Rust 内核能承接 dsh 的关键模型。
 
@@ -161,7 +194,7 @@
 **退出条件**
 - 端到端链路可运行；差异清单中不存在「未解释」的行为不一致。
 
-## 8. 能力 → 里程碑映射
+## 9. 能力 → 里程碑映射
 
 | 核心能力 | 里程碑 |
 | --- | --- |
@@ -175,22 +208,26 @@
 | timer / logger / include / group 插件 | M3 |
 | HMR | M3 |
 | CLI / dump-config | M3 |
-| 动态插件（wasm / cdylib） | M4 |
-| preset / profile 分层 | M5 |
+| Wasm Component 插件运行时（WIT/wasmtime/权限/热换） | M4 |
+| 插件 manifest / OCI 发布 / 命令安装 / lockfile / 升级回滚 | M5 |
+| preset / profile 分层 | M6 |
 
-## 9. 风险与缓解
+## 10. 风险与缓解
 
 | 风险 | 影响 | 缓解 |
 | --- | --- | --- |
-| 表达式语法与 dsh `!!js` 不兼容 | 现有 profile 无法复用 | M0 定方案；必要时提供转换器 |
+| 表达式语法与 dsh `!!js` 不兼容 | 现有 profile 无法复用 | M0 定方案；必要时提供转换器或限定仅新栈使用 |
 | Schemastery 语义对齐不全 | 配置行为偏差 | parity 条目逐项测试；volatile/默认值单独用例 |
 | 生命周期重入遗漏 | 清理泄漏/挂起 | 直接移植 dsh #6 场景为测试 |
-| 动态 ABI 演进失控 | 旧插件失效 | WIT 版本策略；cdylib 追加式布局纪律 |
-| 范围蔓延（提前做动态/并行） | 内核复杂度失控 | 严格执行 kill criteria 与里程碑门禁 |
+| WIT 契约覆盖不了对象/Effect 语义 | 动态插件能力受限 | M4 spike 先验；必要时补 resource/回调协议或回退子进程 |
+| 市场治理过度设计 | 拖慢核心 | M5 以 `add/upgrade/remove` 闭环为准，索引先静态 JSON |
+| 宿主语言选型摇摆 | 返工 | M0 结束前确认：Rust+wasmtime 原生 vs Go+wasmtime-go/子进程 |
+| 范围蔓延 | 内核复杂度失控 | 严格执行 kill criteria 与里程碑门禁 |
 
-## 10. 当前状态与下一步
+## 11. 当前状态与下一步
 
 - [x] 技术方案 v0.1 完成（`docs/technical-design.md`）
-- [x] Roadmap v0.1 完成（本文件）
+- [x] 插件分发方案 v0.1 完成（`docs/plugin-distribution.md`）
+- [x] Roadmap v0.2 完成（本文件）
 - [ ] M0 开工：产出 `docs/parity.md` 与 `docs/test-baseline.md`
-- 未决事项：表达式方案、preset 归属确认、Tier 2 是否保留（M0 结束前定）
+- 未决事项：宿主语言/插件格式最终选型、表达式方案、preset 归属（M0 结束前定）

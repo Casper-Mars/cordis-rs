@@ -31,3 +31,4 @@ Context 树（isolate / intercept）· 依赖注入与收敛 · Fiber 生命周�
 
 - 技术方案：[docs/technical-design.md](docs/technical-design.md)（飞书镜像：https://www.feishu.cn/docx/POsfdPTyno2ICtxrNMBcji8pn9g）
 - 路线图：[docs/roadmap.md](docs/roadmap.md)
+- 插件构建/发布/安装：[docs/plugin-distribution.md](docs/plugin-distribution.md)

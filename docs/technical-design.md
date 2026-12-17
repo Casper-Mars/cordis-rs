@@ -182,3 +182,15 @@ plugins/        group, include, timer, logger-console, hmr
 > **单线程逻辑内核（对齐 JS 的确定性语义）+ 类型化进程内插件（对齐 JS 的对象语义）+ 可选 wasm 动态边界（对齐 Node 的动态 import 能力）。**
 
 不翻译 Proxy、GC、`this` 绑定、模块缓存等实现细节；也不让 JSON / `.so` 成为主干。
+
+## 11. 插件构建 - 发布 - 安装（v0.1 补充）
+
+动态插件的插件格式、构建产物、wasmtime 加载、OCI 发布与宿主 CLI 安装流程，见独立文档：[plugin-distribution.md](plugin-distribution.md)。
+
+要点：
+
+- 插件格式：Wasm Component（WIT 契约 + 单个跨平台 `.wasm` + manifest）
+- 加载：Rust 宿主用 wasmtime 在运行时 `Component::from_file` + 类型化绑定
+- 发布：OCI Registry（`wkg`）或 npm/GitHub Packages
+- 安装：宿主 CLI 拉取 → 校验（digest/签名/接口/API 版本）→ 落盘 → lockfile → 权限授权
+- 路线图已相应调整（v0.2）：原 M4 拆分为「M4 插件运行时」与「M5 插件分发与市场链路」，原 M5 顺延为 M6，见 [roadmap.md](roadmap.md)
