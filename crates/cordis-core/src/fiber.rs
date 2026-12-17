@@ -182,7 +182,9 @@ impl FiberCell {
             epoch: RefCell::new(Epoch::Inactive),
             applied_epoch: RefCell::new(Epoch::Inactive),
             applied_config_revision: StdCell::new(0),
-            transient: StdCell::new(Some(FiberState::Pending)),
+            // 转移中态只由 run_load / run_unload 设置；`None` 时状态由 §6.4 的判定顺序推导
+            // （含「uid 已清 → Disposed」这一条，不能被一个过期的 Pending 盖住）。
+            transient: StdCell::new(None),
             error: RefCell::new(None),
             inertia: RefCell::new(None),
             inertia_driver: RefCell::new(None),
@@ -315,8 +317,8 @@ impl FiberCell {
         }
     }
 
-    /// 重算 epoch；变了才驱动转移（K4：只在 epoch 变化时驱动）。
-    pub(crate) fn refresh(self: &Rc<Self>) {
+    /// 重算 epoch；变了才驱动转移（K4：只在 epoch 变化时驱动）。返回是否排了转移。
+    pub(crate) fn refresh(self: &Rc<Self>) -> bool {
         let new_epoch = self.compute_epoch();
         let changed = {
             let mut epoch = self.epoch.borrow_mut();
@@ -330,6 +332,7 @@ impl FiberCell {
         if changed {
             self.schedule();
         }
+        changed
     }
 
     /// 起（或续上）一条转移任务：`inertia` 串行化，同一时刻只有一条在跑（K4）。
@@ -342,6 +345,14 @@ impl FiberCell {
         }
         let sig = Signal::new();
         *self.inertia.borrow_mut() = Some(sig.clone());
+        // 转移中态：这一轮是激活（epoch 就绪且这一轮还没激活过）→ 从排好转移起就算 Loading。
+        // 卸载/已 dispose 的轮次不设（uid 已清时状态仍按判定顺序第一条给出 Disposed）。
+        if self.uid.get().is_some() {
+            let epoch = self.epoch.borrow().clone();
+            if self.needs_load(&epoch) {
+                self.set_transient(FiberState::Loading);
+            }
+        }
         let cell = self.clone();
         let task_sig = sig.clone();
         let task: LocalBoxFuture<'static, ()> = Box::pin(async move {
@@ -363,6 +374,9 @@ impl FiberCell {
                     if panic_cell.error.borrow().is_none() {
                         *panic_cell.error.borrow_mut() = Some(error);
                     }
+                    // 失败口径一致：本轮已注册的 effect 也要回滚（PR §4 第 10 条）。
+                    // 再排一轮转移，drive_transitions 的 Failed 分支会先把残留清理挂完。
+                    panic_cell.retrigger_for_cleanup();
                 },
             )
             .await;
@@ -385,6 +399,13 @@ impl FiberCell {
                 }
                 self.finish_inertia(sig);
             }
+        }
+    }
+
+    /// 失败收口后给残留的清理再排一轮（`drive_transitions` 的 Failed 分支会把它们挂完）。
+    fn retrigger_for_cleanup(self: &Rc<Self>) {
+        if self.has_cleanup_work() {
+            self.retrigger.set(true);
         }
     }
 
@@ -456,6 +477,11 @@ impl FiberCell {
             // Failed 不自动重试：只有 update() 清 error 后重算（K3 边界）。
             // restart() 不清 error，所以这里把 epoch 与配置轮次都记成已处理，避免变成重试。
             if self.error.borrow().is_some() {
+                // 失败路径也可能留下待清理的 effect（转移任务被 panic 收口）：先挂完再收敛，
+                // 与「失败先卸本轮 effect 再置 Failed」同一口径（PR §4 第 10 条）。
+                if self.has_cleanup_work() {
+                    self.run_unload().await;
+                }
                 *self.applied_epoch.borrow_mut() = epoch;
                 self.applied_config_revision.set(config_revision);
                 break;
@@ -601,7 +627,10 @@ impl Fiber {
         self.cell.uid()
     }
 
-    /// fiber 名字（取自最近的有名祖先；根为 `root`）。
+    /// fiber 名字：M1 里就是插件名（`ctx.inject` 的匿名插件是 `anonymous`），根 fiber 是 `root`。
+    ///
+    /// K4 的「取自最近的有名祖先」在 M1 落不了地：§6.2 的 Context 没有 name 字段，
+    /// 这一项连同 `internal/plugin` 的命名规则一起留给后续卡。
     pub fn name(&self) -> &str {
         &self.cell.name
     }
@@ -665,7 +694,7 @@ impl Fiber {
                 return Err(inactive_context("restart"));
             }
             cell.revision.set(cell.revision.get() + 1);
-            cell.refresh();
+            let _ = cell.refresh();
             cell.settled().await;
             cell.error.borrow().clone().map_or(Ok(()), Err)
         }
@@ -697,9 +726,11 @@ impl Fiber {
             *cell.config_effective.borrow_mut() = Some(config);
             cell.config_revision.set(cell.config_revision.get() + 1);
             *cell.error.borrow_mut() = None;
-            cell.refresh();
-            // 配置轮次变了就要重挂：epoch 可能没变（m2），所以这里显式排一轮转移。
-            cell.schedule();
+            // 配置轮次变了就要重挂，而 epoch 可能没变（m2）：只有 refresh 没排转移时才补排一次，
+            // 免得每次 update 都多起一条空转移（返工 3 minor）。
+            if !cell.refresh() {
+                cell.schedule();
+            }
             cell.settled().await;
             cell.error.borrow().clone().map_or(Ok(()), Err)
         }

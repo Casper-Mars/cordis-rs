@@ -212,28 +212,21 @@ fn m2_async_setup_and_async_cleanup_panics_are_isolated_and_logged() {
     let sink = RecordingSink::new();
     root.install_log_sink(Rc::new(sink.clone()));
 
-    // 异步 setup panic：收敛成「setup 失败」+ 回滚 + 日志，不改 fiber 状态
-    let rolled_back = Rc::new(Cell::new(0u32));
-    let rolled_back_in = rolled_back.clone();
+    // 异步 setup panic：收敛成「setup 失败」+ 回滚 + 日志，不改 fiber 状态，
+    // 而且同作用域的兄弟 effect 不受影响（返工 3 minor：原来那条 `<= 1` 断言恒真）。
+    let sibling_cleaned = Rc::new(Cell::new(0u32));
+    let sibling_in = sibling_cleaned.clone();
     let with_bad_setup = root
         .plugin(
             TestPlugin::new("bad-async-setup", move |ctx| {
-                let rolled_back = rolled_back_in.clone();
+                let sibling = sibling_in.clone();
                 Box::pin(async move {
-                    let scope_ctx = ctx.clone();
-                    let scope_rolled = rolled_back.clone();
-                    ctx.effect("collector", move |scope| {
-                        let collected = scope_rolled.clone();
-                        scope.effect("child", move |_scope| {
-                            Ok(Disposer::from_fn(move || {
-                                collected.set(collected.get() + 1)
-                            }))
-                        })?;
-                        // 在父 effect 的 init 里塞一个异步 setup：它会 panic
-                        let _ = scope_ctx.effect_async("bad-async", async {
-                            panic!("async setup booms");
-                        });
-                        Ok(Disposer::noop())
+                    // 兄弟 A：异步 setup 会 panic
+                    let _ = ctx.effect_async("bad-async", async { panic!("async setup booms") })?;
+                    // 兄弟 B：普通 effect，清理时记数
+                    ctx.effect("sibling", move |_scope| {
+                        let sibling = sibling.clone();
+                        Ok(Disposer::from_fn(move || sibling.set(sibling.get() + 1)))
                     })?;
                     Ok(())
                 })
@@ -248,11 +241,27 @@ fn m2_async_setup_and_async_cleanup_panics_are_isolated_and_logged() {
         FiberState::Active,
         "异步 setup 失败不改 fiber 状态（§6.5）"
     );
+    assert_eq!(
+        sibling_cleaned.get(),
+        0,
+        "兄弟 effect 不受 panic 影响：没被误清"
+    );
+    assert_eq!(
+        with_bad_setup.effects().len(),
+        1,
+        "panic 的那个节点摘表了，兄弟还在: {:?}",
+        with_bad_setup.effects()
+    );
+    assert_eq!(with_bad_setup.effects()[0].label(), "sibling");
     assert!(
         sink.count_code(ErrorCode::PluginPanicked) >= 1,
         "异步 setup panic 记 plugin.panicked: {:?}",
         sink.records()
     );
+    // 之后正常卸载：兄弟 effect 照常清理
+    driver.block_on(with_bad_setup.dispose());
+    assert_eq!(sibling_cleaned.get(), 1, "卸载时兄弟 effect 照常清理");
+    assert_eq!(with_bad_setup.state(), FiberState::Disposed);
 
     // 异步清理 panic：卸载时收口 + 记日志，卸载仍然收敛
     let with_bad_cleanup = root
@@ -282,7 +291,6 @@ fn m2_async_setup_and_async_cleanup_panics_are_isolated_and_logged() {
         "异步清理 panic 也记 plugin.panicked: {:?}",
         sink.records()
     );
-    assert!(rolled_back.get() <= 1, "回滚计数只在真的回滚时增加");
 }
 
 /// M2 ③（返工）：转移任务里的一次 unwind 也要收口——记日志、把 fiber 记成 Failed，
@@ -305,7 +313,11 @@ fn m2_transition_task_panic_is_contained() {
         }
     }
 
-    struct ExplodingPlugin;
+    /// apply 先注册一条 effect，再让导出（`to_raw`）在转移任务里 panic：
+    /// 这条 effect 必须被回滚（PR §4 第 10 条：失败先卸本轮 effect 再置 Failed）。
+    struct ExplodingPlugin {
+        cleaned: Rc<Cell<u32>>,
+    }
 
     impl Plugin for ExplodingPlugin {
         type Config = ExplodingConfig;
@@ -316,10 +328,17 @@ fn m2_transition_task_panic_is_contained() {
 
         fn apply(
             self: Rc<Self>,
-            _ctx: Context,
+            ctx: Context,
             _config: Self::Config,
         ) -> LocalBoxFuture<'static, Result<(), CordisError>> {
-            Box::pin(async { Ok(()) })
+            let cleaned = self.cleaned.clone();
+            Box::pin(async move {
+                ctx.effect("doomed-by-transition-panic", move |_scope| {
+                    let cleaned = cleaned.clone();
+                    Ok(Disposer::from_fn(move || cleaned.set(cleaned.get() + 1)))
+                })?;
+                Ok(())
+            })
         }
     }
 
@@ -328,12 +347,30 @@ fn m2_transition_task_panic_is_contained() {
     let sink = RecordingSink::new();
     root.install_log_sink(Rc::new(sink.clone()));
 
-    let exploding = root.plugin(ExplodingPlugin, ExplodingConfig).unwrap();
+    let cleaned = Rc::new(Cell::new(0u32));
+    let exploding = root
+        .plugin(
+            ExplodingPlugin {
+                cleaned: cleaned.clone(),
+            },
+            ExplodingConfig,
+        )
+        .unwrap();
     let error = driver
         .block_on(exploding.await_settled())
         .expect_err("转移任务里的 panic 要变成 fiber 的错误");
     assert_eq!(error.code, ErrorCode::PluginPanicked);
     assert_eq!(exploding.state(), FiberState::Failed);
+    assert_eq!(
+        cleaned.get(),
+        1,
+        "本轮注册的 effect 也要回滚（与 apply 失败同一口径）"
+    );
+    assert!(
+        exploding.effects().is_empty(),
+        "失败之后不留 effect 条目: {:?}",
+        exploding.effects()
+    );
     assert!(
         sink.count_code(ErrorCode::PluginPanicked) >= 1,
         "转移任务 panic 记 plugin.panicked: {:?}",

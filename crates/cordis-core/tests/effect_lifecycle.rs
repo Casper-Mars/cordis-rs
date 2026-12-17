@@ -9,7 +9,7 @@ mod support;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use cordis_core::{CordisError, Disposer, ErrorCode, FiberState, Inject};
+use cordis_core::{Context, CordisError, Disposer, ErrorCode, FiberState, Inject};
 use serde_json::Value;
 use support::{pending_once, poll_once, Gate, TestDriver, TestPlugin};
 
@@ -386,6 +386,77 @@ fn b1_sync_effect_setup_panic_converges_and_rolls_back() {
     let restarted = driver.block_on(root.fiber().restart());
     assert!(restarted.is_ok(), "owner 的卸载/重启不会被 setup 屏障挂住");
     assert_eq!(root.fiber().state(), FiberState::Active);
+}
+
+/// 返工 3（major）：没有执行器（`Context::root()`）时，`effect_async` 的 setup 必须能被等待点
+/// 推进并收敛——不能出现「节点已入表、setup 永不开始、清理永久等 setup 屏障」的挂死。
+#[test]
+fn no_executor_effect_async_converges_when_awaited() {
+    /// 没有执行器时的最小驱动：反复 poll 一个未来（内核的等待点会自己推进停放的 setup）。
+    fn drive<F: std::future::Future>(fut: F) -> F::Output {
+        let mut fut = Box::pin(fut);
+        let (waker, _) = support::flag_waker();
+        for _ in 0..10_000 {
+            if let std::task::Poll::Ready(value) = poll_once(&mut fut, &waker) {
+                return value;
+            }
+        }
+        panic!("drive: 未来在 10000 次轮询内没有完成（停放的 setup 没有被推进？）");
+    }
+
+    let root = Context::root();
+    let log = Rc::new(RefCell::new(Vec::<&'static str>::new()));
+    let log_in = log.clone();
+    let disposer = root
+        .effect_async("async-without-executor", async move {
+            pending_once().await;
+            let log = log_in.clone();
+            Ok(Disposer::from_fn(move || log.borrow_mut().push("cleanup")))
+        })
+        .expect("根 fiber 上注册异步 effect");
+    assert!(log.borrow().is_empty(), "没有执行器：setup 还没被驱动");
+
+    // 等这个 Disposer：等待点把停放的 setup 推起来，再跑它产出的清理
+    drive(disposer.dispose());
+    assert_eq!(
+        log.borrow().as_slice(),
+        &["cleanup"],
+        "等待点把停放的异步 setup 推到收敛"
+    );
+    assert!(
+        root.fiber().effects().is_empty(),
+        "清理完成后节点从归属列表摘掉（不是挂着的空节点）"
+    );
+
+    // 同一个 fiber 的卸载也不会被 setup 屏障挂住
+    let log2 = Rc::new(RefCell::new(Vec::<&'static str>::new()));
+    let log2_in = log2.clone();
+    let fiber = root
+        .plugin(
+            TestPlugin::new("no-executor", move |ctx| {
+                let log = log2_in.clone();
+                Box::pin(async move {
+                    let _ = ctx.effect_async("slow", async move {
+                        pending_once().await;
+                        log.borrow_mut().push("setup");
+                        let log = log.clone();
+                        Ok(Disposer::from_fn(move || log.borrow_mut().push("cleanup")))
+                    })?;
+                    Ok(())
+                })
+            }),
+            Value::Null,
+        )
+        .unwrap();
+    assert!(drive(fiber.await_settled()).is_ok());
+    assert_eq!(fiber.state(), FiberState::Active);
+    drive(fiber.dispose());
+    assert_eq!(fiber.state(), FiberState::Disposed);
+    assert_eq!(
+        log2.borrow().as_slice(),
+        &["setup", "cleanup"],
+        "卸载把停放的 setup 推完，并跑了它产出的清理"
+    );
 }
 
 /// m4（返工）：清理次序的口径——同一个 effect 内逆注册序：先按逆序清子 effect，

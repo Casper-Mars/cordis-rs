@@ -71,7 +71,11 @@ fn s_state_01_six_state_transition_matrix() {
     let fiber = root
         .plugin(probe_plugin(seen.clone(), "matrix"), json!({ "tag": "activation" }))
         .unwrap();
-    assert_eq!(fiber.state(), FiberState::Pending, "转移排好但还没跑：Pending");
+    assert_eq!(
+        fiber.state(),
+        FiberState::Loading,
+        "转移排好、还没被驱动：已经是 Loading（激活进行中）"
+    );
     assert!(
         fiber.config_effective().is_none(),
         "还没激活过就没有有效配置"
@@ -166,9 +170,10 @@ fn s_state_02_superseded_activation_does_not_overwrite_new_target() {
         )
         .unwrap();
 
-    // 让第一次激活起来并停在 Loading（apply 卡在闸上）
+    // 让第一次激活起来并停在 Loading（apply 卡在闸上）：等它真的进了 apply
     let mut settle = driver.spin(fiber.await_settled());
-    spin_until(&mut settle, || fiber.state() == FiberState::Loading);
+    spin_until(&mut settle, || !seen_config.borrow().is_empty());
+    assert_eq!(fiber.state(), FiberState::Loading, "apply 卡在闸上时是 Loading");
     assert_eq!(seen_config.borrow().as_slice(), &[0], "第一次激活先用原配置");
 
     // 更新：换配置 → 配置轮次变 → 正在跑的那次激活被取代（m2：epoch 不含 config_revision）
@@ -230,7 +235,10 @@ fn s_state_03_failed_recovers_only_through_update() {
     assert!(outcome.is_err(), "restart 不清 error，仍然重抛");
     assert_eq!(fiber.state(), FiberState::Failed);
     assert_eq!(calls.get(), 1, "Failed 之后 restart 不重跑 apply");
-    assert!(fiber.revision() >= 1, "revision 仍然递增");
+    assert_eq!(fiber.revision(), 1, "restart 只递增一次（不会因为 Failed 反复重算）");
+    let before = fiber.revision();
+    let _ = driver.block_on(fiber.restart());
+    assert_eq!(fiber.revision(), before + 1, "每次 restart 恰好 +1");
 
     // update() 是唯一清 error 的入口：清完必须真的重新走一次激活（m2：epoch 没变也要重挂）
     let outcome = driver.block_on(fiber.update(json!({ "v": 1 })));
@@ -298,6 +306,54 @@ fn s_state_04_restart_and_dispose_semantics() {
         .effect("late", |_scope| Ok(Disposer::noop()))
         .unwrap_err();
     assert_eq!(error.code, ErrorCode::LifecycleInactiveEffect);
+}
+
+/// 返工 3（minor）：dispose 把 `uid` 置 `None` 之后、转移任务还没跑完时，`state()` 要按 §6.4 的
+/// 判定顺序第一条给出 `Disposed` —— 不能被一个过期的 `Pending`（`transient` 的初值）盖住。
+///
+/// 做法：poll 一次 `dispose()` 但不推进执行器——此刻 uid 已经清了，转移任务还在队列里。
+#[test]
+fn dispose_reports_disposed_before_the_transition_task_runs() {
+    let driver = TestDriver::new();
+    let root = driver.context();
+    let fiber = root
+        .plugin(
+            TestPlugin::new("dispose-window", |ctx| {
+                Box::pin(async move {
+                    ctx.effect("slow", |_scope| {
+                        Ok(Disposer::from_future(async {
+                            support::pending_once().await;
+                        }))
+                    })?;
+                    Ok(())
+                })
+            }),
+            Value::Null,
+        )
+        .unwrap();
+    assert!(driver.block_on(fiber.await_settled()).is_ok());
+    assert_eq!(fiber.state(), FiberState::Active);
+
+    let (waker, _) = support::flag_waker();
+    let mut disposing = Box::pin(fiber.dispose());
+    assert!(
+        support::poll_once(&mut disposing, &waker).is_pending(),
+        "清理还没跑完 → dispose 是 Pending"
+    );
+    // 不推进执行器：转移任务还在队列里，但 uid 已经清了
+    assert_eq!(fiber.uid(), None);
+    assert_eq!(
+        fiber.state(),
+        FiberState::Disposed,
+        "uid 已清 → 判定顺序第一条给 Disposed（不是过期的 Pending）"
+    );
+
+    // 推完：卸载期间是 Unloading，收尾之后回到 Disposed
+    driver.run_until_stalled();
+    assert_eq!(fiber.state(), FiberState::Disposed);
+    driver.block_on(disposing);
+    assert_eq!(fiber.state(), FiberState::Disposed);
+    assert!(fiber.effects().is_empty());
 }
 
 /// S-STATE-05 · K4：根 fiber 的 dispose() 等于 restart()。

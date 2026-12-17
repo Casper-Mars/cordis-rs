@@ -74,9 +74,11 @@ impl Context {
     /// 根上下文（API-1），**不带执行器**。
     ///
     /// 内核只声明 `LocalSpawner`，任务由注入的执行器驱动（设计 §5.1：执行器属 `cordis-runtime`）。
-    /// 不装执行器时，fiber 的转移任务被停放在 fiber 上，只在被等待点（`await_settled` /
-    /// `restart` / `update` / `dispose`）poll 时才推进；作用域树、effect、日志门面照常可用。
-    /// 宿主／测试要驱动 fiber，就用 `root_with_spawner` 装上执行器。
+    /// 不装执行器时，排出来的任务（fiber 的转移、异步 effect 的 setup）都**停放在它所属的对象上**，
+    /// 只在被等待点（`await_settled` / `restart` / `update` / `dispose` / `Disposer::dispose`）
+    /// poll 时才推进——不会出现「已入表、永不被推进」的东西。作用域树、同步 effect、日志门面
+    /// 不依赖执行器，照常可用；异步 effect 的 setup 要有人等（或装上执行器）才会跑。
+    /// 宿主／测试要自动推进，就用 `root_with_spawner` 装上执行器。
     pub fn root() -> Context {
         Self::build_root(KernelState::new(None))
     }

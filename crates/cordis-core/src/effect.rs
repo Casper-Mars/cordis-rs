@@ -25,7 +25,7 @@ use futures_util::task::noop_waker;
 use crate::context::Context;
 use crate::error::{CordisError, ErrorCode};
 use crate::fiber::FiberCell;
-use crate::kernel::{guard_result, Signal, SpawnOutcome};
+use crate::kernel::{guard_result, KernelState, Signal, SpawnOutcome};
 use crate::logger::{LogLevel, Logger};
 
 /// 清理句柄：`ctx.effect` / `ctx.effect_async` / `EffectScope` 的产物。
@@ -202,7 +202,20 @@ impl Future for DisposerFuture {
             None => None,
         };
         match polled {
-            None => Poll::Pending,
+            // 没有 future 可 poll：另一个等待方正拿着它。挂到这次清理的信号上，别丢唤醒。
+            None => {
+                let wait = {
+                    let state = self.inner.state.borrow();
+                    match &*state {
+                        DisposerState::Running(sig) => Some(sig.clone()),
+                        _ => None,
+                    }
+                };
+                match wait {
+                    Some(sig) => sig.poll_ready(cx).map(|_| ()),
+                    None => Poll::Pending,
+                }
+            }
             Some(Ok(Poll::Ready(()))) => {
                 self.inner.finish();
                 Poll::Ready(())
@@ -250,6 +263,10 @@ pub(crate) struct EffectNode {
     pub(crate) own: RefCell<Option<Disposer>>,
     pub(crate) cleanup: RefCell<EffectCleanupState>,
     cleanup_future: RefCell<Option<LocalBoxFuture<'static, ()>>>,
+    /// 没有执行器时，异步 setup 的 future 停放在这里，由等待点（`EffectCleanupWait`）推进。
+    ///
+    /// 这样就不会出现「节点已入表、setup 永不开始、清理永久等 setup 屏障」的挂死（返工 3 major）。
+    setup_driver: RefCell<Option<LocalBoxFuture<'static, ()>>>,
 }
 
 impl EffectNode {
@@ -274,7 +291,18 @@ impl EffectNode {
             own: RefCell::new(None),
             cleanup: RefCell::new(EffectCleanupState::Live),
             cleanup_future: RefCell::new(None),
+            setup_driver: RefCell::new(None),
         })
+    }
+
+    /// 推进停放的 setup future（没有执行器时由等待点来做）。
+    fn drive_parked_setup(&self, cx: &mut TaskContext<'_>) {
+        let mut parked = self.setup_driver.borrow_mut().take();
+        if let Some(task) = parked.as_mut() {
+            if task.as_mut().poll(cx).is_pending() {
+                *self.setup_driver.borrow_mut() = parked;
+            }
+        }
     }
 
     fn finish_setup(&self, state: SetupState) {
@@ -409,6 +437,8 @@ impl Future for EffectCleanupWait {
 
     fn poll(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<()> {
         let node = &self.node;
+        // 没有执行器时，异步 setup 停放在节点上：由等待点推进它，否则清理会永久等 setup 屏障。
+        node.drive_parked_setup(cx);
         let sig = trigger_effect_cleanup(node);
         if sig.is_fired() {
             return Poll::Ready(());
@@ -419,7 +449,20 @@ impl Future for EffectCleanupWait {
             .as_mut()
             .map(|inner| catch_unwind(AssertUnwindSafe(|| inner.as_mut().poll(cx))));
         match polled {
-            None => Poll::Pending,
+            // 没有 future 可 poll：另一个等待方正拿着它。挂到这次清理的信号上，别丢唤醒。
+            None => {
+                let wait = {
+                    let state = node.cleanup.borrow();
+                    match &*state {
+                        EffectCleanupState::Running(sig) => Some(sig.clone()),
+                        _ => None,
+                    }
+                };
+                match wait {
+                    Some(sig) => sig.poll_ready(cx).map(|_| ()),
+                    None => Poll::Pending,
+                }
+            }
             Some(Ok(Poll::Ready(()))) => {
                 finish_effect_cleanup(node);
                 Poll::Ready(())
@@ -630,13 +673,10 @@ where
             }
         }
     });
-    match cell.kernel.spawn(setup_task) {
-        SpawnOutcome::Spawned => {}
-        SpawnOutcome::Parked(_) => {
-            // 没有执行器：异步 setup 无法推进，停在 setup 屏障上（卸载会等它，§8.4）。
-        }
-        SpawnOutcome::Rejected(error) => {
-            // 执行器拒绝：节点收敛成 setup 失败并回滚，别让等待方挂在屏障上。
+    // 三处 spawn 结果统一口径：交出 / 停在节点由等待点推进 / 拒绝则收敛成 setup 失败。
+    match hand_off(&cell.kernel, &node, setup_task) {
+        Ok(()) => {}
+        Err(error) => {
             node.finish_setup(SetupState::Failed);
             detach_effect_from_cell(&cell, &node);
             rollback_effect(node, &cell);
@@ -655,8 +695,47 @@ fn rollback_effect(node: Rc<EffectNode>, cell: &Rc<FiberCell>) {
     }
     // 还有异步清理没跑完：让 owner 的卸载 join 它（T-LIFE-03），并给执行器一个驱动机会。
     cell.add_pending_cleanup(node.clone());
-    let task: LocalBoxFuture<'static, ()> = Box::pin(EffectCleanupWait { node });
-    let _ = cell.kernel.spawn(task);
+    drive_with_executor(&cell.kernel, node);
+}
+
+/// 把一段驱动任务交给执行器（统一口径）：
+/// - `Spawned`：执行器会驱动它；
+/// - `Parked`：没有执行器 → 停在节点上，由等待点（`EffectCleanupWait`）推进；
+/// - `Rejected`：执行器拒绝 → 回 `Err`，调用方按「setup 失败 + 摘表 + 回滚」收敛。
+///
+/// 三种结果都有落点，不存在「任务被默默丢掉、节点却还在表里」的分支。
+fn hand_off(
+    kernel: &Rc<KernelState>,
+    node: &Rc<EffectNode>,
+    task: LocalBoxFuture<'static, ()>,
+) -> Result<(), CordisError> {
+    match kernel.spawn(task) {
+        SpawnOutcome::Spawned => Ok(()),
+        SpawnOutcome::Parked(task) => {
+            *node.setup_driver.borrow_mut() = Some(task);
+            Ok(())
+        }
+        SpawnOutcome::Rejected(error) => Err(error),
+    }
+}
+
+/// 给执行器一个驱动这次清理的机会（没有执行器时不排任务：清理 future 就在节点上，
+/// 由等待点或 owner 的卸载 join 推进——与 setup 的「停放」是同一条口径）。
+fn drive_with_executor(kernel: &Rc<KernelState>, node: Rc<EffectNode>) {
+    match kernel.spawn(Box::pin(EffectCleanupWait { node: node.clone() })) {
+        SpawnOutcome::Spawned => {}
+        SpawnOutcome::Parked(_) => {}
+        SpawnOutcome::Rejected(error) => {
+            kernel.logger("cordis.effect").log_error_code(
+                LogLevel::Error,
+                error.code,
+                format!(
+                    "spawner rejected the cleanup driver of effect {}",
+                    node.label
+                ),
+            );
+        }
+    }
 }
 
 /// 把节点挂进归属列表（fiber 顶层或父 effect 的子列表）。
