@@ -27,6 +27,7 @@ Context 树（isolate / intercept）· 依赖注入与收敛 · Fiber 生命周�
 | Phase 4 | 动态后端：WIT/wasm spike；cdylib 按需 |
 | Phase 5 | dsh 集成 spike：preset / agent 模型 |
 
-## 详细方案
+## 文档
 
-技术方案文档（v0.1，内部）：https://www.feishu.cn/docx/POsfdPTyno2ICtxrNMBcji8pn9g
+- 技术方案：[docs/technical-design.md](docs/technical-design.md)（飞书镜像：https://www.feishu.cn/docx/POsfdPTyno2ICtxrNMBcji8pn9g）
+- 路线图：[docs/roadmap.md](docs/roadmap.md)
