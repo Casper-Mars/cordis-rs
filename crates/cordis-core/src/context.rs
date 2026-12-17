@@ -179,7 +179,10 @@ impl Context {
 
     /// 父上下文；根为 `None`。
     pub fn parent(&self) -> Option<Context> {
-        self.node.parent.clone().map(|parent| Context { node: parent })
+        self.node
+            .parent
+            .clone()
+            .map(|parent| Context { node: parent })
     }
 
     /// 归属的 fiber 句柄。
@@ -208,7 +211,11 @@ impl Context {
     /// 某服务的 intercept 层，按合并顺序给出（K12）：注入处元数据最低，随后祖先层（离根近的在前）。
     ///
     /// 合并本身由服务自己的合并函数做（服务表在下一张卡）：**顺序即优先级，不按名字覆盖**。
-    pub fn intercept_layers(&self, name: &str, injected: Option<InterceptValue>) -> Vec<InterceptValue> {
+    pub fn intercept_layers(
+        &self,
+        name: &str,
+        injected: Option<InterceptValue>,
+    ) -> Vec<InterceptValue> {
         let mut layers: Vec<InterceptValue> = Vec::new();
         let mut cursor = self.node.intercept.clone();
         while let Some(overlay) = cursor {

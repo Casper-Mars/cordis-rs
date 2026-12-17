@@ -14,8 +14,9 @@ use support::{spin_until, TestDriver, TestPlugin};
 fn probe_plugin(
     seen: Rc<RefCell<Vec<&'static str>>>,
     name: &'static str,
-) -> TestPlugin<impl Fn(Context) -> cordis_core::LocalBoxFuture<'static, Result<(), CordisError>> + 'static>
-{
+) -> TestPlugin<
+    impl Fn(Context) -> cordis_core::LocalBoxFuture<'static, Result<(), CordisError>> + 'static,
+> {
     let apply_seen = seen.clone();
     let cleanup_seen = seen.clone();
     TestPlugin::new(name, move |ctx| {
@@ -55,11 +56,9 @@ fn s_state_01_six_state_transition_matrix() {
     // ① 停在 Pending：声明的依赖查不到实现
     let pending = root
         .plugin(
-            TestPlugin::with_inject(
-                "needs-service",
-                Inject::of(&["svc"]),
-                |_ctx| Box::pin(async { Ok(()) }),
-            ),
+            TestPlugin::with_inject("needs-service", Inject::of(&["svc"]), |_ctx| {
+                Box::pin(async { Ok(()) })
+            }),
             Value::Null,
         )
         .unwrap();
@@ -69,7 +68,10 @@ fn s_state_01_six_state_transition_matrix() {
     // ② Pending → Loading → Active
     let seen = Rc::new(RefCell::new(Vec::<&'static str>::new()));
     let fiber = root
-        .plugin(probe_plugin(seen.clone(), "matrix"), json!({ "tag": "activation" }))
+        .plugin(
+            probe_plugin(seen.clone(), "matrix"),
+            json!({ "tag": "activation" }),
+        )
         .unwrap();
     assert_eq!(
         fiber.state(),
@@ -82,7 +84,11 @@ fn s_state_01_six_state_transition_matrix() {
     );
     assert!(driver.block_on(fiber.await_settled()).is_ok());
     assert_eq!(fiber.state(), FiberState::Active, "apply 成功 → Active");
-    assert_eq!(seen.borrow().as_slice(), &["apply:Loading"], "apply 期间是 Loading");
+    assert_eq!(
+        seen.borrow().as_slice(),
+        &["apply:Loading"],
+        "apply 期间是 Loading"
+    );
     assert_eq!(
         fiber.config_effective(),
         Some(json!({ "tag": "activation" })),
@@ -101,7 +107,11 @@ fn s_state_01_six_state_transition_matrix() {
     // ④ Active → Unloading → Disposed（dispose）
     seen.borrow_mut().clear();
     driver.block_on(fiber.dispose());
-    assert_eq!(fiber.state(), FiberState::Disposed, "dispose 之后是 Disposed");
+    assert_eq!(
+        fiber.state(),
+        FiberState::Disposed,
+        "dispose 之后是 Disposed"
+    );
     assert_eq!(seen.borrow().as_slice(), &["cleanup:Unloading"]);
 
     // ⑤ Loading → Failed，然后 Failed → Loading → Active（只有 update 能恢复）
@@ -117,7 +127,10 @@ fn s_state_01_six_state_transition_matrix() {
                     let n = calls.get() + 1;
                     calls.set(n);
                     if n == 1 {
-                        Err(CordisError::new(ErrorCode::Internal, "first activation fails"))
+                        Err(CordisError::new(
+                            ErrorCode::Internal,
+                            "first activation fails",
+                        ))
                     } else {
                         Ok(())
                     }
@@ -129,7 +142,11 @@ fn s_state_01_six_state_transition_matrix() {
     assert!(driver.block_on(failing.await_settled()).is_err());
     assert_eq!(failing.state(), FiberState::Failed, "apply 失败 → Failed");
     assert!(driver.block_on(failing.update(json!({ "v": 1 }))).is_ok());
-    assert_eq!(failing.state(), FiberState::Active, "update 清 error 后重新激活");
+    assert_eq!(
+        failing.state(),
+        FiberState::Active,
+        "update 清 error 后重新激活"
+    );
     assert_eq!(calls.get(), 2);
 }
 
@@ -173,8 +190,16 @@ fn s_state_02_superseded_activation_does_not_overwrite_new_target() {
     // 让第一次激活起来并停在 Loading（apply 卡在闸上）：等它真的进了 apply
     let mut settle = driver.spin(fiber.await_settled());
     spin_until(&mut settle, || !seen_config.borrow().is_empty());
-    assert_eq!(fiber.state(), FiberState::Loading, "apply 卡在闸上时是 Loading");
-    assert_eq!(seen_config.borrow().as_slice(), &[0], "第一次激活先用原配置");
+    assert_eq!(
+        fiber.state(),
+        FiberState::Loading,
+        "apply 卡在闸上时是 Loading"
+    );
+    assert_eq!(
+        seen_config.borrow().as_slice(),
+        &[0],
+        "第一次激活先用原配置"
+    );
 
     // 更新：换配置 → 配置轮次变 → 正在跑的那次激活被取代（m2：epoch 不含 config_revision）
     let mut update = driver.spin(fiber.update(json!({ "v": 2 })));
@@ -215,7 +240,10 @@ fn s_state_03_failed_recovers_only_through_update() {
                     let n = calls.get() + 1;
                     calls.set(n);
                     if n == 1 {
-                        Err(CordisError::new(ErrorCode::Internal, "first activation fails"))
+                        Err(CordisError::new(
+                            ErrorCode::Internal,
+                            "first activation fails",
+                        ))
                     } else {
                         Ok(())
                     }
@@ -248,7 +276,11 @@ fn s_state_03_failed_recovers_only_through_update() {
     assert!(outcome.is_err(), "restart 不清 error，仍然重抛");
     assert_eq!(fiber.state(), FiberState::Failed);
     assert_eq!(calls.get(), 1, "Failed 之后 restart 不重跑 apply");
-    assert_eq!(fiber.revision(), 1, "restart 只递增一次（不会因为 Failed 反复重算）");
+    assert_eq!(
+        fiber.revision(),
+        1,
+        "restart 只递增一次（不会因为 Failed 反复重算）"
+    );
     let before = fiber.revision();
     let _ = driver.block_on(fiber.restart());
     assert_eq!(fiber.revision(), before + 1, "每次 restart 恰好 +1");
@@ -401,16 +433,28 @@ fn s_state_05_root_fiber_dispose_equals_restart() {
 
     // 根 fiber 的 dispose 不是「置 Disposed」，而是 restart：revision 递增、根继续 Active
     driver.block_on(root_fiber.dispose());
-    assert_eq!(root_fiber.state(), FiberState::Active, "根 fiber 不会被 dispose 掉");
+    assert_eq!(
+        root_fiber.state(),
+        FiberState::Active,
+        "根 fiber 不会被 dispose 掉"
+    );
     assert_eq!(root_fiber.uid(), Some(0));
     assert_eq!(root_fiber.revision(), 1, "dispose 等价于 restart");
-    assert_eq!(cleaned.get(), 1, "restart 卸载根 fiber 名下的 effect（子 fiber）");
+    assert_eq!(
+        cleaned.get(),
+        1,
+        "restart 卸载根 fiber 名下的 effect（子 fiber）"
+    );
 
     // 再来一次 restart：效果相同
     assert!(driver.block_on(root_fiber.restart()).is_ok());
     assert_eq!(root_fiber.revision(), 2);
     assert_eq!(root_fiber.state(), FiberState::Active);
-    assert_eq!(child.state(), FiberState::Disposed, "子 fiber 已随父的卸载被 dispose");
+    assert_eq!(
+        child.state(),
+        FiberState::Disposed,
+        "子 fiber 已随父的卸载被 dispose"
+    );
     assert!(root_fiber.effects().is_empty());
 }
 

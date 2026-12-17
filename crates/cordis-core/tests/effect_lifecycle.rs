@@ -53,14 +53,23 @@ fn t_life_01_effect_is_visible_to_reentrant_owner_restart_and_awaited() {
     assert_eq!(fiber.state(), FiberState::Active);
 
     let log = log.borrow().clone();
-    let apply = log.iter().position(|item| *item == "apply").expect("apply 跑过");
-    let setup = log.iter().position(|item| *item == "setup").expect("setup 跑完");
+    let apply = log
+        .iter()
+        .position(|item| *item == "apply")
+        .expect("apply 跑过");
+    let setup = log
+        .iter()
+        .position(|item| *item == "setup")
+        .expect("setup 跑完");
     let cleanup = log
         .iter()
         .position(|item| *item == "cleanup")
         .expect("cleanup 跑完");
     assert!(apply < setup, "setup 在 apply 之后: {log:?}");
-    assert!(setup < cleanup, "cleanup 在 setup 之后（restart 等到了两者）: {log:?}");
+    assert!(
+        setup < cleanup,
+        "cleanup 在 setup 之后（restart 等到了两者）: {log:?}"
+    );
 }
 
 /// T-LIFE-02 · 同步 setup 抛出时回滚已收集 cleanup 与 owner-list 条目。
@@ -180,7 +189,10 @@ fn t_life_04_plain_teardown_is_synchronous_and_public_disposer_runs_once() {
     // 普通 teardown：第一次 poll 就 Ready，不需要额外轮询
     let mut future = Box::pin(disposer.dispose());
     assert!(
-        matches!(poll_once(&mut future, &support::flag_waker().0), std::task::Poll::Ready(())),
+        matches!(
+            poll_once(&mut future, &support::flag_waker().0),
+            std::task::Poll::Ready(())
+        ),
         "同步清理就地完成"
     );
     assert_eq!(runs.get(), 1);
@@ -259,11 +271,9 @@ fn t_life_06_registration_allowed_while_pending_or_loading() {
     // PENDING：依赖查不到实现的子 fiber
     let pending = root
         .plugin(
-            TestPlugin::with_inject(
-                "pending-child",
-                Inject::of(&["svc"]),
-                |_ctx| Box::pin(async { Ok(()) }),
-            ),
+            TestPlugin::with_inject("pending-child", Inject::of(&["svc"]), |_ctx| {
+                Box::pin(async { Ok(()) })
+            }),
             Value::Null,
         )
         .unwrap();
@@ -325,7 +335,8 @@ fn t_life_10_loading_parent_joins_child_cleanup_started_before_snapshot() {
                             log.borrow_mut().push("child-cleanup");
                         }))
                     })?;
-                    let _ = child.dispose();
+                    // 先把清理启动起来（不等它）：触发了就够，等待留给父 fiber 的卸载。
+                    drop(child.dispose());
                     Ok(())
                 })
             }),
@@ -364,19 +375,28 @@ fn b1_sync_effect_setup_panic_converges_and_rolls_back() {
     let outcome = root.effect("exploding", move |scope| {
         let log = log_in.clone();
         scope.effect("inner", move |_scope| {
-            Ok(Disposer::from_fn(move || log.borrow_mut().push("rolled-back")))
+            Ok(Disposer::from_fn(move || {
+                log.borrow_mut().push("rolled-back")
+            }))
         })?;
         panic!("setup panics");
     });
 
     let error = outcome.expect_err("setup 里的 panic 要收敛成一个错误");
-    assert_eq!(error.code, ErrorCode::PluginPanicked, "panic 归 plugin.panicked");
+    assert_eq!(
+        error.code,
+        ErrorCode::PluginPanicked,
+        "panic 归 plugin.panicked"
+    );
     assert_eq!(
         log.borrow().as_slice(),
         &["rolled-back"],
         "panic 前收集到的清理要回滚（同步，effect() 返回前完成）"
     );
-    assert!(root.fiber().effects().is_empty(), "panic 的 effect 不留条目");
+    assert!(
+        root.fiber().effects().is_empty(),
+        "panic 的 effect 不留条目"
+    );
 
     // 内核状态没被弄坏：还能继续注册，而且 owner 的卸载不会挂在 setup 屏障上
     let disposer = root

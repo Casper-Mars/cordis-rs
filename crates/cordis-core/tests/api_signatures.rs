@@ -14,7 +14,7 @@ use std::rc::Rc;
 
 use cordis_core::{
     Config, ConfigError, Context, CordisError, Disposer, EffectScope, ErrorCode, Fiber, FiberState,
-    Inject, InterceptValue, Label, LocalBoxFuture, LocalSpawner, Logger, LogLevel, ServiceName,
+    Inject, InterceptValue, Label, LocalBoxFuture, LocalSpawner, LogLevel, Logger, ServiceName,
 };
 use serde_json::Value;
 
@@ -34,6 +34,16 @@ impl Config for DemoConfig {
         }
     }
 }
+
+/// `ctx.inject` 的匿名插件体形状。
+type InjectApply = fn(Context) -> LocalBoxFuture<'static, Result<(), CordisError>>;
+/// 同步 effect 的 init 形状（`ctx.effect` / `EffectScope::effect`）。
+type EffectInit = fn(&EffectScope) -> Result<Disposer, CordisError>;
+/// 异步 effect 的 init 形状（`ctx.effect_async` / `EffectScope::effect_async`）。
+type EffectAsyncInit = std::future::Ready<Result<Disposer, CordisError>>;
+/// `Plugin::apply` 的形状：`self: Rc<Self>, ctx, config` → 一段 `!Send` 未来。
+type PluginApply =
+    fn(Rc<SignaturePlugin>, Context, Value) -> LocalBoxFuture<'static, Result<(), CordisError>>;
 
 fn assert_config_shape<C: Config>() {
     // fn validate(raw: &Value) -> Result<Self, ConfigError>
@@ -78,11 +88,15 @@ impl<T: cordis_core::Plugin> PluginShape for T {}
 
 // ---------- API-6：Fiber 的签名 ----------
 
-fn assert_await_settled(fiber: &Fiber) -> impl std::future::Future<Output = Result<(), CordisError>> + 'static {
+fn assert_await_settled(
+    fiber: &Fiber,
+) -> impl std::future::Future<Output = Result<(), CordisError>> + 'static {
     fiber.await_settled()
 }
 
-fn assert_restart(fiber: &Fiber) -> impl std::future::Future<Output = Result<(), CordisError>> + 'static {
+fn assert_restart(
+    fiber: &Fiber,
+) -> impl std::future::Future<Output = Result<(), CordisError>> + 'static {
     fiber.restart()
 }
 
@@ -123,42 +137,21 @@ fn api_signatures_match_design_v1_1() {
     // API-3：ctx.plugin / ctx.inject
     let _: fn(&Context, SignaturePlugin, Value) -> Result<Fiber, CordisError> =
         Context::plugin::<SignaturePlugin>;
-    let _: fn(
-        &Context,
-        Inject,
-        fn(Context) -> LocalBoxFuture<'static, Result<(), CordisError>>,
-    ) -> Result<Fiber, CordisError> =
-        Context::inject::<fn(Context) -> LocalBoxFuture<'static, Result<(), CordisError>>>;
+    let _: fn(&Context, Inject, InjectApply) -> Result<Fiber, CordisError> =
+        Context::inject::<InjectApply>;
     // apply(self: Rc<Self>, ctx, config) -> LocalBoxFuture<Result<(), CordisError>>
-    let _: fn(
-        Rc<SignaturePlugin>,
-        Context,
-        Value,
-    ) -> LocalBoxFuture<'static, Result<(), CordisError>> =
-        <SignaturePlugin as cordis_core::Plugin>::apply;
+    let _: PluginApply = <SignaturePlugin as cordis_core::Plugin>::apply;
 
     // API-4：ctx.effect / ctx.effect_async / EffectScope
-    let _: fn(
-        &Context,
-        &str,
-        fn(&EffectScope) -> Result<Disposer, CordisError>,
-    ) -> Result<Disposer, CordisError> =
-        Context::effect::<fn(&EffectScope) -> Result<Disposer, CordisError>>;
+    let _: fn(&Context, &str, EffectInit) -> Result<Disposer, CordisError> =
+        Context::effect::<EffectInit>;
     // 注册门要能被调用方观察到（M1）：effect_async 与 effect 一样返回 Result。
-    let _: fn(
-        &Context,
-        &str,
-        std::future::Ready<Result<Disposer, CordisError>>,
-    ) -> Result<Disposer, CordisError> =
-        Context::effect_async::<std::future::Ready<Result<Disposer, CordisError>>>;
-    let _: fn(&EffectScope, &str, fn(&EffectScope) -> Result<Disposer, CordisError>) -> Result<Disposer, CordisError> =
-        EffectScope::effect::<fn(&EffectScope) -> Result<Disposer, CordisError>>;
-    let _: fn(
-        &EffectScope,
-        &str,
-        std::future::Ready<Result<Disposer, CordisError>>,
-    ) -> Result<Disposer, CordisError> =
-        EffectScope::effect_async::<std::future::Ready<Result<Disposer, CordisError>>>;
+    let _: fn(&Context, &str, EffectAsyncInit) -> Result<Disposer, CordisError> =
+        Context::effect_async::<EffectAsyncInit>;
+    let _: fn(&EffectScope, &str, EffectInit) -> Result<Disposer, CordisError> =
+        EffectScope::effect::<EffectInit>;
+    let _: fn(&EffectScope, &str, EffectAsyncInit) -> Result<Disposer, CordisError> =
+        EffectScope::effect_async::<EffectAsyncInit>;
     let _: fn(&EffectScope) -> &str = EffectScope::label;
     let _: fn(&Disposer) -> cordis_core::DisposerFuture = Disposer::dispose;
 
@@ -232,7 +225,9 @@ fn api_signatures_are_usable_end_to_end() {
     assert_eq!(fiber.state(), FiberState::Active);
 
     // API-1：作用域树
-    let scoped = root.isolate("svc".into(), None).intercept("svc".into(), Rc::new(1u32));
+    let scoped = root
+        .isolate("svc".into(), None)
+        .intercept("svc".into(), Rc::new(1u32));
     assert!(scoped.scope_label("svc").is_some());
 
     // API-4：同步 effect + 异步 effect（D-M1-05 的 EffectScope 与 effect_async）
@@ -246,7 +241,8 @@ fn api_signatures_are_usable_end_to_end() {
     assert!(!async_disposer.is_disposed());
 
     // API-7：配置校验失败 → config.invalid
-    let good = DemoConfig::validate(&serde_json::json!({"enabled": false})).expect("缺省与显式值都合法");
+    let good =
+        DemoConfig::validate(&serde_json::json!({"enabled": false})).expect("缺省与显式值都合法");
     assert!(!good.enabled);
     let bad = DemoConfig::validate(&serde_json::json!({"enabled": "nope"}));
     assert!(bad.is_err());
@@ -263,7 +259,9 @@ fn api_signatures_are_usable_end_to_end() {
 
     // API-6：restart / update / dispose
     assert!(driver.block_on(fiber.restart()).is_ok());
-    assert!(driver.block_on(fiber.update(serde_json::json!({"v": 1}))).is_ok());
+    assert!(driver
+        .block_on(fiber.update(serde_json::json!({"v": 1})))
+        .is_ok());
     driver.block_on(fiber.dispose());
     assert_eq!(fiber.state(), FiberState::Disposed);
 }

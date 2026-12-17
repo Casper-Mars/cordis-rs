@@ -116,7 +116,13 @@ impl Disposer {
         if !matches!(&*self.inner.state.borrow(), DisposerState::Live) {
             return true;
         }
-        match self.inner.effect.borrow().as_ref().and_then(|weak| weak.upgrade()) {
+        match self
+            .inner
+            .effect
+            .borrow()
+            .as_ref()
+            .and_then(|weak| weak.upgrade())
+        {
             Some(node) => node.cleanup_started(),
             None => false,
         }
@@ -124,10 +130,8 @@ impl Disposer {
 
     /// effect 节点的清理句柄：dispose 这个 Disposer 等于清掉该 effect 的整棵子树。
     pub(crate) fn for_effect(node: Rc<EffectNode>, hook: Rc<dyn Fn()>) -> Self {
-        let handle = Self::from_future(EffectCleanupWait {
-            node: node.clone(),
-        })
-        .with_panic_hook(hook);
+        let handle =
+            Self::from_future(EffectCleanupWait { node: node.clone() }).with_panic_hook(hook);
         *handle.inner.effect.borrow_mut() = Some(Rc::downgrade(&node));
         handle
     }
@@ -215,10 +219,9 @@ impl Future for DisposerFuture {
         }
         // 取出来再 poll：清理 future 内部可能重入同一个 Disposer（不能持有借用）。
         let mut running = self.inner.running.borrow_mut().take();
-        let polled = match running.as_mut() {
-            Some(fut) => Some(catch_unwind(AssertUnwindSafe(|| fut.as_mut().poll(cx)))),
-            None => None,
-        };
+        let polled = running
+            .as_mut()
+            .map(|fut| catch_unwind(AssertUnwindSafe(|| fut.as_mut().poll(cx))));
         match polled {
             // 没有 future 可 poll：另一个等待方正拿着它。挂到这次清理的信号上，别丢唤醒。
             None => {
@@ -341,12 +344,11 @@ impl EffectNode {
     /// 记一条 `plugin.panicked` 日志（panic 收口用）。
     fn log_panic(&self, what: &str) {
         if let Some(cell) = self.owner.upgrade() {
-            Logger::new(Rc::from("cordis.effect"), cell.uid(), cell.kernel.clone())
-                .log_error_code(
-                    LogLevel::Error,
-                    ErrorCode::PluginPanicked,
-                    format!("{what} of effect {} panicked", self.label),
-                );
+            Logger::new(Rc::from("cordis.effect"), cell.uid(), cell.kernel.clone()).log_error_code(
+                LogLevel::Error,
+                ErrorCode::PluginPanicked,
+                format!("{what} of effect {} panicked", self.label),
+            );
         }
     }
 }

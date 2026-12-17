@@ -294,7 +294,11 @@ impl RecordingSink {
 
     /// 取某个级别的记录数。
     pub fn count(&self, level: LogLevel) -> usize {
-        self.records.borrow().iter().filter(|r| r.level == level).count()
+        self.records
+            .borrow()
+            .iter()
+            .filter(|r| r.level == level)
+            .count()
     }
 
     /// 取带某个错误码的记录数。

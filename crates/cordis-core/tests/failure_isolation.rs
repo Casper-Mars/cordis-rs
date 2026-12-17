@@ -46,9 +46,7 @@ fn s_fail_01_single_plugin_failure_does_not_affect_other_fibers() {
     let broken = root
         .plugin(
             TestPlugin::new("broken", |_ctx| {
-                Box::pin(async {
-                    Err(CordisError::new(ErrorCode::PluginInvalid, "broken plugin"))
-                })
+                Box::pin(async { Err(CordisError::new(ErrorCode::PluginInvalid, "broken plugin")) })
             }),
             Value::Null,
         )
@@ -64,7 +62,11 @@ fn s_fail_01_single_plugin_failure_does_not_affect_other_fibers() {
         broken.error().map(|error| error.code),
         Some(ErrorCode::PluginInvalid)
     );
-    assert_eq!(root.fiber().state(), FiberState::Active, "根 fiber 不受影响");
+    assert_eq!(
+        root.fiber().state(),
+        FiberState::Active,
+        "根 fiber 不受影响"
+    );
 
     // 失败可观察：logger 记了一条带错误码的 error（internal/status 在下一张卡）
     let records = sink.records();
@@ -184,7 +186,9 @@ fn m2_sync_cleanup_panic_is_isolated_and_logged() {
                     })?;
                     ctx.effect("survivor", move |_scope| {
                         let survivors = survivors.clone();
-                        Ok(Disposer::from_fn(move || survivors.set(survivors.get() + 1)))
+                        Ok(Disposer::from_fn(move || {
+                            survivors.set(survivors.get() + 1)
+                        }))
                     })?;
                     Ok(())
                 })
@@ -195,7 +199,11 @@ fn m2_sync_cleanup_panic_is_isolated_and_logged() {
 
     assert!(driver.block_on(fiber.await_settled()).is_ok());
     driver.block_on(fiber.dispose());
-    assert_eq!(fiber.state(), FiberState::Disposed, "清理 panic 不影响卸载收敛");
+    assert_eq!(
+        fiber.state(),
+        FiberState::Disposed,
+        "清理 panic 不影响卸载收敛"
+    );
     assert_eq!(survivors.get(), 1, "其它清理照常跑（失败隔离）");
     assert!(
         sink.count_code(ErrorCode::PluginPanicked) >= 1,

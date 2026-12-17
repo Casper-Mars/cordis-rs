@@ -19,9 +19,7 @@ use serde_json::Value;
 
 use crate::config::Config;
 use crate::context::{Context, ContextNode, InterceptOverlay, ScopeOverlay};
-use crate::effect::{
-    snapshot, EffectCleanupWait, Disposer, EffectNode, EffectSnapshot,
-};
+use crate::effect::{snapshot, Disposer, EffectCleanupWait, EffectNode, EffectSnapshot};
 use crate::error::{inactive_context, inactive_effect, CordisError, ErrorCode};
 use crate::inject::Inject;
 use crate::kernel::{guard_result, guard_unit, KernelState, PluginKey, Signal, SpawnOutcome};
@@ -92,10 +90,7 @@ impl PluginRuntime {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Epoch {
     Inactive,
-    Active {
-        revision: u64,
-        deps: Vec<u64>,
-    },
+    Active { revision: u64, deps: Vec<u64> },
 }
 
 impl Epoch {
@@ -458,7 +453,8 @@ impl FiberCell {
     /// 是否要（重新）激活：epoch 变了，或配置轮次变了（§6.4，m2）。
     fn needs_load(&self, epoch: &Epoch) -> bool {
         epoch != &*self.applied_epoch.borrow()
-            || (epoch.is_active() && self.config_revision.get() != self.applied_config_revision.get())
+            || (epoch.is_active()
+                && self.config_revision.get() != self.applied_config_revision.get())
     }
 
     fn accept_activation(&self, epoch: Epoch, config_revision: u64) {
@@ -824,17 +820,18 @@ pub(crate) fn spawn_plugin<P: crate::plugin::Plugin>(
     let inject = plugin.inject();
     let plugin = Rc::new(plugin);
     let apply_plugin = plugin.clone();
-    let apply: ApplyFn = Rc::new(move |ctx: Context, raw: Rc<dyn Any>| {
-        match raw.downcast::<P::Config>() {
-            Ok(typed) => apply_plugin.clone().apply(ctx, (*typed).clone()),
-            Err(_) => Box::pin(async {
-                Err(CordisError::new(
-                    ErrorCode::PluginInvalid,
-                    "plugin config type mismatch",
-                ))
-            }) as LocalBoxFuture<'static, Result<(), CordisError>>,
-        }
-    });
+    let apply: ApplyFn =
+        Rc::new(
+            move |ctx: Context, raw: Rc<dyn Any>| match raw.downcast::<P::Config>() {
+                Ok(typed) => apply_plugin.clone().apply(ctx, (*typed).clone()),
+                Err(_) => Box::pin(async {
+                    Err(CordisError::new(
+                        ErrorCode::PluginInvalid,
+                        "plugin config type mismatch",
+                    ))
+                }) as LocalBoxFuture<'static, Result<(), CordisError>>,
+            },
+        );
     let builder: ConfigBuilder = Rc::new(move |raw: &Value| {
         let typed = P::Config::validate(raw).map_err(CordisError::from)?;
         Ok(Rc::new(typed) as Rc<dyn Any>)

@@ -87,6 +87,8 @@
 
 #![deny(missing_docs)]
 #![deny(rustdoc::broken_intra_doc_links)]
+// 内核里没有 unsafe：加了之后任何 unsafe 都编不过（设计 §5.2：状态是 Rc / RefCell，不碰裸指针）。
+#![forbid(unsafe_code)]
 
 mod config;
 mod context;

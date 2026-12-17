@@ -38,8 +38,8 @@ fn s_reentrant_01_registering_an_effect_from_a_disposer_is_rejected() {
                         scope.effect("inner", move |_scope| {
                             Ok(Disposer::from_fn(move || {
                                 // 清理里再注册：门已经关了
-                                let nested = nested_ctx
-                                    .effect("nested", |_scope| Ok(Disposer::noop()));
+                                let nested =
+                                    nested_ctx.effect("nested", |_scope| Ok(Disposer::noop()));
                                 nested_codes
                                     .borrow_mut()
                                     .push(nested.expect_err("清理里注册必须被拒绝").code);
@@ -54,8 +54,8 @@ fn s_reentrant_01_registering_an_effect_from_a_disposer_is_rejected() {
                             }))
                         })?;
                         Ok(Disposer::from_fn(move || {
-                            let outer = outer_ctx
-                                .effect("outer-nested", |_scope| Ok(Disposer::noop()));
+                            let outer =
+                                outer_ctx.effect("outer-nested", |_scope| Ok(Disposer::noop()));
                             outer_codes
                                 .borrow_mut()
                                 .push(outer.expect_err("清理里注册必须被拒绝").code);
@@ -71,11 +71,7 @@ fn s_reentrant_01_registering_an_effect_from_a_disposer_is_rejected() {
     assert!(driver.block_on(fiber.await_settled()).is_ok());
     driver.block_on(fiber.dispose());
 
-    assert_eq!(
-        *async_done.borrow(),
-        1,
-        "嵌套 effect 的 disposer 跑过一次"
-    );
+    assert_eq!(*async_done.borrow(), 1, "嵌套 effect 的 disposer 跑过一次");
     assert_eq!(
         codes.borrow().as_slice(),
         &[

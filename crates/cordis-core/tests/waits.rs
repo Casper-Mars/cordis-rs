@@ -7,12 +7,11 @@
 mod support;
 
 use std::future::Future;
-use std::pin::Pin;
 use std::task::{Context as TaskContext, Poll};
 
 use cordis_core::{Disposer, FiberState};
 use serde_json::Value;
-use support::{flag_waker, poll_once, TestDriver, TestPlugin};
+use support::{flag_waker, TestDriver, TestPlugin};
 
 /// 只在被 wake 过之后才允许复 poll 的执行器。
 struct WakeOnlyExecutor {
@@ -153,11 +152,9 @@ fn update_schedules_a_single_transition_round() {
     assert!(driver.block_on(fiber.await_settled()).is_ok());
 
     let before = driver.spawns();
-    assert!(driver.block_on(fiber.update(serde_json::json!({ "v": 1 }))).is_ok());
+    assert!(driver
+        .block_on(fiber.update(serde_json::json!({ "v": 1 })))
+        .is_ok());
     assert_eq!(driver.spawns() - before, 1, "一次 update 只排一轮转移");
     assert_eq!(fiber.state(), FiberState::Active);
-}
-
-fn _assert_poll_once_signature(_: fn(&mut Pin<Box<dyn Future<Output = ()>>>, &std::task::Waker) -> Poll<()>) {
-    let _ = poll_once::<dyn Future<Output = ()>>;
 }

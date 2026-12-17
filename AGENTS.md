@@ -29,19 +29,30 @@
 
 ```bash
 make lint-wiki                       # docs/wiki/*.md 与 wiki/index.md 锚点存活检查
+cargo fmt -p cordis-core -- --check  # 风格门：rustfmt 默认风格（仓库不放自定义 rustfmt.toml）
+cargo clippy -p cordis-core --all-targets -- -D warnings   # lint 门：warning 也当红
 cargo build -p cordis-core           # 构建内核 crate（`missing_docs` 是拒绝项：公开 API 必须带文档）
 cargo test -p cordis-core            # 行为基线用例（T-LIFE-* / S-*）与签名用例（API-*）
 cargo tree -p cordis-core -e normal  # 依赖边界：只有 std + futures trait + serde_json，无 tokio / 异步运行时 / HTTP
 git log --oneline -10
 ```
 
-cargo 命令在项目开发容器里跑（agent 容器不装 toolchain）：
+这些门也串在 `make` 里：`make lint-fmt` / `make lint-clippy` / `make lint`（= wiki + rustfmt + clippy）。
+
+cargo 命令在项目开发容器里跑（agent 容器不装 toolchain；项目容器里已装 clippy / rustfmt 组件）：
 
 ```bash
 docker exec -e CARGO_TARGET_DIR=/target -w /work/<worktree 相对 repos 的路径> dsh-cordis-rs-dev bash -c '<cmd>'
 ```
 
-工作区：仓库根 `Cargo.toml` 是 workspace，成员为 `crates/cordis-core`。
+在 agent 容器里用 make 跑 Rust 门（容器里没有 make / toolchain，两边都得指过去）：
+
+```bash
+make lint CARGO_RUN='docker exec -e CARGO_TARGET_DIR=/target -w /work/<worktree 相对 repos 的路径> dsh-cordis-rs-dev cargo'
+```
+
+工作区：仓库根 `Cargo.toml` 是 workspace，成员为 `crates/cordis-core`。crate 根开
+`#![deny(missing_docs)]` 与 `#![forbid(unsafe_code)]`。
 
 执行器：`cordis-core` 只声明 `LocalSpawner` 这一个单方法 trait，不带执行器也不带驱动入口；
 任务由注入的执行器驱动（`Context::root_with_spawner`）。测试侧的最小驱动在

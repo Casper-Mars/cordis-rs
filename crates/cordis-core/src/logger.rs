@@ -106,7 +106,12 @@ impl Logger {
     }
 
     /// 内核失败路径用：带错误码的日志。
-    pub(crate) fn log_error_code(&self, level: LogLevel, code: ErrorCode, message: impl Into<String>) {
+    pub(crate) fn log_error_code(
+        &self,
+        level: LogLevel,
+        code: ErrorCode,
+        message: impl Into<String>,
+    ) {
         self.emit(level, message.into(), Some(code));
     }
 

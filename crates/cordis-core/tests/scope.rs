@@ -25,7 +25,11 @@ fn s_scope_01_extend_does_not_mutate_parent() {
     let child = root.extend();
     assert_ne!(child.id(), root.id(), "子节点有自己的序号");
     assert_eq!(child.parent().map(|ctx| ctx.id()), Some(root.id()));
-    assert_eq!(child.fiber().uid(), root.fiber().uid(), "extend 不改归属 fiber");
+    assert_eq!(
+        child.fiber().uid(),
+        root.fiber().uid(),
+        "extend 不改归属 fiber"
+    );
 
     // 子上的作用域与 intercept 只落在新节点上
     let scoped = child.isolate("metrics".into(), None);
@@ -35,8 +39,14 @@ fn s_scope_01_extend_does_not_mutate_parent() {
 
     let layered = child.intercept("metrics".into(), value(7));
     assert_eq!(layered.intercept_layers("metrics", None).len(), 1);
-    assert!(child.intercept_layers("metrics", None).is_empty(), "不改父节点");
-    assert!(root.intercept_layers("metrics", None).is_empty(), "不改祖先");
+    assert!(
+        child.intercept_layers("metrics", None).is_empty(),
+        "不改父节点"
+    );
+    assert!(
+        root.intercept_layers("metrics", None).is_empty(),
+        "不改祖先"
+    );
 }
 
 /// S-SCOPE-02 · K2：`isolate(name, label)` 只改一个名字的标签。
@@ -68,14 +78,22 @@ fn s_scope_03_same_label_merges_scope() {
     let label = first.scope_label("svc").expect("svc 有覆盖");
 
     let merged = root.isolate("svc".into(), Some(label));
-    assert_eq!(merged.scope_label("svc"), Some(label), "同 label 合并成同一作用域");
+    assert_eq!(
+        merged.scope_label("svc"),
+        Some(label),
+        "同 label 合并成同一作用域"
+    );
 
     // 合并后的作用域沿子上下文继承
     let deeper = merged.extend().isolate("other".into(), None);
     assert_eq!(deeper.scope_label("svc"), Some(label));
 
     let fresh = root.isolate("svc".into(), None);
-    assert_ne!(fresh.scope_label("svc"), Some(label), "不给 label 就是新作用域");
+    assert_ne!(
+        fresh.scope_label("svc"),
+        Some(label),
+        "不给 label 就是新作用域"
+    );
 }
 
 /// S-SCOPE-04 · K12：intercept 合并顺序——注入处元数据最低，随后祖先层（离根近的在前）。
