@@ -1,0 +1,28 @@
+# 概念页：内核运行时
+
+## 一句话
+
+**单线程逻辑内核 + 两级插件模型**：确定性顺序、可逆 effect、类型化对象服务。
+
+## 单线程逻辑运行时
+
+- 采用 `tokio` current_thread + `LocalSet`；Context / Fiber / Registry 状态 `!Send`（`Rc` + `RefCell`），只有 I/O 异步。
+- 为什么：对齐 Cordis 在 JS 中的确定性语义；dsh 补丁 #6 的重入/顺序竞态在单线程下天然消解；插件作者无需处理 `Send` 和线程本地会话。
+- 需要并行时：开多个 Runtime（多 realm），跨 realm 走消息；**不要把内核改成共享并发**（`docs/technical-design.md#单线程逻辑运行时`）。
+
+## 两级插件模型
+
+- **Tier 1 原生 Rust 插件**：`Plugin` trait（Config + Input + inject + apply）；服务存 `Rc<dyn Any>`，对象/回调/闭包零序列化传递。loader / timer / logger / hmr 都在这一级。
+- **Tier 2 动态插件（可选）**：内核只认 `PluginLoader` trait。候选主路径 Wasm Component（WIT + wasmtime）；受信任内部插件可评估 cdylib 句柄 ABI；不采用 JSON 边界（`docs/technical-design.md#两级插件模型`）。
+
+## 不变式（别碰）
+
+1. **Effect 归属**：每个 effect 属于一个 generation；卸载先关闭注册门 → 逆序清理 → 等异步清理；卸载期注册直接失败（`docs/technical-design.md#可逆 Effect`）。
+2. **配置两段式**：`raw config AST →（inject 就绪后）resolved config`；volatile 字段单独提交不 remount。
+3. **Patch 语义**：按序应用；`insert` 立即建索引、后续可覆盖；未命中告警跳过。
+4. **动态后端隔离**：内核零特化；移除 Tier 2 仍可编译运行。
+5. **不逐行翻译 JS**：不实现 Proxy/GC/`this`/模块缓存（`docs/technical-design.md#不逐行复刻 JS 实现细节`）。
+
+## 规划 crate
+
+`cordis-core` · `cordis-loader` · `cordis-runtime` · `cordis-sdk` · `cordis-wasm`（可选） · `cordis-cdylib`（可选） · `plugins/`。

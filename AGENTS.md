@@ -1,23 +1,61 @@
 # AGENTS.md — cordis-rs
 
-面向在本仓库工作的 AI Agent / 贡献者的导航与规则。
+> 面向在本仓库工作的 AI 编码代理与开发者。**先读这一份**，再翻设计文档与 wiki。
+> 当前无代码，事实源是 `docs/`；代码落地后事实源切到代码。
 
-## 先读
+## 1. 这是什么
 
-1. [docs/wiki/README.md](docs/wiki/README.md) — LLM Wiki 入口，按问题找页面。
-2. [docs/roadmap.md](docs/roadmap.md) — 里程碑 M0–M6 与退出条件。
-3. 相关权威文档：[technical-design.md](docs/technical-design.md) · [plugin-distribution.md](docs/plugin-distribution.md) · [embedding-compatibility.md](docs/embedding-compatibility.md)。
+用 Rust 重写 **deepseek-harness 所用 Cordis V4 + loader** 的全部核心能力的可嵌入 agent 内核（harness SDK）。
 
-## 当前阶段
+- 不是逐行翻译 JS Cordis，不兼容现有 JS 插件。
+- 单线程逻辑内核（tokio current_thread + LocalSet）+ 两级插件模型（Tier 1 原生 Rust / Tier 2 可选 Wasm Component）。
+- 外壳 - 协议 - 内核三层；宿主能力走 Host Ports（Web/服务/桌面/移动/CLI 均可套壳）。
+- 插件分发（候选主路径）：WIT → `wasm32-wasip2` `.wasm` → OCI（`wkg`）→ 宿主 CLI `plugin add`。
 
-- 方案设计完成，代码未开始；下一步是 M0（issue #1）：产出 `docs/parity.md` 与 `docs/test-baseline.md`。
-- 未决问题见 [docs/wiki/07-decisions-open-questions.md](docs/wiki/07-decisions-open-questions.md)，未确认前不要按猜测写实现。
+## 2. 目录结构
 
-## 工作规则
+| 路径 | 职责 |
+|---|---|
+| `docs/technical-design.md` | 技术方案（17 章） |
+| `docs/plugin-distribution.md` | 插件构建-发布-安装（Wasm Component） |
+| `docs/embedding-compatibility.md` | 外壳-协议-内核三层兼容性 + Host Ports |
+| `docs/roadmap.md` | 路线图 v0.2：M0–M6 |
+| `wiki/` | 知识层：改哪儿 / 别碰哪儿 / 为什么。入口 `wiki/index.md`；锚点 `路径#符号`，`make lint-wiki` 校验 |
+| `scripts/lint-wiki.sh` | wiki 自检脚本 |
+| `AGENTS.md` | 本文件：Agent/贡献者导航与规则 |
 
-- 文档语言：中文。
-- 改设计/路线图/分发方案时，同步更新 `docs/*.md` 与 `docs/wiki/` 相关页面；新 wiki 页面必须在 `docs/wiki/README.md` 的索引表中登记。
-- 决策确认后：从 Open 移到 Decisions（写日期与出处），并同步相关文档。
-- 本仓库「不逐行翻译 JS Cordis」；保持单线程逻辑内核、Host Ports 注入等设计红线。
-- 不修改 `docs/wiki` 之外的源文档粘贴式复制；wiki 只做摘要 + 链接。
-- 提交信息遵循 `<type>: <摘要>`（如 `docs: ...`、`feat: ...`）。
+## 3. 常用命令
+
+```bash
+make lint-wiki   # docs/wiki/*.md 与 wiki/index.md 锚点存活检查
+git log --oneline -10
+```
+
+（当前无构建/测试命令；代码落地后补充。）
+
+## 4. 设计不变式（别碰）
+
+1. **单线程逻辑运行时**：Context/Fiber/Registry 状态 `!Send`；并行靠多 Runtime，不改共享并发。
+2. **Effect 归属**：按 generation 拥有；卸载先关闭注册门 → LIFO 清理 → 等异步清理；卸载期注册失败。
+3. **配置两段式**：惰性求值（inject 就绪后）+ volatile 不 remount。
+4. **动态后端隔离**：内核只依赖 `PluginLoader`；移除 Tier 2 仍可编译运行。
+5. **不逐行翻译 JS**：不实现 Proxy/GC/`this`/模块缓存；不让 JSON/.so 做主干。
+6. **Host Ports**：LLM/Storage/Workspace/ToolExecutor/ApprovalPolicy/Secrets/Telemetry/Clock 全部接口注入。
+
+## 5. 当前阶段与工作方式
+
+- 方案设计完成；下一步 M0（issue #1）：产出 `docs/parity.md` 与 `docs/test-baseline.md`。
+- 未决问题见 `wiki/decisions.md`（Open 区）；未确认前不要按猜测写实现。
+- 改设计/路线图/分发方案时：同步改 `docs/*.md`，再改 `wiki/` 对应页；新 wiki 页必须登记到 `wiki/index.md`。
+- 决策确认后从 Open 移到 Decisions（写日期 + 出处）。
+- 本仓库 wiki 规则参考 `echuan` 项目：`wiki/` 小写、`wiki/index.md` 双向索引、锚点用符号不用行号、`make lint-wiki` 门禁。
+
+## 6. 提交
+
+- Conventional Commits，正文中文：`docs: ...` / `feat: ...` / `fix: ...`
+- 一个提交只做一件事；删除旧文档与新增替代文档可同一提交说明清楚。
+
+## 7. 相关链接
+
+- Feishu 技术方案：https://www.feishu.cn/docx/POsfdPTyno2ICtxrNMBcji8pn9g
+- GitHub：https://github.com/Casper-Mars/cordis-rs （private）

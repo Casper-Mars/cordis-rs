@@ -1,0 +1,35 @@
+# wiki 索引
+
+设计知识层。回答三件事：**改哪儿、别碰哪儿、为什么**。
+事实源：当前为 `docs/` 中的权威设计文档；代码落地后以代码为准。历史在 git log。
+锚点写「路径 + # + 符号」，不写行号；`make lint-wiki` 校验锚点存活与索引一致。
+
+## 模型与机制
+
+| 页面 | 一句话 | 主锚点 |
+|---|---|---|
+| [concepts/kernel-runtime](concepts/kernel-runtime.md) | 单线程逻辑内核 + 两级插件模型；确定性顺序与可逆 effect | `docs/technical-design.md#单线程逻辑运行时` |
+| [concepts/capabilities-parity](concepts/capabilities-parity.md) | 必须保留的 11 类 Cordis 能力；dsh 补丁 #6/#15/#22 是设计前提 | `docs/technical-design.md#必须保留的核心能力` |
+| [modules/loader-config](modules/loader-config.md) | 配置两段式（惰性求值 + volatile）+ entry/patch 语义 | `docs/technical-design.md#惰性求值` |
+| [modules/wasm-plugin-runtime](modules/wasm-plugin-runtime.md) | WIT 契约 + wasmtime 加载 + 权限/限额/热换 | `docs/plugin-distribution.md#Component::from_file` |
+| [concepts/landscape](concepts/landscape.md) | 其他 cordis-rs 实现与 harness SDK 竞品；差异在插件模型与分发 | `docs/technical-design.md#背景与问题` |
+
+## 交付与运维
+
+| 页面 | 一句话 | 主锚点 |
+|---|---|---|
+| [ops/plugin-distribution](ops/plugin-distribution.md) | 构建 wasm32-wasip2、OCI/wkg 发布、宿主 CLI 安装与 lockfile | `docs/plugin-distribution.md#wkg oci push` |
+| [ops/embedding-shells](ops/embedding-shells.md) | 外壳-协议-内核三层；Host Ports；Web/桌面/移动/服务矩阵 | `docs/embedding-compatibility.md#Host Ports` |
+| [ops/roadmap](ops/roadmap.md) | M0–M6 里程碑、issues #1–#7、退出条件与 kill criteria | `docs/roadmap.md#M0` |
+| [decisions](decisions.md) | 已定决策 D1–D8 与未决问题；决策正文在 git log | `docs/technical-design.md#单线程逻辑运行时` |
+
+## 陷阱
+
+| 页面 | 一句话 | 主锚点 |
+|---|---|---|
+| [pitfalls/porting-cordis](pitfalls/porting-cordis.md) | 不逐行翻译 JS；不让 JSON/.so 做主干；移动端 JIT/子进程限制 | `docs/technical-design.md#不逐行复刻 JS 实现细节` |
+
+## 与历史的关系
+
+`docs/` 是当前权威设计文档；本目录是导航与摘要，与 `docs/` 冲突时以 `docs/` 为准，然后回来改这里。
+代码落地后，锚点从设计文档章节切换到代码符号（路径 + # + 符号），事实源切到代码。

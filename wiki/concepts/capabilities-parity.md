@@ -1,0 +1,23 @@
+# 概念页：核心能力与 dsh Parity
+
+## 必须保留的 11 类能力
+
+Context 树（isolate / intercept）· 依赖注入与收敛 · Fiber 生命周期 · 可逆 Effect · 五种事件派发 + filter · 配置 schema/表达式/惰性/volatile · Loader（entry 树/group/include/patch）· 核心插件（timer/logger/include/group/hmr）· HMR · 可观测性 · preset 与 profile 分层（`docs/technical-design.md#必须保留的核心能力`）。
+
+## dsh 本地补丁的红线项
+
+- **#6 生命周期重入加固**：effect owner 先注册再执行、unloading 拒绝新 effect、子 fiber 注册顺序/失败隔离 → M1 必须验收（`docs/technical-design.md#dsh 本地补丁`）。
+- **#15 惰性配置解析**：fiber 激活且 inject 就绪后解析 internal/config。
+- **#22 volatile 配置**：只变 volatile 字段不 remount，发 `loader/volatile-update`。
+- **#11 patch 索引**：`applyEntryPatches` 边插边索引。
+- 其余（#8 include 容错/持久化、#18 disabled 表达式、#20 fiber 身份、#21 logger 释放）按 M0 账本逐条归类；Node 专属补丁换形态或不适用。
+
+## M0 的产出（issue #1）
+
+- `docs/parity.md`：能力/补丁 → 行为描述 → 来源与测试 → Rust 处置（必须/可改形态/不适用/不要）→ 里程碑。
+- `docs/test-baseline.md`：待移植的 dsh 行为用例清单。
+- 确认：表达式方案、preset 归属、动态插件/市场是否保留、宿主语言/插件格式（`docs/roadmap.md#M0`）。
+
+## 表达式未决
+
+dsh 用 `!!js`（如 `process.platform === 'win32'`）。候选：受限表达式 AST + 宿主函数，或可选内嵌 JS 仅用于表达式；M0 定案，不中途混用（`docs/technical-design.md#!!js`）。
