@@ -9,7 +9,7 @@
 1. **插件框架价值 = 容易使用**：插件易写不是瓶颈（AI + 流水线），**安装/升级/治理/分发**才是衡量标准。
 2. **确定性语义第一**：单线程逻辑内核，不引入强制并发约束；并发靠多 Runtime/多实例。
 3. **对象能力不能丢**：Tier 1 插件必须能零序列化传递服务对象与回调。
-4. **动态插件统一格式**：候选主路径为 Wasm Component（WIT 契约 + 单文件跨平台产物 + wasmtime 加载）；Go 宿主路线需先解决 Component Model 支持问题。
+4. **动态插件统一格式**：候选主路径为 Wasm Component（WIT 契约 + 单文件跨平台产物 + wasmtime 加载）；宿主固定 Rust（D12）。
 5. **dsh 踩过的坑直接进设计**：生命周期重入（#6）、惰性配置（#15）、volatile（#22）是 M1/M2 的验收项。
 6. **每阶段有 kill criteria**：前提不成立就停，不硬推。
 
@@ -36,7 +36,7 @@
 - [ ] 通读 `deepseek-harness/vendor/{cordis,loader,include,hmr,group,timer,logger-console}` 源码与 `vendor/README.md` 的 22 条本地补丁。
 - [ ] 逐条登记：能力 / dsh 行为描述 / 来源文件与测试 / Rust 处置（必须 / 可改形态 / 不适用 / 不要）/ 对应里程碑。
 - [ ] 把所有涉及生命周期、effect、配置热更新的 dsh 测试用例列入「行为基线」清单。
-- [ ] 标出开放问题（动态插件需求是否成立、宿主语言选型）；表达式已定（D9：不做）、preset 归属已定（D10：loader / profile 层）。
+- [x] 标出开放问题（表达式、preset 归属、动态插件、宿主语言）——四条均已定：D9 / D10 / 按 M4-M5 门槛（D11）/ D12。
 - [ ] 定义最小 Embedding 契约：Rust 库 API 最小集 + 引擎协议命令/事件 + Host Ports 列表（见 [embedding-compatibility.md](embedding-compatibility.md)）。
 
 **交付物**
@@ -45,7 +45,7 @@
 
 **退出条件**
 - 每个条目都有明确处置，不存在「待定」。
-- 至少确认四个关键决策：表达式方案（已定 D9）、preset 归属（已定 D10）、是否保留动态插件/市场、宿主语言/插件格式。
+- 至少确认四个关键决策：表达式（D9：不做）、preset 归属（D10：loader / profile 层）、动态插件/市场（按 M4/M5 门槛，D11）、宿主语言/插件格式（Rust，D12）。
 
 **Kill criteria**
 - 若发现 dsh 核心能力高度依赖 JS 特有语义且无法用 Rust 等价表达，暂停并重新评估目标。
@@ -224,7 +224,7 @@
 | 生命周期重入遗漏 | 清理泄漏/挂起 | 直接移植 dsh #6 场景为测试 |
 | WIT 契约覆盖不了对象/Effect 语义 | 动态插件能力受限 | M4 spike 先验；必要时补 resource/回调协议或回退子进程 |
 | 市场治理过度设计 | 拖慢核心 | M5 以 `add/upgrade/remove` 闭环为准，索引先静态 JSON |
-| 宿主语言选型摇摆 | 返工 | M0 结束前确认：Rust+wasmtime 原生 vs Go+wasmtime-go/子进程 |
+| 宿主语言（已定，D12） | 不再有摇摆 | Rust 内核 + wasmtime；Go 路线不在范围内 |
 | 范围蔓延 | 内核复杂度失控 | 严格执行 kill criteria 与里程碑门禁 |
 
 ## 11. 当前状态与下一步
@@ -233,4 +233,4 @@
 - [x] 插件分发方案 v0.1 完成（`docs/plugin-distribution.md`）
 - [x] Roadmap v0.2 完成（本文件）
 - [x] M0 完成（2026-12-17）：`docs/parity.md`、`docs/test-baseline.md`、`docs/embedding-contract.md`（issue #1 已关闭）
-- 未决事项：宿主语言/插件格式最终选型（表达式已定 D9：不做；preset 归属已定 D10：loader / profile 层）
+- M0 的四个关键决策已全部确认（D9–D13）；剩余开放项见 `wiki/decisions.md`（iOS 解释器、是否替换 dsh-go 引擎、旧 JS 插件生态），均不阻塞 M0

@@ -16,7 +16,7 @@ M4/M5 仅在确认需要运行期装插件/插件市场时执行；否则直接�
 
 ## 关键退出条件
 
-- **M0**：`docs/parity.md` 完成、无待定；确认表达式（已定 D9：不做）/preset（已定 D10：loader / profile 层）/动态插件/宿主语言与插件格式；定义最小 Embedding 契约。
+- **M0**：`docs/parity.md` 完成、无待定；四个关键决策已确认（表达式 D9、preset D10、动态插件按 M4/M5，D11、宿主语言 D12）；定义最小 Embedding 契约。
 - **M1**：内核行为测试全绿；hello plugin 服务/事件/effect 清理；Host Ports 7 trait + 默认实现；协议 facade 最小版。
 - **M2**：示例配置含 group/include/patch/isolate 可装配；volatile/惰性解析通过。
 - **M3**：真实 profile 启动、热重读最小化；`--dump-config` 可用；无悬挂任务。

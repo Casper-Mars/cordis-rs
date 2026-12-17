@@ -43,7 +43,7 @@
 
 ## D9–D13 M0 决策（2026-12-17）
 
-> 只有 **D9 已由人签认**（2026-12-17）；D10–D13 是并行写入的记录，仍待签认——签认前按未决看待（见下面 Open 区）。
+> D9–D13 已全部由人签认（2026-12-17）。其中 **D11 不是独立问题**——按 roadmap 的 M4 / M5 门槛走；**D12 由项目定位直接决定**（项目就是 Rust），不再当待决项讨论。
 
 - **D9 配置表达式（已签认，2026-12-17）**：**不做配置表达式**。内核不实现 `!!js`，也不实现等价的受限表达式；不提供 `!!js` 转换器。环境相关的值改走 Host 服务 / Port（platform、cwd、home、env、Clock），服务相关的值走 `inject` 与 `intercept`，条件装载走 profile 组合（每形态一份 patch），用户开关用静态 `disabled`。**接受 profile 重写**，不兼容 dsh 现有配置。
   - 依据：shipped bundle 里 92 处 `!!js`——49 处在 `disabled` 上、65 处读环境、32 处读 `ctx.*`（其中 22 处是 `ctx.get('profileContext')`）；三类需求分别有替代机制，不需要一门配置语言；Tier 1 插件静态链接后「避免 import」这条理由也不成立。
@@ -53,19 +53,19 @@
   - 依据：dsh 现在的实现就是这个形状——`@deepseek-ai/dsh-agent-preset` 行声明（`config.plugins` 是子插件 entry 列表），`agentPresets` 服务把每份定义挂成内存 entry 树并按 revision 保留，会话头 `agentPreset` 与日志 `agent-preset/selected` 只是记录；内核（Context / Fiber / Effect / Event）没有 preset 概念。
   - 代价：preset 的「revision 绑定到会话、旧会话保留旧版本」依赖 session / agent 层的 scope；没有这一层就只能降级成一次性配置组合。
   - 可逆度：低——把 preset 提进内核会让 agent 概念污染内核的通用性。退出条件：出现「非 agent 场景也必须复用 preset 语义」的硬需求。
-- **D11 Tier 2（待签认）**：保留，官方格式 Wasm Component；cdylib 仅受信任可选。
-- **D12 宿主/插件格式（待签认）**：Rust 内核 + wasmtime；Go 方案作为备选不入仓。
-- **D13 协议兼容（待签认）**：第一阶段不做 dsh Web UI `/api` 兼容层；预留可选 facade。
+- **D11 Tier 2（不是独立问题，按 roadmap）**：保留动态插件这条路，官方格式 Wasm Component（同 D4）；执行与否按 `docs/roadmap.md#M4` / `#M5` 的门槛——M4 的触发条件是「确认需要运行期装插件」，M5 是「确认需要插件市场」。不另立决策。
+- **D12 宿主/插件格式（已定）**：Rust 内核 + wasmtime（同 D1 / D2 / D4，仓库名就是 cordis-rs）；Go 路线不在范围内。不是待决项。
+- **D13 协议兼容（已签认，2026-12-17）**：暂时不做 dsh Web UI / dsh-go 的协议兼容层；预留可选 facade。退出条件：出现「必须复用现有 dsh Web UI 或 dsh-go 客户端」的硬需求时再评估。
 
 ## 未决问题（Open）
 
-> 第 2 条已由 D9 结掉；第 1、3–5 条与 D10–D13 是同一批问题，签认前按未决看待。
+> 第 1–5 条均已结：1 宿主语言（D12：Rust）、2 表达式（D9：不做）、3 preset 归属（D10）、4 市场（按 M4/M5 门槛，不是 M0 问题）、5 协议兼容（D13：暂时不做）。剩下的 6–8 不再阻塞 M0。
 
-1. 宿主语言/插件格式最终选型（Rust+wasmtime vs Go+wasmtime-go/子进程 RPC）。
+1. ~~宿主语言/插件格式最终选型~~ —— 已定（D12）：Rust + wasmtime。
 2. ~~表达式方案（受限 AST vs 可选内嵌 JS）~~ —— 已决（D9）：不做配置表达式。
 3. ~~preset 层归属~~ —— 已决（D10）：留在 loader / profile 层。
-4. 市场是否在范围内（决定 M4/M5）。
-5. 是否做 dsh Web UI 协议兼容层。
+4. 市场是否在范围内 —— 不阻塞（按 roadmap M4/M5 的门槛，确认需要时才做）。
+5. ~~是否做 dsh Web UI 协议兼容层~~ —— 已决（D13）：暂时不做。
 6. iOS Wasm 解释器选择（Pulley vs wasmi）。
 7. 是否以 Rust 引擎替换 dsh-go 内置 Node 引擎（移植成本待评估）。
 8. 旧 JS 插件生态放弃或保留兼容层（当前倾向放弃）。

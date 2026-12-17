@@ -547,8 +547,6 @@
 
 | 编号 | 问题 | 影响条目 | 缺什么信息 | 谁定 |
 | --- | --- | --- | --- | --- |
-| O3 | 动态插件与市场是否在范围内（决定 M4 / M5 做不做） | L10、X1 | 是否存在「运行期装第三方插件」的真实需求；只有 bundle 安装算不算 | 人（crs_m0_adr） |
-| O4 | 宿主语言 / 插件格式最终选型 | L10、X2 | Go 宿主路线是否仍是候选；.cordis/ 落盘与 Node 内部 loader 依赖哪些算协议、哪些算实现细节 | 人（crs_m0_adr） |
 | O5 | Schemastery schema 语义（volatile 之外的默认值 / 惰性 / union / transform）没有对照 | K11、L3 | 缺一份 schema 对照账本；本页只按 P8 的摘要登记了 volatile 相关语义 | 本账本范围外，建议 M2 前另开卡 |
 
 **O1 已决（2026-12-17，人签认）**：不做配置表达式——内核不实现 !!js 或受限 AST，也不提供转换器；dsh 现有 profile 接受重写（wiki/decisions.md D9）。受影响条目已收敛：L9 改「不要」，L8 / L13 / L5 / L1 措辞同步。
@@ -556,8 +554,8 @@
 **O2 已决（2026-12-17，人签认）**：preset 留在 loader / profile 层，内核不感知 agent / preset（wiki/decisions.md D10）。它不在七个包的账本内（属 dsh 层，见 §7 第 7 条），落地在 M6。
 
 
-O3 / O4 是 roadmap §2 其余两个关键决策；本页只给事实与影响面，不给结论。
-wiki/decisions.md 的 D9–D13 是并行写入的记录：**D9（不做配置表达式）与 D10（preset 留在 loader / profile 层）已由人签认**，本页已按它们收敛；**D11–D13 仍待人工签认**，签认后受影响的是 D-3 / D-10（动态插件）与 X2（宿主格式）。这一条需要人确认，agent 不做判断。
+**O3 / O4 不是 M0 的待决项**：动态插件与市场按 roadmap 的 M4 / M5 门槛走（触发条件是「确认需要运行期装插件 / 插件市场」时再做，见 docs/roadmap.md 的 M4/M5）；宿主语言 / 插件格式已定 Rust（D12，仓库名就是 cordis-rs）。本页只给事实与影响面，不给结论。
+wiki/decisions.md 的 D9–D13 已全部由人签认（2026-12-17）：D9 不做配置表达式、D10 preset 留在 loader / profile 层、D11 按 roadmap M4/M5 的门槛（不另立决策）、D12 宿主语言就是 Rust、D13 暂时不做 dsh Web UI 协议兼容层。本页已按它们收敛。
 
 ## 7. 缺口与未覆盖范围
 

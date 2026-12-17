@@ -17,7 +17,7 @@ Context 树（isolate / intercept）· 依赖注入与收敛 · Fiber 生命周�
 
 - `docs/parity.md`（已产出）：能力/补丁 → 行为描述 → 来源与测试 → Rust 处置（必须/可改形态/不适用/不要）→ 里程碑；41 条能力、四类处置口径与基线标记见 `docs/parity.md#处置四类`。
 - `docs/test-baseline.md`：待移植的 dsh 行为用例清单（取数范围是 `docs/parity.md#行为基线` 的三组）。
-- 确认：表达式方案（已定 D9：不做）、preset 归属（已定 D10：loader / profile 层）、动态插件/市场是否保留、宿主语言/插件格式（`docs/roadmap.md#M0`）。
+- 确认：表达式（D9：不做）、preset 归属（D10：loader / profile 层）、动态插件/市场（按 M4/M5 门槛，D11）、宿主语言/插件格式（Rust，D12）（`docs/roadmap.md#M0`）。
 
 ## 表达式（已定：不做）
 

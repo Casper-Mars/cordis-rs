@@ -192,4 +192,4 @@ roadmap §3 的 11 项 M1 工项逐项落点（「语义来源」用 parity 条�
 - **M1**：`/v1/hello` 握手可用；同一内核的库 API 与 HTTP+WS facade 都能跑通 `session.prompt` 的流式事件与一次 `approval` 往返；移除任一 Port 实现后内核仍能编译（design 红线 6）。
 - **三个外壳 spike**（Tauri / Axum / CLI）只依赖本契约，任一外壳不需要改内核代码。
 - **变更规则**：新增命令或事件要同时改本文件与 embedding-compatibility.md 的指针；改已有字段语义升协议主版本；Port 方法只增不改（新增必须带默认语义或标为必需）。
-- **与决策的关系**：**D9 已由人签认（2026-12-17）：不做配置表达式、接受 profile 重写**（wiki/decisions.md）；契约因此不含任何表达式能力（§6 D-12），环境值走 Host 服务 / Port、服务值走 `inject` / `intercept`、条件装载走 profile 组合。**D10 已由人签认（2026-12-17）：preset 留在 loader / profile 层**——内核 API 里不出现 preset 概念，preset 的管理命令仍在 §6 D-4（M6），§4.2 把它列进「不进 Host Ports 的边界」。**D11–D13 仍待人工签认**：D13 被否 → D-2 解禁；D11 被否 → D-3 / D-10 取消。其余条目不受影响。
+- **与决策的关系**：**D9 已由人签认（2026-12-17）：不做配置表达式、接受 profile 重写**（wiki/decisions.md）；契约因此不含任何表达式能力（§6 D-12），环境值走 Host 服务 / Port、服务值走 `inject` / `intercept`、条件装载走 profile 组合。**D10 已由人签认（2026-12-17）：preset 留在 loader / profile 层**——内核 API 里不出现 preset 概念，preset 的管理命令仍在 §6 D-4（M6），§4.2 把它列进「不进 Host Ports 的边界」。**D11 不是独立决策**：动态插件与市场按 roadmap M4 / M5 的门槛走（D-3 / D-10 随之，需要时才做）；**D12 宿主已定 Rust**；**D13 暂时不做 dsh Web UI 协议兼容层**（D-2 保持后置）。
