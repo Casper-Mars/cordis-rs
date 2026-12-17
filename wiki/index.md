@@ -22,6 +22,7 @@
 | [ops/plugin-distribution](ops/plugin-distribution.md) | 构建 wasm32-wasip2、OCI/wkg 发布、宿主 CLI 安装与 lockfile | `docs/plugin-distribution.md#wkg oci push` |
 | [ops/embedding-shells](ops/embedding-shells.md) | 外壳-协议-内核三层；Host Ports；Web/桌面/移动/服务矩阵 | `docs/embedding-compatibility.md#Host Ports` |
 | [../docs/embedding-contract.md](../docs/embedding-contract.md) | 最小契约：Rust 库 API / 引擎协议 / Host Ports 三张最小清单 + 后置清单 | `docs/embedding-contract.md#后置清单` |
+| [../docs/tech/m1-kernel-design-v1.0.md](../docs/tech/m1-kernel-design-v1.0.md) | M1 内核技术方案：core / runtime / 默认 Port 实现 / 协议 facade 的模块、状态、接口、流程与验收 | `docs/tech/m1-kernel-design-v1.0.md#Fiber` |
 | [ops/roadmap](ops/roadmap.md) | M0–M6 里程碑、issues #1–#7、退出条件与 kill criteria | `docs/roadmap.md#M0` |
 | [decisions](decisions.md) | 已定决策 D1–D8 与未决问题；决策正文在 git log | `docs/technical-design.md#单线程逻辑运行时` |
 
