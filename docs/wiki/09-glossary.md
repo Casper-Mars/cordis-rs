@@ -1,0 +1,28 @@
+# 09 · 术语表
+
+- **Cordis V4**：deepseek-harness 使用的插件框架（TypeScript/Node），核心为 Context/Service/Fiber/Effect 模型。
+- **deepseek-harness (dsh)**：基于 Cordis 的 agent harness；本项目的语义来源与行为基线。
+- **Context**：服务查找与作用域视图；承载 isolate（名字→label）与 intercept（按服务的配置层）。
+- **Service**：按名字注册的能力对象；Rust 版为类型化 `Rc<dyn Any>`。
+- **Fiber**：插件运行实例的生命周期状态机（Pending/Loading/Active/Unloading/Failed/Disposed）。
+- **Effect**：注册时即产生副作用、归属一个 generation 的可逆操作；卸载时 LIFO 清理。
+- **Generation**：一次 apply 世代；拥有该次激活期间注册的所有清理义务。
+- **Effect 红线**：卸载先关闭注册门 → 逆序清理 → 等待异步清理；卸载期注册直接失败。
+- **isolate / intercept**：Cordis 的两个作用域轴——服务 realm 隔离 / 按服务叠加配置层。
+- **inject**：声明插件依赖的服务；未就绪时 Fiber 保持 Pending，就绪后自动激活。
+- **Loader**：读取声明式配置（entry 树 / group / include / patch）并装配插件的层。
+- **Preset**：dsh 层的角色配置（工具面/权限/persona 等），本项目建议留在 loader/profile 层，不进内核。
+- **Profile**：一组配置/patch 的部署配置集合。
+- **Parity Ledger**：M0 产物，逐条登记 dsh 能力/补丁与 Rust 处置。
+- **Tier 1 / Tier 2 插件**：进程内原生 Rust 插件 / 可动态加载的 Wasm Component（或受信任 cdylib）插件。
+- **WIT**：WebAssembly Interface Types，组件模型的接口定义语言（类似 `.proto`）。
+- **Wasm Component**：自描述、类型化、跨平台的 Wasm 组件二进制（非 core module、非 ELF）。
+- **Canonical ABI**：Component Model 的类型 lift/lower 规则；跨边界字符串/列表拷贝、对象用 resource 句柄。
+- **wasmtime**：Rust 实现的 Wasm/Component 运行时；宿主用 `Component::from_file` 动态加载。
+- **Pulley**：Wasmtime 的可移植解释器后端（用于不能 JIT 的平台，如 iOS）。
+- **OCI Artifact / Registry**：容器生态的分发标准/仓库；Wasm Component 可作 OCI artifact 存 GHCR 等。
+- **wkg**：Bytecode Alliance `wasm-pkg-tools` 的 CLI，用于发布/拉取组件与 WIT。
+- **Host Ports**：宿主能力接口（LlmProvider/Storage/Workspace/ToolExecutor/ApprovalPolicy/Secrets/Telemetry）。
+- **Harness SDK**：把完整 agent 执行框架（loop/tools/sessions/context/permissions/plugins）做成可嵌入 SDK。
+- **Agent SDK**：用于编写 agent 逻辑的库（区别于完整 harness）。
+- **MCP / ACP / A2A / AG-UI**：工具接入 / 客户端-agent / agent-agent / agent-UI 相关协议。

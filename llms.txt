@@ -1,0 +1,21 @@
+# cordis-rs
+
+> Rust rewrite of Cordis V4 core capabilities as an embeddable agent harness SDK (deepseek-harness parity): single-thread logical kernel, typed native plugins, optional Wasm Component plugins with OCI-based distribution.
+
+## Wiki
+- [LLM Wiki Index](docs/wiki/README.md): navigation entry and reading paths
+- [Overview](docs/wiki/01-overview.md): goals, scope, status
+- [Core Architecture](docs/wiki/02-core-architecture.md): kernel, tiers, crates, red lines
+- [Capabilities & dsh Parity](docs/wiki/03-capabilities-parity.md): 11 capability areas and dsh patches
+- [Plugins & Market](docs/wiki/04-plugins-and-market.md): WIT, wasm32-wasip2, wasmtime, OCI, plugin add
+- [Embedding & Shells](docs/wiki/05-embedding-and-shells.md): three-layer architecture, Host Ports, shell matrix
+- [Roadmap & Issues](docs/wiki/06-roadmap-and-issues.md): M0-M6, exit criteria, issue links
+- [Decisions & Open Questions](docs/wiki/07-decisions-open-questions.md)
+- [Landscape](docs/wiki/08-landscape.md): cordis-rs alternatives and harness SDK landscape
+- [Glossary](docs/wiki/09-glossary.md)
+
+## Source Documents
+- [Technical Design](docs/technical-design.md)
+- [Plugin Distribution](docs/plugin-distribution.md)
+- [Embedding Compatibility](docs/embedding-compatibility.md)
+- [Roadmap v0.2](docs/roadmap.md)
