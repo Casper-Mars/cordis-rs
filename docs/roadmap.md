@@ -232,5 +232,5 @@
 - [x] 技术方案 v0.1 完成（`docs/technical-design.md`）
 - [x] 插件分发方案 v0.1 完成（`docs/plugin-distribution.md`）
 - [x] Roadmap v0.2 完成（本文件）
-- [ ] M0 开工：产出 `docs/parity.md` 与 `docs/test-baseline.md`
+- [x] M0 完成（2026-12-17）：`docs/parity.md`、`docs/test-baseline.md`、`docs/embedding-contract.md`（issue #1 已关闭）
 - 未决事项：宿主语言/插件格式最终选型、表达式方案、preset 归属（M0 结束前定）

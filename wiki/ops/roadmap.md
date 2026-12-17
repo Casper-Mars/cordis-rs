@@ -30,4 +30,4 @@ M0 语义不可等价 → 暂停重评；M1 LocalSet 扛不住 → `spawn_blocki
 
 ## 当前状态
 
-方案文档已齐；M0 未开工（`docs/roadmap.md#M0`）。
+方案文档已齐；M0 已完成（2026-12-17，issue #1 关闭），下一步 M1（`docs/roadmap.md#M0`）。
