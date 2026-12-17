@@ -1,0 +1,6 @@
+# 工具链固定：生产仓库按主流做法锁到具体版本，容器与 CI 用同一份。
+# rustup 会自动读取本文件；GitHub Actions 的 ubuntu runner 自带 rustup，因此 CI 不用在
+# workflow 里硬编码任何 toolchain 版本。
+[toolchain]
+channel = "1.100.1"
+components = ["clippy", "rustfmt"]

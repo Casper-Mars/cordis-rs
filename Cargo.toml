@@ -5,3 +5,5 @@ members = ["crates/cordis-core"]
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
+# 最低支持的 Rust 版本（MSRV）：与 rust-toolchain.toml 的 channel 同一档。
+rust-version = "1.100"

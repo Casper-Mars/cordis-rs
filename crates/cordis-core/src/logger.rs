@@ -66,6 +66,16 @@ pub struct Logger {
     kernel: Rc<KernelState>,
 }
 
+impl std::fmt::Debug for Logger {
+    /// 只打门面名与归属 fiber：内核状态与 sink 不展开。
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Logger")
+            .field("name", &self.name)
+            .field("fiber_uid", &self.fiber_uid)
+            .finish()
+    }
+}
+
 impl Logger {
     pub(crate) fn new(name: Rc<str>, fiber_uid: Option<u64>, kernel: Rc<KernelState>) -> Self {
         Self {

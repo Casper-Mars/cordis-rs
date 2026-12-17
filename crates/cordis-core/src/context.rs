@@ -70,6 +70,15 @@ pub struct Context {
     pub(crate) node: Rc<ContextNode>,
 }
 
+impl std::fmt::Debug for Context {
+    /// 只打节点序号：父子链与 fiber 状态树不在这里展开（免得 Debug 顺着指针把整棵树打出来）。
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Context")
+            .field("id", &self.node.id)
+            .finish()
+    }
+}
+
 impl Context {
     /// 根上下文（API-1），**不带执行器**。
     ///

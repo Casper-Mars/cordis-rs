@@ -5,7 +5,11 @@ use std::fmt;
 /// 内核侧错误码（设计 §7.3）。`as_str()` 给出稳定可机读的字符串。
 ///
 /// 只有内核侧分类：`lifecycle.*` / `plugin.*` / `config.*` / `internal`。
+///
+/// **`#[non_exhaustive]`**：码表后续卡会扩（服务表、事件、执行器各自要加码），外部不该对它做
+/// 穷尽匹配——和 `std::io::ErrorKind` / `syn` 的 AST 类型一样；匹配时留 `_` 分支即可。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum ErrorCode {
     /// `lifecycle.inactive_effect`：卸载期或已 dispose 后注册 effect。
     LifecycleInactiveEffect,
@@ -56,7 +60,11 @@ impl fmt::Display for ErrorCode {
 /// 内核统一错误类型（API-17）：`code` 稳定、`message` 给人读、`details` 放补充信息。
 ///
 /// 是纯数据（`Clone`），可以离开内核线程。
+///
+/// **`#[non_exhaustive]`**：结构体后续卡可能加字段（例如阶段 / 所属 fiber 身份），外部用
+/// `CordisError::new(..)` / `with_detail(..)` 构造、用 `..` 解构，不要写结构体字面量。
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct CordisError {
     /// 稳定可机读的错误码。
     pub code: ErrorCode,

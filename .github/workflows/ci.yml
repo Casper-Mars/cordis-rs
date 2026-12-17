@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  lint:
+    name: lint（rustfmt / clippy / doc / wiki）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # 工具链版本不写在这里：rustup 读仓库根的 rust-toolchain.toml
+      # （channel + clippy/rustfmt 组件）。缺什么装什么，已经装好时是空操作。
+      - name: Toolchain from rust-toolchain.toml
+        run: |
+          rustup show active-toolchain
+          rustup component add clippy rustfmt
+
+      - name: cargo fmt --all -- --check
+        run: cargo fmt --all -- --check
+
+      - name: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: cargo doc --workspace --no-deps
+        run: cargo doc --workspace --no-deps
+
+      - name: make lint-wiki
+        run: make lint-wiki
+
+  test:
+    name: build + test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain from rust-toolchain.toml
+        run: |
+          rustup show active-toolchain
+          rustup component add clippy rustfmt
+
+      - name: cargo build --workspace
+        run: cargo build --workspace
+
+      - name: cargo test --workspace
+        run: cargo test --workspace

@@ -137,14 +137,22 @@ impl Disposer {
     }
 }
 
-impl std::fmt::Debug for Disposer {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let state = match &*self.inner.state.borrow() {
+impl DisposerInner {
+    /// 清理状态的名字（Debug 用）。
+    fn state_name(&self) -> &'static str {
+        match &*self.state.borrow() {
             DisposerState::Live => "live",
             DisposerState::Running(_) => "running",
             DisposerState::Done => "done",
-        };
-        f.debug_struct("Disposer").field("state", &state).finish()
+        }
+    }
+}
+
+impl std::fmt::Debug for Disposer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Disposer")
+            .field("state", &self.inner.state_name())
+            .finish()
     }
 }
 
@@ -208,6 +216,14 @@ impl DisposerInner {
 /// `Disposer::dispose` 返回的等待句柄。
 pub struct DisposerFuture {
     inner: Rc<DisposerInner>,
+}
+
+impl std::fmt::Debug for DisposerFuture {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DisposerFuture")
+            .field("state", &self.inner.state_name())
+            .finish()
+    }
 }
 
 impl Future for DisposerFuture {
@@ -359,6 +375,15 @@ impl EffectNode {
 pub struct EffectScope {
     node: Rc<EffectNode>,
     ctx: Context,
+}
+
+impl std::fmt::Debug for EffectScope {
+    /// 只打这个作用域的 label：不顺着父 effect 链把整棵 effect 树打出来。
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EffectScope")
+            .field("label", &self.node.label)
+            .finish()
+    }
 }
 
 impl EffectScope {
