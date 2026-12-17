@@ -46,13 +46,15 @@
 
 | 形态 | 消费者 | 说明 |
 | --- | --- | --- |
-| **Rust 库 API** | Rust 宿主：Tauri、Axum 服务、CLI、TUI | `create_runtime` / `session` / `prompt` / `watch` / `approve` / `register_tool` / `load_plugin`；同进程，零序列化 |
+| **Rust 库 API** | Rust 宿主：Tauri、Axum 服务、CLI、TUI | 最小集是 `docs/embedding-contract.md` 的 API-1 – API-17（插件作者面 + 宿主面）；同进程，零序列化 |
 | **引擎协议（Wire Protocol）** | 任意语言外壳：Web 前端、Flutter、Electron、IM Bot | HTTP + WebSocket（或 JSON-RPC 2.0）；命令、事件、投影带版本号 |
 | **C ABI（可选）** | Swift / Kotlin / C# / Flutter FFI | 不透明句柄 + 回调；适合不方便走 HTTP 的嵌入式场景 |
 
 三种形态底层是同一套内核语义；协议不是内核本身，而是稳定边界。
 
 ### 3.2 协议最小集
+
+> 最小集、优先级与命名以 [`docs/embedding-contract.md`](embedding-contract.md) 第 3 节为准（命令 PROTO-1–11、事件 EVT-1–12）。本节保留为背景：下面列的是「协议要覆盖什么」，不是 M1 就要实现的清单。
 
 **命令（上行）**
 - `session.create` / `session.prompt` / `session.control`（取消、插话、继续）
@@ -76,6 +78,8 @@
 内核只产出事件与投影；每个外壳自行决定渲染（Web 组件、桌面窗口、移动 Flutter、IM 消息卡片）。UI 插件贡献使用中性 schema（如 JSON 声明），由各外壳各自渲染，不假设存在 DOM。
 
 ## 4. Host Ports（宿主能力接口）
+
+> 最小方法与里程碑以 [`docs/embedding-contract.md`](embedding-contract.md) 第 4 节为准（PORT-1–PORT-8）；本表是背景与典型实现。
 
 | Port | 作用 | 典型实现 |
 | --- | --- | --- |

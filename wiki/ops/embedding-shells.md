@@ -12,7 +12,7 @@ Rust 内核（headless）
 
 ## 契约三形态
 
-- **Rust 库 API**：Tauri/Axum/CLI 同进程零序列化；create_runtime / session / prompt / watch / approve / register_tool / load_plugin。
+- **Rust 库 API**：Tauri/Axum/CLI 同进程零序列化；最小集与里程碑见 `docs/embedding-contract.md#Rust 库 API 最小集`（API-1 – API-17）。
 - **引擎协议**：HTTP+WS 或 JSON-RPC；命令 session.prompt/control/watch、approval.decide、plugin.*；事件 turn/流式/tool/approval/projection，带版本。
 - **C ABI**：Swift/Kotlin/C#/Flutter FFI，不透明句柄 + 回调。
 - 事件是**结构化投影**，不是 HTML 或某个 UI 状态（`docs/embedding-compatibility.md#Host Ports`）。
