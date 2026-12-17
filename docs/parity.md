@@ -10,11 +10,12 @@
 
 ## 0. 结论
 
-- 能力条目 **41** 条：必须 21 · 可改形态 13 · 不适用 6 · 不要 1。没有第五类，也没有「待定」（定不了的进 §6）。
-- 行为基线集合（带标记的条目）**26** 条：生命周期 16 · effect 13 · 配置热更新 12。清单见 §4。
+- 能力条目 **41** 条：必须 21 · 可改形态 12 · 不适用 6 · 不要 2。没有第五类，也没有「待定」（定不了的进 §6）。
+- 行为基线集合（带标记的条目）**25** 条：生命周期 16 · effect 13 · 配置热更新 11。清单见 §4。
 - 上游本地修改日志共 **30** 条（B1–B8、U1–U4、P1–P18），逐条处置在 §5；issue #1 与仓库文档里写的「22 条本地补丁」对不上当前上游，差异也在 §5。
 - vendored 七个包**不带测试**：`vendor/{cordis,loader,include,group,timer,hmr,logger-console}` 里没有任何 `*.spec.ts`（只有 `fetch-file` 与 `im/*` 有）。行为描述的第二来源是 dsh 仓库的 18 个框架 spec、118 个用例（§8）。
 - 已知缺口 3 处：logger 服务、logger-console、entry 级 isolate/intercept 在 dsh 框架 spec 里没有直接用例（§7），这三处的基线要新写用例而不是移植。
+- D9 已定（2026-12-17，人签认）：不做配置表达式。L9 从「可改形态」改成「不要」、基线标记去掉；L8 保留解析但拒绝求值；L13 的 dump 改为输出静态组合。
 - 本页是对同路径旧版（提交 b1876dc，按 cordis 4.0.0-rc.7 / loader 1.0.0-rc.5 写成，来源只到文件路径、补丁按 1–22 编号）的重写：现行上游是 rc.12 / rc.9（d87fa15），处置要能按符号核对，所以按新基线重出。旧版内容仍在 git 历史里，不丢。
 
 ## 1. 口径
@@ -41,7 +42,7 @@
 
 - “生命周期”：fiber 状态转移、插件装载 / 卸载、entry 树增删移、自 dispose 判定、HMR 重载顺序。
 - “effect”：effect / disposer 的归属、清理顺序、注册门、exporter 与 timer 这类「注册即副作用」的东西。
-- “配置热更新”：候选解析、volatile 提交、entry 更新决策、patch / include 重读、`!!js` 重算。
+- “配置热更新”：候选解析、volatile 提交、entry 更新决策、patch / include 重读、配置回写。
 
 筛选方式：§2 索引表的“基线”列是逐行事实源；§4 给出同一份数据生成的编号清单（两者由同一份数据生成，必须一致）。
 
@@ -80,7 +81,7 @@
 | L6 | Include 文件挂载、写回、冲突与持久化 | 必须 | 生命周期 / 配置热更新 | M2 |
 | L7 | patch 应用与「边插边索引」 | 必须 | 配置热更新 | M2 |
 | L8 | YAML 方言与源码位置 | 可改形态 | — | M2 |
-| L9 | 配置表达式求值与求值位置（!!js） | 可改形态 | 配置热更新 | M2 |
+| L9 | 配置表达式求值与求值位置（!!js） | 不要 | — | — |
 | L10 | 模块解析与项目 scope | 可改形态 | — | M2（静态）/ M4（动态） |
 | L11 | Loader 事件与自 dispose 判定 | 必须 | 生命周期 / 配置热更新 | M2 |
 | L12 | commit 回写与 schema simplify | 必须 | 配置热更新 | M2 |
@@ -263,7 +264,7 @@
 - **dsh 行为**：EntryOptions = id / name / config / group / disabled / inject（isolate 与 intercept 由 isolate 模块扩展）；validateOptions(options, sep, deep) 校验：name 必填字符串、group 布尔、disabled 是布尔或 !!js 节点（isJsExpr）、group:true 时 config 必须是数组、inject 是数组或对象、isolate 值只能是 true 或字符串、intercept 必须是对象；deep 时递归校验组内子项；失败抛 EntryValidationError（formatIssues / formatLocation 带源码位置）；P11 放行含 : 的显式 id（上游会报 id must not contain）；ensureId() 补随机 id（无 id 的行等于每次重挂）；Entry.id 用 EntryTree.sep 拼父树路径，但 resolve() 仍按 : 切分，含 : 的 id 不能按嵌套路径寻址。
 - **来源**：`vendor/loader/src/config/utils.ts#validateOptions`、`vendor/loader/src/config/utils.ts#EntryValidationError`、`vendor/loader/src/config/utils.ts#formatIssues`、`vendor/loader/src/config/utils.ts#isJsExpr`、`vendor/loader/src/config/tree.ts#EntryTree.ensureId`、`vendor/loader/src/config/tree.ts#EntryTree.sep`、`vendor/loader/src/config/entry.ts#Entry.id`、`vendor/loader/src/config/entry.ts#Entry.merge`、`vendor/README.md#P11`
 - **测试**：scripts/cordis-loader-rc9.spec.ts「rejects invalid options before a tree changes」「accepts explicit ids containing the separator from a file」；scripts/cordis-entry-commit.spec.ts「mounts explicit ids containing the separator without nested-path resolution」
-- **处置**：必须——profile 里已有的行（含带 : 的生成 id）必须能原样读进来，校验规则与失败位置提示都要在。
+- **处置**：必须——profile 里已有的行（含带 : 的生成 id）必须能读进来；dsh 的 disabled: !!js 这种写法按 L8 报错（D9），其余校验规则与失败位置提示保持。
 - **边界**：校验必须先于任何树变更（失败无副作用）；组创建失败会先 _reject() 已注册 entry 再抛。
 - **基线 / 里程碑**：— / M2
 
@@ -299,8 +300,8 @@
 - **dsh 行为**：Group extends EntryGroup（static [EntryGroup.key] = true、static initial = []）；构造绑定父树，[Service.init] 先 yield 一个 this.stop() 的 disposer 再 update(this.config)，并在 internal/update 上按新配置重排 children；EntryGroup.update(config) 用 Promise.all 对 id 做 create / update / remove（失败只 log，同级继续）；EntryTree 构造时把自身回填到 entry.subtree、EntryGroup 回填 entry.subgroup；entry.disabled 对 group 恒 false，但父链上任何 entry disabled 都让子项不启动；Loader 的 internal/config 对 fiber.runtime.callback[EntryGroup.key] 跳过 interpolate()，让子 entry 各自解析自己的表达式。
 - **来源**：`vendor/loader/src/config/group.ts#Group`、`vendor/loader/src/config/group.ts#EntryGroup`、`vendor/loader/src/config/group.ts#EntryGroup.update`、`vendor/loader/src/config/group.ts#EntryGroup.stop`、`vendor/loader/src/config/group.ts#EntryGroup.create`、`vendor/loader/src/config/entry.ts#Entry.disabled`、`vendor/loader/src/index.ts#Loader`
 - **测试**：scripts/loader-volatile-update.spec.ts「updates volatile children through Group and Include custom updates and saves ordinary config」；packages/boot/app-boot/tests/config-reload.spec.ts「lets a later patch configure or disable a row an earlier patch inserted」
-- **处置**：必须——group 是 profile 组织插件行的基本手段，子树生命周期与「子项自己解析表达式」都要保留。
-- **边界**：group 自身恒 enabled（disabled 语义与普通 entry 不同）；树载体不参与表达式插值。
+- **处置**：必须——group 是 profile 组织插件行的基本手段，子树生命周期要保留；dsh 的「树载体保留子表达式、子项自己解析」不移植（D9 不做表达式）。
+- **边界**：group 自身恒 enabled（disabled 语义与普通 entry 不同）；树载体（Group / Include）的子行配置归子 entry 所有，内核不做插值（D9）。
 - **基线 / 里程碑**：生命周期 / 配置热更新 / M2
 
 #### L6 · Include 文件挂载、写回、冲突与持久化
@@ -326,18 +327,18 @@
 - **dsh 行为**：JsExpr 是自定义 scalar tag（tag:yaml.org,2002:js，resolve 成 {__jsExpr: source}），yamlOptions = { schema: core, customTags: [JsExpr] }；parseEntryYaml() 抛第一个 error / warning / 未解析 alias（U2：unresolvedAliases() 报 Unresolved alias 或 Alias must follow its anchor 并定位行列），空文档返回 undefined；stringifyEntryYaml() 固定 singleQuote 加 aliasDuplicateObjects:false 加 lineWidth（默认 80），不支持输出 alias；entryYamlErrorPosition() 给一基行列；Include.dump() 写自己的文件时保留 alias 输出（与 stringify 不同）。
 - **来源**：`vendor/include/src/index.ts#JsExpr`、`vendor/include/src/index.ts#yamlOptions`、`vendor/include/src/index.ts#parseEntryYaml`、`vendor/include/src/index.ts#stringifyEntryYaml`、`vendor/include/src/index.ts#entryYamlErrorPosition`、`vendor/include/src/index.ts#unresolvedAliases`、`vendor/include/src/index.ts#Include.dump`、`vendor/README.md#U2`
 - **测试**：scripts/cordis-entry-yaml.spec.ts 6 条；scripts/cordis-loader-rc9.spec.ts「parses YAML 1.2 core scalars and locates syntax errors」「locates an unresolved alias as a parse error」
-- **处置**：可改形态——换成 YAML 1.2 core 加等价的自定义标签；表达式节点在 Rust 侧保留原文字符串（不做 JS eval，见 §6 O1）。
-- **边界**：未知 tag 在 parser 里只是 warning，这里当致命错误；Include.dump() 与 stringifyEntryYaml() 的 alias 策略不同，两条回写路径要各自对齐。
+- **处置**：可改形态——换成 YAML 1.2 core 加等价的自定义标签；!!js 仍认这个 tag，但只用来报错（带文件与行列，让用户先改写配置），不求值（D9）。
+- **边界**：未知 tag 在 parser 里只是 warning（这里当致命错误）；!!js 是认识的 tag 但拒绝求值（D9），两条都要带文件与行列；Include.dump() 与 stringifyEntryYaml() 的 alias 策略不同，两条回写路径要各自对齐。
 - **基线 / 里程碑**：— / M2
 
 #### L9 · 配置表达式求值与求值位置（!!js）
 
 - **dsh 行为**：interpolate(ctx, value) 递归替换表达式节点（对象与数组都递归），evaluate(ctx, expr) 是 new Function(ctx, expr, with (ctx) { return eval(expr) })；求值发生在 internal/config waterfall 里、schema 校验之前（Loader 先 prepend 一个 traceValidation 监听，再注册插值监听）；允许写表达式的位置只有 entry 的 config 与 disabled（validateOptions 的 only disabled takes an expression），_resolveDisabled() 在每次 mount 决策上对 loader ctx 求值；Group / Include 这类树载体保留子表达式，交给子 entry 自己解析（注入之后）；依赖替换后 _patchContext 会重新 update，从而表达式重新求值。
 - **来源**：`vendor/loader/src/config/utils.ts#interpolate`、`vendor/loader/src/config/utils.ts#evaluate`、`vendor/loader/src/config/utils.ts#isJsExpr`、`vendor/loader/src/config/entry.ts#Entry._resolveDisabled`、`vendor/loader/src/config/entry.ts#Entry.evaluate`、`vendor/loader/src/index.ts#Loader`
-- **测试**：scripts/loader-volatile-update.spec.ts「remounts when changed expressions resolve to ordinary values different from the live config」「remounts when an ordinary parent expression removes a live reference path」；scripts/cordis-entry-yaml.spec.ts「reads and writes !!js scalars as expression nodes」
-- **处置**：可改形态——求值环境必须换（Rust 无 JS 引擎，见 §6 O1），但四条语义要留：只在这两类位置、注入之后、候选解析语义下重算、原表达式可回写。
-- **边界**：表达式求值失败会让候选解析失败（表现为一次重挂失败），不能当 volatile 处理；disabled 求值失败在 Entry.disabled 里直接抛给 mount 决策。
-- **基线 / 里程碑**：配置热更新 / M2
+- **测试**：scripts/loader-volatile-update.spec.ts「remounts when changed expressions resolve to ordinary values different from the live config」「remounts when an ordinary parent expression removes a live reference path」；scripts/cordis-entry-yaml.spec.ts「reads and writes !!js scalars as expression nodes」（D9 之后这些用例不移植）
+- **处置**：不要——不做（D9，2026-12-17 人签认）：内核不实现 !!js，也不实现受限表达式；不提供转换器，dsh profile 接受重写。环境值改走 Host 服务 / Port，服务值走 inject 与 intercept，条件装载走 profile 组合，用户开关用静态 disabled。
+- **边界**：内核只在 load 侧拒绝 !!js 节点（见 L8），不求值；disabled 回归布尔；同一个 base 喂多形态改由每形态一份 patch 表达，代价是配置行变多（docs/roadmap.md 风险表）。
+- **基线 / 里程碑**：— / —
 
 #### L10 · 模块解析与项目 scope
 
@@ -368,7 +369,7 @@
 
 #### L13 · --dump-config 组合等价物
 
-- **dsh 行为**：P5 把 include 的 applyPatches 以 applyEntryPatches（带 PatchResult）导出，dsh 的 --dump-config 用同一套算法组合 patch，与真正 mount 走同一条路径；dump 原样输出 !!js 节点并附 # == 来源注释，但不承诺跨版本字节稳定。
+- **dsh 行为**：P5 把 include 的 applyPatches 以 applyEntryPatches（带 PatchResult）导出，dsh 的 --dump-config 用同一套算法组合 patch，与真正 mount 走同一条路径；dsh 的 dump 原样输出 !!js 节点并附 # == 来源注释（不承诺跨版本字节稳定）；Rust 侧不做表达式，dump 输出静态组合，遇到 !!js 节点按 L8 报错。
 - **来源**：`vendor/include/src/index.ts#applyEntryPatches`、`vendor/include/src/index.ts#PatchResult`、`vendor/README.md#P5`、`packages/boot/app-boot/README.md`
 - **测试**：scripts/cordis-entry-commit.spec.ts；scripts/cordis-entry-yaml.spec.ts；packages/boot/app-boot/tests/config-reload.spec.ts
 - **处置**：必须——「不启动树就能看到生效配置」靠的是与 mount 共用同一套 patch 算法，两份实现必然漂移。
@@ -493,7 +494,7 @@
 
 - **生命周期**（16 条）：K2、K3、K4、K5、K6、K7、K8、K9、K10、L2、L3、L5、L6、L11、H2、H3
 - **effect**（13 条）：K2、K3、K4、K5、K6、K8、K11、K13、L4、T1、T2、H1、O1
-- **配置热更新**（12 条）：K9、K10、K11、L3、L4、L5、L6、L7、L9、L11、L12、H1
+- **配置热更新**（11 条）：K9、K10、K11、L3、L4、L5、L6、L7、L11、L12、H1
 
 取数说明：
 - 一条可以同时命中两组（如 K11 同时是 effect 与配置热更新），所以三组相加大于条目数。
@@ -526,7 +527,7 @@
 | P4 | hmr watcher 就绪与 native 路径（realpath、先挂监听、ignoreInitial、双拼写比对、include 刷新拒绝记日志） | 可改形态 | H1、L6 |
 | P5 | include 导出 applyEntryPatches / parseEntryYaml / stringifyEntryYaml / entryYamlErrorPosition | 必须 | L7、L8、L13 |
 | P6 | include 持久化结果（flush / stop 拒绝语义、冲突文件赢、不再注册 ctx.hmr.watch） | 必须 | L6 |
-| P7 | 配置访问跨 Core / Loader / Include / HMR（rawConfig、resolveConfig、effectiveConfig、internal/config、树载体不插值） | 必须 | K10、L3、L4、L9 |
+| P7 | 配置访问跨 Core / Loader / Include / HMR（rawConfig、resolveConfig、effectiveConfig、internal/config、树载体不插值） | 必须 | K10、L3、L4 |
 | P8 | volatile 跨 cosmokit / schemastery / cordis / loader（equalExceptVolatile、_commitVolatile、simplify 绑定） | 必须 | K11、L3、L12 |
 | P9 | loader/src/config/entry.ts 模块身份 moduleNamespace（HMR 匹配 Node 缓存） | 不适用 | X1 |
 | P10 | loader 生命周期适配（合并更新前先刷依赖、disabled 更新等 dispose、失败 fiber 需显式 update） | 必须 | L3、K3 |
@@ -545,14 +546,15 @@
 
 | 编号 | 问题 | 影响条目 | 缺什么信息 | 谁定 |
 | --- | --- | --- | --- | --- |
-| O1 | 表达式方案：受限 AST 加宿主函数，还是可选内嵌 JS（仅用于表达式） | L9、K10、L8 | 是否要求「现有 dsh profile 原样可复用」；受限语法下 dshHomePath(...)、process.platform、ctx.get(...) 这类写法怎么取舍；转换器成本 | 人（crs_m0_adr） |
 | O2 | preset 层归属：内核层还是 loader / profile 层 | L5、L7、M6 相关行 | 两处都能覆盖 config.plugins 时谁优先（bundle patch 还是 profile patch）没有成文裁决 | 人（crs_m0_adr） |
 | O3 | 动态插件与市场是否在范围内（决定 M4 / M5 做不做） | L10、X1 | 是否存在「运行期装第三方插件」的真实需求；只有 bundle 安装算不算 | 人（crs_m0_adr） |
 | O4 | 宿主语言 / 插件格式最终选型 | L10、X2 | Go 宿主路线是否仍是候选；.cordis/ 落盘与 Node 内部 loader 依赖哪些算协议、哪些算实现细节 | 人（crs_m0_adr） |
 | O5 | Schemastery schema 语义（volatile 之外的默认值 / 惰性 / union / transform）没有对照 | K11、L3 | 缺一份 schema 对照账本；本页只按 P8 的摘要登记了 volatile 相关语义 | 本账本范围外，建议 M2 前另开卡 |
 
-O1–O4 就是 roadmap §2 要求的四个关键决策；本页只给事实与影响面，不给结论。
-仓库里另有 D9–D13 五条（wiki/decisions.md 的「M0 决策」区）由另一条线写入。本页不替代人工签认：如果 D9–D13 已被采纳，请把这四条按已决处理，并把 §2 里受影响的处置（L9、K10、L8、L5/L7、L10、X1、X2）从「可改形态」收敛成具体形态；若尚未签认，它们仍在 §6 挂着。这一条需要人确认，agent 不做判断。
+**O1 已决（2026-12-17，人签认）**：不做配置表达式——内核不实现 !!js 或受限 AST，也不提供转换器；dsh 现有 profile 接受重写（wiki/decisions.md D9）。受影响条目已收敛：L9 改「不要」，L8 / L13 / L5 / L1 措辞同步。
+
+O2–O4 是 roadmap §2 其余三个关键决策；本页只给事实与影响面，不给结论。
+wiki/decisions.md 的 D9–D13 是并行写入的记录：其中 **D9 已由人签认（2026-12-17，不做配置表达式）**，本页已按它收敛（L9 改「不要」等）；**D10–D13 仍待人工签认**，签认后受影响的是 L5 / L7（preset 归属）、L10 / X1（动态插件）、X2（宿主格式）。这一条需要人确认，agent 不做判断。
 
 ## 7. 缺口与未覆盖范围
 
@@ -561,6 +563,7 @@ O1–O4 就是 roadmap §2 要求的四个关键决策；本页只给事实与�
 3. **HMR 的两层**：`vendor/hmr` 是通用监听与重载，配置文件的精确监听（watchConfig / findWatchRoot）在 `packages/boot/hmr/src/watch-config.ts`，不在七个包内；本页把 H1 记为「可改形态」，但精确监听那条链路（别名折叠、串行刷新、释放时等 running）没有逐条登记。
 4. **`docs/test-baseline.md` 未产出**：它是另一张卡（`crs_m0_baseline`），本页只给集合（§4）。
 5. **未执行任何 JS 测试**：本页是静态源码加文档分析；没有跑 dsh 的 vitest，也没有运行任何插件。
+6. **表达式相关的基线用例作废（D9）**：`docs/test-baseline.md` 里 T-USERP-04..06、T-DIFF-03/08、T-LV-14..16、T-DUMP-01 都是 !!js 行为，不再移植；那份清单是另一张卡的产物，本页不改它，只在这里记账。
 
 ## 8. 复现与证据
 
@@ -608,7 +611,7 @@ git -C /tmp/dsh rev-parse HEAD
 | `scripts/volatile-config.spec.ts` | 10 | volatile schema 解析、快照冻结、重复包装拒绝、比较语义、非法值报路径 |
 | `scripts/cordis-config-files.spec.ts` | 1 | 找 Loader YAML 时不把翻译记录当配置 |
 
-配置表达式的规模（给 O1 一个数量感）：
+配置表达式的规模（D9 的事实依据：按这一版口径要重写多少行配置）：
 
 - yml 与 yaml 里 `!!js` 共 603 处，分布在 264 个文件（含回放快照与测试 fixture）；`packages/bundle` 内部 92 处。
 - 单文件最多：`packages/bundle/web-app/cordis.patch.yml` 19 处、`packages/bundle/base/cordis.patch.yml` 15 处、`packages/computer-use/cua-mcp/cordis.patch.yml` 9 处。

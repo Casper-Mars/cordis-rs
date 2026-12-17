@@ -19,6 +19,7 @@
 4. **错误模型统一**：库 API 用 `Result<T, CordisError>`（`CordisError` 带稳定 `code`）；协议用 `{ "code", "message", "details" }`，HTTP 状态码与 `code` 分离（400 参数、404 不存在、409 状态冲突、5xx 内部）。
 5. **事件是数据**：结构化投影，不是 HTML、不是某个 UI 的状态；渲染由外壳决定。
 6. **不进契约的东西**：SQL、文件布局、模型 SDK、UI 状态、租户治理、证书与限流 —— 要么在 Port 后面，要么在部署层（§4.2、§6）。
+7. **配置里不出现表达式（D9）**：配置只放静态值与默认值；运行时相关的值由 Host 服务 / Port 提供，或由 `inject` / `intercept` 传到插件代码里。
 
 ## 2. Rust 库 API 最小集
 
@@ -34,7 +35,7 @@
 | API-4 | `ctx.effect(init: impl FnOnce() -> Disposer)`、`Disposer`（可异步清理） | 可逆 effect：注册即副作用、LIFO 清理、卸载期拒绝注册 | K5、K6 | M1 |
 | API-5 | `ctx.on / once / emit / parallel / serial / bail / waterfall`，`EventOptions { prepend, global }`，`Capture` | 五种派发、context 过滤、监听归属 fiber | K8、K9 | M1 |
 | API-6 | `Fiber::state() -> FiberState`、`await()`、`restart()`、`update(config)`、`dispose()` | 六态与转移；配置更新入口 | K3、K4、K10 | M1 |
-| API-7 | `trait Config { fn validate(raw: &Value) -> Result<Self, ConfigError>; }` | 配置校验与默认值（表达式、volatile 标记另算，M2） | K10 | M1（最小校验）；schema / 表达式 / volatile = M2 |
+| API-7 | `trait Config { fn validate(raw: &Value) -> Result<Self, ConfigError>; }` | 配置校验与默认值（volatile 标记另算，M2；配置里不放表达式，D9） | K10 | M1（最小校验）；schema / volatile = M2 |
 | API-8 | `ctx.logger(name) -> Logger`（error / warn / info / debug） | 日志门面（失败可观察） | K13 | M1（门面）；exporter 注册与级别过滤 = M3 |
 
 ### 2.2 宿主面
@@ -77,7 +78,7 @@
 | PROTO-8 | `POST /v1/shutdown` | `{}` | 202（外壳关闭用途，可配置禁用） | M1 |
 | PROTO-9 | `GET /v1/sessions` | — | 会话列表（分页） | M2 |
 | PROTO-10 | `GET /v1/config` | — | entry 树与生效配置（密钥类脱敏） | M2 |
-| PROTO-11 | `POST /v1/config/reload` | `{ dry_run? }`（`dry_run` 即 `--dump-config` 等价物） | 生效配置或差异 | M2 |
+| PROTO-11 | `POST /v1/config/reload` | `{ dry_run? }`（`dry_run` 即 `--dump-config` 等价物；输出静态组合，不求值表达式） | 生效配置或差异 | M2 |
 
 ### 3.3 事件（下行）
 
@@ -167,6 +168,7 @@ roadmap §3 的 11 项 M1 工项逐项落点（「语义来源」用 parity 条�
 | D-9 | UI contributions（中性 schema 的界面贡献） | M6 | 需要外壳渲染契约，内核不假设 DOM | 不进契约 |
 | D-10 | 动态后端接口（`PluginLoader`、WIT bindings、cdylib ABI） | M4 | 内核只留边界（design 红线 4），接口形态随 wasm 运行时定 | 库 API 不暴露；内核只依赖 `PluginLoader` trait |
 | D-11 | 内核级认证 / 限流 / 审计 / 计费 | 部署层 | 属于外壳与运维，各部署差异极大 | 协议只保留 Bearer token 这一层最小鉴权 |
+| D-12 | 配置表达式（`!!js`）与它的转换器 | 不做 | 人已签认 D9：不做配置表达式、接受 profile 重写，转换器因此没有用途 | 配置只放静态值；环境走 Host 服务 / Port，服务走 `inject` / `intercept`，条件装载走 profile 组合 |
 
 后置的两条原则：**能力后置不接口开口子**（不在 M1 的签名里放一个「以后填充」的字段，除非字段的数据形状已经稳定，例如 `preset`、`last_seq`）；**部署层的事不进内核**（认证、租户、限流一旦进 Port，所有外壳都要为它背实现）。
 
@@ -189,4 +191,4 @@ roadmap §3 的 11 项 M1 工项逐项落点（「语义来源」用 parity 条�
 - **M1**：`/v1/hello` 握手可用；同一内核的库 API 与 HTTP+WS facade 都能跑通 `session.prompt` 的流式事件与一次 `approval` 往返；移除任一 Port 实现后内核仍能编译（design 红线 6）。
 - **三个外壳 spike**（Tauri / Axum / CLI）只依赖本契约，任一外壳不需要改内核代码。
 - **变更规则**：新增命令或事件要同时改本文件与 embedding-compatibility.md 的指针；改已有字段语义升协议主版本；Port 方法只增不改（新增必须带默认语义或标为必需）。
-- **与决策的关系**：本契约按仓库已记录的 D9–D13（wiki/decisions.md）起草，这些决策尚待人工签认（见 parity.md §6）。若结论不同，受影响的是：D13 被否 → D-2 解禁；D11 被否 → D-3 / D-10 取消；D10 变化 → D-4 的归属随之变。其余条目不受影响。
+- **与决策的关系**：**D9 已由人签认（2026-12-17）：不做配置表达式、接受 profile 重写**（wiki/decisions.md）；契约因此不含任何表达式能力（§6 D-12），环境值走 Host 服务 / Port、服务值走 `inject` / `intercept`、条件装载走 profile 组合。**D10–D13 仍待人工签认**（见 parity.md §6）：若结论不同，D13 被否 → D-2 解禁；D11 被否 → D-3 / D-10 取消；D10 变化 → D-4 的归属随之变。其余条目不受影响。

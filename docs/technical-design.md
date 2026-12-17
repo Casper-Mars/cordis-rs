@@ -44,7 +44,7 @@ deepseek-harness 的框架层是 vendored 的 Cordis V4（TypeScript / Node）�
 3. **Fiber 生命周期**：Pending / Loading / Active / Unloading / Failed / Disposed；restart / update；失败隔离
 4. **可逆 Effect**：注册即副作用；按 generation 拥有；LIFO 清理 + 异步等待；卸载期拒绝新注册
 5. **事件系统**：`emit` / `parallel` / `serial` / `bail` / `waterfall` 五种派发 + context 过滤
-6. **配置系统**：schema（校验/默认值/volatile 标记）、表达式、**惰性求值**（inject 就绪后）、volatile 更新不 remount
+6. **配置系统**：schema（校验/默认值/volatile 标记）、**惰性求值**（inject 就绪后）、volatile 更新不 remount（不做配置表达式，D9）
 7. **Loader**：entry 树、group、include、patch（含「边插入边索引」语义）、disabled、isolate/intercept、热重读
 8. **核心插件**：timer、logger-console、include、group、hmr
 9. **HMR**：文件监听 → 依赖分类 → 受影响 fiber 重载 / 失败回滚
@@ -126,7 +126,7 @@ deepseek-harness 的框架层是 vendored 的 Cordis V4（TypeScript / Node）�
 | GC | `Rc` 引用计数 + arena / 句柄表 + weak 防环；必要时使用 `gc-arena` |
 | Proxy 动态 `ctx[name]` | 显式 `Context` + 类型化 `ServiceKey`，同时保留字符串动态查找 |
 | 单线程事件循环 | current_thread + LocalSet，插件允许 `!Send` |
-| `!!js` 任意表达式 | 受限表达式 AST + 宿主函数（`env` / `platform` / `base_url`）；保留惰性求值与序列化回写；不做任意 JS |
+| `!!js` 任意表达式 | 不做配置表达式（D9）：环境值走 Host 服务 / Port，服务值走 `inject` / `intercept`，条件装载走 profile 组合；dsh profile 接受重写 |
 | Schemastery schema | 自研 `Config` derive：默认值 / 校验 / volatile 标记 / 序列化往返 |
 | Node 模块缓存 HMR | plan diff → 受影响 fiber 重载；动态插件换产物；原生代码热更不支持（明确文档化） |
 | patch 列表（profile 叠层） | 数据层 patch planner：保留 `insert`、`id` 覆盖、边插边索引 |
@@ -148,7 +148,7 @@ plugins/        group, include, timer, logger-console, hmr
 
 1. **确定性优先**：逻辑状态单线程；并发通过多 Runtime 实现，不在内核引入 `Send` 约束。
 2. **Effect 归属明确**：每个 effect 属于一个 generation；卸载先关闭注册门、再逆序清理、再等待异步清理完成；卸载期间注册直接失败。
-3. **配置两段式**：`raw config AST →（inject 就绪后）resolved config`；volatile 字段单独提交并发射 `loader/volatile-update`，不触发重挂载。
+3. **配置两段式**：`raw config →（inject 就绪后）校验后的配置`；volatile 字段单独提交并发射 `loader/volatile-update`，不触发重挂载。不做配置表达式（D9）。
 4. **Patch 语义**：按顺序应用；`insert` 的条目立刻建索引，允许同一 patch 列表后续项覆盖；不匹配的 patch 告警跳过。
 5. **性能不做成目标函数**：不为绕过类型系统的「快」牺牲对象能力与可预测性。
 6. **动态后端隔离**：内核只依赖 `PluginLoader` trait，Tier 2 实现可在后续阶段替换或删除。
@@ -159,7 +159,7 @@ plugins/        group, include, timer, logger-console, hmr
 | --- | --- | --- |
 | Phase 0 | 能力账本：dsh cordis + loader 语义与 22 条本地补丁逐项标注「必须 / 可改形态 / 不要」 | `docs/parity.md` 完成，无未决项 |
 | Phase 1 | 内核：Context / Service / Event / Fiber / Effect + 单线程 runtime | 移植 dsh 生命周期与 effect 测试，全绿 |
-| Phase 2 | 配置 + Loader：schema、惰性表达式、volatile、entry 树 / patch / include | loader 行为测试与 dsh 关键用例一致 |
+| Phase 2 | 配置 + Loader：schema、惰性求值、volatile、entry 树 / patch / include（无表达式） | loader 行为测试与 dsh 关键用例一致 |
 | Phase 3 | 核心插件 + HMR + CLI（含 `--dump-config` 等价物） | 一份真实 profile 可启动、可热重读 |
 | Phase 4 | 动态后端：先 WIT/wasm spike，验证真实插件；cdylib 按需 | 动态插件加载、卸载、配置更新通过 |
 | Phase 5 | dsh 集成 spike：preset / agent 模型接入 | 端到端派单链路可跑 |
@@ -168,7 +168,7 @@ plugins/        group, include, timer, logger-console, hmr
 
 ## 9. 风险与开放问题
 
-1. **表达式兼容**：dsh 配置大量使用 `!!js`（例如 `process.platform === 'win32'`）。换成受限表达式语言后，现有 profile 不能原样复用；需要决定是否提供兼容转换器，或仅在新增 Rust 栈中使用新语法。
+1. **表达式（已决，D9）**：不做配置表达式，也不做 `!!js` 转换器；dsh 现有 profile 接受重写。代价是环境相关配置要改成 Host 服务 / 默认值，条件装载要拆成每形态一份 patch。
 2. **配置 schema 语义**：Schemastery 的 volatile、默认值推断、引用语义需要逐项对齐，避免出现「配置改了但没生效」或「不必要的重挂载」。
 3. **生命周期重入**：dsh 补丁 #6 的三类清理加固要转成 Rust 测试用例；单线程简化了并发，但重入（disposer 里再注册 effect 等）仍需显式拒绝。
 4. **动态插件的字段演进**：WIT / ABI 必须有版本策略与兼容测试；cdylib 要强制「字段只追加在末尾」。

@@ -2,7 +2,7 @@
 
 ## 必须保留的 11 类能力
 
-Context 树（isolate / intercept）· 依赖注入与收敛 · Fiber 生命周期 · 可逆 Effect · 五种事件派发 + filter · 配置 schema/表达式/惰性/volatile · Loader（entry 树/group/include/patch）· 核心插件（timer/logger/include/group/hmr）· HMR · 可观测性 · preset 与 profile 分层（`docs/technical-design.md#必须保留的核心能力`）。
+Context 树（isolate / intercept）· 依赖注入与收敛 · Fiber 生命周期 · 可逆 Effect · 五种事件派发 + filter · 配置 schema/惰性/volatile（不做表达式，D9）· Loader（entry 树/group/include/patch）· 核心插件（timer/logger/include/group/hmr）· HMR · 可观测性 · preset 与 profile 分层（`docs/technical-design.md#必须保留的核心能力`）。
 
 ## dsh 本地补丁的红线项
 
@@ -17,8 +17,8 @@ Context 树（isolate / intercept）· 依赖注入与收敛 · Fiber 生命周�
 
 - `docs/parity.md`（已产出）：能力/补丁 → 行为描述 → 来源与测试 → Rust 处置（必须/可改形态/不适用/不要）→ 里程碑；41 条能力、四类处置口径与基线标记见 `docs/parity.md#处置四类`。
 - `docs/test-baseline.md`：待移植的 dsh 行为用例清单（取数范围是 `docs/parity.md#行为基线` 的三组）。
-- 确认：表达式方案、preset 归属、动态插件/市场是否保留、宿主语言/插件格式（`docs/roadmap.md#M0`）。
+- 确认：表达式方案（已定 D9：不做）、preset 归属、动态插件/市场是否保留、宿主语言/插件格式（`docs/roadmap.md#M0`）。
 
-## 表达式未决
+## 表达式（已定：不做）
 
-dsh 用 `!!js`（如 `process.platform === 'win32'`）。候选：受限表达式 AST + 宿主函数，或可选内嵌 JS 仅用于表达式；M0 定案，不中途混用（`docs/technical-design.md#!!js`）。
+dsh 用 `!!js`（如 `process.platform === 'win32'`）。2026-12-17 人签认 D9：**不做配置表达式**，也不做 `!!js` 转换器，dsh profile 接受重写。替代：环境值走 Host 服务 / Port，服务值走 `inject` / `intercept`，条件装载走 profile 组合（`docs/technical-design.md#!!js`）。

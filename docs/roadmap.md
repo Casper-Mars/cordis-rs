@@ -36,7 +36,7 @@
 - [ ] 通读 `deepseek-harness/vendor/{cordis,loader,include,hmr,group,timer,logger-console}` 源码与 `vendor/README.md` 的 22 条本地补丁。
 - [ ] 逐条登记：能力 / dsh 行为描述 / 来源文件与测试 / Rust 处置（必须 / 可改形态 / 不适用 / 不要）/ 对应里程碑。
 - [ ] 把所有涉及生命周期、effect、配置热更新的 dsh 测试用例列入「行为基线」清单。
-- [ ] 标出开放问题（表达式语法、preset 层归属、动态插件需求是否成立、宿主语言选型）。
+- [ ] 标出开放问题（preset 层归属、动态插件需求是否成立、宿主语言选型）；表达式已定（D9：不做）。
 - [ ] 定义最小 Embedding 契约：Rust 库 API 最小集 + 引擎协议命令/事件 + Host Ports 列表（见 [embedding-compatibility.md](embedding-compatibility.md)）。
 
 **交付物**
@@ -45,7 +45,7 @@
 
 **退出条件**
 - 每个条目都有明确处置，不存在「待定」。
-- 至少确认四个关键决策：表达式方案、preset 归属、是否保留动态插件/市场、宿主语言/插件格式。
+- 至少确认四个关键决策：表达式方案（已定 D9）、preset 归属、是否保留动态插件/市场、宿主语言/插件格式。
 
 **Kill criteria**
 - 若发现 dsh 核心能力高度依赖 JS 特有语义且无法用 Rust 等价表达，暂停并重新评估目标。
@@ -85,7 +85,7 @@
 
 **工作项**
 - [ ] `Config` derive / schema：默认值、校验、序列化往返、volatile 字段标记。
-- [ ] 表达式：受限 AST + 宿主函数（`env` / `platform` / `base_url` 等）；原样保留 AST 以支持回写。
+- [x] 表达式：**不做**（D9，2026-12-17 人签认）；配置只放静态值，环境值走 Host 服务，条件装载走 profile 组合。
 - [ ] 惰性配置解析：`raw config → 依赖就绪后 resolved config`；依赖替换时重解析（对齐 dsh #15）。
 - [ ] volatile 更新路径：仅 volatile 字段变化时不 remount，提交引用并发出 `loader/volatile-update`（对齐 dsh #22）。
 - [ ] Entry 树：id / name / config / group / disabled / inject / isolate / intercept / 未知字段保留。
@@ -96,15 +96,15 @@
 
 **交付物**
 - `crates/cordis-loader`
-- `crates/cordis-core::schema` 与表达式模块
+- `crates/cordis-core::schema`（无表达式模块，D9）
 - 配置与 loader 行为测试
 
 **退出条件**
-- 一份包含 group / include / patch / isolate / 表达式的示例配置可正确装配。
+- 一份包含 group / include / patch / isolate 的示例配置可正确装配。
 - volatile 与惰性解析用例通过。
 
 **Kill criteria**
-- 若受限表达式无法覆盖 dsh 配置的绝大多数场景，评估「兼容转换器」或「可选内嵌 JS 仅用于表达式」两个方案，二选一，不中途混用。
+- （原表达式 kill criteria 已随 D9 失效）改为：若 profile 静态展开后配置行不可维护，评估构建期生成器 —— 放工具链，不把条件逻辑搬回内核。
 
 ## 5. M3 · 核心插件 + HMR + CLI
 
@@ -206,7 +206,7 @@
 | Fiber 生命周期 | M1 |
 | 可逆 Effect（generation / 重入） | M1 |
 | 事件五种派发 + 过滤 | M1 |
-| 配置 schema / 表达式 / 惰性 / volatile | M2 |
+| 配置 schema / 惰性 / volatile（不做表达式，D9） | M2 |
 | Loader entry 树 / group / include / patch | M2 |
 | timer / logger / include / group 插件 | M3 |
 | HMR | M3 |
@@ -219,7 +219,7 @@
 
 | 风险 | 影响 | 缓解 |
 | --- | --- | --- |
-| 表达式语法与 dsh `!!js` 不兼容 | 现有 profile 无法复用 | M0 定方案；必要时提供转换器或限定仅新栈使用 |
+| 表达式：已定不做（D9） | dsh 现有 profile 不能原样复用，要重写 | 接受重写；环境值改走 Host 服务 / 默认值，条件装载改走 profile 组合 |
 | Schemastery 语义对齐不全 | 配置行为偏差 | parity 条目逐项测试；volatile/默认值单独用例 |
 | 生命周期重入遗漏 | 清理泄漏/挂起 | 直接移植 dsh #6 场景为测试 |
 | WIT 契约覆盖不了对象/Effect 语义 | 动态插件能力受限 | M4 spike 先验；必要时补 resource/回调协议或回退子进程 |
@@ -233,4 +233,4 @@
 - [x] 插件分发方案 v0.1 完成（`docs/plugin-distribution.md`）
 - [x] Roadmap v0.2 完成（本文件）
 - [x] M0 完成（2026-12-17）：`docs/parity.md`、`docs/test-baseline.md`、`docs/embedding-contract.md`（issue #1 已关闭）
-- 未决事项：宿主语言/插件格式最终选型、表达式方案、preset 归属（M0 结束前定）
+- 未决事项：宿主语言/插件格式最终选型、preset 归属（表达式已定 D9：不做）

@@ -12,9 +12,9 @@
 - eavae 的 JSON 边界无法表达 dsh 的工具/Session/Schema 等富对象，等于重设计协议。
 - `.so` 动态库仅作受信任内部可选后端；ABI 严格相等、升级成本高（`docs/technical-design.md#两级插件模型`）。
 
-## 3. `!!js` 表达式是真实成本
+## 3. `!!js` 表达式：已定不做
 
-dsh 配置大量 `!!js`（如 `process.platform === 'win32'`）；Rust 受限表达式不能原样复用，M0 必须定案（`docs/technical-design.md#!!js`）。
+2026-12-17 人签认 D9：不做配置表达式、不做转换器，dsh profile 接受重写。成本转移到了配置重写：环境值改走 Host 服务 / Port，条件装载（shipped bundle 里 49/92 处 `!!js` 在 `disabled` 上）拆成每形态一份 patch（`docs/technical-design.md#!!js`）。
 
 ## 4. 移动端硬约束
 
