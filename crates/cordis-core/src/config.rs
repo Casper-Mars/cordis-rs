@@ -1,0 +1,20 @@
+//! 插件配置（API-7）。M1 只有「激活时校验一次」的最小 Config；schema / volatile 是 M2。
+
+use serde_json::Value;
+
+use crate::error::ConfigError;
+
+/// 插件配置（API-7）：校验并归一化原始配置文本。
+///
+/// 需要 `Clone`：同一 fiber 每次激活都要把配置交给 `Plugin::apply`（`restart()` / 依赖收敛会重跑）。
+pub trait Config: Sized + Clone + 'static {
+    /// 校验并归一化原始配置文本。失败返回 `ConfigError`（外层转 `config.invalid`）。
+    fn validate(raw: &Value) -> Result<Self, ConfigError>;
+}
+
+/// 无结构配置：原文照收（`ctx.inject` 的匿名插件用它）。
+impl Config for Value {
+    fn validate(raw: &Value) -> Result<Self, ConfigError> {
+        Ok(raw.clone())
+    }
+}

@@ -28,11 +28,20 @@
 ## 3. 常用命令
 
 ```bash
-make lint-wiki   # docs/wiki/*.md 与 wiki/index.md 锚点存活检查
+make lint-wiki                       # docs/wiki/*.md 与 wiki/index.md 锚点存活检查
+cargo build -p cordis-core           # 构建内核 crate（`missing_docs` 是拒绝项：公开 API 必须带文档）
+cargo test -p cordis-core            # 行为基线用例（T-LIFE-* / S-*）与签名用例（API-*）
+cargo tree -p cordis-core -e normal  # 依赖边界：只有 std + futures trait + serde_json，无 tokio / 异步运行时 / HTTP
 git log --oneline -10
 ```
 
-（当前无构建/测试命令；代码落地后补充。）
+cargo 命令在项目开发容器里跑（agent 容器不装 toolchain）：
+
+```bash
+docker exec -e CARGO_TARGET_DIR=/target -w /work/<worktree 相对 repos 的路径> dsh-cordis-rs-dev bash -c '<cmd>'
+```
+
+工作区：仓库根 `Cargo.toml` 是 workspace，成员为 `crates/cordis-core`。
 
 ## 4. 设计不变式（别碰）
 

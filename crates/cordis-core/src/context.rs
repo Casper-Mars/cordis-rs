@@ -1,0 +1,274 @@
+//! Context 与作用域树（API-1；K1、K2、K12）。
+//!
+//! 三个构造入口都只造子节点，**绝不改父**（K1 边界）：
+//! `extend()` 同 fiber 同覆盖链；`isolate(name, label)` 只加一个名字的标签覆盖；
+//! `intercept(name, cfg)` 只加一个名字的配置层。查询时沿覆盖链向上找：最近的一层赢，
+//! 查不到再回落根作用域表（服务表在下一张卡，M1 里恒为空）。
+
+use std::any::Any;
+use std::future::Future;
+use std::rc::Rc;
+
+use serde_json::Value;
+
+use crate::effect::{register_effect_async, register_effect_sync, Disposer, EffectScope};
+use crate::error::CordisError;
+use crate::fiber::{spawn_plugin, Fiber, FiberCell};
+use crate::inject::Inject;
+use crate::kernel::{KernelState, LocalSpawner, TaskQueue};
+use crate::logger::{LogSink, Logger};
+use crate::plugin::{InjectPlugin, Plugin};
+
+/// 服务名：作用域覆盖与服务注册表的键。
+pub type ServiceName = Rc<str>;
+
+/// 隔离标签（K2）：同 label 即同作用域。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Label(u64);
+
+impl Label {
+    /// 标签的恒等编号（诊断用）。
+    pub fn id(self) -> u64 {
+        self.0
+    }
+
+    pub(crate) fn from_raw(id: u64) -> Self {
+        Self(id)
+    }
+}
+
+/// intercept 层的配置值（K12）：解释权在服务自己的合并函数，内核只按优先级排好交给它。
+pub type InterceptValue = Rc<dyn Any>;
+
+/// 作用域覆盖链的一层：名字 → 标签。
+pub(crate) struct ScopeOverlay {
+    name: ServiceName,
+    label: Label,
+    parent: Option<Rc<ScopeOverlay>>,
+}
+
+/// intercept 覆盖链的一层：名字 → 配置值。
+pub(crate) struct InterceptOverlay {
+    name: ServiceName,
+    value: InterceptValue,
+    parent: Option<Rc<InterceptOverlay>>,
+}
+
+/// Context 节点（不可变，写时复制）。`id` 只用于诊断，不参与等价判断。
+pub(crate) struct ContextNode {
+    pub(crate) id: u64,
+    pub(crate) parent: Option<Rc<ContextNode>>,
+    pub(crate) fiber: Rc<FiberCell>,
+    pub(crate) scope: Option<Rc<ScopeOverlay>>,
+    pub(crate) intercept: Option<Rc<InterceptOverlay>>,
+    pub(crate) kernel: Rc<KernelState>,
+}
+
+/// Context 句柄（`Clone`、`!Send`）：事件与 effect 的归属等价于「归它的 fiber」。
+#[derive(Clone)]
+pub struct Context {
+    pub(crate) node: Rc<ContextNode>,
+}
+
+impl Context {
+    /// 根上下文（API-1）：自带一个内置单线程队列作为 `LocalSpawner` 的 M1 实现。
+    pub fn root() -> Context {
+        let queue = TaskQueue::new();
+        let kernel = KernelState::new(queue.clone(), Some(queue));
+        Self::build_root(kernel)
+    }
+
+    /// 用自定义 `LocalSpawner` 建根上下文（`cordis-runtime` 的接缝：换成 `LocalSet`）。
+    ///
+    /// 自定义 spawner 下内核不再自带队列，等待点要由外部驱动复 poll。
+    pub fn root_with_spawner(spawner: Rc<dyn LocalSpawner>) -> Context {
+        let kernel = KernelState::new(spawner, None);
+        Self::build_root(kernel)
+    }
+
+    fn build_root(kernel: Rc<KernelState>) -> Context {
+        let root_ctx_id = kernel.next_ctx_id();
+        let root_fiber_ctx_id = kernel.next_ctx_id();
+        let node: Rc<ContextNode> = Rc::new_cyclic(|weak| {
+            let cell = FiberCell::new_root(kernel.clone(), weak.clone(), root_fiber_ctx_id);
+            ContextNode {
+                id: root_ctx_id,
+                parent: None,
+                fiber: cell,
+                scope: None,
+                intercept: None,
+                kernel: kernel.clone(),
+            }
+        });
+        Context { node }
+    }
+
+    /// 由部件重组一个节点（`Fiber::ctx` 用）。
+    pub(crate) fn from_parts(
+        id: u64,
+        parent: Option<Rc<ContextNode>>,
+        fiber: Rc<FiberCell>,
+        scope: Option<Rc<ScopeOverlay>>,
+        intercept: Option<Rc<InterceptOverlay>>,
+        kernel: Rc<KernelState>,
+    ) -> Context {
+        Context {
+            node: Rc::new(ContextNode {
+                id,
+                parent,
+                fiber,
+                scope,
+                intercept,
+                kernel,
+            }),
+        }
+    }
+
+    fn child(
+        &self,
+        scope: Option<Rc<ScopeOverlay>>,
+        intercept: Option<Rc<InterceptOverlay>>,
+    ) -> Context {
+        let scope = scope.or_else(|| self.node.scope.clone());
+        let intercept = intercept.or_else(|| self.node.intercept.clone());
+        Context::from_parts(
+            self.node.kernel.next_ctx_id(),
+            Some(self.node.clone()),
+            self.node.fiber.clone(),
+            scope,
+            intercept,
+            self.node.kernel.clone(),
+        )
+    }
+
+    /// 子上下文：同一 fiber、同一作用域覆盖链，不改父（K1）。
+    pub fn extend(&self) -> Context {
+        self.child(None, None)
+    }
+
+    /// 只改一个名字的隔离标签（K2）；`label` 不给就新分配。不改父。
+    pub fn isolate(&self, name: ServiceName, label: Option<Label>) -> Context {
+        let label = label.unwrap_or_else(|| self.node.kernel.next_label());
+        let overlay = Rc::new(ScopeOverlay {
+            name,
+            label,
+            parent: self.node.scope.clone(),
+        });
+        self.child(Some(overlay), None)
+    }
+
+    /// 只加一个名字的 intercept 层（K12）。不改父。
+    pub fn intercept(&self, name: ServiceName, cfg: InterceptValue) -> Context {
+        let overlay = Rc::new(InterceptOverlay {
+            name,
+            value: cfg,
+            parent: self.node.intercept.clone(),
+        });
+        self.child(None, Some(overlay))
+    }
+
+    /// 节点序号（诊断用，不参与任何等价判断）。
+    pub fn id(&self) -> u64 {
+        self.node.id
+    }
+
+    /// 父上下文；根为 `None`。
+    pub fn parent(&self) -> Option<Context> {
+        self.node.parent.clone().map(|parent| Context { node: parent })
+    }
+
+    /// 归属的 fiber 句柄。
+    pub fn fiber(&self) -> Fiber {
+        Fiber {
+            cell: self.node.fiber.clone(),
+        }
+    }
+
+    pub(crate) fn fiber_cell(&self) -> Rc<FiberCell> {
+        self.node.fiber.clone()
+    }
+
+    /// 某服务名在本上下文上的隔离标签（查不到就是 `None`：不回落到父作用域的已注入视图，K2）。
+    pub fn scope_label(&self, name: &str) -> Option<Label> {
+        let mut cursor = self.node.scope.clone();
+        while let Some(overlay) = cursor {
+            if &*overlay.name == name {
+                return Some(overlay.label);
+            }
+            cursor = overlay.parent.clone();
+        }
+        None
+    }
+
+    /// 某服务的 intercept 层，按合并顺序给出（K12）：注入处元数据最低，随后祖先层（离根近的在前）。
+    ///
+    /// 合并本身由服务自己的合并函数做（服务表在下一张卡）：**顺序即优先级，不按名字覆盖**。
+    pub fn intercept_layers(&self, name: &str, injected: Option<InterceptValue>) -> Vec<InterceptValue> {
+        let mut layers: Vec<InterceptValue> = Vec::new();
+        let mut cursor = self.node.intercept.clone();
+        while let Some(overlay) = cursor {
+            if &*overlay.name == name {
+                layers.push(overlay.value.clone());
+            }
+            cursor = overlay.parent.clone();
+        }
+        layers.reverse();
+        if let Some(value) = injected {
+            layers.insert(0, value);
+        }
+        layers
+    }
+
+    /// 日志门面（API-8）：四级 + 单个 sink（D-M1-08）。
+    pub fn logger(&self, name: &str) -> Logger {
+        Logger::new(
+            Rc::from(name),
+            self.node.fiber.uid(),
+            self.node.kernel.clone(),
+        )
+    }
+
+    /// 把内置任务队列跑到停滞（用 `root_with_spawner` 时是空操作）。
+    ///
+    /// 用内置队列时，等待点（`await_settled` / `restart` / `update` / `dispose`）会自己把队列
+    /// 跑到停滞；这个入口给宿主或测试在没有等待点时推进一步。
+    pub fn drive_pending(&self) {
+        self.node.kernel.drive();
+    }
+
+    /// 装日志 sink（M1 只有一个；宿主面在 `cordis-runtime` 卡接上）。
+    pub fn install_log_sink(&self, sink: Rc<dyn LogSink>) {
+        *self.node.kernel.log_sink.borrow_mut() = Some(sink);
+    }
+
+    /// 注册一个同步 effect（API-4；K5、K6）。失败时逆序回滚已收集的清理并把错误上抛。
+    pub fn effect<F>(&self, label: &str, init: F) -> Result<Disposer, CordisError>
+    where
+        F: FnOnce(&EffectScope) -> Result<Disposer, CordisError>,
+    {
+        register_effect_sync(self, None, label, init)
+    }
+
+    /// 注册一个异步 effect（API-4）：注册先于 setup，返回的 Disposer 可以 join 正在跑的 setup。
+    pub fn effect_async<F>(&self, label: &str, init: F) -> Disposer
+    where
+        F: Future<Output = Result<Disposer, CordisError>> + 'static,
+    {
+        register_effect_async(self, None, label, init)
+    }
+
+    /// 装载插件（API-3）：校验调用方 fiber → 复用运行记录 → 建子 fiber → 父 fiber 的 effect 拥有它。
+    pub fn plugin<P: Plugin>(&self, plugin: P, config: P::Config) -> Result<Fiber, CordisError> {
+        spawn_plugin(self, plugin, config)
+    }
+
+    /// 装载一个匿名插件（`{inject, apply}` 的简写，K7）。
+    pub fn inject<F>(&self, deps: Inject, apply: F) -> Result<Fiber, CordisError>
+    where
+        F: Fn(Context) -> futures_util::future::LocalBoxFuture<'static, Result<(), CordisError>>
+            + 'static,
+    {
+        let plugin = InjectPlugin::new(Rc::from("anonymous"), deps, apply);
+        spawn_plugin(self, plugin, Value::Null)
+    }
+}

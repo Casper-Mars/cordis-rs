@@ -1,0 +1,11 @@
+[package]
+name = "cordis-core"
+description = "Cordis V4 内核对象模型：Context 树、Fiber 六态、Effect、inject、插件与日志门面（单线程 !Send 内核）"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+# 只要 trait 与 LocalBoxFuture / join_all（设计 §9.1）；不带任何异步运行时或 HTTP 依赖。
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
+# 配置原文（Value）。
+serde_json = "1"
