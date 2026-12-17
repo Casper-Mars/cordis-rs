@@ -25,8 +25,8 @@
 
 ## M1 设计落地
 
-- 模块、状态字段、接口与流程：`docs/tech/m1-kernel-design-v1.0.md#Fiber`；状态判定顺序见 `docs/tech/m1-kernel-design-v1.0.md#状态判定`。
-- 端口与协议面：`docs/tech/m1-kernel-design-v1.0.md#Host Ports`；默认实现的边界与回滚见 `docs/tech/m1-kernel-design-v1.0.md#回滚路径`。
+- 模块、状态字段、接口与流程：`docs/tech/m1-kernel-design-v1.1.md#Fiber`；状态判定顺序见 `docs/tech/m1-kernel-design-v1.1.md#状态判定`。
+- 边界（M1 只做内核，Host Ports 与协议 facade 不在 M1）：`docs/tech/m1-kernel-design-v1.1.md#范围修正`；回滚见 `docs/tech/m1-kernel-design-v1.1.md#回滚路径`。
 
 ## 规划 crate
 
