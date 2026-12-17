@@ -1,4 +1,4 @@
-# cordis-rust
+# cordis-rs
 
 Rust 重写 **Cordis V4**（deepseek-harness 框架层）全部核心能力的技术方案与实现。
 
