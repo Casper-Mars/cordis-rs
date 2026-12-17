@@ -29,6 +29,8 @@ Context 树（isolate / intercept）· 依赖注入与收敛 · Fiber 生命周�
 
 ## 文档
 
+- M0 能力账本：[docs/parity.md](docs/parity.md) · 行为基线：[docs/test-baseline.md](docs/test-baseline.md) · 最小 Embedding 契约：[docs/embedding-contract.md](docs/embedding-contract.md)
+
 - 知识层（wiki）：[wiki/index.md](wiki/index.md)
 
 - 技术方案：[docs/technical-design.md](docs/technical-design.md)（飞书镜像：https://www.feishu.cn/docx/POsfdPTyno2ICtxrNMBcji8pn9g）

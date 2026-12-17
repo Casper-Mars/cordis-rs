@@ -44,7 +44,7 @@ git log --oneline -10
 
 ## 5. 当前阶段与工作方式
 
-- 方案设计完成；下一步 M0（issue #1）：产出 `docs/parity.md` 与 `docs/test-baseline.md`。
+- M0 已完成（2026-12-17）：产出 `docs/parity.md`、`docs/test-baseline.md`、`docs/embedding-contract.md`；下一步 M1（issue #2）。
 - 未决问题见 `wiki/decisions.md`（Open 区）；未确认前不要按猜测写实现。
 - 改设计/路线图/分发方案时：同步改 `docs/*.md`，再改 `wiki/` 对应页；新 wiki 页必须登记到 `wiki/index.md`。
 - 决策确认后从 Open 移到 Decisions（写日期 + 出处）。

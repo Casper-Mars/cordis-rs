@@ -41,6 +41,14 @@
 
 - 旧 fork 删除；private 仓库；本地 `~/project/opc/cordis-rs`。
 
+## D9–D13 M0 决策（2026-12-17，CTO）
+
+- **D9 表达式**：受限表达式 AST + 宿主函数；不内嵌任意 JS；`!!js` 用转换器，不承诺任意语义。
+- **D10 preset 归属**：loader/profile 层，内核不感知 agent/preset。
+- **D11 Tier 2**：保留，官方格式 Wasm Component；cdylib 仅受信任可选。
+- **D12 宿主/插件格式**：Rust 内核 + wasmtime；Go 方案作为备选不入仓。
+- **D13 协议兼容**：第一阶段不做 dsh Web UI `/api` 兼容层；预留可选 facade。
+
 ## 未决问题（Open）
 
 1. 宿主语言/插件格式最终选型（Rust+wasmtime vs Go+wasmtime-go/子进程 RPC）。

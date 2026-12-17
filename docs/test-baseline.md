@@ -1,0 +1,208 @@
+# 行为基线测试清单
+
+> M0 交付物 · 2026-12-17
+> 范围：deepseek-harness 中覆盖 Cordis 生命周期、effect、配置解析/热更新、loader/patch/include、HMR 的测试用例。
+> 状态图例：`待移植`（Rust 侧尚未实现）。移植目标为「同行为断言」，不要求同代码结构。
+> 来源路径均在 `deepseek-harness/`（vendor 基线 commit 见 `vendor/README.md`）。
+
+## 1. 生命周期与 Effect（最高优先级，M1）
+
+来源：`packages/extensions/tool-cordis/tests/cordis-lifecycle.spec.ts`（11 个用例）
+
+| ID | 用例（行为断言） | 目标 |
+| --- | --- | --- |
+| T-LIFE-01 | effect 对重入 owner restart 可见，并等待 setup 与 cleanup 全部完成 | M1 |
+| T-LIFE-02 | 同步 setup 抛出时回滚已收集 cleanup 与 owner-list 条目 | M1 |
+| T-LIFE-03 | 同步 setup 失败后，重入 owner restart 等待异步 rollback | M1 |
+| T-LIFE-04 | 普通 teardown 同步；public disposer 单次执行 | M1 |
+| T-LIFE-05 | unloading 期间拒绝新 effect 注册 | M1 |
+| T-LIFE-06 | 子 fiber PENDING/LOADING 期间 effect 注册仍合法 | M1 |
+| T-LIFE-07 | `internal/plugin` 在子激活前添加的 inject 依赖被解析 | M1 |
+| T-LIFE-08 | `internal/plugin` 发布同步抛错时回滚 parent 与 runtime 所有权 | M1 |
+| T-LIFE-09 | teardown 通知失败被隔离，不阻断所有权清理与其它观察者 | M1 |
+| T-LIFE-10 | LOADING 父 fiber join 在 unload 快照前启动的子清理 | M1 |
+| T-LIFE-11 | `internal/plugin` 期间父 dispose 等待未发布子 fiber 到达静默 | M1 |
+
+补充：`cordis/src/fiber.ts` 的 `FiberState` 迁移、`internal/status`、`await/restart/update/dispose`、`_getState`、失败记录（`_error`）；没有独立单测文件，要求由 M1 翻译上述用例 + 新增状态机矩阵测试覆盖。
+
+## 2. volatile 配置与配置 diff（M2）
+
+### 2.1 来源：`scripts/volatile-config.spec.ts`（10 个用例）
+
+| ID | 用例 | 目标 |
+| --- | --- | --- |
+| T-VOL-01 | volatile schema 解析引用（有默认值/缺省值），保留 schema 元数据 | M2 |
+| T-VOL-02 | 快照复制并冻结数据，不冻结输入 | M2 |
+| T-VOL-03 | 拒绝重复包装；支持整个数组或 union 作为 volatile 值 | M2 |
+| T-VOL-04 | 序列化 schema 保留普通字段与 secret 遍历 | M2 |
+| T-VOL-05 | 接受无元数据序列化节点，并检查嵌套 volatile 声明 | M2 |
+| T-VOL-06 | 递归 lazy schema 只对提供的数据解析 | M2 |
+| T-VOL-07 | 比较忽略引用内容但保留普通差异 | M2 |
+| T-VOL-08 | 通过共享配置容器枚举引用，不进入快照/循环 | M2 |
+| T-VOL-09 | 稀疏数组空槽双向按 undefined 比较 | M2 |
+| T-VOL-10 | 不支持的 volatile 值以带路径的校验 issue 报告 | M2 |
+
+### 2.2 来源：`scripts/loader-config-diff.spec.ts`（11 个用例）
+
+| ID | 用例 | 目标 |
+| --- | --- | --- |
+| T-DIFF-01 | 冻结 raw 输入下忽略 volatile 字段，不执行 schema 回调 | M2 |
+| T-DIFF-02 | 忽略缺省/嵌套/整对象/数组/union 的 volatile 字段 | M2 |
+| T-DIFF-03 | 保留普通字段、未知字段、对象默认值与父表达式 | M2 |
+| T-DIFF-04 | 普通 raw 变化即使校验归一化后相等仍视为变化 | M2 |
+| T-DIFF-05 | 无 schema 时严格按 raw 值比较 | M2 |
+| T-DIFF-06 | 递归 schema 保守比较，按路径访问共享 schema 节点 | M2 |
+| T-DIFF-07 | 缺省对象等价于默认值，同时保留普通字段差异 | M2 |
+| T-DIFF-08 | 父表达式编辑保留，即使标记名匹配 volatile 字段 | M2 |
+| T-DIFF-09 | 稀疏数组普通编辑双向可检出 | M2 |
+| T-DIFF-10 | 名称匹配 Object 原型属性的未知字段也参与比较 | M2 |
+| T-DIFF-11 | 无元数据序列化 schema 节点比较 | M2 |
+
+### 2.3 来源：`scripts/loader-volatile-update.spec.ts`（20 个用例）
+
+| ID | 用例 | 目标 |
+| --- | --- | --- |
+| T-LV-01 | 更新整配置引用并报告根路径 | M2 |
+| T-LV-02 | 在一个本地事件前提交全部引用且不 remount | M2 |
+| T-LV-03 | 无效更新保留引用；混合更新替换引用 | M2 |
+| T-LV-04 | volatile 变更绕过自定义 update hooks；混合变更保留 hook | M2 |
+| T-LV-05 | 比较普通 Date/数组；保留非 volatile 的 restart 行为 | M2 |
+| T-LV-06 | 依赖替换后解析 pending 更新并创建新引用 | M2 |
+| T-LV-07 | 修改的类实例与循环普通配置触发 remount | M2 |
+| T-LV-08 | volatile 数组内 undefined 与 null 区分 | M2 |
+| T-LV-09 | 真实 YAML 重载；普通值持久化独立于自定义 update hooks | M2 |
+| T-LV-10 | 经 Group/Include 更新 volatile 子项并保存普通配置 | M2 |
+| T-LV-11 | 就地提交 volatile 编辑并保留直接 Fiber 更新 | M2 |
+| T-LV-12 | 仅 volatile 更新通过 config hook 解析，不 patch entry context | M2 |
+| T-LV-13 | 无效候选记日志并保留引用；其它 entry 仍提交 | M2 |
+| T-LV-14 | 表达式解析到不同普通值时 remount | M2 |
+| T-LV-15 | 普通 URL transform 按值比较；表达式结果变化时 remount | M2 |
+| T-LV-16 | 普通父表达式移除活跃引用路径时 remount | M2 |
+| T-LV-17 | 缺省对象变为显式默认值时保持普通插件挂载 | M2 |
+| T-LV-18 | noSave volatile 值在 no-op entry update 中作为 pending raw 保留 | M2 |
+| T-LV-19 | 失败的通知监听者被隔离，并按 Context receiver 派发 | M2 |
+| T-LV-20 | 普通字段解析成新类实例时 remount 而非提交 | M2 |
+
+> 注：文件共 20 个 `it`（上表按行为索引；以源文件为准）。
+
+## 3. Loader / Include / Patch（M2）
+
+### 3.1 `packages/boot/app-boot/tests/config-reload.spec.ts`（6 个用例）
+
+| ID | 用例 | 目标 |
+| --- | --- | --- |
+| T-RELOAD-01 | include 文件缺失时写入并激活 initial entries | M2 |
+| T-RELOAD-02 | 非法文件保留上一份好树并记录 warning，随后有效编辑生效 | M2 |
+| T-RELOAD-03 | 每次重读重放 overlay patches 与 inserted entries（与初始加载一致） | M2 |
+| T-RELOAD-04 | 同一基座上的层叠 patch：后一 patch 可配置/禁用前一 patch 插入的行 | M2 |
+| T-RELOAD-05 | schema 拒绝后保留上一 fiber 配置；再次有效编辑可重试 | M2 |
+| T-RELOAD-06 | 启动后组合共享同一 isolate realm 的一组行 | M2 |
+
+### 3.2 `packages/boot/app-boot/tests/user-patches.spec.ts`（19 个用例）
+
+| ID | 用例 | 目标 |
+| --- | --- | --- |
+| T-USERP-01 | 无 patch 文件返回 undefined；patch 列表解析并保留 `!!js` 表达式节点 | M2 |
+| T-USERP-02 | 插入相对插件锚定到 patch 文件；断言名保持字面量 | M2 |
+| T-USERP-03 | 读失败/YAML 非法/非顶层数组/条目非对象 → fail loud | M2 |
+| T-USERP-04 | Include 配置保持字面量：嵌套行 `!!js` 属于该行 fiber | M2 |
+| T-USERP-05 | 等行 inject 就绪后再解析 `!!js`；provider 替换后重解析 | M2 |
+| T-USERP-06 | `disabled: !!js` 对照 loader context 求值；raw 保留供写回；update 后重算 | M2 |
+| T-USERP-07 | profile reconciliation 保持未变 import 诊断 | M2 |
+| T-USERP-08 | 无 launcher root Include 的 context 被拒绝 | M2 |
+| T-USERP-09 | 移除曾失败 entry 不报告旧 activation error | M2 |
+| T-USERP-10 | 未变失败 entry 报 warning；变更配置同失败则拒绝 | M2 |
+| T-USERP-11 | entry 移除期间 settle 的 activation failure 被报告 | M2 |
+| T-USERP-12 | 等待移除插件释放资源 | M2 |
+| T-USERP-13 | boot with user patches：id 覆盖、insert、环境变量 `!!js` 插值 | M2 |
+| T-USERP-14 | 缺省/空用户 patch 层不挂载 | M2 |
+| T-USERP-15 | （profile 相关）与 app-boot reconciliation 同上 | M2 |
+
+> 源文件共 19 个 `it`；上表列出直接覆盖 loader/patch/表达式/失败恢复的核心用例，其余 profile/bootstrap 用例归 M6。
+
+### 3.3 `packages/boot/app-boot/tests/config-dump.spec.ts`（6 个用例）
+
+| ID | 用例 | 目标 |
+| --- | --- | --- |
+| T-DUMP-01 | 按序组合 overlay 层，原样打印 `!!js`，标注来源与 patches | M2 |
+| T-DUMP-02 | 相同 origin+patches 的连续行合并到同一段 | M2 |
+| T-DUMP-03 | 所有层组合为单一扁平 patch 列表，与 boot() 一致 | M2 |
+| T-DUMP-04 | 目标行缺失的 patch 通过 warn 报告层标签并继续组合 | M2 |
+| T-DUMP-05 | 默认 warn sink 为每跳过 patch 一行 stderr | M2 |
+| T-DUMP-06 | 缺失/不可解析/非数组 base config → fail loud | M2 |
+
+### 3.4 Include 持久化与 patch 写出
+
+- `packages/host/directory-picker-auto/tests/loader-composition.spec.ts`：`T-LOADERCOMP-06` — terminal debounced-write failure 在 teardown owner 处重新抛出（M2/M3）。
+- `packages/boot/plugin-manager/tests/patch.spec.ts`：保留注释/表达式/无关配置/最后覆盖；缺失 patch 文件创建并追加在 insert 后；name 断言覆盖；读失败不把目录覆盖成配置；最后匹配 named override 更新；M2/M3。
+
+## 4. HMR 与配置监听（M3）
+
+### 4.1 `packages/boot/hmr/tests/modules.spec.ts`（16 个用例）
+
+| ID | 行为 | 目标 |
+| --- | --- | --- |
+| T-HMR-MOD-01 | in-place 配置更新后 code HMR 替换 volatile 引用 | M3（配置/动态产物等价） |
+| T-HMR-MOD-02 | provider 与 consumer 配置同时变更后重新激活 consumer | M3 |
+| T-HMR-MOD-03 | 替换 import 失败时恢复缓存模块并保留旧插件 | M3 |
+| T-HMR-MOD-04 | 依赖未变的插件不替换 | M3 |
+| T-HMR-MOD-05 | 链接依赖变更替换插件（排除框架模块） | M3 |
+| T-HMR-MOD-06 | 依赖环分类；排除 builtins 与未变叶子模块 | M3 |
+| T-HMR-MOD-07 | 替换激活失败 → 回滚先前插件 | M3 |
+| T-HMR-MOD-08 | 已 dispose 子实例交给替换父处理 | M3 |
+| T-HMR-MOD-09 | disabled 模块失效但不激活 | M3 |
+| T-HMR-MOD-10 | 早先替换失败不扰动未变 runtime | M3 |
+| T-HMR-MOD-11 | replacement 不导出插件 → 恢复旧插件 | M3 |
+| T-HMR-MOD-12 | 缺 entry base URL 报错但不变更运行模块 | M3 |
+| T-HMR-MOD-13 | 忽略框架 entry 并报告未解析 entry 模块 | M3 |
+| T-HMR-MOD-14 | ESM 替换 import 失败时恢复 CJS 缓存 | **不适用**（无 Node 模块缓存；Rust 用动态后端产物替换） |
+| T-HMR-MOD-15 | 可替换早先激活失败的插件 | M3 |
+| T-HMR-MOD-16 | 原替换失败且恢复也失败时报告原错误 | M3 |
+
+### 4.2 `packages/boot/hmr/tests/watch-config.spec.ts`（10 个用例）
+
+| ID | 行为 | 目标 |
+| --- | --- | --- |
+| T-HMR-WATCH-01 | 注册精确监听前折叠文件系统别名 | M3 |
+| T-HMR-WATCH-02 | 观察 module roots 外 add/change/unlink | M3 |
+| T-HMR-WATCH-03 | 配置父目录注册时不存在也能观察到创建 | M3 |
+| T-HMR-WATCH-04 | 处理事务期间注册 watcher 的原生事件 | M3 |
+| T-HMR-WATCH-05 | 串行化 refresh，dispose 时等待 | M3 |
+| T-HMR-WATCH-06 | 观察上一次配置应用后的连续写入 | M3 |
+| T-HMR-WATCH-07 | patch 路径父级是普通文件时拒绝 | M3 |
+| T-HMR-WATCH-08 | 文件系统根不可读时停止搜索 | M3（可适配权限错误） |
+| T-HMR-WATCH-09 | ready watcher 在 context 已 dispose 时关闭 | M3 |
+| T-HMR-WATCH-10 | 报告不可访问配置路径与缺失根 | M3 |
+
+### 4.3 `packages/boot/hmr/tests/coordination.spec.ts`（12 个用例）
+
+- 串行化变更、禁止嵌套、失败后队列可用（T-HMR-COORD-01）
+- 配置处理器排在配置变更之后（02）
+- 无关 lockfile 通知不触发 reload（03）
+- HMR 可在自己的事务中 dispose 而不等自己（04）
+- 通过队列刷新 Include 且跳过已注册精确路径（05）
+- 缓存模块替换排在配置变更之后、失败恢复（06）
+- 框架文件请求 host full-reload hook（07）
+- 精确 watcher 可在运行事务中关闭（08）
+- 无 Node internals 时启动前拒绝（**不适用**，Rust 无 Node internals；改为 resolver 就绪检查）
+- watcher 启动失败拒绝并记录后续错误（10）
+- 无 process entry module 时仍可启动（11）
+- 重载内 provider 被重配置时重新绑定配置处理器（12）
+
+### 4.4 `packages/boot/hmr/tests/profile.spec.ts`（9 个用例）
+
+覆盖应用 readiness、profile/home/manifest 变更、package writer lock、依赖变更忽略、bundle 列表变更重载、启动中断取消队列、不可读输入恢复、未变 inactive entry 日志、boot 解析后 watcher 注册前编辑 patch。归入 M6（profile 层）与 M3（watcher 层）的交叉验收。
+
+## 5. Schema / CLI / App-Boot 辅助基线（参考）
+
+- `scripts/test-invariants.spec.ts`：无效配置在延迟 invariant readiness 后 dispose；pending target 不等 companion readiness 就 dispose（M1/M2 可参考）。
+- `packages/boot/app-boot/tests/app-boot.spec.ts`：启动审计（auditStartupEntries）、fail-loud、env 分层、失败条目聚合——大部分属 dsh 层（M6），其中 `auditStartupEntries` 的「忽略 active/disabled/缺席」「可选 import/apply/dependency 失败只 warn 一次」纳入 M2 loader 可观察性。
+- `packages/boot/cmdline/tests/cmdline.spec.ts`：命令解析/只读快照/stdin EOF 退出——dsh 层，M3 CLI 可参考（不要求逐条移植）。
+- `packages/boot/app-boot/tests/config-schema.spec.ts`：配置 schema 发现/序列化/Include 展开/cycle 检测——M2 的 Config schema 发现能力参考。
+
+## 6. 移植规则
+
+1. 每个 T-* 至少对应一个 Rust 测试（单元或集成），测试名保留行为描述（可中文注释引用来源）。
+2. 标记「不适用」的用例必须在 parity 表说明原因，不静默丢弃。
+3. 新增/修改行为时先改本清单，再改实现。
+4. 基线文件位置与 commit 记录在 `vendor/README.md`；升级 vendor 时重跑差异。
