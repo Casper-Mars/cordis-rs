@@ -3,25 +3,28 @@
 //! **状态判定顺序不能换**（§6.4）：1) `uid` 为 `None` → `Disposed`；2) `error` 有值 → `Failed`；
 //! 3) `epoch` 非 `Inactive` → `Active`；4) 否则 → `Pending`。转移中态（`Loading` /
 //! `Unloading`）由转移代码显式设置，不由上式推导（并优先于推导值）。
+//!
+//! **epoch 与 config_revision 分开**（§6.4，m2）：`epoch = Active{revision, 依赖的 impl uid}` 是「依赖是否
+//! 就绪且未变」的判定值；`config_revision` 只表示配置被更新过（`update()` 递增），用于
+//! 「被取代的更新不覆盖缓存」与「配置变了要重挂」。两者任一变化都要重新激活。
 
 use std::any::Any;
 use std::cell::{Cell as StdCell, RefCell};
 use std::future::Future;
-use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::rc::{Rc, Weak};
 use std::task::{Context as TaskContext, Poll};
 
 use futures_util::future::{join_all, LocalBoxFuture};
 use serde_json::Value;
 
+use crate::config::Config;
 use crate::context::{Context, ContextNode, InterceptOverlay, ScopeOverlay};
 use crate::effect::{
     snapshot, EffectCleanupWait, Disposer, EffectNode, EffectSnapshot,
 };
-use crate::config::Config;
 use crate::error::{inactive_context, inactive_effect, CordisError, ErrorCode};
 use crate::inject::Inject;
-use crate::kernel::{KernelState, PluginKey, Signal};
+use crate::kernel::{guard_result, guard_unit, KernelState, PluginKey, Signal, SpawnOutcome};
 use crate::logger::{LogLevel, Logger};
 
 /// Fiber 的六态（K4 / §6.4）。
@@ -46,8 +49,10 @@ pub(crate) type ApplyFn =
     Rc<dyn Fn(Context, Rc<dyn Any>) -> LocalBoxFuture<'static, Result<(), CordisError>>>;
 
 /// 配置构造：把配置原文校验成类型化配置（类型擦除）。
-pub(crate) type ConfigBuilder =
-    Rc<dyn Fn(&Value) -> Result<Rc<dyn Any>, CordisError>>;
+pub(crate) type ConfigBuilder = Rc<dyn Fn(&Value) -> Result<Rc<dyn Any>, CordisError>>;
+
+/// 配置导出：把类型化配置导回配置原文（写 `Fiber::config_effective`，§6.4）。
+pub(crate) type ConfigExporter = Rc<dyn Fn(&Rc<dyn Any>) -> Value>;
 
 /// 插件运行记录（K7）：按插件身份复用，多个 fiber 共用名字与 Config。
 pub(crate) struct PluginRuntime {
@@ -77,18 +82,16 @@ impl PluginRuntime {
             .borrow_mut()
             .retain(|weak| !matches!(weak.upgrade(), Some(item) if Rc::ptr_eq(&item, cell)));
     }
-
 }
 
-/// 依赖收敛的判定值（K3）：`Inactive` 或 `Active{revision, config_revision, 依赖的 impl uid}`。
+/// 依赖收敛的判定值（K3 / §6.4）：`Inactive` 或 `Active{revision, 依赖的 impl uid}`。
 ///
-/// `config_revision` 并入 epoch 同一性：`update()` 换配置必须驱动新一轮（被取代的激活见 §6.4）。
+/// 不含 `config_revision`：配置更新是另一条判定（见模块注释与 `needs_load`）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Epoch {
     Inactive,
     Active {
         revision: u64,
-        config_revision: u64,
         deps: Vec<u64>,
     },
 }
@@ -112,10 +115,11 @@ pub(crate) struct FiberCell {
     /// 顶层 effect（注册序），清理完成或回滚后移除（§6.5）。
     pub(crate) effects: RefCell<Vec<Rc<EffectNode>>>,
     /// 在 unload 快照前启动的清理（回滚 / 被取代的激活）：卸载要 join 它们。
-    pending_cleanups: RefCell<Vec<Rc<Signal<()>>>>,
+    pending_cleanups: RefCell<Vec<Rc<EffectNode>>>,
     inject: RefCell<Inject>,
     apply: Option<ApplyFn>,
     builder: Option<ConfigBuilder>,
+    exporter: Option<ConfigExporter>,
     config: RefCell<Option<Rc<dyn Any>>>,
     config_raw: RefCell<Value>,
     config_effective: RefCell<Option<Value>>,
@@ -124,9 +128,15 @@ pub(crate) struct FiberCell {
     config_revision: StdCell<u64>,
     epoch: RefCell<Epoch>,
     applied_epoch: RefCell<Epoch>,
-    state: StdCell<FiberState>,
+    /// 当前 Active 状态对应的配置轮次（`config_revision`）；与 `applied_epoch` 一起判「要不要重挂」。
+    applied_config_revision: StdCell<u64>,
+    /// 转移中态（`Loading` / `Unloading`）；`None` 时由派生式给出状态。
+    transient: StdCell<Option<FiberState>>,
     error: RefCell<Option<CordisError>>,
+    /// 当前在跑的那一轮转移（等待方挂在它的信号上）。
     inertia: RefCell<Option<Rc<Signal<()>>>>,
+    /// 没有执行器注入时，转移任务停放在这里，由等待点自己 poll。
+    inertia_driver: RefCell<Option<LocalBoxFuture<'static, ()>>>,
     retrigger: StdCell<bool>,
     /// 当前这一代 effect 的代际（每次激活 +1）。
     effect_generation: StdCell<u64>,
@@ -134,6 +144,7 @@ pub(crate) struct FiberCell {
 
 impl FiberCell {
     /// 新建一个插件 fiber（内部）。
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new_plugin(
         uid: u64,
         ctx_id: u64,
@@ -143,6 +154,7 @@ impl FiberCell {
         inject: Inject,
         apply: ApplyFn,
         builder: ConfigBuilder,
+        exporter: ConfigExporter,
         config: Rc<dyn Any>,
         runtime: Rc<PluginRuntime>,
     ) -> Rc<Self> {
@@ -160,6 +172,7 @@ impl FiberCell {
             inject: RefCell::new(inject),
             apply: Some(apply),
             builder: Some(builder),
+            exporter: Some(exporter),
             config: RefCell::new(Some(config)),
             config_raw: RefCell::new(Value::Null),
             config_effective: RefCell::new(None),
@@ -168,9 +181,54 @@ impl FiberCell {
             config_revision: StdCell::new(0),
             epoch: RefCell::new(Epoch::Inactive),
             applied_epoch: RefCell::new(Epoch::Inactive),
-            state: StdCell::new(FiberState::Pending),
+            applied_config_revision: StdCell::new(0),
+            transient: StdCell::new(Some(FiberState::Pending)),
             error: RefCell::new(None),
             inertia: RefCell::new(None),
+            inertia_driver: RefCell::new(None),
+            retrigger: StdCell::new(false),
+            effect_generation: StdCell::new(0),
+        })
+    }
+
+    /// 根 fiber（uid 0、无插件体、epoch 直接就绪；K4）。
+    pub(crate) fn new_root(
+        kernel: Rc<KernelState>,
+        parent_node: Weak<ContextNode>,
+        ctx_id: u64,
+    ) -> Rc<Self> {
+        let ready = Epoch::Active {
+            revision: 0,
+            deps: Vec::new(),
+        };
+        Rc::new(Self {
+            uid: StdCell::new(Some(0)),
+            ctx_id,
+            is_root: true,
+            name: Rc::from("root"),
+            parent_node,
+            scope: None,
+            intercept: None,
+            kernel,
+            effects: RefCell::new(Vec::new()),
+            pending_cleanups: RefCell::new(Vec::new()),
+            inject: RefCell::new(Inject::none()),
+            apply: None,
+            builder: None,
+            exporter: None,
+            config: RefCell::new(None),
+            config_raw: RefCell::new(Value::Null),
+            config_effective: RefCell::new(None),
+            runtime: None,
+            revision: StdCell::new(0),
+            config_revision: StdCell::new(0),
+            epoch: RefCell::new(ready.clone()),
+            applied_epoch: RefCell::new(ready),
+            applied_config_revision: StdCell::new(0),
+            transient: StdCell::new(None),
+            error: RefCell::new(None),
+            inertia: RefCell::new(None),
+            inertia_driver: RefCell::new(None),
             retrigger: StdCell::new(false),
             effect_generation: StdCell::new(0),
         })
@@ -204,19 +262,16 @@ impl FiberCell {
         Ok(())
     }
 
-    pub(crate) fn add_pending_cleanup(&self, sig: Rc<Signal<()>>) {
+    /// 登记一条在快照之前就启动的清理，卸载要 join 它（T-LIFE-03、T-LIFE-10）。
+    pub(crate) fn add_pending_cleanup(&self, node: Rc<EffectNode>) {
         let mut pending = self.pending_cleanups.borrow_mut();
-        pending.retain(|item| !item.is_fired());
-        pending.push(sig);
+        pending.retain(|item| !item.cleanup_is_done());
+        pending.push(node);
     }
 
     /// 六态判定（顺序不能换，§6.4）。
     pub(crate) fn state(&self) -> FiberState {
-        let cached = self.state.get();
-        if matches!(cached, FiberState::Loading | FiberState::Unloading) {
-            return cached;
-        }
-        self.derived_state()
+        self.transient.get().unwrap_or_else(|| self.derived_state())
     }
 
     fn derived_state(&self) -> FiberState {
@@ -232,8 +287,12 @@ impl FiberCell {
         FiberState::Pending
     }
 
-    fn sync_state(&self) {
-        self.state.set(self.derived_state());
+    fn set_transient(&self, state: FiberState) {
+        self.transient.set(Some(state));
+    }
+
+    fn clear_transient(&self) {
+        self.transient.set(None);
     }
 
     fn has_cleanup_work(&self) -> bool {
@@ -252,7 +311,6 @@ impl FiberCell {
         }
         Epoch::Active {
             revision: self.revision.get(),
-            config_revision: self.config_revision.get(),
             deps,
         }
     }
@@ -275,6 +333,8 @@ impl FiberCell {
     }
 
     /// 起（或续上）一条转移任务：`inertia` 串行化，同一时刻只有一条在跑（K4）。
+    ///
+    /// 任务优先交给执行器；没有执行器时停放在 `inertia_driver`，由等待点 poll。
     pub(crate) fn schedule(self: &Rc<Self>) {
         if self.inertia.borrow().is_some() {
             self.retrigger.set(true);
@@ -283,33 +343,104 @@ impl FiberCell {
         let sig = Signal::new();
         *self.inertia.borrow_mut() = Some(sig.clone());
         let cell = self.clone();
-        let spawner = self.kernel.spawner.clone();
-        let _ = spawner.spawn_local(Box::pin(async move {
-            cell.clone().drive_transitions().await;
-            let _ = cell.inertia.borrow_mut().take();
-            sig.fire(());
-            if cell.retrigger.replace(false) {
-                cell.schedule();
+        let task_sig = sig.clone();
+        let task: LocalBoxFuture<'static, ()> = Box::pin(async move {
+            let panic_cell = cell.clone();
+            guard_unit(
+                {
+                    let cell = cell.clone();
+                    async move { cell.clone().drive_transitions().await }
+                },
+                move || {
+                    // 转移任务里的一次 unwind：记日志 + 记成 fiber 失败，然后照常收尾（M2 ③）。
+                    let error =
+                        CordisError::new(ErrorCode::PluginPanicked, "fiber transition panicked");
+                    fiber_logger(&panic_cell).log_error_code(
+                        LogLevel::Error,
+                        error.code,
+                        error.message.clone(),
+                    );
+                    if panic_cell.error.borrow().is_none() {
+                        *panic_cell.error.borrow_mut() = Some(error);
+                    }
+                },
+            )
+            .await;
+            cell.finish_inertia(task_sig);
+        });
+        match self.kernel.spawn(task) {
+            SpawnOutcome::Spawned => {}
+            SpawnOutcome::Parked(task) => {
+                *self.inertia_driver.borrow_mut() = Some(task);
             }
-        }));
+            SpawnOutcome::Rejected(error) => {
+                // 执行器拒绝：别把等待方挂在信号上。
+                fiber_logger(self).log_error_code(
+                    LogLevel::Error,
+                    error.code,
+                    error.message.clone(),
+                );
+                if self.error.borrow().is_none() {
+                    *self.error.borrow_mut() = Some(error);
+                }
+                self.finish_inertia(sig);
+            }
+        }
+    }
+
+    fn finish_inertia(self: &Rc<Self>, sig: Rc<Signal<()>>) {
+        let _ = self.inertia.borrow_mut().take();
+        // 转移任务若被 panic 收口（没走完 drive_transitions 的收尾），转移中态也要清掉。
+        self.clear_transient();
+        sig.fire(());
+        if self.retrigger.replace(false) {
+            self.schedule();
+        }
     }
 
     /// 等当前 inertia 链结束（`await()` / `await_settled()`）。
     ///
-    /// 每次被 poll 都先把内置队列跑到停滞：等待点不注册唤醒，靠外部复 poll 推进。
+    /// 挂在 inertia 信号上（注册 waker，由真实执行器唤醒）。没有执行器注入时，转移任务
+    /// 停放在这里，所以每次 poll 先把它推进一轮。
     pub(crate) async fn settled(self: &Rc<Self>) {
-        std::future::poll_fn(|_cx| {
-            self.kernel.drive();
-            if self.inertia.borrow().is_some() {
-                Poll::Pending
-            } else {
-                Poll::Ready(())
+        std::future::poll_fn(|cx: &mut TaskContext<'_>| loop {
+            self.poll_parked_inertia(cx);
+            let current = self.inertia.borrow().clone();
+            match current {
+                None => return Poll::Ready(()),
+                Some(sig) => {
+                    if sig.poll_ready(cx).is_pending() {
+                        return Poll::Pending;
+                    }
+                    // 这一轮结束了：回到循环头复检（可能已经起了新一轮）。
+                }
             }
         })
         .await
     }
 
-    /// 转移循环：把 fiber 收敛到当前 epoch 对应的状态。
+    /// 推进停放的转移任务（没有执行器时用）。
+    fn poll_parked_inertia(self: &Rc<Self>, cx: &mut TaskContext<'_>) {
+        let mut parked = self.inertia_driver.borrow_mut().take();
+        if let Some(task) = parked.as_mut() {
+            if task.as_mut().poll(cx).is_pending() {
+                *self.inertia_driver.borrow_mut() = parked;
+            }
+        }
+    }
+
+    /// 是否要（重新）激活：epoch 变了，或配置轮次变了（§6.4，m2）。
+    fn needs_load(&self, epoch: &Epoch) -> bool {
+        epoch != &*self.applied_epoch.borrow()
+            || (epoch.is_active() && self.config_revision.get() != self.applied_config_revision.get())
+    }
+
+    fn accept_activation(&self, epoch: Epoch, config_revision: u64) {
+        *self.applied_epoch.borrow_mut() = epoch;
+        self.applied_config_revision.set(config_revision);
+    }
+
+    /// 转移循环：把 fiber 收敛到当前 epoch + 配置轮次对应的状态。
     async fn drive_transitions(self: Rc<Self>) {
         loop {
             // dispose 路径：uid 已清 → 清理 effect 后置 Disposed（§8.3）
@@ -321,13 +452,15 @@ impl FiberCell {
                 break;
             }
             let epoch = self.epoch.borrow().clone();
+            let config_revision = self.config_revision.get();
             // Failed 不自动重试：只有 update() 清 error 后重算（K3 边界）。
-            // restart() 不清 error，所以这里把 epoch 记成已处理，避免变成重试。
+            // restart() 不清 error，所以这里把 epoch 与配置轮次都记成已处理，避免变成重试。
             if self.error.borrow().is_some() {
                 *self.applied_epoch.borrow_mut() = epoch;
+                self.applied_config_revision.set(config_revision);
                 break;
             }
-            if epoch == *self.applied_epoch.borrow() {
+            if !self.needs_load(&epoch) {
                 break;
             }
             if !epoch.is_active() {
@@ -341,22 +474,23 @@ impl FiberCell {
             if self.has_cleanup_work() {
                 self.run_unload().await;
             }
-            let snapshot = epoch;
-            self.run_load(snapshot).await;
+            self.run_load(epoch, config_revision).await;
         }
-        self.sync_state();
+        self.clear_transient();
     }
 
     /// 加载：`Loading` → apply →（`Active` / `Failed` / 被取代的 `Unloading`）。
-    async fn run_load(self: &Rc<Self>, snapshot: Epoch) {
-        self.state.set(FiberState::Loading);
+    async fn run_load(self: &Rc<Self>, snapshot_epoch: Epoch, snapshot_config_revision: u64) {
+        self.set_transient(FiberState::Loading);
         // 本轮激活的代际：本轮注册的 effect 都带这个 generation（§6.5）。
         self.effect_generation
             .set(self.kernel.next_effect_generation());
         let Some(apply) = self.apply.clone() else {
             // 没有插件体（根 fiber）：直接就绪。
-            if *self.epoch.borrow() == snapshot {
-                *self.applied_epoch.borrow_mut() = snapshot;
+            if *self.epoch.borrow() == snapshot_epoch
+                && self.config_revision.get() == snapshot_config_revision
+            {
+                self.accept_activation(snapshot_epoch, snapshot_config_revision);
             }
             return;
         };
@@ -366,22 +500,28 @@ impl FiberCell {
             .clone()
             .unwrap_or_else(|| Rc::new(Value::Null) as Rc<dyn Any>);
         let ctx = Fiber { cell: self.clone() }.ctx();
-        let outcome = guarded(apply(ctx, config)).await;
+        let outcome = guard_result(apply(ctx, config.clone())).await;
 
-        if *self.epoch.borrow() != snapshot {
+        if *self.epoch.borrow() != snapshot_epoch
+            || self.config_revision.get() != snapshot_config_revision
+        {
             // 被取代的激活：清理被取代的这一代，但不覆盖新目标（§6.4 Loading → Unloading）。
-            self.state.set(FiberState::Unloading);
+            self.set_transient(FiberState::Unloading);
             self.run_unload().await;
             *self.applied_epoch.borrow_mut() = Epoch::Inactive;
             return;
         }
         match outcome {
             Ok(()) => {
-                *self.applied_epoch.borrow_mut() = snapshot;
+                self.accept_activation(snapshot_epoch, snapshot_config_revision);
+                // config_effective：本次激活实际用的配置（§6.4，m5）。
+                if let Some(exporter) = &self.exporter {
+                    *self.config_effective.borrow_mut() = Some(exporter(&config));
+                }
             }
             Err(error) => {
                 // 失败回滚：清本轮 effect，记 error，不自动重试（§8.4 异常路径表）。
-                self.state.set(FiberState::Unloading);
+                self.set_transient(FiberState::Unloading);
                 self.run_unload().await;
                 fiber_logger(self).log_error_code(
                     LogLevel::Error,
@@ -389,101 +529,40 @@ impl FiberCell {
                     format!("plugin {} failed: {}", self.name, error.message),
                 );
                 *self.error.borrow_mut() = Some(error);
-                *self.applied_epoch.borrow_mut() = snapshot;
+                self.accept_activation(snapshot_epoch, snapshot_config_revision);
             }
         }
     }
 
     /// 卸载：顶层 effect 并发（各自内部逆序串行），并 join 快照前启动的子清理（§8.3）。
     async fn run_unload(self: &Rc<Self>) {
-        self.state.set(FiberState::Unloading);
+        self.set_transient(FiberState::Unloading);
         let effects: Vec<Rc<EffectNode>> = std::mem::take(&mut *self.effects.borrow_mut());
         let mut waits: Vec<LocalBoxFuture<'static, ()>> = Vec::new();
         for node in effects.into_iter().rev() {
             // 用 EffectCleanupWait 而不是只等信号：清理 future 要有人 poll。
             waits.push(Box::pin(EffectCleanupWait { node }));
         }
-        // 在 unload 快照前启动的子清理（T-LIFE-03、T-LIFE-10）。
-        let pending: Vec<Rc<Signal<()>>> = std::mem::take(&mut *self.pending_cleanups.borrow_mut());
-        for sig in pending {
-            waits.push(Box::pin(async move {
-                sig.wait().await;
-            }));
+        // 在 unload 快照前启动的子清理（T-LIFE-03、T-LIFE-10）：同样交给 EffectCleanupWait join。
+        let pending: Vec<Rc<EffectNode>> = std::mem::take(&mut *self.pending_cleanups.borrow_mut());
+        for node in pending {
+            waits.push(Box::pin(EffectCleanupWait { node }));
         }
         while !waits.is_empty() {
             join_all(std::mem::take(&mut waits)).await;
             // 清理期间新起的清理（回滚等）也要 join 到收敛。
-            let more = std::mem::take(&mut *self.pending_cleanups.borrow_mut());
-            for sig in more {
-                waits.push(Box::pin(async move {
-                    sig.wait().await;
-                }));
+            let more: Vec<Rc<EffectNode>> =
+                std::mem::take(&mut *self.pending_cleanups.borrow_mut());
+            for node in more {
+                waits.push(Box::pin(EffectCleanupWait { node }));
             }
         }
-        self.sync_state();
-    }
-
-    /// 根 fiber（uid 0、无插件体、epoch 直接就绪；K4）。
-    pub(crate) fn new_root(
-        kernel: Rc<KernelState>,
-        parent_node: Weak<ContextNode>,
-        ctx_id: u64,
-    ) -> Rc<Self> {
-        let ready = Epoch::Active {
-            revision: 0,
-            config_revision: 0,
-            deps: Vec::new(),
-        };
-        Rc::new(Self {
-            uid: StdCell::new(Some(0)),
-            ctx_id,
-            is_root: true,
-            name: Rc::from("root"),
-            parent_node,
-            scope: None,
-            intercept: None,
-            kernel,
-            effects: RefCell::new(Vec::new()),
-            pending_cleanups: RefCell::new(Vec::new()),
-            inject: RefCell::new(Inject::none()),
-            apply: None,
-            builder: None,
-            config: RefCell::new(None),
-            config_raw: RefCell::new(Value::Null),
-            config_effective: RefCell::new(None),
-            runtime: None,
-            revision: StdCell::new(0),
-            config_revision: StdCell::new(0),
-            epoch: RefCell::new(ready.clone()),
-            applied_epoch: RefCell::new(ready),
-            state: StdCell::new(FiberState::Active),
-            error: RefCell::new(None),
-            inertia: RefCell::new(None),
-            retrigger: StdCell::new(false),
-            effect_generation: StdCell::new(0),
-        })
+        self.clear_transient();
     }
 }
 
 fn fiber_logger(cell: &Rc<FiberCell>) -> Logger {
     Logger::new(Rc::from("cordis.fiber"), cell.uid(), cell.kernel.clone())
-}
-
-/// apply 的 panic 在 fiber 边界被捕获，转 `Failed` + `plugin.panicked`（§6.4）。
-async fn guarded(
-    mut fut: LocalBoxFuture<'static, Result<(), CordisError>>,
-) -> Result<(), CordisError> {
-    std::future::poll_fn(move |cx: &mut TaskContext<'_>| {
-        match catch_unwind(AssertUnwindSafe(|| fut.as_mut().poll(cx))) {
-            Ok(Poll::Pending) => Poll::Pending,
-            Ok(Poll::Ready(result)) => Poll::Ready(result),
-            Err(_) => Poll::Ready(Err(CordisError::new(
-                ErrorCode::PluginPanicked,
-                "plugin apply panicked",
-            ))),
-        }
-    })
-    .await
 }
 
 /// 插件 fiber 的句柄（`Clone`；内部 `Rc`，不是值对象）。
@@ -511,8 +590,8 @@ impl Fiber {
 
     /// 激活失败的原因；只有 `update()` 清（K4 边界）。
     ///
-    /// 形态说明：§7.1 的示意签名写 `Option<&CordisError>`，但状态在 `RefCell` 里、借用跨不过
-    /// 回调重入（与 D-M1-01 同一个原因），所以返回克隆值。
+    /// 形态说明（m1）：§7.1 的示意签名写 `Option<&CordisError>`，但状态在 `RefCell` 里、
+    /// 借用跨不过回调重入（与 D-M1-01 同一个原因），所以返回克隆值。
     pub fn error(&self) -> Option<CordisError> {
         self.cell.error.borrow().clone()
     }
@@ -532,7 +611,7 @@ impl Fiber {
         self.cell.revision.get()
     }
 
-    /// 配置更新轮次（`update()` 递增）。
+    /// 配置更新轮次（`update()` 递增；不进 epoch，见模块注释）。
     pub fn config_revision(&self) -> u64 {
         self.cell.config_revision.get()
     }
@@ -542,7 +621,7 @@ impl Fiber {
         self.cell.config_raw.borrow().clone()
     }
 
-    /// 最近一次更新实际用的配置（`update()` 的写入点）。
+    /// 最近一次激活或保留实例的更新实际用的配置（§6.4）：激活成功时与 `update()` 都写。
     pub fn config_effective(&self) -> Option<Value> {
         self.cell.config_effective.borrow().clone()
     }
@@ -553,7 +632,7 @@ impl Fiber {
             .effects
             .borrow()
             .iter()
-            .map(|node| snapshot(node))
+            .map(|node| snapshot(node, None))
             .collect()
     }
 
@@ -592,9 +671,10 @@ impl Fiber {
         }
     }
 
-    /// 换配置：校验 → 写 `config_raw` / `config_effective` → 清 error → 重算 epoch → 等收敛。
+    /// 换配置：校验 → 写 `config_raw` / `config_effective` → 清 error → `config_revision + 1` → 等收敛。
     ///
-    /// `update()` 是唯一清 error 的入口（K4 边界），所以它也把 `Failed` 的 fiber 救回来。
+    /// `update()` 是唯一清 error 的入口（K4 边界），所以它也把 `Failed` 的 fiber 救回来：
+    /// 清 error 之后配置轮次变了，驱动会真的重新走一次激活（m2）。
     pub fn update(&self, config: Value) -> impl Future<Output = Result<(), CordisError>> + 'static {
         let cell = self.cell.clone();
         async move {
@@ -604,10 +684,12 @@ impl Fiber {
             let typed = match &cell.builder {
                 Some(builder) => builder(&config)?,
                 None => {
+                    // 根 fiber 没有插件体，也就没有可校验的配置（m10：不用 plugin.invalid，
+                    // 那是「插件形态非法」，与这里语义不符）。
                     return Err(CordisError::new(
-                        ErrorCode::PluginInvalid,
-                        "fiber has no plugin configuration",
-                    ))
+                        ErrorCode::Internal,
+                        "fiber has no plugin configuration to update",
+                    ));
                 }
             };
             *cell.config.borrow_mut() = Some(typed);
@@ -616,6 +698,8 @@ impl Fiber {
             cell.config_revision.set(cell.config_revision.get() + 1);
             *cell.error.borrow_mut() = None;
             cell.refresh();
+            // 配置轮次变了就要重挂：epoch 可能没变（m2），所以这里显式排一轮转移。
+            cell.schedule();
             cell.settled().await;
             cell.error.borrow().clone().map_or(Ok(()), Err)
         }
@@ -647,12 +731,14 @@ impl Fiber {
 }
 
 /// 造一个插件 fiber：校验调用方 → 复用运行记录 → 建子上下文 → 挂到父 fiber 的 effect → 起转移。
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn create_plugin_fiber(
     parent: &Context,
     name: Rc<str>,
     inject: Inject,
     apply: ApplyFn,
     builder: ConfigBuilder,
+    exporter: ConfigExporter,
     config: Rc<dyn Any>,
     key: PluginKey,
 ) -> Result<Fiber, CordisError> {
@@ -673,6 +759,7 @@ pub(crate) fn create_plugin_fiber(
         inject,
         apply,
         builder,
+        exporter,
         config,
         runtime.clone(),
     );
@@ -716,6 +803,11 @@ pub(crate) fn spawn_plugin<P: crate::plugin::Plugin>(
         let typed = P::Config::validate(raw).map_err(CordisError::from)?;
         Ok(Rc::new(typed) as Rc<dyn Any>)
     });
+    let exporter: ConfigExporter = Rc::new(|raw: &Rc<dyn Any>| {
+        raw.downcast_ref::<P::Config>()
+            .map(|config| config.to_raw())
+            .unwrap_or(Value::Null)
+    });
     let key: PluginKey = (std::any::TypeId::of::<P>(), name.clone());
     create_plugin_fiber(
         parent,
@@ -723,6 +815,7 @@ pub(crate) fn spawn_plugin<P: crate::plugin::Plugin>(
         inject,
         apply,
         builder,
+        exporter,
         Rc::new(config),
         key,
     )

@@ -6,43 +6,56 @@ mod support;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use cordis_core::{Context, Disposer, ErrorCode, FiberState};
+use cordis_core::{Disposer, ErrorCode, FiberState};
 use serde_json::Value;
-use support::{block_on, Gate, Spin, TestPlugin};
+use support::{Gate, TestDriver, TestPlugin};
 
 /// S-REENTRANT-01 · K6：disposer 里再注册 effect 必然失败（注册门已经是 Unloading）。
+///
+/// 断言方向（M1）：清理里的注册必须**被拒**——`ctx.effect` 与 `ctx.effect_async` 都返回
+/// `lifecycle.inactive_effect`；删掉注册门这条用例就会红。
 #[test]
 fn s_reentrant_01_registering_an_effect_from_a_disposer_is_rejected() {
-    let root = Context::root();
+    let driver = TestDriver::new();
+    let root = driver.context();
     let codes = Rc::new(RefCell::new(Vec::<ErrorCode>::new()));
     let codes_in = codes.clone();
+    let async_done = Rc::new(RefCell::new(0u32));
+    let async_done_in = async_done.clone();
 
     let fiber = root
         .plugin(
             TestPlugin::new("reject-inside-disposer", move |ctx| {
                 let codes = codes_in.clone();
+                let async_done = async_done_in.clone();
                 Box::pin(async move {
                     let nested_ctx = ctx.clone();
                     let outer_ctx = ctx.clone();
                     let nested_codes = codes.clone();
                     let outer_codes = codes.clone();
+                    let nested_async_done = async_done.clone();
                     ctx.effect("outer", move |scope| {
                         scope.effect("inner", move |_scope| {
                             Ok(Disposer::from_fn(move || {
                                 // 清理里再注册：门已经关了
-                                let nested = nested_ctx.effect("nested", |_scope| Ok(Disposer::noop()));
+                                let nested = nested_ctx
+                                    .effect("nested", |_scope| Ok(Disposer::noop()));
                                 nested_codes
                                     .borrow_mut()
                                     .push(nested.expect_err("清理里注册必须被拒绝").code);
-                                // effect_async 的签名与 §7.1 一致（返回 Disposer 而不是 Result）：
-                                // 门拒时它是空 disposer，错误走 logger（见 Context::effect_async 文档）。
                                 let nested_async = nested_ctx
                                     .effect_async("nested-async", async { Ok(Disposer::noop()) });
-                                assert!(!nested_async.is_disposed());
+                                nested_codes.borrow_mut().push(
+                                    nested_async
+                                        .expect_err("清理里注册异步 effect 也必须被拒绝")
+                                        .code,
+                                );
+                                *nested_async_done.borrow_mut() += 1;
                             }))
                         })?;
                         Ok(Disposer::from_fn(move || {
-                            let outer = outer_ctx.effect("outer-nested", |_scope| Ok(Disposer::noop()));
+                            let outer = outer_ctx
+                                .effect("outer-nested", |_scope| Ok(Disposer::noop()));
                             outer_codes
                                 .borrow_mut()
                                 .push(outer.expect_err("清理里注册必须被拒绝").code);
@@ -55,17 +68,22 @@ fn s_reentrant_01_registering_an_effect_from_a_disposer_is_rejected() {
         )
         .unwrap();
 
-    assert!(block_on(fiber.await_settled()).is_ok());
-    block_on(fiber.dispose());
+    assert!(driver.block_on(fiber.await_settled()).is_ok());
+    driver.block_on(fiber.dispose());
 
-    let codes = codes.borrow().clone();
     assert_eq!(
-        codes,
-        vec![
+        *async_done.borrow(),
+        1,
+        "嵌套 effect 的 disposer 跑过一次"
+    );
+    assert_eq!(
+        codes.borrow().as_slice(),
+        &[
             ErrorCode::LifecycleInactiveEffect,
-            ErrorCode::LifecycleInactiveEffect
+            ErrorCode::LifecycleInactiveEffect,
+            ErrorCode::LifecycleInactiveEffect,
         ],
-        "嵌套与顶层 effect 的 disposer 里注册都被拒绝: {codes:?}"
+        "嵌套与顶层 disposer 里的注册（含异步入口）都被拒绝"
     );
     assert_eq!(fiber.state(), FiberState::Disposed);
     assert!(fiber.effects().is_empty(), "清理完成后 effect 列表为空");
@@ -74,7 +92,8 @@ fn s_reentrant_01_registering_an_effect_from_a_disposer_is_rejected() {
 /// S-REENTRANT-02 · K6：重入卸载 join 正在跑的 setup（setup 收集到的清理也要跑掉）。
 #[test]
 fn s_reentrant_02_reentrant_unload_joins_running_setup() {
-    let root = Context::root();
+    let driver = TestDriver::new();
+    let root = driver.context();
     let gate = Gate::new();
     let log = Rc::new(RefCell::new(Vec::<&'static str>::new()));
     let gate_in = gate.clone();
@@ -87,7 +106,7 @@ fn s_reentrant_02_reentrant_unload_joins_running_setup() {
                 let log = log_in.clone();
                 Box::pin(async move {
                     let setup_log = log.clone();
-                    ctx.effect_async("slow-setup", async move {
+                    let _ = ctx.effect_async("slow-setup", async move {
                         // setup 卡在闸上；卸载必须先 join 它，再跑它收集到的清理
                         gate.wait().await;
                         setup_log.borrow_mut().push("setup");
@@ -95,7 +114,7 @@ fn s_reentrant_02_reentrant_unload_joins_running_setup() {
                         Ok(Disposer::from_fn(move || {
                             cleanup_log.borrow_mut().push("cleanup");
                         }))
-                    });
+                    })?;
                     Ok(())
                 })
             }),
@@ -103,12 +122,12 @@ fn s_reentrant_02_reentrant_unload_joins_running_setup() {
         )
         .unwrap();
 
-    root.drive_pending();
+    driver.run_until_stalled();
     assert_eq!(fiber.state(), FiberState::Active);
     assert!(log.borrow().is_empty(), "setup 卡在闸上");
 
     // 重入卸载：先 join setup，再跑 setup 产出的清理
-    let mut dispose = Spin::new(fiber.dispose());
+    let mut dispose = driver.spin(fiber.dispose());
     dispose.step();
     assert!(log.borrow().is_empty(), "setup 没跑完，清理不能先跑");
 

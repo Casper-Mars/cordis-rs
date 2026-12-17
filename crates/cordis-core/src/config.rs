@@ -10,11 +10,22 @@ use crate::error::ConfigError;
 pub trait Config: Sized + Clone + 'static {
     /// 校验并归一化原始配置文本。失败返回 `ConfigError`（外层转 `config.invalid`）。
     fn validate(raw: &Value) -> Result<Self, ConfigError>;
+
+    /// 把有效配置导出成配置原文（写 `Fiber::config_effective`，§6.4）。
+    ///
+    /// 默认 `Value::Null`：M1 只有这一处写入点，M2 的 loader 会给出真正的配置原文。
+    fn to_raw(&self) -> Value {
+        Value::Null
+    }
 }
 
 /// 无结构配置：原文照收（`ctx.inject` 的匿名插件用它）。
 impl Config for Value {
     fn validate(raw: &Value) -> Result<Self, ConfigError> {
         Ok(raw.clone())
+    }
+
+    fn to_raw(&self) -> Value {
+        self.clone()
     }
 }

@@ -15,7 +15,7 @@ use crate::effect::{register_effect_async, register_effect_sync, Disposer, Effec
 use crate::error::CordisError;
 use crate::fiber::{spawn_plugin, Fiber, FiberCell};
 use crate::inject::Inject;
-use crate::kernel::{KernelState, LocalSpawner, TaskQueue};
+use crate::kernel::{KernelState, LocalSpawner};
 use crate::logger::{LogSink, Logger};
 use crate::plugin::{InjectPlugin, Plugin};
 
@@ -71,19 +71,22 @@ pub struct Context {
 }
 
 impl Context {
-    /// 根上下文（API-1）：自带一个内置单线程队列作为 `LocalSpawner` 的 M1 实现。
+    /// 根上下文（API-1），**不带执行器**。
+    ///
+    /// 内核只声明 `LocalSpawner`，任务由注入的执行器驱动（设计 §5.1：执行器属 `cordis-runtime`）。
+    /// 不装执行器时，fiber 的转移任务被停放在 fiber 上，只在被等待点（`await_settled` /
+    /// `restart` / `update` / `dispose`）poll 时才推进；作用域树、effect、日志门面照常可用。
+    /// 宿主／测试要驱动 fiber，就用 `root_with_spawner` 装上执行器。
     pub fn root() -> Context {
-        let queue = TaskQueue::new();
-        let kernel = KernelState::new(queue.clone(), Some(queue));
-        Self::build_root(kernel)
+        Self::build_root(KernelState::new(None))
     }
 
-    /// 用自定义 `LocalSpawner` 建根上下文（`cordis-runtime` 的接缝：换成 `LocalSet`）。
+    /// 用 `LocalSpawner` 建根上下文（执行器注入点）。
     ///
-    /// 自定义 spawner 下内核不再自带队列，等待点要由外部驱动复 poll。
+    /// `cordis-runtime` 会用 `tokio current_thread + LocalSet` 实现这个 trait 并从这里接上
+    /// （宿主面的入口是 API-9 的 `Runtime::root_context()`）；测试用实现同一 trait 的最小驱动。
     pub fn root_with_spawner(spawner: Rc<dyn LocalSpawner>) -> Context {
-        let kernel = KernelState::new(spawner, None);
-        Self::build_root(kernel)
+        Self::build_root(KernelState::new(Some(spawner)))
     }
 
     fn build_root(kernel: Rc<KernelState>) -> Context {
@@ -228,14 +231,6 @@ impl Context {
         )
     }
 
-    /// 把内置任务队列跑到停滞（用 `root_with_spawner` 时是空操作）。
-    ///
-    /// 用内置队列时，等待点（`await_settled` / `restart` / `update` / `dispose`）会自己把队列
-    /// 跑到停滞；这个入口给宿主或测试在没有等待点时推进一步。
-    pub fn drive_pending(&self) {
-        self.node.kernel.drive();
-    }
-
     /// 装日志 sink（M1 只有一个；宿主面在 `cordis-runtime` 卡接上）。
     pub fn install_log_sink(&self, sink: Rc<dyn LogSink>) {
         *self.node.kernel.log_sink.borrow_mut() = Some(sink);
@@ -250,7 +245,10 @@ impl Context {
     }
 
     /// 注册一个异步 effect（API-4）：注册先于 setup，返回的 Disposer 可以 join 正在跑的 setup。
-    pub fn effect_async<F>(&self, label: &str, init: F) -> Disposer
+    ///
+    /// 注册门失败（卸载期 / 已 dispose）返回 `lifecycle.inactive_effect`——拒绝必须可观察
+    /// （M1；与 §7.1 示意的 `-> Disposer` 不同，见 PR §4）。
+    pub fn effect_async<F>(&self, label: &str, init: F) -> Result<Disposer, CordisError>
     where
         F: Future<Output = Result<Disposer, CordisError>> + 'static,
     {

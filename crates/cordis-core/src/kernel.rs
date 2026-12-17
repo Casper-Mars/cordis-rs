@@ -1,91 +1,49 @@
-//! 内核状态与最小调度接缝：`LocalSpawner` trait、内置任务队列、一次性信号。
+//! 内核状态与执行器接缝：`LocalSpawner` trait、一次性信号（带 waker 注册）。
 //!
-//! 内核状态是 `Rc` / `RefCell`（`!Send`，设计 §5.2 第 2 条）。M1 不提供执行器：
-//! 默认的 `TaskQueue` 把转移任务排进队列，由 `Fiber` 的等待点把队列跑到停滞；
-//! `cordis-runtime`（下一批卡）会用 tokio current_thread + LocalSet 实现同一个 trait。
+//! 内核状态是 `Rc` / `RefCell`（`!Send`，设计 §5.2 第 2 条）。**内核不带执行器**：
+//! 它只声明 `LocalSpawner` 这一个单方法 trait，任务由宿主／测试注入的执行器来驱动
+//! （`cordis-runtime` 卡接上 tokio current_thread + LocalSet；测试用实现同一 trait 的最小驱动）。
+//!
+//! 等待原语能被真实执行器唤醒：`Signal` 在 `wait` 时登记 waker，`fire` 时逐个唤醒
+//! （M3）。没有执行器注入时，转移任务被「停放」在 fiber 上，由等待点自己 poll（不注册公共驱动入口）。
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::future::Future;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::pin::Pin;
 use std::rc::Rc;
-use std::task::{Context as TaskContext, Poll};
+use std::task::{Context as TaskContext, Poll, Waker};
 
 use futures_util::future::LocalBoxFuture;
-use futures_util::task::noop_waker;
 
-use crate::error::CordisError;
+use crate::error::{CordisError, ErrorCode};
 use crate::fiber::PluginRuntime;
-use crate::logger::LogSink;
+use crate::logger::{LogLevel, LogSink, Logger};
 
 /// 内核自己的插件运行记录键：类型身份 + 名字（K7）。
 pub(crate) type PluginKey = (std::any::TypeId, Rc<str>);
 
 /// 把一段 `!Send` 任务提交到内核逻辑环上的最小抽象（API-10 的内核侧形态）。
 ///
-/// M1 只有 trait：`crate::Context::root` 用内置单线程队列实现它；`cordis-runtime` 会换成
-/// `LocalSet`。实现方必须是单线程的：任务本身 `!Send`。
+/// 内核只用这个 trait 提交任务（fiber 的转移、异步 effect 的 setup）；任务本身 `!Send`，
+/// 实现方必须是单线程的。返回 `Err` 表示环已关闭或拒绝（内核不 panic，只回错误码）。
+///
+/// M1 不提供实现：`cordis-runtime` 会用 tokio current_thread + LocalSet 实现它；
+/// 测试用实现同一 trait 的最小驱动（`tests/support`）。
 pub trait LocalSpawner {
     /// 提交一个 `!Send` 任务。返回 `Err` 表示环已关闭或拒绝（内核不 panic，只回错误码）。
     fn spawn_local(&self, task: LocalBoxFuture<'static, ()>) -> Result<(), CordisError>;
 }
 
-/// 单线程任务队列（默认 spawner）。
-///
-/// `drain` 把队列里的任务反复 poll 到停滞：任务拿 noop waker，所以「还能不能推进」由
-/// **内核状态变化导致的前进**决定，不依赖外部唤醒。
-pub(crate) struct TaskQueue {
-    tasks: RefCell<Vec<LocalBoxFuture<'static, ()>>>,
-}
-
-impl TaskQueue {
-    pub(crate) fn new() -> Rc<Self> {
-        Rc::new(Self {
-            tasks: RefCell::new(Vec::new()),
-        })
-    }
-
-    fn push(&self, task: LocalBoxFuture<'static, ()>) {
-        self.tasks.borrow_mut().push(task);
-    }
-
-    /// 把队列跑到停滞：一轮里没有任务完成、也没有新任务入队就停。
-    pub(crate) fn drain(&self) {
-        // 防死循环的硬上限：队列里全是永不就绪的任务时也能退出。
-        const MAX_PASSES: usize = 100_000;
-        let waker = noop_waker();
-        let mut cx = TaskContext::from_waker(&waker);
-        for _ in 0..MAX_PASSES {
-            // 先把队列整个取出来：poll 期间任务可能继续 spawn（不能持有借用）。
-            let batch = std::mem::take(&mut *self.tasks.borrow_mut());
-            if batch.is_empty() {
-                return;
-            }
-            let mut pending: Vec<LocalBoxFuture<'static, ()>> = Vec::new();
-            let mut progressed = false;
-            for mut task in batch {
-                match task.as_mut().poll(&mut cx) {
-                    Poll::Ready(()) => progressed = true,
-                    Poll::Pending => pending.push(task),
-                }
-            }
-            // poll 期间新入队的任务也要留下来。
-            let newly_spawned = !self.tasks.borrow().is_empty();
-            let fresh = std::mem::take(&mut *self.tasks.borrow_mut());
-            pending.extend(fresh);
-            *self.tasks.borrow_mut() = pending;
-            if !progressed && !newly_spawned {
-                return;
-            }
-        }
-    }
-}
-
-impl LocalSpawner for TaskQueue {
-    fn spawn_local(&self, task: LocalBoxFuture<'static, ()>) -> Result<(), CordisError> {
-        self.push(task);
-        Ok(())
-    }
+/// `KernelState::spawn` 的结果：任务被谁接手了。
+pub(crate) enum SpawnOutcome {
+    /// 交给执行器了。
+    Spawned,
+    /// 没有执行器：任务退回调用方（由等待点自己 poll，见 `FiberCell::settled`）。
+    Parked(LocalBoxFuture<'static, ()>),
+    /// 执行器拒绝了：错误已经记过日志。
+    Rejected(CordisError),
 }
 
 /// 内核共享状态（root 唯一，`Rc`）。
@@ -95,14 +53,14 @@ pub(crate) struct KernelState {
     pub(crate) next_fiber_uid: Cell<u64>,
     pub(crate) next_effect_generation: Cell<u64>,
     pub(crate) next_effect_seq: Cell<u64>,
-    pub(crate) spawner: Rc<dyn LocalSpawner>,
-    pub(crate) queue: Option<Rc<TaskQueue>>,
+    /// 执行器（`None` = 没注入：fiber 的转移靠等待点推进）。
+    pub(crate) spawner: Option<Rc<dyn LocalSpawner>>,
     pub(crate) log_sink: RefCell<Option<Rc<dyn LogSink>>>,
     pub(crate) runtimes: RefCell<HashMap<PluginKey, Rc<PluginRuntime>>>,
 }
 
 impl KernelState {
-    pub(crate) fn new(spawner: Rc<dyn LocalSpawner>, queue: Option<Rc<TaskQueue>>) -> Rc<Self> {
+    pub(crate) fn new(spawner: Option<Rc<dyn LocalSpawner>>) -> Rc<Self> {
         Rc::new(Self {
             next_ctx_id: Cell::new(1),
             next_label: Cell::new(1),
@@ -110,16 +68,31 @@ impl KernelState {
             next_effect_generation: Cell::new(1),
             next_effect_seq: Cell::new(1),
             spawner,
-            queue,
             log_sink: RefCell::new(None),
             runtimes: RefCell::new(HashMap::new()),
         })
     }
 
-    /// 把内置队列跑到停滞（自定义 spawner 时是空操作）。
-    pub(crate) fn drive(&self) {
-        if let Some(queue) = &self.queue {
-            queue.drain();
+    /// 内核自己的日志门面（不带 fiber 身份）。
+    pub(crate) fn logger(self: &Rc<Self>, name: &str) -> Logger {
+        Logger::new(Rc::from(name), None, self.clone())
+    }
+
+    /// 提交任务：没有执行器就退回调用方，执行器拒绝就记日志并回 `Rejected`。
+    pub(crate) fn spawn(self: &Rc<Self>, task: LocalBoxFuture<'static, ()>) -> SpawnOutcome {
+        match &self.spawner {
+            None => SpawnOutcome::Parked(task),
+            Some(spawner) => match spawner.spawn_local(task) {
+                Ok(()) => SpawnOutcome::Spawned,
+                Err(error) => {
+                    self.logger("cordis.kernel").log_error_code(
+                        LogLevel::Error,
+                        error.code,
+                        format!("spawner rejected a task: {}", error.message),
+                    );
+                    SpawnOutcome::Rejected(error)
+                }
+            },
         }
     }
 
@@ -176,32 +149,63 @@ impl KernelState {
 
 /// 一次性信号：`fire` 一次，`wait` 可以多等（join）。
 ///
-/// 用 noop waker 轮询：`wait` 返回 `Pending` 直到 `fire`，由内核队列的 drain 复跑推进。
+/// **waker 注册**：`wait` 的 poll 在没就绪时登记当前 waker，`fire` 时把它们逐个唤醒——
+/// 真实执行器（LocalSet 等）因此能把这个等待任务重新排上，不依赖外部轮询。
 pub(crate) struct Signal<T> {
-    slot: RefCell<Option<T>>,
+    inner: RefCell<SignalInner<T>>,
+}
+
+struct SignalInner<T> {
+    value: Option<T>,
+    wakers: Vec<Waker>,
 }
 
 impl<T: Clone> Signal<T> {
     pub(crate) fn new() -> Rc<Self> {
         Rc::new(Self {
-            slot: RefCell::new(None),
+            inner: RefCell::new(SignalInner {
+                value: None,
+                wakers: Vec::new(),
+            }),
         })
     }
 
     pub(crate) fn fire(&self, value: T) {
-        let mut slot = self.slot.borrow_mut();
-        if slot.is_none() {
-            *slot = Some(value);
+        let wakers = {
+            let mut inner = self.inner.borrow_mut();
+            if inner.value.is_some() {
+                return;
+            }
+            inner.value = Some(value);
+            std::mem::take(&mut inner.wakers)
+        };
+        // 唤醒在借用之外做：waker 实现可能重入内核。
+        for waker in wakers {
+            waker.wake();
         }
     }
 
     pub(crate) fn is_fired(&self) -> bool {
-        self.slot.borrow().is_some()
+        self.inner.borrow().value.is_some()
     }
 
     /// 等信号；已就绪时立即返回。
     pub(crate) fn wait(self: &Rc<Self>) -> SignalWait<T> {
-        SignalWait { signal: self.clone() }
+        SignalWait {
+            signal: self.clone(),
+        }
+    }
+
+    /// 就绪则给出值，否则登记 waker 并返回 `Pending`。
+    pub(crate) fn poll_ready(&self, cx: &mut TaskContext<'_>) -> Poll<T> {
+        let mut inner = self.inner.borrow_mut();
+        if let Some(value) = &inner.value {
+            return Poll::Ready(value.clone());
+        }
+        if !inner.wakers.iter().any(|waker| waker.will_wake(cx.waker())) {
+            inner.wakers.push(cx.waker().clone());
+        }
+        Poll::Pending
     }
 }
 
@@ -213,10 +217,49 @@ pub(crate) struct SignalWait<T> {
 impl<T: Clone> Future for SignalWait<T> {
     type Output = T;
 
-    fn poll(self: Pin<&mut Self>, _cx: &mut TaskContext<'_>) -> Poll<T> {
-        match &*self.signal.slot.borrow() {
-            Some(value) => Poll::Ready(value.clone()),
-            None => Poll::Pending,
-        }
+    fn poll(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<T> {
+        self.signal.poll_ready(cx)
     }
+}
+
+/// 在任务边界收口 panic：把 unwind 变成「这一次 poll 就结束」，并让调用方收尾。
+///
+/// 用在任务（spawn 出去的那段）的轮询点：一次 unwind 不能穿过执行器打到等待方，
+/// 也不能把内核状态留在半成品（§5.1「任务内 panic 在 fiber 边界被捕获」）。
+pub(crate) async fn guard_unit<F: Future<Output = ()>>(fut: F, on_panic: impl FnOnce()) {
+    let mut fut = Box::pin(fut);
+    let mut on_panic = Some(on_panic);
+    std::future::poll_fn(move |cx: &mut TaskContext<'_>| {
+        match catch_unwind(AssertUnwindSafe(|| fut.as_mut().poll(cx))) {
+            Ok(Poll::Pending) => Poll::Pending,
+            Ok(Poll::Ready(())) => Poll::Ready(()),
+            Err(_) => {
+                if let Some(hook) = on_panic.take() {
+                    hook();
+                }
+                Poll::Ready(())
+            }
+        }
+    })
+    .await
+}
+
+/// 在结果未来上收口 panic：返回 `Err(plugin.panicked)`，让上层走失败路径
+/// （apply、异步 effect 的 setup 都用它）。
+pub(crate) async fn guard_result<T, F>(fut: F) -> Result<T, CordisError>
+where
+    F: Future<Output = Result<T, CordisError>>,
+{
+    let mut fut = Box::pin(fut);
+    std::future::poll_fn(move |cx: &mut TaskContext<'_>| {
+        match catch_unwind(AssertUnwindSafe(|| fut.as_mut().poll(cx))) {
+            Ok(Poll::Pending) => Poll::Pending,
+            Ok(Poll::Ready(result)) => Poll::Ready(result),
+            Err(_) => Poll::Ready(Err(CordisError::new(
+                ErrorCode::PluginPanicked,
+                "plugin task panicked",
+            ))),
+        }
+    })
+    .await
 }

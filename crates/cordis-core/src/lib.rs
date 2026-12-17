@@ -8,8 +8,10 @@
 //!
 //! - **单线程逻辑内核**：所有状态是 `Rc` / `RefCell`（`!Send`，设计 §5.2 第 2 条）。需要并行
 //!   就开多个 Runtime，不把内核改成共享并发。
-//! - **不依赖执行器**：只有 `LocalSpawner` 一个单方法 trait（`Context::root` 用内置单线程队列
-//!   实现它）；不依赖 tokio，也不依赖任何异步运行时 / HTTP / 文件 / 进程（设计 §5.2 第 1 条）。
+//! - **不依赖执行器**：只有 `LocalSpawner` 一个单方法 trait（任务由注入的执行器驱动，
+//!   `Context::root_with_spawner` 是注入点）；不依赖 tokio，也不依赖任何异步运行时 /
+//!   HTTP / 文件 / 进程（设计 §5.2 第 1 条）。等待原语挂在带 waker 注册的 `Signal` 上，
+//!   能被真实执行器唤醒。
 //! - **不认 agent 概念、不认宿主能力**：内核只有 Cordis 的那几类对象（§5.2 第 3 条）。
 //! - **本卡不做**：服务注册表与 provide / get / service、`internal/*` 事件的发射与派发、
 //!   Runtime / 执行器 / RuntimeHandle、hello plugin。

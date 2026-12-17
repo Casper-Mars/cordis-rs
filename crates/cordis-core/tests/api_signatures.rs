@@ -112,7 +112,7 @@ impl LocalSpawner for NullSpawner {
 /// 编译期签名用例（只断言类型，不断言行为）。
 #[test]
 fn api_signatures_match_design_v1_1() {
-    // API-1：Context::root / extend / isolate / intercept
+    // API-1：Context::root / extend / isolate / intercept（root_with_spawner 是执行器注入点）
     let _: fn() -> Context = Context::root;
     let _: fn(&Context) -> Context = Context::extend;
     let _: fn(&Context, ServiceName, Option<Label>) -> Context = Context::isolate;
@@ -144,18 +144,20 @@ fn api_signatures_match_design_v1_1() {
         fn(&EffectScope) -> Result<Disposer, CordisError>,
     ) -> Result<Disposer, CordisError> =
         Context::effect::<fn(&EffectScope) -> Result<Disposer, CordisError>>;
+    // 注册门要能被调用方观察到（M1）：effect_async 与 effect 一样返回 Result。
     let _: fn(
         &Context,
         &str,
         std::future::Ready<Result<Disposer, CordisError>>,
-    ) -> Disposer = Context::effect_async::<std::future::Ready<Result<Disposer, CordisError>>>;
+    ) -> Result<Disposer, CordisError> =
+        Context::effect_async::<std::future::Ready<Result<Disposer, CordisError>>>;
     let _: fn(&EffectScope, &str, fn(&EffectScope) -> Result<Disposer, CordisError>) -> Result<Disposer, CordisError> =
         EffectScope::effect::<fn(&EffectScope) -> Result<Disposer, CordisError>>;
     let _: fn(
         &EffectScope,
         &str,
         std::future::Ready<Result<Disposer, CordisError>>,
-    ) -> Disposer =
+    ) -> Result<Disposer, CordisError> =
         EffectScope::effect_async::<std::future::Ready<Result<Disposer, CordisError>>>;
     let _: fn(&EffectScope) -> &str = EffectScope::label;
     let _: fn(&Disposer) -> cordis_core::DisposerFuture = Disposer::dispose;
@@ -216,7 +218,9 @@ fn api_signatures_match_design_v1_1() {
 /// 签名不是死代码：按上面的形状真的跑一遍（§7.4 的四条改名各走一次）。
 #[test]
 fn api_signatures_are_usable_end_to_end() {
-    let root = Context::root();
+    // 测试侧的最小驱动实现 `LocalSpawner`（core 只声明 trait，不带执行器，M3）
+    let driver = support::TestDriver::new();
+    let root = driver.context();
     let logger = root.logger("api-signatures");
     logger.info("start");
 
@@ -224,7 +228,7 @@ fn api_signatures_are_usable_end_to_end() {
     let fiber = root
         .plugin(SignaturePlugin, Value::Null)
         .expect("插件装载成功");
-    assert!(support::block_on(fiber.await_settled()).is_ok());
+    assert!(driver.block_on(fiber.await_settled()).is_ok());
     assert_eq!(fiber.state(), FiberState::Active);
 
     // API-1：作用域树
@@ -235,7 +239,9 @@ fn api_signatures_are_usable_end_to_end() {
     let sync_disposer = root
         .effect("api-sync", |_scope| Ok(Disposer::noop()))
         .expect("同步 effect");
-    let async_disposer = root.effect_async("api-async", async { Ok(Disposer::noop()) });
+    let async_disposer = root
+        .effect_async("api-async", async { Ok(Disposer::noop()) })
+        .expect("异步 effect 注册成功（注册门拒绝时是 Err，见 M1）");
     assert!(!sync_disposer.is_disposed());
     assert!(!async_disposer.is_disposed());
 
@@ -256,8 +262,8 @@ fn api_signatures_are_usable_end_to_end() {
     );
 
     // API-6：restart / update / dispose
-    assert!(support::block_on(fiber.restart()).is_ok());
-    assert!(support::block_on(fiber.update(serde_json::json!({"v": 1}))).is_ok());
-    support::block_on(fiber.dispose());
+    assert!(driver.block_on(fiber.restart()).is_ok());
+    assert!(driver.block_on(fiber.update(serde_json::json!({"v": 1}))).is_ok());
+    driver.block_on(fiber.dispose());
     assert_eq!(fiber.state(), FiberState::Disposed);
 }

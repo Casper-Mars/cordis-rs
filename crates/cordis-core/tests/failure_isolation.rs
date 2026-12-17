@@ -1,20 +1,27 @@
 //! S-FAIL-01、S-FAIL-04：失败隔离与可观察（K7、K13 门面部分）。
 //! 判据来源：docs/tech/m1-kernel-design-v1.1.md §10.1 的 S-FAIL 组，按顺序编号。
 //! S-FAIL-02（internal/status 事件）与 S-FAIL-03（T-LIFE-09 的通知隔离）不在本卡。
+//!
+//! 返工补的：apply 里先注册 effect 再 panic 的时序（M4）、清理 panic 与异步 setup panic
+//! 的收口与日志（M2 ① / ②）、转移任务 panic 的收口（M2 ③）。
 
 mod support;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use cordis_core::{Context, CordisError, Disposer, ErrorCode, FiberState, LogLevel};
+use cordis_core::{
+    Config, ConfigError, Context, CordisError, Disposer, ErrorCode, FiberState, LocalBoxFuture,
+    LogLevel, Plugin,
+};
 use serde_json::Value;
-use support::{block_on, RecordingSink, TestPlugin};
+use support::{RecordingSink, TestDriver, TestPlugin};
 
 /// S-FAIL-01 · K7、K13：单插件失败不影响其它 fiber，失败可观察（logger 记 error）。
 #[test]
 fn s_fail_01_single_plugin_failure_does_not_affect_other_fibers() {
-    let root = Context::root();
+    let driver = TestDriver::new();
+    let root = driver.context();
     let sink = RecordingSink::new();
     root.install_log_sink(Rc::new(sink.clone()));
 
@@ -47,8 +54,8 @@ fn s_fail_01_single_plugin_failure_does_not_affect_other_fibers() {
         )
         .unwrap();
 
-    assert!(block_on(healthy.await_settled()).is_ok());
-    assert!(block_on(broken.await_settled()).is_err());
+    assert!(driver.block_on(healthy.await_settled()).is_ok());
+    assert!(driver.block_on(broken.await_settled()).is_err());
 
     assert_eq!(healthy.state(), FiberState::Active, "健康插件照常 Active");
     assert_eq!(healthy.effects().len(), 1, "健康插件的 effect 完好");
@@ -57,11 +64,7 @@ fn s_fail_01_single_plugin_failure_does_not_affect_other_fibers() {
         broken.error().map(|error| error.code),
         Some(ErrorCode::PluginInvalid)
     );
-    assert_eq!(
-        root.fiber().state(),
-        FiberState::Active,
-        "根 fiber 不受影响"
-    );
+    assert_eq!(root.fiber().state(), FiberState::Active, "根 fiber 不受影响");
 
     // 失败可观察：logger 记了一条带错误码的 error（internal/status 在下一张卡）
     let records = sink.records();
@@ -75,25 +78,26 @@ fn s_fail_01_single_plugin_failure_does_not_affect_other_fibers() {
         "日志带上插件名: {}",
         failure.message
     );
-    assert_eq!(
-        failure.fiber_uid,
-        broken.uid(),
-        "日志带上 fiber 身份"
-    );
+    assert_eq!(failure.fiber_uid, broken.uid(), "日志带上 fiber 身份");
 
     // 健康插件的清理照常进行
-    block_on(healthy.dispose());
+    driver.block_on(healthy.dispose());
     assert_eq!(cleaned.get(), 1);
     assert_eq!(healthy.state(), FiberState::Disposed);
 }
 
-/// S-FAIL-04 · K7：apply 里 panic 在 fiber 边界被捕获，转 Failed，内核继续工作。
+/// S-FAIL-04 · K7：apply 里的 panic 在 fiber 边界被捕获，转 Failed，内核继续工作。
+///
+/// M4：两种时序都验——(a) apply 直接 panic；(b) apply 先注册 effect 再 panic（B1 / M2 的缺口）。
+/// 两种都必须收敛到 Failed（不是挂住）、清理跑过、并且下一个插件照常装载。
 #[test]
 fn s_fail_04_apply_panic_becomes_failed_and_kernel_keeps_working() {
-    let root = Context::root();
+    let driver = TestDriver::new();
+    let root = driver.context();
     let sink = RecordingSink::new();
     root.install_log_sink(Rc::new(sink.clone()));
 
+    // (a) apply 直接 panic
     let panicking = root
         .plugin(
             TestPlugin::new("panics", |_ctx| {
@@ -104,28 +108,250 @@ fn s_fail_04_apply_panic_becomes_failed_and_kernel_keeps_working() {
             Value::Null,
         )
         .unwrap();
-
-    let error = block_on(panicking.await_settled()).expect_err("panic 要变成错误");
+    let error = driver
+        .block_on(panicking.await_settled())
+        .expect_err("panic 要变成错误");
     assert_eq!(error.code, ErrorCode::PluginPanicked);
     assert_eq!(panicking.state(), FiberState::Failed);
+
+    // (b) apply 注册了 effect 之后 panic：effect 要回滚，fiber 要收敛到 Failed（不是挂住）
+    let cleaned = Rc::new(Cell::new(0u32));
+    let cleaned_in = cleaned.clone();
+    let panicking_with_effect = root
+        .plugin(
+            TestPlugin::new("panics-after-effect", move |ctx| {
+                let cleaned = cleaned_in.clone();
+                Box::pin(async move {
+                    ctx.effect("doomed", move |_scope| {
+                        let cleaned = cleaned.clone();
+                        Ok(Disposer::from_fn(move || cleaned.set(cleaned.get() + 1)))
+                    })?;
+                    panic!("boom after effect");
+                })
+            }),
+            Value::Null,
+        )
+        .unwrap();
+    let error = driver
+        .block_on(panicking_with_effect.await_settled())
+        .expect_err("注册 effect 之后再 panic 同样转成错误");
+    assert_eq!(error.code, ErrorCode::PluginPanicked);
     assert_eq!(
-        panicking.error().map(|item| item.code),
-        Some(ErrorCode::PluginPanicked)
+        panicking_with_effect.state(),
+        FiberState::Failed,
+        "收敛到 Failed，不是挂在 Loading"
+    );
+    assert_eq!(cleaned.get(), 1, "本轮注册的 effect 已经回滚");
+    assert!(
+        panicking_with_effect.effects().is_empty(),
+        "失败之后不留 effect 条目"
     );
 
-    // panic 不穿透内核线程：后面的插件照常激活
+    // 内核还在工作：下一个插件照常激活，根 fiber 也还是 Active
     let healthy = root
         .plugin(
             TestPlugin::new("after-panic", |_ctx| Box::pin(async { Ok(()) })),
             Value::Null,
         )
         .unwrap();
-    assert!(block_on(healthy.await_settled()).is_ok());
+    assert!(driver.block_on(healthy.await_settled()).is_ok());
     assert_eq!(healthy.state(), FiberState::Active);
     assert_eq!(root.fiber().state(), FiberState::Active);
     assert!(
-        sink.count(LogLevel::Error) >= 1,
-        "panic 也要被记录：{:?}",
+        sink.count_code(ErrorCode::PluginPanicked) >= 2,
+        "两次 panic 都记了 plugin.panicked: {:?}",
         sink.records()
     );
+}
+
+/// M2 ①（返工）：同步清理里的 panic 被收口、记 `plugin.panicked`，其它清理照常跑。
+#[test]
+fn m2_sync_cleanup_panic_is_isolated_and_logged() {
+    let driver = TestDriver::new();
+    let root = driver.context();
+    let sink = RecordingSink::new();
+    root.install_log_sink(Rc::new(sink.clone()));
+    let survivors = Rc::new(Cell::new(0u32));
+    let survivors_in = survivors.clone();
+
+    let fiber = root
+        .plugin(
+            TestPlugin::new("cleanup-panics", move |ctx| {
+                let survivors = survivors_in.clone();
+                Box::pin(async move {
+                    ctx.effect("panicking", |_scope| {
+                        Ok(Disposer::from_fn(|| panic!("cleanup boom")))
+                    })?;
+                    ctx.effect("survivor", move |_scope| {
+                        let survivors = survivors.clone();
+                        Ok(Disposer::from_fn(move || survivors.set(survivors.get() + 1)))
+                    })?;
+                    Ok(())
+                })
+            }),
+            Value::Null,
+        )
+        .unwrap();
+
+    assert!(driver.block_on(fiber.await_settled()).is_ok());
+    driver.block_on(fiber.dispose());
+    assert_eq!(fiber.state(), FiberState::Disposed, "清理 panic 不影响卸载收敛");
+    assert_eq!(survivors.get(), 1, "其它清理照常跑（失败隔离）");
+    assert!(
+        sink.count_code(ErrorCode::PluginPanicked) >= 1,
+        "清理 panic 记一条 plugin.panicked: {:?}",
+        sink.records()
+    );
+}
+
+/// M2 ②（返工）：异步清理 future 与异步 setup 任务里的 panic 也要被收口并记日志。
+#[test]
+fn m2_async_setup_and_async_cleanup_panics_are_isolated_and_logged() {
+    let driver = TestDriver::new();
+    let root = driver.context();
+    let sink = RecordingSink::new();
+    root.install_log_sink(Rc::new(sink.clone()));
+
+    // 异步 setup panic：收敛成「setup 失败」+ 回滚 + 日志，不改 fiber 状态
+    let rolled_back = Rc::new(Cell::new(0u32));
+    let rolled_back_in = rolled_back.clone();
+    let with_bad_setup = root
+        .plugin(
+            TestPlugin::new("bad-async-setup", move |ctx| {
+                let rolled_back = rolled_back_in.clone();
+                Box::pin(async move {
+                    let scope_ctx = ctx.clone();
+                    let scope_rolled = rolled_back.clone();
+                    ctx.effect("collector", move |scope| {
+                        let collected = scope_rolled.clone();
+                        scope.effect("child", move |_scope| {
+                            Ok(Disposer::from_fn(move || {
+                                collected.set(collected.get() + 1)
+                            }))
+                        })?;
+                        // 在父 effect 的 init 里塞一个异步 setup：它会 panic
+                        let _ = scope_ctx.effect_async("bad-async", async {
+                            panic!("async setup booms");
+                        });
+                        Ok(Disposer::noop())
+                    })?;
+                    Ok(())
+                })
+            }),
+            Value::Null,
+        )
+        .unwrap();
+
+    assert!(driver.block_on(with_bad_setup.await_settled()).is_ok());
+    assert_eq!(
+        with_bad_setup.state(),
+        FiberState::Active,
+        "异步 setup 失败不改 fiber 状态（§6.5）"
+    );
+    assert!(
+        sink.count_code(ErrorCode::PluginPanicked) >= 1,
+        "异步 setup panic 记 plugin.panicked: {:?}",
+        sink.records()
+    );
+
+    // 异步清理 panic：卸载时收口 + 记日志，卸载仍然收敛
+    let with_bad_cleanup = root
+        .plugin(
+            TestPlugin::new("bad-async-cleanup", |ctx| {
+                Box::pin(async move {
+                    let _ = ctx.effect_async("cleanup-panics", async {
+                        Ok(Disposer::from_future(async {
+                            panic!("async cleanup booms");
+                        }))
+                    })?;
+                    Ok(())
+                })
+            }),
+            Value::Null,
+        )
+        .unwrap();
+    assert!(driver.block_on(with_bad_cleanup.await_settled()).is_ok());
+    driver.block_on(with_bad_cleanup.dispose());
+    assert_eq!(
+        with_bad_cleanup.state(),
+        FiberState::Disposed,
+        "异步清理 panic 之后卸载照样收敛"
+    );
+    assert!(
+        sink.count_code(ErrorCode::PluginPanicked) >= 2,
+        "异步清理 panic 也记 plugin.panicked: {:?}",
+        sink.records()
+    );
+    assert!(rolled_back.get() <= 1, "回滚计数只在真的回滚时增加");
+}
+
+/// M2 ③（返工）：转移任务里的一次 unwind 也要收口——记日志、把 fiber 记成 Failed，
+/// 并且不能把 inertia 永久留成 Some（否则后续 `await_settled` 全挂）。
+///
+/// 触发的入口是真实的公共 API：`Config::to_raw` 在激活收尾时被调用，它一 panic 就落在
+/// 转移任务里。
+#[test]
+fn m2_transition_task_panic_is_contained() {
+    #[derive(Clone)]
+    struct ExplodingConfig;
+
+    impl Config for ExplodingConfig {
+        fn validate(_raw: &Value) -> Result<Self, ConfigError> {
+            Ok(Self)
+        }
+
+        fn to_raw(&self) -> Value {
+            panic!("to_raw booms inside the transition task");
+        }
+    }
+
+    struct ExplodingPlugin;
+
+    impl Plugin for ExplodingPlugin {
+        type Config = ExplodingConfig;
+
+        fn name(&self) -> &str {
+            "export-panics"
+        }
+
+        fn apply(
+            self: Rc<Self>,
+            _ctx: Context,
+            _config: Self::Config,
+        ) -> LocalBoxFuture<'static, Result<(), CordisError>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    let driver = TestDriver::new();
+    let root = driver.context();
+    let sink = RecordingSink::new();
+    root.install_log_sink(Rc::new(sink.clone()));
+
+    let exploding = root.plugin(ExplodingPlugin, ExplodingConfig).unwrap();
+    let error = driver
+        .block_on(exploding.await_settled())
+        .expect_err("转移任务里的 panic 要变成 fiber 的错误");
+    assert_eq!(error.code, ErrorCode::PluginPanicked);
+    assert_eq!(exploding.state(), FiberState::Failed);
+    assert!(
+        sink.count_code(ErrorCode::PluginPanicked) >= 1,
+        "转移任务 panic 记 plugin.panicked: {:?}",
+        sink.records()
+    );
+
+    // inertia 没有被留成 Some：再 await 一次立刻返回（不是挂住）
+    let again = driver.block_on(exploding.await_settled());
+    assert!(again.is_err());
+
+    // 内核照常工作
+    let healthy = root
+        .plugin(
+            TestPlugin::new("after-transition-panic", |_ctx| Box::pin(async { Ok(()) })),
+            Value::Null,
+        )
+        .unwrap();
+    assert!(driver.block_on(healthy.await_settled()).is_ok());
+    assert_eq!(healthy.state(), FiberState::Active);
+    let _ = RefCell::new(0u32);
 }

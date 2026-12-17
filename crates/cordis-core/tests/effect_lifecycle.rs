@@ -1,22 +1,23 @@
 //! T-LIFE-01–06、T-LIFE-10：Effect 归属、清理顺序、注册门与重入。
 //! 判据来源：docs/test-baseline.md §1 的用例表（每条保留行为描述），
 //! 设计 docs/tech/m1-kernel-design-v1.1.md §6.5 / §8.3。
+//!
+//! 另含两条返工加的用例：effect setup 内 panic 的收口（B1）与清理次序的口径（m4）。
 
 mod support;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use cordis_core::{
-    Context, CordisError, Disposer, ErrorCode, FiberState, Inject,
-};
+use cordis_core::{CordisError, Disposer, ErrorCode, FiberState, Inject};
 use serde_json::Value;
-use support::{block_on, pending_once, poll_once, Gate, Spin, TestPlugin};
+use support::{pending_once, poll_once, Gate, TestDriver, TestPlugin};
 
 /// T-LIFE-01 · effect 对重入 owner restart 可见，并等待 setup 与 cleanup 全部完成。
 #[test]
 fn t_life_01_effect_is_visible_to_reentrant_owner_restart_and_awaited() {
-    let root = Context::root();
+    let driver = TestDriver::new();
+    let root = driver.context();
     let log = Rc::new(RefCell::new(Vec::<&'static str>::new()));
     let log_in = log.clone();
 
@@ -35,7 +36,7 @@ fn t_life_01_effect_is_visible_to_reentrant_owner_restart_and_awaited() {
                             pending_once().await;
                             cleanup_log.borrow_mut().push("cleanup");
                         }))
-                    });
+                    })?;
                     log.borrow_mut().push("apply");
                     Ok(())
                 })
@@ -44,11 +45,11 @@ fn t_life_01_effect_is_visible_to_reentrant_owner_restart_and_awaited() {
         )
         .unwrap();
 
-    assert!(block_on(fiber.await_settled()).is_ok());
+    assert!(driver.block_on(fiber.await_settled()).is_ok());
     assert_eq!(fiber.state(), FiberState::Active, "apply 已经完成");
 
     // 重入 owner restart：卸载要 join 正在跑的 setup 与它收集到的 cleanup
-    assert!(block_on(fiber.restart()).is_ok());
+    assert!(driver.block_on(fiber.restart()).is_ok());
     assert_eq!(fiber.state(), FiberState::Active);
 
     let log = log.borrow().clone();
@@ -63,58 +64,52 @@ fn t_life_01_effect_is_visible_to_reentrant_owner_restart_and_awaited() {
 }
 
 /// T-LIFE-02 · 同步 setup 抛出时回滚已收集 cleanup 与 owner-list 条目。
+///
+/// m7：回滚必须是**同步**的——`ctx.effect` 返回之前就完成，断言在返回后立刻检查，
+/// 不驱动任何队列、不 push 任务。
 #[test]
 fn t_life_02_sync_setup_error_rolls_back_collected_cleanups_and_owner_list() {
-    let root = Context::root();
+    let driver = TestDriver::new();
+    let root = driver.context();
     let log = Rc::new(RefCell::new(Vec::<&'static str>::new()));
     let log_in = log.clone();
-    let errored = Rc::new(Cell::new(false));
-    let errored_in = errored.clone();
 
-    let fiber = root
-        .plugin(
-            TestPlugin::new("failing-setup", move |ctx| {
-                let log = log_in.clone();
-                let errored = errored_in.clone();
-                Box::pin(async move {
-                    let outcome = ctx.effect("outer", |scope| {
-                        let log1 = log.clone();
-                        scope.effect("inner-1", move |_scope| {
-                            Ok(Disposer::from_fn(move || log1.borrow_mut().push("c1")))
-                        })?;
-                        let log2 = log.clone();
-                        scope.effect("inner-2", move |_scope| {
-                            Ok(Disposer::from_fn(move || log2.borrow_mut().push("c2")))
-                        })?;
-                        Err(CordisError::new(ErrorCode::Internal, "setup boom"))
-                    });
-                    errored.set(outcome.is_err());
-                    Ok(())
-                })
-            }),
-            Value::Null,
-        )
-        .unwrap();
+    let outcome = root.effect("outer", move |scope| {
+        let log1 = log_in.clone();
+        scope.effect("inner-1", move |_scope| {
+            Ok(Disposer::from_fn(move || log1.borrow_mut().push("c1")))
+        })?;
+        let log2 = log_in.clone();
+        scope.effect("inner-2", move |_scope| {
+            Ok(Disposer::from_fn(move || log2.borrow_mut().push("c2")))
+        })?;
+        Err(CordisError::new(ErrorCode::Internal, "setup boom"))
+    });
 
-    assert!(block_on(fiber.await_settled()).is_ok());
-    assert!(errored.get(), "setup 失败把错误上抛给调用方");
+    let error = outcome.expect_err("setup 失败把错误上抛给调用方");
+    assert_eq!(error.code, ErrorCode::Internal);
     assert_eq!(
         log.borrow().as_slice(),
         &["c2", "c1"],
-        "已收集的清理按逆序回滚"
+        "已收集的清理按逆序回滚，且在 effect() 返回前就跑完"
     );
     assert!(
-        fiber.effects().is_empty(),
-        "setup 失败的 effect 从 owner-list 里撤掉: {:?}",
-        fiber.effects()
+        root.fiber().effects().is_empty(),
+        "setup 失败的 effect 从 owner-list 里撤掉"
     );
-    assert_eq!(fiber.state(), FiberState::Active, "effect 失败不改 fiber 状态");
+    assert_eq!(
+        root.fiber().state(),
+        FiberState::Active,
+        "effect 失败不改 fiber 状态"
+    );
+    assert_eq!(driver.pending_tasks(), 0, "同步回滚不应该留下排队任务");
 }
 
 /// T-LIFE-03 · 同步 setup 失败后，重入 owner restart 等待异步 rollback。
 #[test]
 fn t_life_03_reentrant_restart_waits_for_async_rollback() {
-    let root = Context::root();
+    let driver = TestDriver::new();
+    let root = driver.context();
     // 每一轮激活各有一道闸：只有第一轮那道会被测试打开
     let gates: Rc<RefCell<Vec<Gate>>> = Rc::new(RefCell::new(Vec::new()));
     let log = Rc::new(RefCell::new(Vec::<&'static str>::new()));
@@ -149,12 +144,12 @@ fn t_life_03_reentrant_restart_waits_for_async_rollback() {
         )
         .unwrap();
 
-    root.drive_pending();
+    driver.run_until_stalled();
     assert_eq!(fiber.state(), FiberState::Active);
     assert!(log.borrow().is_empty(), "异步回滚卡在闸上");
 
     // 重入 owner restart：卸载必须等这条还没跑完的回滚
-    let mut restart = Spin::new(fiber.restart());
+    let mut restart = driver.spin(fiber.restart());
     restart.step();
     assert!(log.borrow().is_empty(), "restart 还在等回滚");
 
@@ -171,7 +166,8 @@ fn t_life_03_reentrant_restart_waits_for_async_rollback() {
 /// T-LIFE-04 · 普通 teardown 同步；public disposer 单次执行。
 #[test]
 fn t_life_04_plain_teardown_is_synchronous_and_public_disposer_runs_once() {
-    let root = Context::root();
+    let driver = TestDriver::new();
+    let root = driver.context();
     let runs = Rc::new(Cell::new(0u32));
     let runs_in = runs.clone();
 
@@ -184,24 +180,32 @@ fn t_life_04_plain_teardown_is_synchronous_and_public_disposer_runs_once() {
     // 普通 teardown：第一次 poll 就 Ready，不需要额外轮询
     let mut future = Box::pin(disposer.dispose());
     assert!(
-        matches!(poll_once(&mut future), std::task::Poll::Ready(())),
+        matches!(poll_once(&mut future, &support::flag_waker().0), std::task::Poll::Ready(())),
         "同步清理就地完成"
     );
     assert_eq!(runs.get(), 1);
 
     // public disposer 单次执行：再调两次都 join 同一次，不重跑
     let mut second = Box::pin(disposer.dispose());
-    assert!(matches!(poll_once(&mut second), std::task::Poll::Ready(())));
+    assert!(matches!(
+        poll_once(&mut second, &support::flag_waker().0),
+        std::task::Poll::Ready(())
+    ));
     let mut third = Box::pin(disposer.dispose());
-    assert!(matches!(poll_once(&mut third), std::task::Poll::Ready(())));
+    assert!(matches!(
+        poll_once(&mut third, &support::flag_waker().0),
+        std::task::Poll::Ready(())
+    ));
     assert_eq!(runs.get(), 1, "disposer 只跑一次");
     assert!(disposer.is_disposed());
+    let _ = driver;
 }
 
 /// T-LIFE-05 · unloading 期间拒绝新 effect 注册。
 #[test]
 fn t_life_05_registration_rejected_while_unloading() {
-    let root = Context::root();
+    let driver = TestDriver::new();
+    let root = driver.context();
     let outcome = Rc::new(RefCell::new(None::<ErrorCode>));
     let outcome_in = outcome.clone();
 
@@ -225,26 +229,32 @@ fn t_life_05_registration_rejected_while_unloading() {
         )
         .unwrap();
 
-    assert!(block_on(fiber.await_settled()).is_ok());
-    block_on(fiber.dispose());
+    assert!(driver.block_on(fiber.await_settled()).is_ok());
+    driver.block_on(fiber.dispose());
     assert_eq!(
         *outcome.borrow(),
         Some(ErrorCode::LifecycleInactiveEffect),
         "卸载期注册 effect 报 lifecycle.inactive_effect"
     );
 
-    // dispose 之后同样拒绝
+    // dispose 之后同样拒绝：同步入口与异步入口都能看到拒绝（M1）
     let error = fiber
         .ctx()
         .effect("after", |_scope| Ok(Disposer::noop()))
         .expect_err("已 dispose 的 fiber 不能再注册 effect");
+    assert_eq!(error.code, ErrorCode::LifecycleInactiveEffect);
+    let error = fiber
+        .ctx()
+        .effect_async("after-async", async { Ok(Disposer::noop()) })
+        .expect_err("已 dispose 的 fiber 不能再注册异步 effect");
     assert_eq!(error.code, ErrorCode::LifecycleInactiveEffect);
 }
 
 /// T-LIFE-06 · 子 fiber PENDING / LOADING 期间 effect 注册仍合法。
 #[test]
 fn t_life_06_registration_allowed_while_pending_or_loading() {
-    let root = Context::root();
+    let driver = TestDriver::new();
+    let root = driver.context();
 
     // PENDING：依赖查不到实现的子 fiber
     let pending = root
@@ -257,7 +267,7 @@ fn t_life_06_registration_allowed_while_pending_or_loading() {
             Value::Null,
         )
         .unwrap();
-    root.drive_pending();
+    driver.run_until_stalled();
     assert_eq!(pending.state(), FiberState::Pending);
     let disposer = pending
         .ctx()
@@ -284,7 +294,7 @@ fn t_life_06_registration_allowed_while_pending_or_loading() {
             Value::Null,
         )
         .unwrap();
-    assert!(block_on(loading.await_settled()).is_ok());
+    assert!(driver.block_on(loading.await_settled()).is_ok());
     assert!(registered.get(), "Loading 期间注册合法");
     assert_eq!(loading.state(), FiberState::Active);
     assert_eq!(loading.effects().len(), 1);
@@ -293,7 +303,8 @@ fn t_life_06_registration_allowed_while_pending_or_loading() {
 /// T-LIFE-10 · LOADING 父 fiber join 在 unload 快照前启动的子清理。
 #[test]
 fn t_life_10_loading_parent_joins_child_cleanup_started_before_snapshot() {
-    let root = Context::root();
+    let driver = TestDriver::new();
+    let root = driver.context();
     let gate = Gate::new();
     let log = Rc::new(RefCell::new(Vec::<&'static str>::new()));
     let gate_in = gate.clone();
@@ -322,12 +333,12 @@ fn t_life_10_loading_parent_joins_child_cleanup_started_before_snapshot() {
         )
         .unwrap();
 
-    root.drive_pending();
+    driver.run_until_stalled();
     assert_eq!(fiber.state(), FiberState::Active);
     assert!(log.borrow().is_empty(), "子清理卡在闸上，还没跑完");
 
     // 卸载：必须 join 这条在 unload 快照前就已经启动的子清理
-    let mut dispose = Spin::new(fiber.dispose());
+    let mut dispose = driver.spin(fiber.dispose());
     dispose.step();
     assert!(log.borrow().is_empty(), "卸载还在等子清理");
 
@@ -339,4 +350,86 @@ fn t_life_10_loading_parent_joins_child_cleanup_started_before_snapshot() {
         "父 fiber 的卸载 join 了快照前启动的子清理"
     );
     assert_eq!(fiber.state(), FiberState::Disposed);
+}
+
+/// B1（返工）：同步 effect setup 里的 panic 要被收口成「setup 失败」并回滚，
+/// 不能留下 setup 永不完成的节点（否则 owner 的卸载会永久 join 在 setup 屏障上）。
+#[test]
+fn b1_sync_effect_setup_panic_converges_and_rolls_back() {
+    let driver = TestDriver::new();
+    let root = driver.context();
+    let log = Rc::new(RefCell::new(Vec::<&'static str>::new()));
+    let log_in = log.clone();
+
+    let outcome = root.effect("exploding", move |scope| {
+        let log = log_in.clone();
+        scope.effect("inner", move |_scope| {
+            Ok(Disposer::from_fn(move || log.borrow_mut().push("rolled-back")))
+        })?;
+        panic!("setup panics");
+    });
+
+    let error = outcome.expect_err("setup 里的 panic 要收敛成一个错误");
+    assert_eq!(error.code, ErrorCode::PluginPanicked, "panic 归 plugin.panicked");
+    assert_eq!(
+        log.borrow().as_slice(),
+        &["rolled-back"],
+        "panic 前收集到的清理要回滚（同步，effect() 返回前完成）"
+    );
+    assert!(root.fiber().effects().is_empty(), "panic 的 effect 不留条目");
+
+    // 内核状态没被弄坏：还能继续注册，而且 owner 的卸载不会挂在 setup 屏障上
+    let disposer = root
+        .effect("after-panic", |_scope| Ok(Disposer::noop()))
+        .expect("panic 之后还能注册 effect");
+    assert!(!disposer.is_disposed());
+    let restarted = driver.block_on(root.fiber().restart());
+    assert!(restarted.is_ok(), "owner 的卸载/重启不会被 setup 屏障挂住");
+    assert_eq!(root.fiber().state(), FiberState::Active);
+}
+
+/// m4（返工）：清理次序的口径——同一个 effect 内逆注册序：先按逆序清子 effect，
+/// 最后跑自己的 disposer（设计没定义，本卡定下并在这里钉住，见 PR §4）。
+#[test]
+fn cleanup_order_runs_child_effects_in_reverse_then_own_disposer() {
+    let driver = TestDriver::new();
+    let root = driver.context();
+    let log = Rc::new(RefCell::new(Vec::<&'static str>::new()));
+    let log_in = log.clone();
+
+    let disposer = root
+        .effect("parent", move |scope| {
+            let log1 = log_in.clone();
+            scope.effect("child-1", move |_scope| {
+                Ok(Disposer::from_fn(move || log1.borrow_mut().push("child-1")))
+            })?;
+            let log2 = log_in.clone();
+            scope.effect("child-2", move |_scope| {
+                Ok(Disposer::from_fn(move || log2.borrow_mut().push("child-2")))
+            })?;
+            let own = log_in.clone();
+            Ok(Disposer::from_fn(move || own.borrow_mut().push("own")))
+        })
+        .expect("注册带两个子 effect 的 effect");
+
+    // m3：诊断树要能表达父子关系（§6.5 的 parent）
+    let snapshot = root.fiber().effects();
+    assert_eq!(snapshot.len(), 1, "一个顶层 effect");
+    let parent = &snapshot[0];
+    assert_eq!(parent.label(), "parent");
+    assert!(parent.parent().is_none(), "顶层 effect 没有父");
+    assert_eq!(parent.children().len(), 2, "两个子 effect");
+    assert_eq!(
+        parent.children()[0].parent(),
+        Some(parent.id()),
+        "子 effect 带父指针"
+    );
+    assert_eq!(parent.children()[1].parent(), Some(parent.id()));
+
+    driver.block_on(disposer.dispose());
+    assert_eq!(
+        log.borrow().as_slice(),
+        &["child-2", "child-1", "own"],
+        "子 effect 逆序清理，自己的 disposer 最后"
+    );
 }

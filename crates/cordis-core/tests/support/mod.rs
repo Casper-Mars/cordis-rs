@@ -1,9 +1,12 @@
-//! 测试侧的最小单线程驱动。
+//! 测试侧的最小单线程驱动：实现 core 的 `LocalSpawner`（m1-tasks §3：卡 1–3 用实现
+//! `LocalSpawner` 的最小驱动来跑，不依赖 `cordis-runtime`）。
 //!
-//! 卡 1 不提供执行器（`cordis-runtime` 是后面的卡）：这里只做两件事——
-//! 用一个 noop waker 把内核的任务队列 poll 到停滞，以及把测试里要等的未来忙轮询跑完。
-//! 内核的等待点（`Fiber::await_settled` / `dispose` / `restart`）会在自己的 poll 里
-//! 把队列跑到停滞，所以不需要真实的调度器。
+//! core 不带执行器、也没有公共的 drive 入口（M3）：这里做两件事——
+//! 1. `TestDriver` 收内核提交的任务，把队列 poll 到停滞（任务用不注册唤醒的 waker，
+//!    跨任务推进靠整轮复 poll，符合单线程确定性语义）；
+//! 2. 等待方（`await_settled` / `dispose` …）挂在 core 的 `Signal` 上，信号触发时唤醒
+//!    登记过的 waker——`block_on` 每轮都复 poll，`waits_are_woken_by_the_executor` 另外
+//!    单独验「只有被 wake 才复 poll」也能收敛。
 
 #![allow(dead_code)]
 
@@ -11,65 +14,155 @@ use std::cell::{Cell, RefCell};
 use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::task::{Context as TaskContext, Poll, Wake, Waker};
 
 use cordis_core::{
-    Context, CordisError, Inject, LocalBoxFuture, LogLevel, LogRecord, LogSink, Plugin,
+    Context, CordisError, Inject, LocalBoxFuture, LocalSpawner, LogLevel, LogRecord, LogSink,
+    Plugin,
 };
 use serde_json::Value;
 
-struct NoopWaker;
-
-impl Wake for NoopWaker {
-    fn wake(self: Arc<Self>) {}
+struct FlagWake {
+    woken: Arc<AtomicBool>,
 }
 
-/// noop waker：内核不注册唤醒，靠 `poll_once` 复 poll 推进。
-pub fn noop_waker() -> Waker {
-    Waker::from(Arc::new(NoopWaker))
+impl Wake for FlagWake {
+    fn wake(self: Arc<Self>) {
+        self.woken.store(true, Ordering::SeqCst);
+    }
+}
+
+/// 记录「被 wake 过」的 waker（`block_on` 用它轮询等待方）。
+pub fn flag_waker() -> (Waker, Arc<AtomicBool>) {
+    let woken = Arc::new(AtomicBool::new(false));
+    let waker = Waker::from(Arc::new(FlagWake {
+        woken: woken.clone(),
+    }));
+    (waker, woken)
 }
 
 /// poll 一次（不阻塞）。
-pub fn poll_once<F: Future + ?Sized>(fut: &mut Pin<Box<F>>) -> Poll<F::Output> {
-    let waker = noop_waker();
-    let mut cx = TaskContext::from_waker(&waker);
+pub fn poll_once<F: Future + ?Sized>(fut: &mut Pin<Box<F>>, waker: &Waker) -> Poll<F::Output> {
+    let mut cx = TaskContext::from_waker(waker);
     fut.as_mut().poll(&mut cx)
 }
 
-/// 忙轮询跑完一个未来；超过上限就 panic（内核卡住时测试会明确失败，而不是挂住）。
-pub fn block_on<F: Future>(fut: F) -> F::Output {
-    let mut fut = Box::pin(fut);
-    for _ in 0..100_000 {
-        if let Poll::Ready(value) = poll_once(&mut fut) {
-            return value;
-        }
-    }
-    panic!("block_on: 未来在 100000 次轮询内没有完成");
+struct DriverInner {
+    queue: RefCell<Vec<LocalBoxFuture<'static, ()>>>,
+    spawns: Cell<usize>,
 }
 
-/// 可以反复 poll 的未来（完成后再 poll 会 panic，这里替它挡住并留住输出）。
+/// 实现 `LocalSpawner` 的最小单线程驱动。
+#[derive(Clone)]
+pub struct TestDriver {
+    inner: Rc<DriverInner>,
+}
+
+impl TestDriver {
+    /// 造一个驱动。
+    pub fn new() -> Self {
+        Self {
+            inner: Rc::new(DriverInner {
+                queue: RefCell::new(Vec::new()),
+                spawns: Cell::new(0),
+            }),
+        }
+    }
+
+    /// 用这个驱动的根上下文（`Context::root_with_spawner`）。
+    pub fn context(&self) -> Context {
+        Context::root_with_spawner(Rc::new(self.clone()))
+    }
+
+    /// 内核提交过多少个任务（诊断用）。
+    pub fn spawns(&self) -> usize {
+        self.inner.spawns.get()
+    }
+
+    /// 还有多少任务没跑完。
+    pub fn pending_tasks(&self) -> usize {
+        self.inner.queue.borrow().len()
+    }
+
+    /// 把队列 poll 到停滞：一轮里没有任务完成、没有新任务入队、也没有任务要求被重新 wake 就停。
+    pub fn run_until_stalled(&self) {
+        let (waker, woken) = flag_waker();
+        for _ in 0..100_000 {
+            let batch = std::mem::take(&mut *self.inner.queue.borrow_mut());
+            if batch.is_empty() {
+                return;
+            }
+            woken.store(false, Ordering::SeqCst);
+            let mut pending: Vec<LocalBoxFuture<'static, ()>> = Vec::new();
+            let mut progressed = false;
+            for mut task in batch {
+                match poll_once(&mut task, &waker) {
+                    Poll::Ready(()) => progressed = true,
+                    Poll::Pending => pending.push(task),
+                }
+            }
+            // 任务在这一轮里 wake 过（例如 `pending_once` 说自己还要复 poll）：也算有进展。
+            let woken_any = woken.load(Ordering::SeqCst);
+            let newly_spawned = !self.inner.queue.borrow().is_empty();
+            let fresh = std::mem::take(&mut *self.inner.queue.borrow_mut());
+            pending.extend(fresh);
+            *self.inner.queue.borrow_mut() = pending;
+            if !progressed && !newly_spawned && !woken_any {
+                return;
+            }
+        }
+    }
+
+    /// 驱动队列 + 把等待方 poll 到完成（有迭代上限，卡住时明确失败）。
+    pub fn block_on<F: Future>(&self, fut: F) -> F::Output {
+        let mut fut = Box::pin(fut);
+        let (waker, _) = flag_waker();
+        for _ in 0..100_000 {
+            if let Poll::Ready(value) = poll_once(&mut fut, &waker) {
+                return value;
+            }
+            self.run_until_stalled();
+        }
+        panic!("block_on: 未来在 100000 次轮询内没有完成（内核卡住？）");
+    }
+
+    /// 包一个可以分步 poll（同时驱动队列）的未来。
+    pub fn spin<F: Future>(&self, fut: F) -> Spin<F> {
+        Spin {
+            fut: Box::pin(fut),
+            output: None,
+            driver: self.clone(),
+        }
+    }
+}
+
+impl LocalSpawner for TestDriver {
+    fn spawn_local(&self, task: LocalBoxFuture<'static, ()>) -> Result<(), CordisError> {
+        self.inner.spawns.set(self.inner.spawns.get() + 1);
+        self.inner.queue.borrow_mut().push(task);
+        Ok(())
+    }
+}
+
+/// 可以分步 poll 的未来（完成后再 poll 会 panic，这里替它挡住并留住输出）。
 pub struct Spin<F: Future> {
     fut: Pin<Box<F>>,
     output: Option<F::Output>,
+    driver: TestDriver,
 }
 
 impl<F: Future> Spin<F> {
-    /// 包一个未来。
-    pub fn new(fut: F) -> Self {
-        Self {
-            fut: Box::pin(fut),
-            output: None,
-        }
-    }
-
-    /// poll 一次。
+    /// poll 一次等待方，并把驱动队列跑到停滞。
     pub fn step(&mut self) {
         if self.output.is_none() {
-            if let Poll::Ready(value) = poll_once(&mut self.fut) {
+            let (waker, _) = flag_waker();
+            if let Poll::Ready(value) = poll_once(&mut self.fut, &waker) {
                 self.output = Some(value);
             }
         }
+        self.driver.run_until_stalled();
     }
 
     /// 是否已完成。
@@ -92,7 +185,7 @@ impl<F: Future> Spin<F> {
     }
 }
 
-/// 边 poll 边等条件成立（用于「激活卡在门口、状态是 Loading」这类中间态）。
+/// 边 poll 边等条件成立（用于观察中间态，例如「apply 卡在闸上，状态是 Loading」）。
 pub fn spin_until<F: Future>(spin: &mut Spin<F>, mut cond: impl FnMut() -> bool) {
     for _ in 0..100_000 {
         if cond() {
@@ -108,7 +201,7 @@ pub fn spin_until<F: Future>(spin: &mut Spin<F>, mut cond: impl FnMut() -> bool)
     }
 }
 
-/// 第一次 poll 返回 Pending，之后 Ready（用来造「setup / cleanup 还在跑」的时序）。
+/// 第一次 poll 返回 Pending，之后 Ready（造「setup / cleanup 还在跑」的时序）。
 pub struct PendingOnce {
     polled: bool,
 }
@@ -116,11 +209,13 @@ pub struct PendingOnce {
 impl Future for PendingOnce {
     type Output = ();
 
-    fn poll(mut self: Pin<&mut Self>, _cx: &mut TaskContext<'_>) -> Poll<()> {
+    fn poll(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<()> {
         if self.polled {
             Poll::Ready(())
         } else {
             self.polled = true;
+            // 说自己还要被 poll 一次（真实执行器里 Pending 必须配一次 wake，否则会卡住）。
+            cx.waker().wake_by_ref();
             Poll::Pending
         }
     }
@@ -180,7 +275,7 @@ impl Future for GateWait {
     }
 }
 
-/// 记录日志的 sink（S-FAIL 用：失败要能被观察到）。
+/// 记录日志的 sink（S-FAIL / M2 用：失败要能被观察到）。
 #[derive(Clone, Default)]
 pub struct RecordingSink {
     records: Rc<RefCell<Vec<LogRecord>>>,
@@ -200,6 +295,15 @@ impl RecordingSink {
     /// 取某个级别的记录数。
     pub fn count(&self, level: LogLevel) -> usize {
         self.records.borrow().iter().filter(|r| r.level == level).count()
+    }
+
+    /// 取带某个错误码的记录数。
+    pub fn count_code(&self, code: cordis_core::ErrorCode) -> usize {
+        self.records
+            .borrow()
+            .iter()
+            .filter(|r| r.error_code == Some(code))
+            .count()
     }
 }
 

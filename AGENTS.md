@@ -43,6 +43,10 @@ docker exec -e CARGO_TARGET_DIR=/target -w /work/<worktree 相对 repos 的路�
 
 工作区：仓库根 `Cargo.toml` 是 workspace，成员为 `crates/cordis-core`。
 
+执行器：`cordis-core` 只声明 `LocalSpawner` 这一个单方法 trait，不带执行器也不带驱动入口；
+任务由注入的执行器驱动（`Context::root_with_spawner`）。测试侧的最小驱动在
+`crates/cordis-core/tests/support`（实现 `LocalSpawner`），`cordis-runtime` 接 tokio current_thread + LocalSet。
+
 ## 4. 设计不变式（别碰）
 
 1. **单线程逻辑运行时**：Context/Fiber/Registry 状态 `!Send`；并行靠多 Runtime，不改共享并发。
