@@ -37,7 +37,7 @@
 
 - Host Ports（8 个 trait 与默认本机实现）、Storage/SQLite、LLM 适配器；
 - 引擎协议 facade、PROTO-1–8、EVT-1–11、session / turn / approval / tool 这些内置插件；
-- 契约里随之作废的 API-12、API-13、API-14，以及 API-11 的数据目录类字段（§11 W-2、W-3）。
+- 契约里随之作废的 API-12、API-13、API-14，以及 API-11 的数据目录类字段（已按契约 v1.1 移出；`RuntimeConfig` 在 M1 只剩 `log_level`，见 §7.4 D-M1-03）。
 
 **文档与 issue 已同步（2026-12-17，D14 记录边界）**：`docs/roadmap.md` v0.3（§0 / §8 / §12 重写，M4 / M5 降为可选扩展、M6 关闭）；issue #2–#7 按新边界重审；`docs/embedding-contract.md` v1.1 只留内核库 API（API-1–API-11、API-15 / API-16、API-17），PROTO / EVT / PORT 与 session / turn / approval 移出；`docs/embedding-compatibility.md` 与 `docs/plugin-distribution.md` 标后置；`docs/technical-design.md` v0.2。
 
@@ -61,7 +61,7 @@
 
 - Host Ports 与默认本机实现（Storage / SQLite、LLM、Workspace、ToolExecutor、ApprovalPolicy、Secrets、Telemetry、Clock）：embedding 层，M1 不做（§1.2）。
 - 引擎协议 facade、PROTO/EVT、session / turn / approval / tool：同上。
-- loader / entry 树 / patch / include / group / 热重读（L1–L7、L11–L13）：M2。Context 的 `base_url` 等 entry 元数据也留到 M2（§11 W-4）。
+- loader / entry 树 / patch / include / group / 热重读（L1–L7、L11–L13）：M2。Context 的 `base_url` 等 entry 元数据也留到 M2（§7.4 D-M1-04）。
 - 配置两段式与 volatile（K10、K11）：M2。M1 只有「激活时校验一次」的最小 Config。
 - 配置表达式（L9）：D9 不做，内核不认 `!!js`。
 - timer / logger-console / hmr（T1、T2、H1–H3、O1）：M3。logger 只做内核门面（无 exporter 多路注册与级别过滤）。
@@ -190,7 +190,7 @@ EventBus（Rc<RefCell>）
 - 三个构造入口：`extend()` = 同一 fiber、同一 scope/intercept 的新节点（M1 不带 meta）；`isolate(name, label)` = 只改一个名字的覆盖，`label` 不给就新分配；`intercept(name, cfg)` = 只加一个名字的覆盖。
 - 隔离不回退（K2 的测试「does not inherit the injected view across an isolation boundary」）：新 label 没有 provider 时，读这个服务是「没有实现」，不回落到父作用域的已注入视图。
 - intercept 合并优先级（K12）：注入处元数据最低，然后是祖先 intercept（离根近的在前），由服务自己的合并函数合并；合并顺序即优先级，不按名字覆盖。
-- M1 的 Context 不含 `base_url` 等 entry 元数据（§11 W-4）。
+- M1 的 Context 不含 `base_url` 等 entry 元数据（§7.4 D-M1-04）。
 
 ### 6.3 服务注册表（K2、K3；API-2）
 
@@ -312,17 +312,17 @@ Disposer 语义（K5、K6）：
 
 | 编号 | 接口要点 | crate | parity | 形态差异 |
 | --- | --- | --- | --- | --- |
-| API-1 | `Context::root / extend / isolate / intercept` | core | K1、K2、K12 | `extend()` 不带任意 meta（W-4） |
-| API-2 | `ServiceKey<T>`、`provide`、`get`、`service(name)` | core | K2 | `get` 返回 `Rc<T>` 不是 `&T`（W-1） |
+| API-1 | `Context::root / extend / isolate / intercept` | core | K1、K2、K12 | `extend()` 不带任意 meta（D-M1-04） |
+| API-2 | `ServiceKey<T>`、`provide`、`get`、`service(name)` | core | K2 | `get` 返回 `Rc<T>` 不是 `&T`（D-M1-01） |
 | API-3 | `Plugin` trait、`ctx.plugin`、`ctx.inject` | core | K3、K7 | 关联 Config 的插件 trait + 注册时擦除为运行记录；不提供类/对象插件形态 |
-| API-4 | `ctx.effect`、`Disposer` | core | K5、K6 | 增加 `effect_async` 与显式 `EffectScope`（W-5） |
-| API-5 | `on / once / emit / parallel / serial / bail / waterfall` | core | K8、K9 | 事件用类型化描述符、注册成三种形态之一（W-6）；过滤用显式 EventScope（W-7） |
+| API-4 | `ctx.effect`、`Disposer` | core | K5、K6 | 增加 `effect_async` 与显式 `EffectScope`（D-M1-05） |
+| API-5 | `on / once / emit / parallel / serial / bail / waterfall` | core | K8、K9 | 事件用类型化描述符、注册成三种形态之一（D-M1-06）；过滤用显式 EventScope（D-M1-07） |
 | API-6 | `Fiber` 的 `state / await / restart / update / dispose` | core | K3、K4 | `await()` 改名 `await_settled()` 以免与关键字冲突 |
 | API-7 | `Config` trait（校验 + 默认值） | core | K10 | M1 只有校验；无 schema / volatile（M2） |
-| API-8 | `ctx.logger(name) -> Logger` | core | K13 | 门面 + 单个 sink；exporter 注册与级别过滤 = M3（W-8） |
-| API-9 | `Runtime::builder / handle / shutdown` | runtime | K4、K5 | 补 `root_context()`，否则宿主拿不到 Context 来用 API-1（W-2） |
+| API-8 | `ctx.logger(name) -> Logger` | core | K13 | 门面 + 单个 sink；exporter 注册与级别过滤 = M3（D-M1-08） |
+| API-9 | `Runtime::builder / handle / shutdown` | runtime | K4、K5 | 补 `root_context()`，否则宿主拿不到 Context 来用 API-1（D-M1-02） |
 | API-10 | `spawn_local / run_on_reactor / block_on` | runtime | K4 | 三个入口都要求在内核线程调用，错线程返回 `lifecycle.wrong_thread` |
-| API-11 | `RuntimeConfig` | runtime | — | M1 只剩 `log_level`；`data_dir` / `workspace_dir` / `plugin_dirs` 随 ports 与 loader 后移（W-3） |
+| API-11 | `RuntimeConfig` | runtime | — | M1 只剩 `log_level`；`data_dir` / `workspace_dir` / `plugin_dirs` 随 ports 与 loader 后移（D-M1-03） |
 | API-17 | `CordisError`、`ErrorCode` | core | K4 | 码表见 §7.3 |
 | API-12 / 13 / 14 | 订阅投影事件、会话、审批与工具 | — | — | **不属 M1**（随协议 facade 后移，§1.2） |
 | API-15 / 16 | Loader entry 面的宿主入口、配置热重读 | — | L1、L2、L3 | **M2** |
@@ -437,6 +437,21 @@ impl RuntimeHandle {
 | `config.invalid` | Config 校验失败 |
 | `internal` | 未分类内部错误 |
 
+### 7.4 实现层决定（本方案已定，评审可否决）
+
+下面 8 条是「契约示意签名与本方案形态不一致」的地方。按「只涉及实现层选择 → 直接进设计、不为走流程补 ADR」的规则，**本方案直接定下**，并已同步到 `docs/embedding-contract.md` v1.1；评审如不同意，改这里和契约的对应行即可，不影响其他章节。
+
+| 编号 | 决定 | 为什么这么定 | 落点 |
+| --- | --- | --- | --- |
+| D-M1-01 | `ctx.get` 返回 `Rc<T>`，不返回 `&T` | 服务表在 `RefCell` 里，回调重入时借用跨不过去；返回句柄也避免「持有借用再注册服务」的自锁 | API-2 |
+| D-M1-02 | Runtime 暴露 `root_context()` | 宿主只有拿到 Context 才能用 API-1；不给这个入口，库 API 用不起来 | API-9 |
+| D-M1-03 | `RuntimeConfig` 在 M1 只有 `log_level` | 其余字段（data_dir / workspace_dir / plugin_dirs）的消费者在 port 与 loader，M1 没有 | API-11 |
+| D-M1-04 | Context 元数据（`base_url` 等）留到 M2 | entry 级 isolate / intercept 是 M2 的事，M1 没有消费者 | API-1 |
+| D-M1-05 | 嵌套 effect 用显式 `EffectScope`，不做动态栈 | Rust 没有动态作用域；跨 await 的隐式栈在单线程下也会被任务交错打破 | API-4 |
+| D-M1-06 | 事件用类型化描述符（`Event<T>`），注册分 plain / query / waterfall 三形态 | 免掉派发期 downcast；同一 hook 列表仍服务五种派发（K8） | API-5 |
+| D-M1-07 | 过滤用显式 `EventScope`，没有 `thisArg` | `thisArg` 在 Rust 只剩「过滤 + 归属」两件事，显式传比隐式约定清楚 | API-5 |
+| D-M1-08 | Logger 门面在 M1 只有一个 sink，无 exporter 多路注册与级别过滤 | 那是 K13 的 M3 部分；M1 只要「失败能观察」 | API-8 |
+
 ## 8 关键流程
 
 ### 8.1 装载与激活（K3、K4、K7）
@@ -501,7 +516,7 @@ impl RuntimeHandle {
 | --- | --- | --- | --- |
 | `RuntimeConfig.log_level` | `info` | 否 | Logger 门面的阈值 |
 
-M1 只有这一个字段；`data_dir` / `workspace_dir` / `plugin_dirs` 随 ports 与 loader 后移（§11 W-3）。内核不读环境变量。
+M1 只有这一个字段；`data_dir` / `workspace_dir` / `plugin_dirs` 随 ports 与 loader 后移（§7.4 D-M1-03）。内核不读环境变量。
 
 ### 9.3 启动与关闭顺序（前置条件，不是排期）
 
@@ -562,21 +577,13 @@ M1 的观察面只有三样（宿主可读，不引入端口或协议）：
 | R-3 事件类型擦除导致派发时签名不匹配 | S-EVT 的签名不匹配用例 | 监听被静默跳过 | 注册期查冲突、派发期查签名并告警；测试覆盖 | 收紧到「一个事件一个签名」的注册期拒绝 |
 | R-4 六态与 dsh 语义偏差 | T-LIFE 或 S-STATE 挂红 | 行为漂移 | 状态判定照 K4 的判定顺序写，不自行简化；转移中态显式设置 | 修实现，不改验收 |
 | R-5 范围再膨胀（把 embedding 层的东西再拉回 M1） | 新工作项里出现 Port / 协议 / session / 数据库 | 里程碑目标被稀释 | 本方案 §1.2 明确边界；边界已记 D14（roadmap §8） | 按 D14 改文档，不改设计 |
-| R-6 `await_settled()` 与 async 关键字/语义混淆 | API 评审 | 用法歧义 | 名字固定为 `await_settled()`，文档写明「等当前转移并重抛启动错误」 | 改名即可，不影响语义 |
+
 
 ### 11.2 未决项
 
-| 编号 | 问题 | 默认动作 | 谁定 |
-| --- | --- | --- | --- |
-| U-1 | ~~撤出的 Host Ports 与协议 facade 的里程碑归属与文档同步~~ **已决（D14，2026-12-17）** | 里程碑归属：Wasm 运行时与插件分发降为「可选 A / B」，dsh 集成（原 M6）关闭；文档与 issue 已同步，见 §1.2 | 已结 |
-| W-1 | `ctx.get` 返回 `Rc<T>` 而不是 `&T`（内部可变 + 重入，借用跨不过 RefCell） | 按 `Rc<T>` 落；确认后把契约 §2.1 的示意签名改掉 | 契约所有者（评审） |
-| W-2 | Runtime 补 `root_context()`（API-9 的补充） | 按方案 | 评审 |
-| W-3 | `RuntimeConfig` 在 M1 收缩为 `log_level` | 按方案；其余字段随 ports / loader 后移 | 评审 |
-| W-4 | Context 元数据（`base_url` 等）留到 M2 | M1 的 `extend()` 不带 meta | 评审 |
-| W-5 | 嵌套 effect 用显式 `EffectScope`（不做动态栈） | 按 §7.1 API-4 | 评审 |
-| W-6 | 事件用类型化描述符、注册成 plain/query/waterfall 三形态 | 按 §7.2 | 评审 |
-| W-7 | 过滤用显式 `EventScope`，没有 `thisArg` | 按 §7.2 | 评审 |
-| W-8 | Logger 门面在 M1 只有一个 sink，无 exporter 注册与级别过滤 | 按方案（K13 的 exporter = M3） | 评审 |
+**无。** 需要外部拍板的那一条（撤出的 Host Ports 与协议 facade 的里程碑归属与文档同步）已随 D14 结案（2026-12-17）；其余 8 条是实现层选择，已在 §7.4 由本方案直接定下（D-M1-01 – D-M1-08），评审可否决，不是未决项。
+
+另有一条**不是设计问题**、只是平台侧的遗留：平台项目上下文（`cordis-rs-2` 的 context_md）还写着旧的 11 项映射，本会话没有编辑入口，需要人工在平台上改。它不影响本方案的范围与验收。
 
 ### 11.3 退出条件（本方案的 kill criteria）
 

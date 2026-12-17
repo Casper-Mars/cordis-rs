@@ -26,7 +26,7 @@
 | 编号 | 接口（最小签名，示意） | 语义 | 语义来源 | 最小里程碑 |
 | --- | --- | --- | --- | --- |
 | API-1 | `Context::root()`、`ctx.extend()`、`ctx.isolate(name, label)`、`ctx.intercept(name, cfg)` | 作用域树：子上下文、隔离作用域、按服务的配置层 | K1、K2、K12 | M1 |
-| API-2 | `ServiceKey<T>`、`ctx.provide(key, impl) -> Disposer`、`ctx.get(key)`、`ctx.service(name)` | 服务注册、类型化查询与字符串动态查询 | K2 | M1 |
+| API-2 | `ServiceKey<T>`、`ctx.provide(key, impl) -> Disposer`、`ctx.get(key) -> Option<Rc<T>>`、`ctx.service(name)` | 服务注册、类型化查询与字符串动态查询 | K2 | M1 |
 | API-3 | `trait Plugin { type Config; fn inject(&self) -> Inject; fn apply(self: Rc<Self>, ctx, config) -> Result<(), CordisError>; }`、`ctx.plugin(plugin, config) -> Fiber`、`ctx.inject(deps, apply)` | 插件声明与装载；缺依赖保持 Pending；单插件失败不影响他人 | K3、K7 | M1 |
 | API-4 | `ctx.effect(label, init: FnOnce() -> Disposer)`、`Disposer`（可异步清理） | 可逆 effect：注册即副作用、LIFO 清理、卸载期拒绝注册 | K5、K6 | M1 |
 | API-5 | `ctx.on / once / emit / parallel / serial / bail / waterfall`、`Event<T>`、`EventScope` | 五种派发、context 过滤、监听归属 fiber | K8、K9 | M1 |
@@ -90,7 +90,7 @@
 
 ## 6 变更记录
 
-- **v1.1（2026-12-17）**：目标收回到 cordis-v4 后重写。删掉协议（PROTO / EVT）、Host Ports（PORT）、session / turn / approval、事件投影与 preset / profile；只留内核库 API（API-1–11、API-15 / API-16、API-17）。新增 §3 说明移出项与理由。
+- **v1.1（2026-12-17）**：目标收回到 cordis-v4 后重写。删掉协议（PROTO / EVT）、Host Ports（PORT）、session / turn / approval、事件投影与 preset / profile；只留内核库 API（API-1–11、API-15 / API-16、API-17）。新增 §3 说明移出项与理由；API-2 的 `get` 签名按 M1 方案 D-M1-01 写成 `Option<Rc<T>>`。
 - **v1.0（2026-12-17）**：M0 交付；当时按「可嵌入 agent 内核（harness SDK）」的口径写了库 API + 协议 + Host Ports 三类清单（此口径已作废，见 D14）。
 
 ## 7 变更规则
