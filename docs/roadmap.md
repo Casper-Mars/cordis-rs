@@ -1,58 +1,56 @@
 # cordis-rs Roadmap
 
-> 状态：草案 v0.2 · 2026-12-17
-> 配套文档：[technical-design.md](technical-design.md) · [plugin-distribution.md](plugin-distribution.md)
-> v0.2 修订：插件分发/市场从「动态后端的附属能力」提升为独立里程碑；M4/M5 从可选项改为候选主路径（待最终选型确认）。
+> 状态：v0.3 · 2026-12-17（**目标收回到 cordis-v4，重审里程碑与 issue**）
+> 配套文档：[technical-design.md](technical-design.md) · [parity.md](parity.md) · [test-baseline.md](test-baseline.md)
+> v0.3 修订：项目目标是**用 Rust 重写 dsh 所用的 Cordis V4**（`vendor/cordis` + `vendor/loader` + 自带插件 include / group / timer / hmr / logger-console），**不是重写 dsh**。v0.2 把 dsh 产品层（Host Ports、引擎协议 facade、session/turn、preset/profile、dsh 集成）混进了里程碑，本次全部移出。变更清单见 §12。
 
-## 0. 路线原则
+## 0 目标与边界
 
-1. **插件框架价值 = 容易使用**：插件易写不是瓶颈（AI + 流水线），**安装/升级/治理/分发**才是衡量标准。
-2. **确定性语义第一**：单线程逻辑内核，不引入强制并发约束；并发靠多 Runtime/多实例。
-3. **对象能力不能丢**：Tier 1 插件必须能零序列化传递服务对象与回调。
-4. **动态插件统一格式**：候选主路径为 Wasm Component（WIT 契约 + 单文件跨平台产物 + wasmtime 加载）；宿主固定 Rust（D12）。
-5. **dsh 踩过的坑直接进设计**：生命周期重入（#6）、惰性配置（#15）、volatile（#22）是 M1/M2 的验收项。
-6. **每阶段有 kill criteria**：前提不成立就停，不硬推。
+**目标**：`deepseek-harness` 的 `vendor/` 七个包所代表的能力，用 Rust 等价重建 —— 内核（Context / Service / Event / Fiber / Effect / Plugin）、loader（entry 树 / group / include / patch / 配置生命周期 / 热重读）、自带插件（include / group / timer / hmr / logger-console）。验收以 `docs/parity.md` 的 K / L / T / H / O 条目与 `docs/test-baseline.md` 的行为基线为准。
 
-## 1. 里程碑总览
+**不是目标**（dsh 产品层，不在本仓库里程碑；详见 §8）：
 
-| 里程碑 | 内容 | 粗估 | 依赖 | 退出条件 |
-| --- | --- | --- | --- | --- |
-| M0 | Parity Ledger 能力账本 | 1–2 天 | — | `docs/parity.md` 完成，全部条目有归类与测试映射 |
-| M1 | 内核：Context / Service / Event / Fiber / Effect + 单线程 runtime | 2–3 周 | M0 | 内核测试全绿；关键生命周期用例与 dsh 行为一致 |
-| M2 | 配置系统 + Loader | 2–3 周 | M1 | 配置 schema/惰性/volatile 与 entry 树/patch 行为通过验收 |
-| M3 | 核心插件 + HMR + CLI | 2 周 | M2 | 一份真实 profile 可启动、可热重读；`--dump-config` 可用 |
-| M4 | Wasm Component 插件运行时 | 2 周 | M3 | 插件可加载/提供服务/消费服务/事件/effect/卸载/热换；权限与限额生效 |
-| M5 | 插件分发与市场链路 | 2 周 | M4 | `plugin add/upgrade/remove` 闭环；OCI 发布、签名校验、lockfile、权限授权可用 |
-| M6 | dsh 集成 spike | 1–2 周 | M2/M3 | preset/agent 模型接入，端到端链路可跑 |
+- agent 循环与 dsh 模型：session / prompt / turn / approval / tool、preset / profile；
+- 宿主能力（Host Ports）：LLM / Storage / Workspace / ToolExecutor / ApprovalPolicy / Secrets / Telemetry / Clock；
+- 外壳协议与客户端：HTTP+WS 引擎协议 facade、事件投影（PROTO / EVT）、Web/移动/桌面外壳、dsh Web UI 协议兼容层；
+- dsh 集成与版本对比、插件市场与分发治理。
 
-> 粗估以一名熟悉 Rust 异步与系统设计的工程师计；未含需求澄清与返工。
-> **M4/M5 仅在确认需要「运行期装插件 / 插件市场」时执行**；若只做内置静态插件，可直接进入 M6。
+**三条原则**（不变的）：
 
-## 2. M0 · Parity Ledger（能力账本）
+1. **确定性语义第一**：单线程逻辑内核（current_thread + LocalSet），并发靠多 Runtime / 多实例。
+2. **对象能力不能丢**：Tier 1 插件能零序列化传递服务对象与回调。
+3. **dsh 踩过的坑直接进设计**：生命周期重入（P8/P2）、惰性配置、volatile 是 M1/M2 的验收项。
+
+## 1 里程碑总览
+
+| 里程碑 | 内容 | 依赖 | 退出条件 |
+| --- | --- | --- | --- |
+| M0 | Parity Ledger 能力账本 | — | `docs/parity.md` / `docs/test-baseline.md` 完成，全部条目有归类与测试映射 |
+| M1 | 内核：Context / Service / Event / Fiber / Effect + 单线程 runtime | M0 | 内核行为测试全绿；T-LIFE 用例与 dsh 一致；hello plugin |
+| M2 | 配置系统 + Loader | M1 | 配置 schema / 惰性 / volatile / entry 树 / group / include / patch / 热重读通过验收 |
+| M3 | 核心插件 + HMR | M2 | timer / logger-console / hmr 行为与 dsh 一致；组合导出可用 |
+| 可选 A | Wasm Component 动态插件运行时 | M3 | 触发条件：确认需要「运行期装第三方插件」 |
+| 可选 B | 插件分发与市场链路 | 可选 A | 触发条件：确认需要插件市场；不是本项目的目标 |
+
+> 可选 A / B **不是本项目的里程碑**，是「如果将来要产品化」的候选。没有触发条件就不做。
+> 原 M6「dsh 集成 spike」已**移出目标**（属 dsh 产品层，见 §8）。
+
+## 2 M0 · Parity Ledger（已完成）
 
 **目标**：把「核心能力」从口头清单变成可验收条目，避免边写边猜。
 
-**工作项**
-- [ ] 通读 `deepseek-harness/vendor/{cordis,loader,include,hmr,group,timer,logger-console}` 源码与 `vendor/README.md` 的 22 条本地补丁。
-- [ ] 逐条登记：能力 / dsh 行为描述 / 来源文件与测试 / Rust 处置（必须 / 可改形态 / 不适用 / 不要）/ 对应里程碑。
-- [ ] 把所有涉及生命周期、effect、配置热更新的 dsh 测试用例列入「行为基线」清单。
-- [x] 标出开放问题（表达式、preset 归属、动态插件、宿主语言）——四条均已定：D9 / D10 / 按 M4-M5 门槛（D11）/ D12。
-- [ ] 定义最小 Embedding 契约：Rust 库 API 最小集 + 引擎协议命令/事件 + Host Ports 列表（见 [embedding-compatibility.md](embedding-compatibility.md)）。
+- [x] 通读 `vendor/{cordis,loader,include,group,timer,hmr,logger-console}` 源码与 `vendor/README.md` 的本地补丁日志。
+- [x] 逐条登记：能力 / dsh 行为描述 / 来源文件与测试 / Rust 处置（必须 / 可改形态 / 不适用 / 不要）/ 对应里程碑。
+- [x] 把生命周期、effect、配置热更新的 dsh 测试用例列入「行为基线」清单。
+- [x] 标出开放问题；四个关键决策已定：D9 / D10 / D11 / D12（其中 D10 随本次边界收口**移出目标**）。
 
-**交付物**
-- `docs/parity.md`
-- `docs/test-baseline.md`（待移植的 dsh 行为用例清单）
+**交付物**：`docs/parity.md`、`docs/test-baseline.md`。
 
-**退出条件**
-- 每个条目都有明确处置，不存在「待定」。
-- 至少确认四个关键决策：表达式（D9：不做）、preset 归属（D10：loader / profile 层）、动态插件/市场（按 M4/M5 门槛，D11）、宿主语言/插件格式（Rust，D12）。
+**退出条件**：每个条目都有明确处置；四个关键决策已确认。**已完成（2026-12-17，issue #1 关闭）**。
 
-**Kill criteria**
-- 若发现 dsh 核心能力高度依赖 JS 特有语义且无法用 Rust 等价表达，暂停并重新评估目标。
+## 3 M1 · 内核
 
-## 3. M1 · 内核
-
-**目标**：一个可独立运行、语义正确的 Cordis 内核，不包含 loader 与业务插件。
+**目标**：一个可独立运行、语义正确的 Cordis V4 内核，不包含 loader 与业务插件。
 
 **工作项**
 - [ ] `cordis-core` 骨架：`Context`、`ServiceRegistry`、`EventBus`、`Fiber`、`Effect`、`ServiceKey`、`Plugin` trait。
@@ -61,16 +59,18 @@
 - [ ] 服务生命周期：provide / get / 类型化查询 / 动态字符串查询；服务退役触发依赖方收敛。
 - [ ] DI：`inject` 解析，缺失依赖时 Fiber 保持 Pending；依赖就绪后自动 apply；更新后重算。
 - [ ] Fiber 状态机：Pending / Loading / Active / Unloading / Failed / Disposed；restart / update / dispose。
-- [ ] Effect：generation 归属、LIFO 清理、异步清理等待、卸载期拒绝注册、重入语义（对齐 dsh #6）。
+- [ ] Effect：generation 归属、LIFO 清理、异步清理等待、卸载期拒绝注册、重入语义（对齐 dsh P2）。
 - [ ] 事件：emit / parallel / serial / bail / waterfall 五种派发 + context filter + 监听归属 fiber。
 - [ ] 失败隔离：单插件失败不影响其他 Fiber；失败信息可观察。
-- [ ] Host Ports 骨架：LlmProvider / Storage / Workspace / ToolExecutor / ApprovalPolicy / Secrets / Telemetry 的 trait 与默认本机实现。
-- [ ] 引擎协议 facade 最小版：HTTP+WS 的 session.prompt / watch / approve 与结构化事件（供 Web/移动外壳）。
+- [ ] 公开 API 的 rustdoc 门禁（K16）。
+
+**已撤出 M1**（v0.2 误列，属 dsh 产品层）：Host Ports 与默认本机实现、引擎协议 facade（session / prompt / cancel / approval / 事件流）。对应 issue #2 的第 10、11 项已删。
 
 **交付物**
 - `crates/cordis-core`
 - `crates/cordis-runtime`（最小执行器与调度）
-- 内核行为测试套件（移植自 dsh 生命周期/effect 用例）
+- 内核行为测试套件（移植自 dsh 生命周期 / effect 用例）
+- 技术方案：`docs/tech/m1-kernel-design-v1.1.md`
 
 **退出条件**
 - 行为基线中 M1 范围内用例全部通过。
@@ -79,20 +79,20 @@
 **Kill criteria**
 - 若单线程 LocalSet 无法承载关键异步场景（如服务内需要并行阻塞调用），评估后引入显式 `spawn_blocking`，而不是把内核改成多线程。
 
-## 4. M2 · 配置系统 + Loader
+## 4 M2 · 配置系统 + Loader
 
-**目标**：配置与装配语义对齐 dsh 核心行为。
+**目标**：配置与装配语义对齐 dsh 的 loader 行为（对应 parity 的 K10 / K11 / L1–L13，去掉表达式）。
 
 **工作项**
 - [ ] `Config` derive / schema：默认值、校验、序列化往返、volatile 字段标记。
-- [x] 表达式：**不做**（D9，2026-12-17 人签认）；配置只放静态值，环境值走 Host 服务，条件装载走 profile 组合。
-- [ ] 惰性配置解析：`raw config → 依赖就绪后 resolved config`；依赖替换时重解析（对齐 dsh #15）。
-- [ ] volatile 更新路径：仅 volatile 字段变化时不 remount，提交引用并发出 `loader/volatile-update`（对齐 dsh #22）。
-- [ ] Entry 树：id / name / config / group / disabled / inject / isolate / intercept / 未知字段保留。
-- [ ] group 嵌套子树；include 文件挂载与 subtree 生命周期。
-- [ ] Patch：按顺序应用、`insert` 边插入边索引、id 覆盖、不匹配告警跳过；profile 多层 patch 叠加。
-- [ ] 配置热重读：文件变更触发差异比较与最小化重挂载。
-- [ ] Loader 观察：entry 初始化/状态/错误可查询。
+- [x] 表达式：**不做**（D9，2026-12-17 人签认）；配置只放静态值，环境值走宿主注入，条件装载走 profile 组合。
+- [ ] 惰性配置解析：`raw config → 依赖就绪后 resolved config`；依赖替换时重解析（K10）。
+- [ ] volatile 更新路径：仅 volatile 字段变化时不 remount，提交引用并发出 `loader/volatile-update`（K11）。
+- [ ] Entry 树：id / name / config / group / disabled / inject / isolate / intercept / 未知字段保留（L1、L2）。
+- [ ] group 嵌套子树；include 文件挂载与 subtree 生命周期（L5、L6）。
+- [ ] Patch：按顺序应用、`insert` 边插入边索引、id 覆盖、不匹配告警跳过（L7）。
+- [ ] 配置热重读：文件变更触发差异比较与最小化重挂载（L3）。
+- [ ] Loader 观察：entry 初始化 / 状态 / 错误可查询（L11）；组合导出（`applyEntryPatches` 等价物，L13 的算法部分）。
 
 **交付物**
 - `crates/cordis-loader`
@@ -106,98 +106,67 @@
 **Kill criteria**
 - （原表达式 kill criteria 已随 D9 失效）改为：若 profile 静态展开后配置行不可维护，评估构建期生成器 —— 放工具链，不把条件逻辑搬回内核。
 
-## 5. M3 · 核心插件 + HMR + CLI
+## 5 M3 · 核心插件 + HMR
 
-**目标**：把 dsh 的内置插件集合补齐，形成可用运行时。
-
-**工作项**
-- [ ] `group`、`include`、`timer`、`logger-console` 插件。
-- [ ] `hmr`：文件监听 + debounce + 依赖分类 + 受影响 entry 重载；失败回滚。
-- [ ] Logger / exporter：结构化日志导出与释放。
-- [ ] CLI：配置入口、plugins 目录、优雅退出（SIGINT/SIGTERM）。
-- [ ] `--dump-config` 等价物：不启动树地组合并输出生效配置。
-- [ ] 一份示例 profile 与端到端 smoke 测试。
-
-**交付物**
-- `plugins/*`
-- `crates/cordis-cli`
-- 示例 profile 与 smoke 测试
-
-**退出条件**
-- 示例 profile 启动成功，修改配置后只有受影响 entry 重载。
-- 退出时所有 disposer 完成，无悬挂任务。
-
-## 6. M4 · Wasm Component 插件运行时
-
-**目标**：让宿主可以在不重编自身的前提下，运行类型化、受限的第三方插件。
+**目标**：把 dsh `vendor/` 里的自带插件补齐，形成语义完整的 cordis-v4。
 
 **工作项**
-- [ ] 定义宿主插件契约（WIT world）：插件生命周期（init/configure/start/stop）、service 提供/获取、event 订阅/派发、effect/disposer、logger、timer；对象能力用 `resource` 表达。
-- [ ] 宿主侧 wasmtime 集成：`Engine`/`Component::from_file`、`Linker`、`bindgen!` 类型化绑定、每实例 `Store`。
-- [ ] 权限与限额：按 manifest 注入 imports/WASI 能力；fuel/epoch、内存上限；缺失 import 在实例化前拒绝。
-- [ ] 插件 SDK（guest crate）：`wit-bindgen` 封装 + 常用 helper（自动 effect 登记、配置解析）。
-- [ ] 事件/回调方向：宿主事件 -> 插件回调、插件事件 -> 宿主总线的桥接。
-- [ ] Effect 语义映射：插件注册的清理回调在卸载时按序执行；插件 panic/陷阱转 fiber 失败。
-- [ ] 热换与回滚：新 component 实例化成功后再切换；失败保留旧实例。
-- [ ] API 版本校验：manifest `api` 范围与宿主 WIT 版本比对。
+- [ ] `group`、`include` 插件（与 M2 的 loader 语义对齐）。
+- [ ] `timer`：timeout / interval / debounce / throttle 与释放后惰性（T1、T2）。
+- [ ] `logger-console` 的 ConsoleExporter（O1）；logger 服务的 exporter 注册与级别过滤（K13）。
+- [ ] `hmr`：文件监听 + debounce + 依赖分类 + 受影响 entry 重载；失败回滚（H1–H3）。
+- [ ] 组合导出：不启动树地输出生效配置（L13 的库级等价物；**不做 CLI**，那是 dsh 产品层）。
+- [ ] 库内 smoke：一份装配（group / include / patch / timer / hmr）能起、能热重读。
+
+**已撤出 M3**（v0.2 误列，属 dsh 产品层）：`cordis-cli` 与命令行入口、`--dump-config` CLI、示例 profile（原样来自 dsh 的 profile）。
 
 **交付物**
-- `crates/cordis-wasm`（宿主侧）与 `cordis-plugin-sdk`（guest 侧）
-- 示例插件 + 集成测试（加载/服务/事件/effect/卸载/热换）
+- `plugins/*`（group / include / timer / logger-console / hmr）
+- 插件行为测试与库内 smoke
 
 **退出条件**
-- 动态插件可完成「加载 → 激活 → 提供服务/消费服务 → 事件 → 卸载清理」全流程且不泄漏资源。
-- 缺失接口、版本不兼容、超限、panic 均被明确拦截并给出可读错误。
-- 内核零特化：移除动态后端时内核仍可编译运行。
+- timer / logger-console / hmr 的行为用例与 dsh 一致。
+- 装配改动后只有受影响 entry 重载；退出时所有 disposer 完成，无悬挂任务。
 
-**Kill criteria**
-- 若 WIT 契约无法表达核心服务/effect 语义，或资源开销不可接受，回退为「仅原生插件」或评估子进程 RPC 方案并记录结论。
+## 6 可选 A · Wasm Component 动态插件运行时（非目标）
 
-## 7. M5 · 插件分发与市场链路
+**目标**：让宿主可以在不重编自身的前提下，运行类型化、受限的第三方插件 —— 这是「Node 动态 import」在 Rust 侧的候选答案（D3 / D4），不是 cordis-v4 重写的必需件。
 
-**目标**：让使用插件像 `dsh plugin add` 一样，一句命令完成安装/升级/回滚。
+**触发条件**：确认需要「运行期装第三方插件」。没有这个需求就不做，走纯静态 Rust 插件。
 
-**工作项**
-- [ ] Manifest 规范：name / version / runtime / api / entry / capabilities / config_schema / digest / signature。
-- [ ] 发布侧：`cordis plugin publish` / CI 脚本，调用 `wkg` 或 OCI 客户端把 `.wasm` 推送到 OCI registry（GHCR 等）。
-- [ ] 安装侧 CLI：`plugin add / remove / upgrade / list / enable / disable / doctor`。
-- [ ] 本地 store + `cordis.lock`：版本、来源、digest、api、capabilities。
-- [ ] 校验链：sha256 + 签名（cosign/sigstore）+ 组件接口检查（exports/imports）+ API 兼容范围。
-- [ ] 权限：manifest 请求 → 用户授权（`grants.json`）→ 实例化时最小授权；升级新增权限重新确认。
-- [ ] 升级/回滚：版本并存目录、切换指针、失败回滚；可选预编译缓存（`.cwasm`）。
-- [ ] 市场索引最小实现：搜索/元数据/版本列表（可为静态 JSON 或轻量服务）。
-- [ ] 离线/内网：本地文件安装、私有 registry、vendored 包。
+**内容**：WIT 契约 + wasmtime 宿主 + guest SDK + 权限/限额 + 热换回滚 + API 版本校验；内核零特化（移除后端仍可编译）。
 
-**交付物**
-- `cordis-cli` 插件管理子命令
-- `docs/plugin-distribution.md`
-- 发布到 GHCR 的示例插件 + 安装/升级/回滚端到端测试
+**交付物**：`crates/cordis-wasm`、`cordis-plugin-sdk`、示例插件与集成测试。
 
-**退出条件**
-- `cordis plugin add <name>@<ver>` 一条命令完成拉取、校验、安装、启用。
-- 签名错误、digest 不符、接口不兼容、缺权限均能清晰失败。
-- `upgrade` 后可回滚；`remove` 清理干净。
+**退出条件**：动态插件完成「加载 → 激活 → 提供/消费服务 → 事件 → 卸载清理」且不泄漏资源；缺接口 / 版本不兼容 / 超限 / panic 均被明确拦截。
 
-**Kill criteria**
-- 若市场/第三方分发不是实际需求，仅保留本地文件安装，停止建设索引与治理层。
+**Kill criteria**：WIT 契约表达不了核心服务 / effect 语义，或资源开销不可接受 → 回退「仅原生插件」，或评估子进程 RPC 并记录结论。
 
-## 8. M6 · dsh 集成 spike
+## 7 可选 B · 插件分发与市场链路（非目标）
 
-**目标**：验证这套 Rust 内核能承接 dsh 的关键模型。
+**触发条件**：确认需要插件市场，且可选 A 已落地。**不在本项目目标内**；方案见 [plugin-distribution.md](plugin-distribution.md)（该文档同属后置设计）。
 
-**工作项**
-- [ ] preset 模型：角色/工具面/权限作为 loader/profile 层的组合（D10 已定：不进内核概念）。
-- [ ] profile 分层：bundle patch + user patch 叠加行为与 dsh 一致。
-- [ ] 最小 dsh 场景跑通：一个角色 preset 装配工具服务、接收事件、产出结果。
-- [ ] 语义对比报告：与 dsh TS 版在关键用例上的行为差异清单。
+**内容**：manifest 规范、OCI 发布、安装侧 CLI、lockfile、签名与权限、升级回滚、索引。
 
-**交付物**
-- 集成示例与差异报告
+**Kill criteria**：市场 / 第三方分发不是实际需求 → 只保留本地文件安装，停止建设索引与治理层。
 
-**退出条件**
-- 端到端链路可运行；差异清单中不存在「未解释」的行为不一致。
+## 8 不在本项目范围（dsh 产品层）
 
-## 9. 能力 → 里程碑映射
+以下能力曾出现在 v0.2 的里程碑 / 契约里（`docs/embedding-contract.md`、`docs/embedding-compatibility.md` 的相应段落已标后置），**不属于「重写 cordis-v4」**，不在本仓库任何里程碑里承诺：
+
+| 项 | 为什么不在范围 | 归属 |
+| --- | --- | --- |
+| agent 循环 / session / prompt / turn / approval / tool | 是 dsh 的产品逻辑，`vendor/cordis` 里没有 | 将来接 dsh 时另立项目 |
+| Host Ports（LLM / Storage / Workspace / ToolExecutor / ApprovalPolicy / Secrets / Telemetry / Clock） | 宿主能力注入；cordis 内核是纯逻辑，不认这些概念 | 产品层 |
+| 引擎协议 facade（HTTP+WS、PROTO / EVT、事件投影、断线续传） | 外壳协议；cordis-v4 没有协议概念 | 产品层 |
+| preset / profile 组合、bundle patch | dsh 层（`packages/preset` / `packages/bundle`），不在 `vendor/` | 将来接 dsh 时另立项目 |
+| CLI / Web / 移动 / 桌面外壳 | 只是内核的宿主形态 | 各外壳仓库 |
+| dsh Web UI / dsh-go 协议兼容层（D13） | 无协议面，问题不成立 | 不做 |
+| 插件市场与分发治理（D5） | 不是 cordis-v4 的能力 | 可选 B |
+
+边界原则：**内核只认 Cordis 的对象（Context / Service / Event / Fiber / Effect / Plugin / Loader / Entry），不认 dsh 的名词（agent / session / preset / tool / LLM）。**
+
+## 9 能力 → 里程碑映射
 
 | 核心能力 | 里程碑 |
 | --- | --- |
@@ -208,29 +177,40 @@
 | 事件五种派发 + 过滤 | M1 |
 | 配置 schema / 惰性 / volatile（不做表达式，D9） | M2 |
 | Loader entry 树 / group / include / patch | M2 |
-| timer / logger / include / group 插件 | M3 |
+| 组合导出（L13 的算法） | M2 |
+| timer / logger-console / include / group 插件 | M3 |
 | HMR | M3 |
-| CLI / dump-config | M3 |
-| Wasm Component 插件运行时（WIT/wasmtime/权限/热换） | M4 |
-| 插件 manifest / OCI 发布 / 命令安装 / lockfile / 升级回滚 | M5 |
-| preset / profile 分层 | M6 |
+| Wasm Component 动态插件运行时 | 可选 A（不在目标） |
+| 插件 manifest / OCI 发布 / 安装 / lockfile / 升级回滚 | 可选 B（不在目标） |
+| ~~preset / profile 分层~~ | **移出**（dsh 产品层） |
 
-## 10. 风险与缓解
+## 10 风险与缓解
 
 | 风险 | 影响 | 缓解 |
 | --- | --- | --- |
-| 表达式：已定不做（D9） | dsh 现有 profile 不能原样复用，要重写 | 接受重写；环境值改走 Host 服务 / 默认值，条件装载改走 profile 组合 |
-| Schemastery 语义对齐不全 | 配置行为偏差 | parity 条目逐项测试；volatile/默认值单独用例 |
-| 生命周期重入遗漏 | 清理泄漏/挂起 | 直接移植 dsh #6 场景为测试 |
-| WIT 契约覆盖不了对象/Effect 语义 | 动态插件能力受限 | M4 spike 先验；必要时补 resource/回调协议或回退子进程 |
-| 市场治理过度设计 | 拖慢核心 | M5 以 `add/upgrade/remove` 闭环为准，索引先静态 JSON |
+| 表达式：已定不做（D9） | dsh 现有 profile 不能原样复用，要重写 | 接受重写；环境值改走宿主注入 / 默认值，条件装载改走 profile 组合 |
+| Schemastery 语义对齐不全 | 配置行为偏差 | parity 条目逐项测试；volatile / 默认值单独用例 |
+| 生命周期重入遗漏 | 清理泄漏 / 挂起 | 直接移植 dsh P2 场景为测试（T-LIFE-01–11） |
+| WIT 契约覆盖不了对象 / Effect 语义 | 动态插件能力受限 | 可选 A 的 spike 先验；必要时补 resource / 回调协议或回退子进程 |
+| 范围再膨胀 | 里程碑目标被稀释 | 本文件 §0 / §8 是边界；新工作项先过边界，不进里程碑 |
 | 宿主语言（已定，D12） | 不再有摇摆 | Rust 内核 + wasmtime；Go 路线不在范围内 |
-| 范围蔓延 | 内核复杂度失控 | 严格执行 kill criteria 与里程碑门禁 |
 
-## 11. 当前状态与下一步
+## 11 当前状态与下一步
 
-- [x] 技术方案 v0.1 完成（`docs/technical-design.md`）
-- [x] 插件分发方案 v0.1 完成（`docs/plugin-distribution.md`）
-- [x] Roadmap v0.2 完成（本文件）
-- [x] M0 完成（2026-12-17）：`docs/parity.md`、`docs/test-baseline.md`、`docs/embedding-contract.md`（issue #1 已关闭）
-- M0 的四个关键决策已全部确认（D9–D13）；剩余开放项见 `wiki/decisions.md`（iOS 解释器、是否替换 dsh-go 引擎、旧 JS 插件生态），均不阻塞 M0
+- [x] 技术方案 v0.1 完成（`docs/technical-design.md`）；v0.2 已按本次边界收口调整。
+- [x] M0 完成（2026-12-17，issue #1 关闭）：`docs/parity.md`、`docs/test-baseline.md`。
+- [x] 路线图 v0.3（本文件）：目标收回到 cordis-v4，里程碑与 issue 重审（§12）。
+- [ ] M1（issue #2）：技术方案 v1.1 已交，等评审；拆解卡 `m1_breakdown` 等方案确认。
+
+## 12 本次重审记录（2026-12-17）
+
+从 v0.2 改了什么、为什么：
+
+1. **目标收回到 cordis-v4**：用户重申项目目标是重写 dsh 的 Cordis V4，不是整个 dsh。§0 写明目标（vendor 七个包）与不是目标（dsh 产品层），新增 §8 边界表。
+2. **M1 去掉 Host Ports 与引擎协议 facade**（issue #2 第 10、11 项）：它们连带把 Storage/SQLite、session / turn / approval、PROTO / EVT 带进了 M1，而 `vendor/cordis` 里没有这些对象。M1 现为 9 项内核工作项 + 文档门禁。
+3. **M2 去掉配置表达式**（issue #3 的「受限 AST + 宿主函数」）**与表达式模块**：D9 已定不做（2026-12-17），issue #3 的正文当时没跟上，本次一并改掉。
+4. **M3 去掉 CLI、`--dump-config` CLI 与 dsh 示例 profile**：它们是 dsh 的 `packages/boot/cmdline` / `app-boot`，不在 `vendor/`；保留 loader 的库级组合导出（L13 的算法部分）。
+5. **M4 / M5 降为可选 A / B**：Wasm 运行时与分发链路不是 cordis-v4 的必需件（D3 / D4 / D5 仍成立，但不再是里程碑承诺）。
+6. **M6「dsh 集成 spike」移出目标**（issue #7 关闭）：preset / profile / agent 场景属 dsh 产品层。
+7. **去掉各里程碑的「粗估」**：里程碑只承诺顺序、依赖与退出条件。
+8. **配套文档同步**：`docs/embedding-contract.md`（v1.1，只保留内核库 API）、`docs/embedding-compatibility.md`（后置背景）、`docs/technical-design.md`（v0.2 边界）、`docs/plugin-distribution.md`（后置）、`wiki/decisions.md`（D14 边界）。

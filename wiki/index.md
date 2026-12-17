@@ -11,7 +11,7 @@
 | [concepts/kernel-runtime](concepts/kernel-runtime.md) | 单线程逻辑内核 + 两级插件模型；确定性顺序与可逆 effect | `docs/technical-design.md#单线程逻辑运行时` |
 | [concepts/capabilities-parity](concepts/capabilities-parity.md) | 必须保留的 11 类 Cordis 能力；dsh 补丁 #6/#15/#22 是设计前提 | `docs/technical-design.md#必须保留的核心能力` |
 | [modules/loader-config](modules/loader-config.md) | 配置两段式（惰性求值 + volatile）+ entry/patch 语义 | `docs/technical-design.md#惰性求值` |
-| [modules/agent-preset](modules/agent-preset.md) | preset 是 dsh 层的 Loader 行 + 注册服务 + 会话记录；D10 定在内核之外 | `wiki/decisions.md#D10 preset 归属` |
+| [modules/agent-preset](modules/agent-preset.md) | **后置**：preset 是 dsh 层的 Loader 行 + 注册服务 + 会话记录；已随 D14 移出目标 | `wiki/decisions.md#D10 preset 归属` |
 | [modules/wasm-plugin-runtime](modules/wasm-plugin-runtime.md) | WIT 契约 + wasmtime 加载 + 权限/限额/热换 | `docs/plugin-distribution.md#Component::from_file` |
 | [concepts/landscape](concepts/landscape.md) | 其他 cordis-rs 实现与 harness SDK 竞品；差异在插件模型与分发 | `docs/technical-design.md#背景与问题` |
 
@@ -20,11 +20,11 @@
 | 页面 | 一句话 | 主锚点 |
 |---|---|---|
 | [ops/plugin-distribution](ops/plugin-distribution.md) | 构建 wasm32-wasip2、OCI/wkg 发布、宿主 CLI 安装与 lockfile | `docs/plugin-distribution.md#wkg oci push` |
-| [ops/embedding-shells](ops/embedding-shells.md) | 外壳-协议-内核三层；Host Ports；Web/桌面/移动/服务矩阵 | `docs/embedding-compatibility.md#Host Ports` |
-| [../docs/embedding-contract.md](../docs/embedding-contract.md) | 最小契约：Rust 库 API / 引擎协议 / Host Ports 三张最小清单 + 后置清单 | `docs/embedding-contract.md#后置清单` |
+| [ops/embedding-shells](ops/embedding-shells.md) | **后置**：外壳-协议-内核三层；Host Ports；Web/桌面/移动/服务矩阵 | `docs/embedding-compatibility.md#Host Ports（原清单，后置）` |
+| [../docs/embedding-contract.md](../docs/embedding-contract.md) | 内核库 API 最小契约（只含 cordis-v4；协议 / Host Ports 已移出） | `docs/embedding-contract.md#后置清单` |
 | [../docs/tech/m1-kernel-design-v1.1.md](../docs/tech/m1-kernel-design-v1.1.md) | M1 内核技术方案：Cordis V4 内核（Context/Service/Event/Fiber/Effect）+ 单线程执行器的模块、状态、接口与验收 | `docs/tech/m1-kernel-design-v1.1.md#Fiber` |
 | [ops/roadmap](ops/roadmap.md) | M0–M6 里程碑、issues #1–#7、退出条件与 kill criteria | `docs/roadmap.md#M0` |
-| [decisions](decisions.md) | 已定决策 D1–D8 与未决问题；决策正文在 git log | `docs/technical-design.md#单线程逻辑运行时` |
+| [decisions](decisions.md) | 已定决策 D1–D14 与未决问题；决策正文在 git log | `wiki/decisions.md#D14 项目边界` |
 
 ## 陷阱
 

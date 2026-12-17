@@ -1,7 +1,9 @@
 # 插件格式与分发：构建 - 发布 - 安装
 
-> 状态：草案 v0.1 · 2026-12-17
+> 状态：草案 v0.1 · 2026-12-17（**已后置，不在当前目标内**）
 > 关联：[technical-design.md](technical-design.md) · [roadmap.md](roadmap.md)
+
+> **后置（不在本项目目标内）** · 2026-12-17：本文档描述的是把 cordis-rs 做成 agent 产品时的设计（Wasm 动态插件 + 分发链路），属 [roadmap.md](roadmap.md) §7 的「可选 B」。当前项目目标只是重写 dsh 的 Cordis V4（见 roadmap v0.3 §0 / §8），本文档不构成里程碑。
 
 ## 1. 结论
 

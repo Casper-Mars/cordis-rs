@@ -26,11 +26,13 @@
 
 - `plugin add`、lockfile、权限授权；标准只到分发层，安装语义自建。
 - 可逆度：中；更换 registry 影响 CLI 适配层。
+- **2026-12-17 后置**：属插件产品化，不是 cordis-v4 的重写内容（D14、roadmap 可选 B）。
 
 ## D6 三级嵌入架构（外壳-协议-内核 + Host Ports）
 
 - headless、三种契约、Host Ports 注入；事件是投影不是 UI 状态（`docs/embedding-compatibility.md#Host Ports`）。
 - 可逆度：低——是产品兼容性边界。
+- **2026-12-17 后置**：协议 facade、Host Ports 与事件投影属 dsh 产品层，不在本项目目标内（D14）。内核仍是可嵌入的 Rust 库；`docs/embedding-compatibility.md` 已标后置背景。
 
 ## D7 路线图 v0.2
 
@@ -49,13 +51,22 @@
   - 依据：shipped bundle 里 92 处 `!!js`——49 处在 `disabled` 上、65 处读环境、32 处读 `ctx.*`（其中 22 处是 `ctx.get('profileContext')`）；三类需求分别有替代机制，不需要一门配置语言；Tier 1 插件静态链接后「避免 import」这条理由也不成立。
   - 代价：同形态的配置行变多（base 拆成每形态 patch）；失去算式表达力；dsh profile 要重写。
   - 可逆度：中——若日后必须原样运行 dsh profile，需另立转换器或在工具链侧展开，内核仍不动。退出条件：出现「必须原样运行现有 dsh profile 且无法重写」的硬需求。
-- **D10 preset 归属（已签认，2026-12-17）**：preset 留在 **loader / profile 层**，内核不感知 agent / preset。preset 就是 profile 里的一条普通 Loader 行 + 一棵内存 entry 树 + 会话侧记录；内核只提供 scope 这一层底座（`inject` / `intercept` / service 查询），不为 preset 增加语义。
+- **D10 preset 归属（已签认，2026-12-17；2026-12-17 随 D14 移出目标）**：preset 留在 **loader / profile 层**，内核不感知 agent / preset。项目边界收口后 preset / profile 不属本项目（dsh 产品层）。preset 就是 profile 里的一条普通 Loader 行 + 一棵内存 entry 树 + 会话侧记录；内核只提供 scope 这一层底座（`inject` / `intercept` / service 查询），不为 preset 增加语义。
   - 依据：dsh 现在的实现就是这个形状——`@deepseek-ai/dsh-agent-preset` 行声明（`config.plugins` 是子插件 entry 列表），`agentPresets` 服务把每份定义挂成内存 entry 树并按 revision 保留，会话头 `agentPreset` 与日志 `agent-preset/selected` 只是记录；内核（Context / Fiber / Effect / Event）没有 preset 概念。
   - 代价：preset 的「revision 绑定到会话、旧会话保留旧版本」依赖 session / agent 层的 scope；没有这一层就只能降级成一次性配置组合。
   - 可逆度：低——把 preset 提进内核会让 agent 概念污染内核的通用性。退出条件：出现「非 agent 场景也必须复用 preset 语义」的硬需求。
 - **D11 Tier 2（不是独立问题，按 roadmap）**：保留动态插件这条路，官方格式 Wasm Component（同 D4）；执行与否按 `docs/roadmap.md#M4` 与 `docs/roadmap.md#M5` 的门槛——M4 的触发条件是「确认需要运行期装插件」，M5 是「确认需要插件市场」。不另立决策。
 - **D12 宿主/插件格式（已定）**：Rust 内核 + wasmtime（同 D1 / D2 / D4，仓库名就是 cordis-rs）；Go 路线不在范围内。不是待决项。
-- **D13 协议兼容（已签认，2026-12-17）**：暂时不做 dsh Web UI / dsh-go 的协议兼容层；预留可选 facade。退出条件：出现「必须复用现有 dsh Web UI 或 dsh-go 客户端」的硬需求时再评估。
+- **D13 协议兼容（已签认，2026-12-17；随后不适用）**：暂时不做 dsh Web UI / dsh-go 的协议兼容层；预留可选 facade。退出条件：出现「必须复用现有 dsh Web UI 或 dsh-go 客户端」的硬需求时再评估。**随 D14 收口：本项目没有协议面，问题不成立。**
+
+## D14 项目边界：目标是重写 dsh 的 Cordis V4，不是整个 dsh
+
+- 2026-12-17 负责人指示，CTO 收录：
+  - **在目标内**：dsh `vendor/` 七个包的 Rust 等价 —— `cordis`（Context / Service / Event / Fiber / Effect / Plugin）+ `loader` + `include` / `group` / `timer` / `hmr` / `logger-console`（roadmap M1–M3）。
+  - **不在目标内**：agent loop / session / prompt / turn / approval / tool、preset / profile、Host Ports（LLM / Storage / Workspace / ToolExecutor / ApprovalPolicy / Secrets / Telemetry / Clock）、引擎协议 facade 与事件投影（PROTO / EVT）、CLI / Web / 桌面 / 移动外壳、dsh Web UI 兼容层、插件市场与分发治理。
+  - **不是里程碑**：Wasm 动态插件运行时与插件分发链路降为「可选 A / B」（触发条件见 roadmap §6 / §7）；原 M6「dsh 集成 spike」关闭。
+- 影响落点：roadmap v0.3（§0 / §8 / §12）；`docs/embedding-contract.md` v1.1（只留内核库 API）；`docs/embedding-compatibility.md` 标后置；`docs/technical-design.md` v0.2；M1 方案 v1.1；issue #2–#7 重审。
+- 可逆度：中 —— 若日后要接 dsh 产品层，按 roadmap §8 另立项目，内核不动。
 
 ## 未决问题（Open）
 

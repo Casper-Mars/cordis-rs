@@ -3,6 +3,7 @@
 > M0 交付物 · 2026-12-17
 > 范围：deepseek-harness 中覆盖 Cordis 生命周期、effect、配置解析/热更新、loader/patch/include、HMR 的测试用例。
 > 状态图例：`待移植`（Rust 侧尚未实现）。移植目标为「同行为断言」，不要求同代码结构。
+> **范围说明（2026-12-17 收口）**：本项目目标 = 重写 dsh 的 Cordis V4，M1 只做 §1（T-LIFE-01–11）。§3.2 的 profile / bootstrap 用例与 `packages/boot/*` 来源（user patches、config-dump、profile reconciliation）属 dsh 产品层，**不属本项目目标**（见 roadmap §8）；§2 的表达式相关用例已随 D9 作废（见 parity §7 第 6 条）。
 > 来源路径均在 `deepseek-harness/`（vendor 基线 commit 见 `vendor/README.md`）。
 
 ## 1. 生命周期与 Effect（最高优先级，M1）

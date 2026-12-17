@@ -39,7 +39,7 @@
 - 引擎协议 facade、PROTO-1–8、EVT-1–11、session / turn / approval / tool 这些内置插件；
 - 契约里随之作废的 API-12、API-13、API-14，以及 API-11 的数据目录类字段（§11 W-2、W-3）。
 
-需要同步的三份文档（不在本卡擅自改，见 §11 U-1）：`docs/roadmap.md` §3 删或移第 10、11 项；issue #2 同步；`docs/embedding-contract.md` §5 的 M1 映射与 API-12/13/14、PORT/PROTO/EVT 的「最小里程碑」改掉。
+**文档与 issue 已同步（2026-12-17，D14 记录边界）**：`docs/roadmap.md` v0.3（§0 / §8 / §12 重写，M4 / M5 降为可选扩展、M6 关闭）；issue #2–#7 按新边界重审；`docs/embedding-contract.md` v1.1 只留内核库 API（API-1–API-11、API-15 / API-16、API-17），PROTO / EVT / PORT 与 session / turn / approval 移出；`docs/embedding-compatibility.md` 与 `docs/plugin-distribution.md` 标后置；`docs/technical-design.md` v0.2。
 
 ## 2 目标与非目标
 
@@ -86,7 +86,7 @@
 | 附带：公开 API 文档门禁 | 两个 crate | — | K16（M1） | 构建期 `missing_docs` 拒绝 |
 | 附带：行为基线测试套件 | tests | — | K2–K9 | T-LIFE-01–11 全绿 |
 
-契约里标着 M1、但不在上面 9 项里的条目（API-12、API-13、API-14、API-11 的数据目录字段，以及全部 PORT/PROTO/EVT）：随 Host Ports 与协议 facade 一起后移，等 §11 U-1 定里程碑归属。
+契约里标着 M1、但不在上面 9 项里的条目（API-12、API-13、API-14、API-11 的数据目录字段，以及全部 PORT/PROTO/EVT）：已随 Host Ports 与协议 facade 一起移出（契约 v1.1，§1.2）。
 
 ## 3 AC 覆盖表
 
@@ -119,7 +119,7 @@
 
 依赖方向（单向）：`runtime → core`；core 不反向依赖任何执行器或宿主能力。
 
-本次不改：`docs/` 里现有的 7 份文档（含 issue 与契约的范围修正见 §11 U-1，本卡不擅自改）；wiki 只加导航指针。
+本次不改：`docs/` 里原有的 7 份文档（其范围修正已由 D14 与 roadmap v0.3 单独完成，见 §1.2）；wiki 只加导航指针。
 
 ## 5 总体设计
 
@@ -561,14 +561,14 @@ M1 的观察面只有三样（宿主可读，不引入端口或协议）：
 | R-2 LocalSet 承载不了并行阻塞 | 真实插件出现并行阻塞 I/O | 阻塞内核线程 | 按 roadmap kill criteria 引入 `spawn_blocking`（在 runtime 侧，用 `LocalSpawner` 的线程池扩展） | 不改多线程内核（D2 不动） |
 | R-3 事件类型擦除导致派发时签名不匹配 | S-EVT 的签名不匹配用例 | 监听被静默跳过 | 注册期查冲突、派发期查签名并告警；测试覆盖 | 收紧到「一个事件一个签名」的注册期拒绝 |
 | R-4 六态与 dsh 语义偏差 | T-LIFE 或 S-STATE 挂红 | 行为漂移 | 状态判定照 K4 的判定顺序写，不自行简化；转移中态显式设置 | 修实现，不改验收 |
-| R-5 范围再膨胀（把 embedding 层的东西再拉回 M1） | 新工作项里出现 Port / 协议 / session / 数据库 | 里程碑目标被稀释 | 本方案 §1.2 明确边界；契约与 roadmap 的范围修正见 U-1 | 按 U-1 的结论改文档，不改设计 |
+| R-5 范围再膨胀（把 embedding 层的东西再拉回 M1） | 新工作项里出现 Port / 协议 / session / 数据库 | 里程碑目标被稀释 | 本方案 §1.2 明确边界；边界已记 D14（roadmap §8） | 按 D14 改文档，不改设计 |
 | R-6 `await_settled()` 与 async 关键字/语义混淆 | API 评审 | 用法歧义 | 名字固定为 `await_settled()`，文档写明「等当前转移并重抛启动错误」 | 改名即可，不影响语义 |
 
 ### 11.2 未决项
 
 | 编号 | 问题 | 默认动作 | 谁定 |
 | --- | --- | --- | --- |
-| U-1 | 撤出的 Host Ports 与协议 facade（含 session/turn）放哪个里程碑；roadmap §3、issue #2、embedding-contract §5 的 M1 映射要不要同步改 | 默认：本卡不改那三份文档，M1 按本方案；这两项暂不入任何里程碑（内核语义稳定后再评估，不早于 M3）；范围修正等你拍 | 人（项目负责人） |
+| U-1 | ~~撤出的 Host Ports 与协议 facade 的里程碑归属与文档同步~~ **已决（D14，2026-12-17）** | 里程碑归属：Wasm 运行时与插件分发降为「可选 A / B」，dsh 集成（原 M6）关闭；文档与 issue 已同步，见 §1.2 | 已结 |
 | W-1 | `ctx.get` 返回 `Rc<T>` 而不是 `&T`（内部可变 + 重入，借用跨不过 RefCell） | 按 `Rc<T>` 落；确认后把契约 §2.1 的示意签名改掉 | 契约所有者（评审） |
 | W-2 | Runtime 补 `root_context()`（API-9 的补充） | 按方案 | 评审 |
 | W-3 | `RuntimeConfig` 在 M1 收缩为 `log_level` | 按方案；其余字段随 ports / loader 后移 | 评审 |
@@ -582,5 +582,5 @@ M1 的观察面只有三样（宿主可读，不引入端口或协议）：
 
 - 若单线程 LocalSet 无法承载关键异步场景 → 引入 `spawn_blocking`，不改多线程内核（roadmap 原 kill criteria）。
 - 若 T-LIFE-01–11 在本方案的状态模型下有 2 条以上无法等价表达 → 停下回到 K4/K5 的语义本身，不靠「改验收」过去。
-- 若新工作项里再次出现 Port / 协议 / session 这类 embedding 层概念 → 按 U-1 先定里程碑，不往 M1 里塞。
+- 若新工作项里再次出现 Port / 协议 / session 这类 embedding 层概念 → 按 D14 / roadmap §8 判断，不往 M1 里塞。
 - 本方案不含排期与人日；顺序与前置条件见 §9.3，任务拆分见后续 breakdown 卡（方案确认后才拆）。
