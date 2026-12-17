@@ -1,4 +1,4 @@
-# cordis-rust Roadmap
+# cordis-rs Roadmap
 
 > 状态：草案 v0.2 · 2026-12-17
 > 配套文档：[technical-design.md](technical-design.md) · [plugin-distribution.md](plugin-distribution.md)
