@@ -140,4 +140,16 @@ pub use crate::config::Config;
 ///     live: String,
 /// }
 /// ```
+///
+/// ```compile_fail
+/// use cordis_core::Config;
+/// use serde::{Deserialize, Serialize};
+///
+/// #[derive(Clone, Serialize, Deserialize, Config)]
+/// struct Renamed {
+///     // serde rename 会让 serde 期望的键名与 schema 的 Rust 字段名不一致：derive 在编译期拒绝
+///     #[serde(rename = "n")]
+///     name: String,
+/// }
+/// ```
 pub use cordis_core_macros::Config;

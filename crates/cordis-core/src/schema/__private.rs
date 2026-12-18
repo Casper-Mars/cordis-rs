@@ -7,6 +7,11 @@
 //! 错误口径：schema 校验（`resolve`）先跑，负责 dsh 的英文文案与 `$.field` 路径；这里只把
 //! **schema 放行但 Rust 类型装不下**（越界整数、未知形状、缺字段等）的 serde 报错转成
 //! `ValidationError`：字段级转换带 `$.field` 路径，整结构体转换用根路径。
+//!
+//! 导出方向的**退化口径**：`to_raw` / `field_raw` / `volatile_raw` / `default_of` 的返回值是
+//! `Value`（`Config::to_raw` 的签名没有错误通道），`Serialize` 失败时退回 `Value::Null`——
+//! 只用于展示 / 回写，**不参与相等判定**；volatile 内容的比较走 `VolatileHandle::same_value`，
+//! 序列化失败时它返回 `false`（不判等）。
 
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -19,11 +24,16 @@ use super::node::SchemaNode;
 use super::volatile::Volatile;
 
 /// 整结构体反序列化：把 `resolve` 的产出装进配置类型（根路径报错）。
+///
+/// 错误只来自 serde（shape 已被 `resolve` 放行但 Rust 类型装不下：缺非 Option 字段、整数越界等），
+/// 路径是根路径（serde 的 `from_value` 不报字段路径；字段级错误走 `field_from_value`）。
 pub fn from_resolved<T: DeserializeOwned>(value: &Value) -> Result<T, ValidationError> {
     serde_json::from_value(value.clone()).map_err(|error| ValidationError::new(error.to_string()))
 }
 
-/// 整结构体序列化：`Config::to_raw` 的缺省走法（序列化失败退回 null）。
+/// 整结构体序列化：`Config::to_raw` 的缺省走法。
+///
+/// 退化口径：`Serialize` 失败退回 `Value::Null`（`Config::to_raw` 没有错误通道）。
 pub fn to_raw<T: Serialize>(value: &T) -> Value {
     serde_json::to_value(value).unwrap_or(Value::Null)
 }
@@ -47,6 +57,8 @@ where
 }
 
 /// 单字段序列化（`to_raw` 的 volatile 配置路径）。
+///
+/// 退化口径：`Serialize` 失败退回 `Value::Null`（只用于回写，不参与相等判定）。
 pub fn field_raw<T: Serialize>(value: &T) -> Value {
     serde_json::to_value(value).unwrap_or(Value::Null)
 }
@@ -69,6 +81,10 @@ pub fn object_of<K: Into<String>>(fields: impl IntoIterator<Item = (K, Value)>) 
 }
 
 /// `#[config(default)]`（不带表达式）：用字段类型的 `Default` 转成 JSON 值。
+///
+/// 退化口径：`Serialize` 失败退回 `Value::Null`。
+///
+/// (default 值的序列化在本仓库里总能成功；保留退化只为不 panic。)
 pub fn default_of<T: Default + Serialize>() -> Value {
     serde_json::to_value(T::default()).unwrap_or(Value::Null)
 }

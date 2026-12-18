@@ -6,10 +6,8 @@ use std::rc::Rc;
 
 use serde_json::Value;
 
-use super::error::{ConfigPath, ValidationError};
-use super::resolve::{resolve_detailed, ResolveOptions};
+use super::error::ConfigPath;
 use super::volatile::VolatileHandle;
-use crate::config::Config;
 
 /// 一次解析的完整产出（fiber 存它：类型化配置 + 普通值指纹 + volatile 引用 + 有效值原文）。
 ///
@@ -48,27 +46,6 @@ impl ResolvedConfig {
             refs,
             effective_raw,
         }
-    }
-
-    /// 解析一份原始配置并产出 `ResolvedConfig`（纯函数：不发布、不改任何字段）。
-    ///
-    /// 走 `C::validate` → `C::to_raw` → `C::volatile_refs`，并按 `C::schema` 算普通值指纹。
-    ///
-    /// # Errors
-    ///
-    /// `C::validate` 或按 schema 解析失败时返回 `ValidationError`。
-    pub fn from_raw<C: Config>(raw: &Value) -> Result<ResolvedConfig, ValidationError> {
-        let typed = C::validate(raw)?;
-        let schema = C::schema();
-        let resolved = resolve_detailed(&schema, raw, &ResolveOptions::default())?;
-        let effective_raw = typed.to_raw();
-        let refs = typed.volatile_refs();
-        Ok(ResolvedConfig::new(
-            Rc::new(typed),
-            resolved.ordinary,
-            refs,
-            effective_raw,
-        ))
     }
 
     /// 类型化配置（按类型取回；类型不对返回 `None`）。

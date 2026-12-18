@@ -1,16 +1,23 @@
 //! 插件配置（API-7）：schema + 校验 + 序列化往返 + 回写形状 + volatile 引用枚举。
 //!
-//! 五个方法**都有默认实现**（D-M2-03）：M1 手写的 `validate / to_raw` 实现不用补新方法也能编；
-//! `#[derive(Config)]`（M2 第二段，`cordis-core-macros`）会生成 `schema` / `validate` /
-//! `volatile_refs` / `simplify`，`to_raw` 走 serde。
+//! 五个方法**都有默认实现**（D-M2-03）：M1 手写的 `validate / to_raw` 实现不用补新方法也能编。
+//! `#[derive(Config)]`（M2 第二段，`cordis-core-macros`）生成 `schema` / `validate` / `to_raw` /
+//! `volatile_refs`：`validate` = `schema::resolve` + serde 反序列化，`to_raw` = serde 序列化；
+//! `simplify` 走本 trait 的默认实现（`schema::simplify(&Self::schema(), &self.to_raw())`）。
 //!
 //! 注意默认实现的失败路径（D-M2-03）：忘写 `schema` 的类型悄悄退化成 `Any`（差异比较退回全量
-//! raw 比较、`simplify` 也只脱一层）；忘写 `validate` 的类型会在校验时返回「未实现」错误，
-//! 不会静默通过。
+//! raw 比较、`simplify` 也只脱一层）；trait 没有 `DeserializeOwned` 约束，所以默认的 `validate`
+//! 无法通用地构造 `Self`，只能返回「未实现」错误（不会静默通过）——真正的校验由
+//! `#[derive(Config)]` 或手写实现提供。
+
+use std::rc::Rc;
 
 use serde_json::Value;
 
-use crate::schema::{self, ConfigPath, SchemaNode, ValidationError, VolatileHandle};
+use crate::schema::{
+    self, resolve_detailed, ConfigPath, ResolveOptions, ResolvedConfig, SchemaNode,
+    ValidationError, VolatileHandle,
+};
 
 /// 插件配置（API-7）：schema、校验、序列化往返、回写形状与 volatile 引用枚举。
 ///
@@ -59,6 +66,30 @@ pub trait Config: Sized + Clone + 'static {
     /// `#[derive(Config)]` 生成它；手写实现可以按自己的字段返回。
     fn volatile_refs(&self) -> Vec<(ConfigPath, VolatileHandle)> {
         Vec::new()
+    }
+}
+
+/// 从原始配置解析出一份 `ResolvedConfig`（纯函数：不发布、不改任何字段）。
+///
+/// 放在 `config` 侧而不是 `schema/resolved.rs`：`schema` 模块不反向依赖 `Config` trait（单层依赖）。
+impl ResolvedConfig {
+    /// 走 `C::validate` → `C::to_raw` → `C::volatile_refs`，并按 `C::schema` 算普通值指纹。
+    ///
+    /// # Errors
+    ///
+    /// `C::validate` 或按 schema 解析失败时返回 `ValidationError`。
+    pub fn from_raw<C: Config>(raw: &Value) -> Result<ResolvedConfig, ValidationError> {
+        let typed = C::validate(raw)?;
+        let schema = C::schema();
+        let resolved = resolve_detailed(&schema, raw, &ResolveOptions::default())?;
+        let effective_raw = typed.to_raw();
+        let refs = typed.volatile_refs();
+        Ok(ResolvedConfig::new(
+            Rc::new(typed),
+            resolved.ordinary,
+            refs,
+            effective_raw,
+        ))
     }
 }
 

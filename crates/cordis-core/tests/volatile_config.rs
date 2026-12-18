@@ -402,6 +402,38 @@ fn t_vol_07_comparison_ignores_reference_content_and_keeps_ordinary_differences(
     ));
 }
 
+// ---------- T-VOL-07 补充：序列化失败不能判等 ----------
+
+#[test]
+fn t_vol_07_serialization_failure_is_not_counted_as_equal() {
+    // 非字符串键的 map：serde_json 序列化失败 → plain_value 退回 null（展示 / 回写口径），
+    // 但 same_value 不把「两边都失败」当成相等（否则真变更会被提交判定漏掉）
+    type BadMap = std::collections::HashMap<(u8, u8), u8>;
+    let left = Volatile::<BadMap>::new(BadMap::from([((0, 0), 1)]));
+    let right = Volatile::<BadMap>::new(BadMap::from([((0, 0), 2)]));
+    let left_handle = left.handle(ConfigPath::new());
+    let right_handle = right.handle(ConfigPath::new());
+    assert_eq!(
+        left_handle.plain_value(),
+        Value::Null,
+        "退化口径：展示用 null"
+    );
+    assert!(
+        !left_handle.same_value(&right_handle),
+        "两边都序列化失败 ≠ 相等"
+    );
+    assert!(
+        !left_handle.same_value(&left_handle.clone()),
+        "同一个引用序列化失败也不判等（无法比较）"
+    );
+    // 正常可序列化的类型仍按 JSON 值比较
+    let good = Volatile::<String>::new("x".into());
+    let good_handle = good.handle(ConfigPath::new());
+    assert!(good_handle.same_value(&good_handle.clone()));
+    let other = Volatile::<String>::new("y".into());
+    assert!(!good_handle.same_value(&other.handle(ConfigPath::new())));
+}
+
 // ---------- T-VOL-08 ----------
 
 #[test]

@@ -56,13 +56,20 @@
 //!
 //! - 含 `Volatile<T>` 字段的配置结构体不要同时 `#[derive(Serialize, Deserialize)]`（`Volatile<T>`
 //!   在类型层不可序列化，重复包装写不出，S11）；derive 的 `validate` / `to_raw` 也不要求整结构体
-//!   实现 serde。这类结构体的字段按 Rust 字段名进出（不读 `#[serde(rename)]`），也不支持
-//!   `#[serde(flatten)]`。
+//!   实现 serde。这类结构体的字段按 Rust 字段名进出，也不支持 `#[serde(flatten)]`。
+//! - **`#[serde(rename …)]` / `#[serde(rename_all …)]` 编译期拒绝**：schema 的键名永远是 Rust
+//!   字段名（resolve 产出的键也是它）；改名会让 serde 期望的键名与 schema 不一致（validate 报
+//!   `missing field`）。要改名请去掉 rename，或手写 `impl Schema` / `impl Config`。
+//!   `#[serde(flatten)]` 则允许（且只有整结构体 serde 路径支持）。
 //! - 嵌套结构体里的 `Volatile<T>` 目前不支持（编译期报错）：外层没有 `Volatile<T>` 字段时整结构体
 //!   走 serde，而含 `Volatile<T>` 的内层结构体无法 derive `Deserialize` / `Serialize`（S11 的类型层
 //!   约束使然）；volatile 字段要放在配置文件结构体的直接字段上（固定对象路径，S11）。
 //! - 不带 `Volatile<T>` 字段的配置结构体按 serde 走整结构体转换：派生时请自己
 //!   `#[derive(Serialize, Deserialize)]`（D-M2-02）。
+
+#![deny(missing_docs)]
+#![deny(missing_debug_implementations)]
+#![forbid(unsafe_code)]
 
 use proc_macro::TokenStream;
 use proc_macro2::{Span, TokenStream as TokenStream2};
@@ -135,6 +142,7 @@ fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
             "#[derive(Config)] 不支持带泛型参数的配置结构体：schema 要在编译期给出确定的形状",
         ));
     }
+    reject_serde_rename(&input.attrs)?;
     let named = match &input.data {
         Data::Struct(data) => match &data.fields {
             Fields::Named(named) => named,
@@ -345,7 +353,7 @@ fn parse_field(field: &Field) -> syn::Result<FieldSpec> {
     for attr in &field.attrs {
         if attr.path().is_ident("config") {
             parse_config_attr(attr, &mut spec)?;
-        } else if attr.path().is_ident("serde") && serde_flatten(attr) {
+        } else if attr.path().is_ident("serde") && serde_flatten(attr)? {
             spec.flatten = true;
         }
     }
@@ -485,12 +493,17 @@ fn literal_f64(expr: &Expr) -> Option<f64> {
     }
 }
 
-/// `#[serde(flatten)]`（其它 serde 选项跳过）。
-fn serde_flatten(attr: &Attribute) -> bool {
+/// 字段上的 serde 属性：识别 `#[serde(flatten)]`，**编译期拒绝 `rename` / `rename_all`**。
+///
+/// schema 的键名永远是 Rust 字段名（resolve 产出的键也是它）；serde 的 rename 会让 serde 期望的
+/// 键名与 schema 不一致（validate 报 `missing field`），所以直接拒绝而不是留到运行期。
+fn serde_flatten(attr: &Attribute) -> syn::Result<bool> {
     let mut flatten = false;
-    let _ = attr.parse_nested_meta(|meta| {
+    attr.parse_nested_meta(|meta| {
         if meta.path.is_ident("flatten") {
             flatten = true;
+        } else if meta.path.is_ident("rename") || meta.path.is_ident("rename_all") {
+            return Err(serde_rename_error(&meta));
         } else if meta.input.peek(Token![=]) {
             let _: Expr = meta.value()?.parse()?;
         } else if meta.input.peek(syn::token::Paren) {
@@ -499,8 +512,37 @@ fn serde_flatten(attr: &Attribute) -> bool {
             let _: TokenStream2 = content.parse()?;
         }
         Ok(())
-    });
-    flatten
+    })?;
+    Ok(flatten)
+}
+
+/// 结构体上的 serde 属性：同样拒绝 `rename` / `rename_all`（其余跳过）。
+fn reject_serde_rename(attrs: &[Attribute]) -> syn::Result<()> {
+    for attr in attrs {
+        if !attr.path().is_ident("serde") {
+            continue;
+        }
+        attr.parse_nested_meta(|meta| {
+            if meta.path.is_ident("rename") || meta.path.is_ident("rename_all") {
+                return Err(serde_rename_error(&meta));
+            }
+            if meta.input.peek(Token![=]) {
+                let _: Expr = meta.value()?.parse()?;
+            } else if meta.input.peek(syn::token::Paren) {
+                let content;
+                syn::parenthesized!(content in meta.input);
+                let _: TokenStream2 = content.parse()?;
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+fn serde_rename_error(meta: &syn::meta::ParseNestedMeta) -> syn::Error {
+    meta.error(
+        "#[derive(Config)] 不支持 serde 的 rename / rename_all：schema 的键名是 Rust 字段名，改名会让 validate 报 serde 的 missing field。请去掉 rename，或手写 impl Schema / impl Config",
+    )
 }
 
 /// 字段的 `SchemaNode` 表达式（类型映射 + 元数据 + lazy）。

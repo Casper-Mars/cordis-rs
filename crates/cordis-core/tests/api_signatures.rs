@@ -17,6 +17,7 @@ use std::rc::Rc;
 use std::any::Any;
 
 use cordis_core::internal;
+use cordis_core::schema::{ConfigPath, SchemaNode, VolatileHandle};
 use cordis_core::{
     Config, Context, CordisError, Disposer, EffectScope, EmitError, ErrorCode, Event, EventScope,
     Fiber, FiberState, Hook, HookOptions, Inject, InterceptValue, Label, LocalBoxFuture,
@@ -57,8 +58,12 @@ type PluginApply =
     fn(Rc<SignaturePlugin>, Context, Value) -> LocalBoxFuture<'static, Result<(), CordisError>>;
 
 fn assert_config_shape<C: Config>() {
-    // API-7（v1.4）：fn validate(raw: &Value) -> Result<Self, ValidationError>
+    // API-7（v1.4）：五个方法的 fn 指针形状（schema / validate / to_raw / simplify / volatile_refs）
+    let _: fn() -> SchemaNode = C::schema;
     let _: fn(&Value) -> Result<C, ValidationError> = C::validate;
+    let _: fn(&C) -> Value = C::to_raw;
+    let _: fn(&C) -> Value = C::simplify;
+    let _: fn(&C) -> Vec<(ConfigPath, VolatileHandle)> = C::volatile_refs;
 }
 
 // ---------- API-3：Plugin trait 的签名 ----------

@@ -17,6 +17,17 @@ pub type TransformCallback = dyn Fn(&Value) -> Result<Value, ValidationError>;
 /// `Lazy` 节点的构造回调：首次解析 / 校验 / 序列化时调用。
 pub type LazyBuilder = dyn Fn() -> SchemaNode;
 
+/// `to_json` 的构造深度上限（子节点与 `Lazy` 展开都计一层）：到上限的节点写成
+/// `{"type": "any"}` 占位（递归 schema 没有有限的完整 JSON 表示）。
+const TO_JSON_MAX_DEPTH: usize = 64;
+
+/// 深度上限处的占位节点：`{"type": "any"}`（`from_json` 能读回，语义退化成 any）。
+fn placeholder_any() -> Value {
+    let mut object = Map::new();
+    object.insert("type".into(), Value::String("any".into()));
+    Value::Object(object)
+}
+
 /// schema 节点：元数据 + 节点形状（D-M2-01：把 dsh 的 schema 对象图落成数据）。
 #[derive(Clone)]
 pub struct SchemaNode {
@@ -623,7 +634,23 @@ impl SchemaNode {
     /// `Transform` 的回调与 `Lazy` 的构造器不是数据，不会被序列化：`Transform` 只写出
     /// `type` / `inner` / `preserve`；`Lazy` 写出它构造出的内层节点（未构造时现构造一次，
     /// 但不记忆化、也不做 volatile 路径校验）。因此序列化产物里不会出现回调。
+    ///
+    /// # 递归 schema 与深度上限
+    ///
+    /// 递归 schema（例如 `#[config(lazy)] children: Vec<Self>`）在 JSON 里没有有限的完整表示：
+    /// `Lazy` 每次构造都是新节点、没有稳定的 `Rc` 身份可去重，展开会无界递归。`to_json` 因此带
+    /// **构造深度上限**（64 层）：到达上限的节点写成
+    /// `{"type": "any"}` 占位，不会栈溢出。占位不是完整 schema——`from_json` 回读后递归处变成
+    /// `any`（非递归字段照常往返）；需要完整语义时用 `#[derive(Config)]` / 手写 `Schema` 的类型
+    /// 而不是序列化产物。
     pub fn to_json(&self) -> Value {
+        self.to_json_at(0)
+    }
+
+    fn to_json_at(&self, depth: usize) -> Value {
+        if depth >= TO_JSON_MAX_DEPTH {
+            return placeholder_any();
+        }
         let mut object = Map::new();
         object.insert("type".into(), Value::String(self.type_name().into()));
         match &self.kind {
@@ -633,27 +660,31 @@ impl SchemaNode {
             SchemaKind::Object(fields) => {
                 let mut dict = Map::new();
                 for (key, child) in fields {
-                    dict.insert(key.clone(), child.to_json());
+                    dict.insert(key.clone(), child.to_json_at(depth + 1));
                 }
                 object.insert("dict".into(), Value::Object(dict));
             }
             SchemaKind::Dict { inner, key } => {
-                object.insert("inner".into(), inner.to_json());
-                object.insert("sKey".into(), key.to_json());
+                object.insert("inner".into(), inner.to_json_at(depth + 1));
+                object.insert("sKey".into(), key.to_json_at(depth + 1));
             }
             SchemaKind::Array(inner) => {
-                object.insert("inner".into(), inner.to_json());
+                object.insert("inner".into(), inner.to_json_at(depth + 1));
             }
             SchemaKind::Tuple(list) | SchemaKind::Union(list) | SchemaKind::Intersect(list) => {
                 object.insert(
                     "list".into(),
-                    Value::Array(list.iter().map(SchemaNode::to_json).collect()),
+                    Value::Array(
+                        list.iter()
+                            .map(|child| child.to_json_at(depth + 1))
+                            .collect(),
+                    ),
                 );
             }
             SchemaKind::Transform {
                 inner, preserve, ..
             } => {
-                object.insert("inner".into(), inner.to_json());
+                object.insert("inner".into(), inner.to_json_at(depth + 1));
                 if *preserve {
                     object.insert("preserve".into(), Value::Bool(true));
                 }
@@ -665,7 +696,7 @@ impl SchemaNode {
                 };
                 let mut merged = built;
                 merged.meta = merged.meta.merged_with(&self.meta);
-                return merged.to_json();
+                return merged.to_json_at(depth + 1);
             }
             SchemaKind::Any
             | SchemaKind::Never

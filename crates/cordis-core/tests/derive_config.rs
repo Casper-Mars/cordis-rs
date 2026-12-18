@@ -417,6 +417,29 @@ fn derive_lazy_supports_recursive_configs() {
     assert_eq!(error.issues[0].path.to_string(), "$.children[0].name");
 }
 
+// ---------- 递归 schema 的 to_json 不能无界展开 ----------
+
+#[test]
+fn derive_lazy_to_json_terminates_at_the_depth_limit() {
+    // 递归 schema（#[config(lazy)] 每次构造都是新节点，Rc 去重不收敛）序列化必须收敛：
+    // 到达深度上限的节点写成 {"type":"any"} 占位，不是栈溢出。
+    let json = Tree::schema().to_json();
+    let mut node: &Value = &json;
+    let mut levels = 0usize;
+    loop {
+        assert_eq!(node["type"].as_str(), Some("object"), "非递归字段照常往返");
+        levels += 1;
+        let children = &node["dict"]["children"];
+        match children["type"].as_str() {
+            Some("array") => node = &children["inner"],
+            Some("any") => break,
+            other => panic!("children 应该是 array 或占位 any，实际是 {other:?}"),
+        }
+    }
+    assert!(levels > 1, "递归结构至少展开一层");
+    assert!(levels < 40, "展开层数受深度上限约束，实际 {levels}");
+}
+
 // ---------- 手写 impl Schema 作为派生配置的字段 ----------
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

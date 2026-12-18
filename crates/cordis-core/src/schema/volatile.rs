@@ -11,6 +11,8 @@
 //!
 //! **等值口径**（S20 / D-M2-05）：`same_value` 比较的是序列化后的 JSON 值
 //! （`serde_json::to_value` 的结果深比较）；整数与浮点分开（`1` 与 `1.0` 不相等，S21）。
+//! **序列化失败不判等**：`same_value` 在任一侧 `Serialize` 失败（不能比较）时返回 `false`；
+//! `plain_value` 的 `Value::Null` 退化只用于展示 / 回写，不参与相等判定。
 
 use std::any::Any;
 use std::cell::RefCell;
@@ -26,7 +28,12 @@ use super::error::{ConfigPath, ValidationError};
 /// 类型擦除槽：`VolatileHandle` 只经它读写内容。
 trait VolatileSlot {
     fn as_any(&self) -> &dyn Any;
-    fn plain_value(&self) -> Value;
+    /// 内容序列化成 JSON；序列化失败回 `None`（不能比较，**不当成相等**）。
+    fn try_plain_value(&self) -> Option<Value>;
+    /// 展示 / 回写口径：序列化失败退回 `Value::Null`。
+    fn plain_value(&self) -> Value {
+        self.try_plain_value().unwrap_or(Value::Null)
+    }
     fn assign_from(&self, source: &dyn VolatileSlot) -> bool;
 }
 
@@ -42,9 +49,9 @@ where
         self
     }
 
-    fn plain_value(&self) -> Value {
+    fn try_plain_value(&self) -> Option<Value> {
         let current = self.current.borrow().clone();
-        serde_json::to_value(&*current).unwrap_or(Value::Null)
+        serde_json::to_value(&*current).ok()
     }
 
     fn assign_from(&self, source: &dyn VolatileSlot) -> bool {
@@ -187,13 +194,23 @@ impl VolatileHandle {
     }
 
     /// 内容的可序列化形状（快照的 JSON 值）。
+    ///
+    /// **退化口径**：`T` 的 `Serialize` 失败时（例如非字符串键的 map）退回 `Value::Null`——
+    /// 本方法只用于展示 / 回写。比较路径用 [`VolatileHandle::same_value`]，它不把序列化失败
+    /// 当成相等。
     pub fn plain_value(&self) -> Value {
         self.slot.plain_value()
     }
 
     /// 内容是否相等（按序列化后的 JSON 值比较，D-M2-05 / S20）。
+    ///
+    /// **序列化失败（不能比较）时返回 `false`**：不把「两边都序列化失败、都退回 null」当成
+    /// 相等，否则真变更会被提交判定漏掉（loader 的 volatile 提交靠它判「内容变了没」）。
     pub fn same_value(&self, other: &VolatileHandle) -> bool {
-        self.plain_value() == other.plain_value()
+        match (self.slot.try_plain_value(), other.slot.try_plain_value()) {
+            (Some(left), Some(right)) => left == right,
+            _ => false,
+        }
     }
 
     /// 把 `source` 的快照换进本引用（提交引用；类型不同则不提交并返回 false）。
