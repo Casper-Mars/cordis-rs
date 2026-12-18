@@ -81,7 +81,7 @@ fn t_life_01_effect_is_visible_to_reentrant_owner_restart_and_awaited() {
 
 /// T-LIFE-02 · 同步 setup 抛出时回滚已收集 cleanup 与 owner-list 条目。
 ///
-/// m7：回滚必须是**同步**的——`ctx.effect` 返回之前就完成，断言在返回后立刻检查，
+/// 回滚必须是**同步**的——`ctx.effect` 返回之前就完成，断言在返回后立刻检查，
 /// 不驱动任何队列、不 push 任务。
 #[test]
 fn t_life_02_sync_setup_error_rolls_back_collected_cleanups_and_owner_list() {
@@ -573,7 +573,7 @@ fn cleanup_order_runs_child_effects_in_reverse_then_own_disposer() {
         })
         .expect("注册带两个子 effect 的 effect");
 
-    // m3：诊断树要能表达父子关系（§6.5 的 parent）
+    // 诊断树要能表达父子关系（§6.5 的 parent）
     let snapshot = root.fiber().effects();
     assert_eq!(snapshot.len(), 1, "一个顶层 effect");
     let parent = &snapshot[0];

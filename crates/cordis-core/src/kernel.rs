@@ -4,8 +4,8 @@
 //! 它只声明 `LocalSpawner` 这一个单方法 trait，任务由宿主／测试注入的执行器来驱动
 //! （`cordis-runtime` 接上 tokio current_thread + LocalSet；测试用实现同一 trait 的最小驱动）。
 //!
-//! 等待原语能被真实执行器唤醒：`Signal` 在 `wait` 时登记 waker，`fire` 时逐个唤醒
-//! （M3）。内核**不持有**这一轮转移的 future：有执行器时它在执行器队列里，没有执行器时它在
+//! 等待原语能被真实执行器唤醒：`Signal` 在 `wait` 时登记 waker，`fire` 时逐个唤醒。
+//! 内核**不持有**这一轮转移的 future：有执行器时它在执行器队列里，没有执行器时它在
 //! 等待方手里（见 D-M1-15 的所有权模型）；内核只在 `spawn` 时把任务交出去。
 //!
 //! 执行器在内核里只持 `Weak`：`ctx → ContextNode → kernel → spawner → 队列 → 任务 → ctx`
@@ -108,7 +108,7 @@ impl KernelState {
     /// 转移的调度要先用它决定「交给执行器」还是「留给等待点」：没有执行器时不该造出一个
     /// 无人接手的任务（否则它被丢掉时会走 `InertiaDriver` 的 Drop 收口，凭空多记一条 warn）。
     /// 拿到的那份直接交给 `spawn_on`，别让 `spawn` 再 upgrade 一次——两次 upgrade 之间
-    /// 没有可重入点，第二份一定与第一份相同（Z-c）。
+    /// 没有可重入点，第二份一定与第一份相同。
     pub(crate) fn spawner(&self) -> Option<Rc<dyn LocalSpawner>> {
         self.spawner.as_ref().and_then(Weak::upgrade)
     }

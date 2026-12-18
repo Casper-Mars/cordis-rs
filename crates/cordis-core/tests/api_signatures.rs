@@ -400,7 +400,7 @@ fn api5_event_surface_is_usable_end_to_end() {
 /// 签名不是死代码：按上面的形状真的跑一遍（§7.4 的四条改名各走一次）。
 #[test]
 fn api_signatures_are_usable_end_to_end() {
-    // 测试侧的最小驱动实现 `LocalSpawner`（core 只声明 trait，不带执行器，M3）
+    // 测试侧的最小驱动实现 `LocalSpawner`（core 只声明 trait，不带执行器）
     let driver = support::TestDriver::new();
     let root = driver.context();
     let logger = root.logger("api-signatures");

@@ -56,8 +56,7 @@ fn probe_plugin(
 
 /// S-STATE-01 · K4：六态转移矩阵（本文件走得到的转移逐条断言）。
 ///
-/// 依赖就绪这条路径由 `tests/services.rs` 覆盖：`Pending → Loading`（以及反向的
-/// `Unloading → Pending`）。这里断言的是其余的转移。
+/// 依赖就绪 / 失去依赖后的结果态由 `tests/services.rs` 断言；这里断言的是其余的转移。
 #[test]
 fn s_state_01_six_state_transition_matrix() {
     let driver = TestDriver::new();

@@ -4,7 +4,7 @@
 //! 3) `epoch` 非 `Inactive` → `Active`；4) 否则 → `Pending`。转移中态（`Loading` /
 //! `Unloading`）由转移代码显式设置，不由上式推导（并优先于推导值）。
 //!
-//! **epoch 与 config_revision 分开**（§6.4，m2）：`epoch = Active{revision, 依赖的 impl uid}` 是「依赖是否
+//! **epoch 与 config_revision 分开**（§6.4）：`epoch = Active{revision, 依赖的 impl uid}` 是「依赖是否
 //! 就绪且未变」的判定值；`config_revision` 只表示配置被更新过（`update()` 递增），用于
 //! 「被取代的更新不覆盖缓存」与「配置变了要重挂」。两者任一变化都要重新激活。
 
@@ -558,14 +558,14 @@ impl FiberCell {
         // 没有执行器就由等待点在 `settled()` 里自己起一轮（归等待方所有）。见 D-M1-15 的所有权模型。
         // 有执行器就把它**直接交出去**（driver 本身就是被 spawn 的 future，不包 async 块）：
         // 任务在**首 poll 之前**被丢掉时（执行器还没跑到它就被关了 / 「接收即丢」型 spawner）
-        // 也走 `InertiaDriver::drop` 的收口（Y1）；poll 过之后被丢走同一条收口（X2）；
+        // 也走 `InertiaDriver::drop` 的收口；poll 过之后被丢走同一条收口；
         // 没有执行器就只留给等待点（不造 driver）。
         if let Some(spawner) = self.kernel.spawner() {
             // 先记「这一轮交给执行器」：执行器若马上把任务丢掉（首 poll 之前 / 中途），
-            // Drop 里的 abort_inertia → schedule_inline 会把它改回 true，这里不能覆盖回去（Y1）。
+            // Drop 里的 abort_inertia → schedule_inline 会把它改回 true，这里不能覆盖回去。
             self.inertia_inline.set(false);
             let driver = InertiaDriver::new(Rc::downgrade(self), sig.clone());
-            // 这里只会「交出去」或「被拒绝」两种情况：执行器是从上面那份 `Rc` 直接用的（Z-c），
+            // 这里只会「交出去」或「被拒绝」两种情况：执行器是从上面那份 `Rc` 直接用的，
             // 不存在「检查之后执行器又没了」的第三种。
             if let Err(error) = self.kernel.spawn_on(&spawner, Box::pin(driver)) {
                 // 执行器拒绝：任务在 `spawn_local` 里就被丢掉 → Drop 已经收口（清 inertia +
@@ -581,7 +581,7 @@ impl FiberCell {
                 }
                 // error 一写就不该被旧的 transient 盖住（§6.4 判定顺序第 2 条：error 有值 → Failed）：
                 // abort 那一步刚把 `Loading` 写回来，这里必须清掉，否则 state() 会从 Failed 变
-                // Loading（Z-b；`Fiber::dispose` 里同一个理由）。
+                // Loading（`Fiber::dispose` 里同一个理由）。
                 self.clear_transient();
                 // 此刻 state() 是真实落点：error 已写 → Failed；fiber 已经在同一轮里被 dispose
                 // （uid 清空）→ Disposed。不写死 Failed，免得把已 dispose 的 fiber 报成 Failed。
@@ -685,7 +685,7 @@ impl FiberCell {
                 // 这一轮跑完了：**回到 ① 复检**——它可能刚刚又排了新一轮（retrigger /
                 // 失败收口的再排），那一轮没有别的驱动者，必须由这里接着认领并驱动。
                 // 以前这里落到 ③ 去等新一轮的信号，而那一轮没人 fire（`claimed == false`、
-                // 没有执行器）→ 等待方永久 Pending（X1）。
+                // 没有执行器）→ 等待方永久 Pending。
                 continue;
             }
             // 3) 手里没有可驱动的轮次：等 inertia 的信号（别的驱动者在跑，或还没到认领条件）
@@ -706,7 +706,7 @@ impl FiberCell {
         .await
     }
 
-    /// 是否要（重新）激活：epoch 变了，或配置轮次变了（§6.4，m2）。
+    /// 是否要（重新）激活：epoch 变了，或配置轮次变了（§6.4）。
     fn needs_load(&self, epoch: &Epoch) -> bool {
         epoch != &*self.applied_epoch.borrow()
             || (epoch.is_active()
@@ -721,7 +721,7 @@ impl FiberCell {
     /// 转移循环：把 fiber 收敛到当前 epoch + 配置轮次对应的状态。
     ///
     /// 全程只持 `Weak<FiberCell>`：每一步在短作用域里 upgrade 出来做完同步判断就丢掉，
-    /// **不把强引用带过 await**——否则这一轮转移的 future 就持有它驱动的 fiber（M1 / N1）。
+    /// **不把强引用带过 await**——否则这一轮转移的 future 就持有它驱动的 fiber。
     /// （`apply` 拿到的 `Context` 会强持 fiber，那是「激活还活着」的正常状态；它由等待方或
     /// 执行器队列持有，见 D-M1-15 的所有权模型。）
     async fn drive_transitions(weak: Weak<FiberCell>) {
@@ -843,7 +843,7 @@ impl FiberCell {
         match outcome {
             Ok(()) => {
                 cell.accept_activation(&snapshot_epoch, snapshot_config_revision);
-                // config_effective：本次激活实际用的配置（§6.4，m5）。
+                // config_effective：本次激活实际用的配置（§6.4）。
                 if let Some(exporter) = &cell.exporter {
                     *cell.config_effective.borrow_mut() = Some(exporter(&config));
                 }

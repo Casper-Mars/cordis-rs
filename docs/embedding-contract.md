@@ -91,7 +91,7 @@
 ## 6 变更记录
 
 - **v1.3（2026-12-18）**：与 M1 实现对齐。API-5 补全事件面实际形态（`EventScope` 两形态无谓词、M1 同步 hook、`serial` / `bail` 返回 `Option<R>`、`EmitError` 聚合口径、`on_with` / `waterfall_async` 额外入口）；API-9 / API-10 / API-11 按 `cordis-runtime` 的实际形态改写（`RuntimeHandle` 纯数据句柄、`shutdown` 的三条驱动路径与错线程静默 no-op、`shutdown_timeout` / `yield_now` / `threshold_sink` 额外 API 备注、阈值落点）。语义见 `docs/tech/m1-kernel-design-v1.1.md` §7.4 的 D-M1-21–D-M1-50。
-- **v1.2（2026-12-18）**：与 M1 对象模型实现对齐。API-4 `effect_async` 返回 `Result<Disposer, CordisError>`（注册门被拒可观察）；API-6 补 `error()` 返回克隆值 `Option<CordisError>`；API-7 `Config` 加 `Clone + to_raw`；API-9 补 `Context::root_with_spawner` 注入点与「内核只持 `Weak` 执行器」。语义见 `docs/tech/m1-kernel-design-v1.1.md` §7.4 的 D-M1-09–D-M1-20。
+- **v1.2（2026-12-18）**：与 M1 实现对齐。API-4 `effect_async` 返回 `Result<Disposer, CordisError>`（注册门被拒可观察）；API-6 补 `error()` 返回克隆值 `Option<CordisError>`；API-7 `Config` 加 `Clone + to_raw`；API-9 补 `Context::root_with_spawner` 注入点与「内核只持 `Weak` 执行器」。语义见 `docs/tech/m1-kernel-design-v1.1.md` §7.4 的 D-M1-09–D-M1-20。
 - **v1.1（2026-12-17）**：目标收回到 cordis-v4 后重写。删掉协议（PROTO / EVT）、Host Ports（PORT）、session / turn / approval、事件投影与 preset / profile；只留内核库 API（API-1–11、API-15 / API-16、API-17）。新增 §3 说明移出项与理由；API-2 的 `get` 签名按 M1 方案 D-M1-01 写成 `Option<Rc<T>>`。
 - **v1.0（2026-12-17）**：M0 交付；当时按「可嵌入 agent 内核（harness SDK）」的口径写了库 API + 协议 + Host Ports 三类清单（此口径已作废，见 D14）。
 

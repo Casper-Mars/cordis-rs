@@ -1,6 +1,6 @@
 //! 测试侧的最小单线程驱动：实现 core 的 `LocalSpawner`（不依赖 `cordis-runtime`）。
 //!
-//! core 不带执行器、也没有公共的 drive 入口（M3）：这里做两件事——
+//! core 不带执行器、也没有公共的 drive 入口：这里做两件事——
 //! 1. `TestDriver` 收内核提交的任务，把队列 poll 到停滞（任务用不注册唤醒的 waker，
 //!    跨任务推进靠整轮复 poll，符合单线程确定性语义）；
 //! 2. 等待方（`await_settled` / `dispose` …）挂在 core 的 `Signal` 上，信号触发时唤醒
@@ -50,7 +50,7 @@ pub fn poll_once<F: Future + ?Sized>(fut: &mut Pin<Box<F>>, waker: &Waker) -> Po
     fut.as_mut().poll(&mut cx)
 }
 
-/// **只在被 waker 唤醒时才复 poll** 的驱动（X1/X2 的回归网）。
+/// **只在被 waker 唤醒时才复 poll** 的驱动。
 ///
 /// 与 `block_on` / `spin_until` 不同：那些是**无条件复 poll**，会把
 /// 「该 wake 时没 wake / 该认领时不认领」的缺陷掩盖过去（一轮跑完时忘记认领新一轮，

@@ -32,7 +32,7 @@ impl WakeOnlyExecutor {
     }
 }
 
-/// M3：`await_settled` 挂在 inertia 信号上，转移完成时被 wake 才继续。
+/// `await_settled` 挂在 inertia 信号上，转移完成时被 wake 才继续。
 #[test]
 fn waits_are_woken_when_the_inertia_signal_fires() {
     let driver = TestDriver::new();
@@ -78,7 +78,7 @@ fn waits_are_woken_when_the_inertia_signal_fires() {
     assert_eq!(fiber.state(), FiberState::Active);
 }
 
-/// M3：`dispose` 也一样能被执行器唤醒（effect 清理 join 挂在信号上）。
+/// `dispose` 也一样能被执行器唤醒（effect 清理 join 挂在信号上）。
 #[test]
 fn dispose_waits_are_woken_by_the_executor() {
     let driver = TestDriver::new();
