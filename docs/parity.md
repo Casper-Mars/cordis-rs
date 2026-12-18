@@ -330,7 +330,7 @@
 - **来源**：`vendor/include/src/index.ts#JsExpr`、`vendor/include/src/index.ts#yamlOptions`、`vendor/include/src/index.ts#parseEntryYaml`、`vendor/include/src/index.ts#stringifyEntryYaml`、`vendor/include/src/index.ts#entryYamlErrorPosition`、`vendor/include/src/index.ts#unresolvedAliases`、`vendor/include/src/index.ts#Include.dump`、`vendor/README.md#U2`
 - **测试**：scripts/cordis-entry-yaml.spec.ts 6 条；scripts/cordis-loader-rc9.spec.ts「parses YAML 1.2 core scalars and locates syntax errors」「locates an unresolved alias as a parse error」
 - **处置**：可改形态——换成 YAML 1.2 core 加等价的自定义标签；!!js 仍认这个 tag，但只用来报错（带文件与行列，让用户先改写配置），不求值（D9）。
-- **边界**：未知 tag 在 parser 里只是 warning（这里当致命错误）；!!js 是认识的 tag 但拒绝求值（D9），两条都要带文件与行列；Include.dump() 与 stringifyEntryYaml() 的 alias 策略不同，两条回写路径要各自对齐。
+- **边界**：未知 tag 在 parser 里只是 warning（这里当致命错误）；!!js 是认识的 tag 但拒绝求值（D9），两条都要带文件与行列；Include.dump() 与 stringifyEntryYaml() 的 alias 策略不同，两条回写路径要各自对齐。本仓库实现注记（m2_dev_yaml）：两条策略由同一个 serializer 骨架加一个 alias 开关给出（`crates/cordis-loader/src/emit.rs`）；写回字符串一律单引号（dsh 只在必要时加引号），写回字节不与 dsh 逐字节对齐、读回语义一致；集合节点的列号取 yaml-rust2 的 marker、带 tag 的节点取值的起点，差异细节见设计 §8.7 的实现口径段。
 - **基线 / 里程碑**：— / M2
 
 #### L9 · 配置表达式求值与求值位置（!!js）

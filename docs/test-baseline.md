@@ -139,6 +139,36 @@
 - `packages/host/directory-picker-auto/tests/loader-composition.spec.ts`：`T-LOADERCOMP-06` — terminal debounced-write failure 在 teardown owner 处重新抛出（M2/M3）。
 - `packages/boot/plugin-manager/tests/patch.spec.ts`：保留注释/表达式/无关配置/最后覆盖；缺失 patch 文件创建并追加在 insert 后；name 断言覆盖；读失败不把目录覆盖成配置；最后匹配 named override 更新；M2/M3。
 
+### 3.5 YAML 方言与源码位置（`scripts/cordis-entry-yaml.spec.ts` 6 条 + `scripts/cordis-loader-rc9.spec.ts` 2 条）
+
+`scripts/cordis-entry-yaml.spec.ts`（6 条，parity L8 / L9）：
+
+| # | 上游用例（行为） | 本仓库落点 | 状态 |
+| --- | --- | --- | --- |
+| 1 | `reads scalars under the YAML 1.2 core schema`：`0b101` 是字符串、`0o17` = 15、`0x1F` = 31、`yes` 是字符串、日期是字符串、空文档是 undefined | `crates/cordis-loader/tests/yaml.rs`：`core_scalars_follow_yaml_1_2_core`、`yaml_1_1_booleans_and_octal_are_not_applied`、`empty_document_is_not_a_value` | 已移植（空文档 → `Ok(None)`，对应 dsh 的 undefined） |
+| 2 | `rejects unknown tags`：`!!binary` / `!custom` | `unknown_tag_reports_the_first_problem_with_position` | 已移植（dsh 那边是 warning，这里按设计边界当致命错、取第一条） |
+| 3 | `locates parse errors`：语法错 / 未解析 alias / alias 在锚点之前，各带行列 | `syntax_error_reports_the_first_problem_with_position`、`unresolved_alias_reports_position`、`alias_before_its_anchor_reports_its_own_message` | 已移植（1 基行 + UTF-16 列；错因文案照搬 dsh） |
+| 4 | `reads and writes !!js scalars as expression nodes` | — | **不适用**（D9 不做配置表达式）：读侧 `!!js` 按 `config.expression_unsupported` 报错并给位置（`expression_tag_is_recognized_but_never_evaluated`）；写侧没有表达式节点可输出 |
+| 5 | 重复引用全写（`aliasDuplicateObjects: false`，写回不出 alias） | `crates/cordis-loader/tests/emit.rs`：`stringify_entries_never_outputs_aliases`、`dump_include_keeps_shared_nodes_as_anchor_and_alias` | 已移植（两条策略各一例，见 S-YML-04） |
+| 6 | 折行（`lineWidth` 默认 80、`-1` 关折叠） | `line_width_folds_long_strings_and_minus_one_disables_it` | 已移植（折完读回来仍是同一份值） |
+
+`scripts/cordis-loader-rc9.spec.ts` 的 2 条 YAML 用例：
+
+| 上游用例 | 本仓库落点 | 状态 |
+| --- | --- | --- |
+| `parses YAML 1.2 core scalars and locates syntax errors` | `syntax_error_reports_the_first_problem_with_position`（`0x10` → 16，语法错报 `{ line: 3 }`） | 已移植（列是 1 基 UTF-16，上游那条只断言行） |
+| `locates an unresolved alias as a parse error` | `unresolved_alias_reports_position` 第二段（行 3 列 11，`stage = parse`） | 已移植 |
+
+**S-YML 状态与落点**（设计 §10.1）：
+
+| 编号 | 状态 | 落点 |
+| --- | --- | --- |
+| S-YML-01 | 已移植 | `crates/cordis-loader/tests/yaml.rs`：`core_scalars_follow_yaml_1_2_core`、`yaml_1_1_booleans_and_octal_are_not_applied`、`floats_and_string_styles_are_distinguished`、`scalar_positions_are_one_based_with_utf16_columns` |
+| S-YML-02 | 已移植 | 同文件：`syntax_error_reports_the_first_problem_with_position`、`unknown_tag_reports_the_first_problem_with_position`、`expression_tag_is_recognized_but_never_evaluated`、`empty_document_is_not_a_value` |
+| S-YML-03 | 已移植 | 同文件：`unresolved_alias_reports_position`、`alias_before_its_anchor_reports_its_own_message` |
+| S-YML-04 | 已移植 | `crates/cordis-loader/tests/emit.rs`：`stringify_entries_never_outputs_aliases`（不输出 alias）、`dump_include_keeps_shared_nodes_as_anchor_and_alias`（`&anchor` / `*alias` 且读回同一共享身份）、`both_paths_share_one_serializer_and_differ_only_in_the_alias_switch`（D-M2-19：差别只有 alias 开关） |
+| S-YML-05 | 已移植（数据层） | `crates/cordis-loader/tests/locate.rs`：`file_branch_seeks_into_the_document`、`patch_override_branch_maps_to_the_parent_patches_entry`、`patch_embedded_branch_uses_the_insert_or_config_prefix`、`runtime_edits_have_no_location`（运行时改过、还没落盘的值没有位置）、`format_location_is_file_line_column`；**`Entry::get_location` 本体随 entry 树那张卡**，本段给的是它能直接接上的数据层映射 |
+
 ## 4. HMR 与配置监听（M3）
 
 ### 4.1 `packages/boot/hmr/tests/modules.spec.ts`（16 个用例）

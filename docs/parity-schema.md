@@ -46,7 +46,7 @@
 | # | 语义 | 说明 | 挂到哪条 |
 |---|---|---|---|
 | S20 | `Volatile<T>` 的约束 | `T: Clone + Serialize + DeserializeOwned + 'static`；快照 `Rc<T>` 不可变；只能由内核经类型擦除句柄换值；等值按序列化后的 JSON 值比较（D-M2-05） | K11 |
-| S21 | 配置值的共享语义 | `Rc` 共享保留别名身份（两条写回路径的别名策略靠它）；整数与浮点分开存（`1` 与 `1.0` 不互变，与 JS 的 number 不同）；到 schema / 插件的边界显式转 `Value` | L8、L12 |
+| S21 | 配置值的共享语义 | `Rc` 共享保留别名身份（两条写回路径的别名策略靠它）；整数与浮点分开存（`1` 与 `1.0` 不互变，与 JS 的 number 不同）；到 schema / 插件的边界显式转 `Value`。**落点（m2_dev_yaml）**：`crates/cordis-loader/src/value.rs` 的 `ConfigValue`（`Str(Rc<str>)` / `Array(Rc<Vec<_>>)` / `Object(Rc<ConfigObject>)`）与 `identity()`；两条写回路径是 `crates/cordis-loader/src/emit.rs` 的 `stringify_entries`（共享节点写全）与 `dump_include`（`&anchor` / `*alias`），同一个 `stringify` + `AliasPolicy` 一个开关（D-M2-19）。**用例**：`tests/value.rs::shared_nodes_share_identity`、`integer_and_float_are_distinct_values`；`tests/yaml.rs::alias_shares_the_anchored_node`；`tests/emit.rs::stringify_entries_never_outputs_aliases`、`dump_include_keeps_shared_nodes_as_anchor_and_alias` | L8、L12 |
 | S22 | `simplify` 的「不落盘」表达 | `Option<Value>::None` 表示不写进文件（不是 null）；写回层据此删键 | L12 |
 
 ## 3 复现与证据

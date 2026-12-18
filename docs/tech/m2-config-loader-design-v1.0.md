@@ -575,6 +575,14 @@ ConfigValue = Null | Bool | Int | Float | Str(Rc<str>) | Array(Rc<Vec<ConfigValu
 
 **两条写回路径**见 §6.7。**alias 的两条策略各自对齐**：`stringify_entries` 关闭 alias 输出；`Include::dump` 保留共享节点 → 输出 anchor / alias。**不做** `!!js` 的输出（D9；写回时不可能出现表达式节点）。
 
+**实现口径与差异（m2_dev_yaml 实测，2026-12-18；落点 `crates/cordis-loader/src/yaml.rs` / `emit.rs` / `locate.rs`）**：
+
+- **带 tag 的节点位置取「值」的起点**：`!!int 16` 落到 `16` 那一列（`!!js` 同理——dsh 的 tag 起点与这里差几列，报错读起来仍指到那个值上）。
+- **集合节点的 marker 由 yaml-rust2 在首个结构事件上给**：块映射落在「首个键之后的冒号」那一列、块序列落在首个 `-`、flow 集合落在 `[` / `{`。所以 `locate` 对集合节点的列是「集合体的起点」而不是键的起点；**行号恒准**，`Entry::get_location` 以行号为主、列号辅助。
+- **形状错各报一条（带位置、取第一条）**：重复键（`Map keys must be unique: <key>`）、非标量键（`Map keys must be scalars`）、多文档（`Source contains multiple documents`）、自引用 / 循环 alias（`Alias refers to an anchor that has not finished parsing`）——上游 YAML 库同样拒这几类。
+- **写回形状**：字符串一律单引号（键也是），含控制字符（换行 / 制表符）的走双引号加转义；dsh 的 js-yaml 只在必要时加引号 ⇒ 写回字节不保证与 dsh 一致，读回语义一致（L8 的处置是「可改形态」）。浮点写成能往返的最短形态（`1.0` 不写 `1`，否则读回会变 `Int`）。
+- **三支位置映射**：数据层是 `crates/cordis-loader/src/locate.rs` 的 `Locator`（`file` / `patch_override` / `patch_embedded` / `runtime`），三支最终都落到 `Document::locate` 的同一次 `seek`；`runtime`（运行时改过、还没落盘）恒为 `None`。
+
 ### 8.8 模块解析与项目 scope（L10 静态）
 
 1. `cordis:` 前缀 → `loader.builtins[name[7..]]`（M2 预置 `cordis:group`、`cordis:include`）；没有 → `ModuleNotFound`。
@@ -617,7 +625,7 @@ ConfigValue = Null | Bool | Int | Float | Str(Rc<str>) | Array(Rc<Vec<ConfigValu
 
 **YAML 依赖的选型判据（四条都要满足，缺一条就换或自建薄解析层）**：① YAML 1.2 core；② 节点起始位置（行 / 列）与错误位置；③ tag / anchor / alias 可观察（区分 `!!js` 与未知 tag）；④ 序列化支持「关闭 alias 输出」与「保留共享节点输出 alias」两种模式。**候选**：`saphyr` / `saphyr-parser` 一族（YAML 1.2、事件带 marker）。M2 的第一步前置就是用它跑一个最小解析 spike 验证 ①–④（§11.1 A-1），不过就按 §11.4 的退出条件处置。
 
-**选型已定（2026-12-18，m2_dev_yaml 的 spike）**：`yaml-rust2` **0.13.2**（只取解析面，MIT OR Apache-2.0，纯 Rust）。四条判据的实测：① **通过**——YAML 1.2 事件解析器（plain 标量原样给文本，core schema 由 loader 自己按 1.2 core 解：`yes` 是字符串、`0123` 是十进制 123、`0o17` = 15、`0x1F` = 31、`0b101` 是字符串）；② **通过**——`parser::MarkedEventReceiver` 给每个事件的 `Marker`（字符下标 + 行 / 列），`ScanError::marker()` 给错误位置（`- id: a\n  name: [\n` 报 3:0 → 1 基 `$file:3:1`）；列按 UTF-16 由 `yaml::LineMap` 从字符下标换算；③ **通过（且是选它的理由）**——`Event` 带 `Tag { handle, suffix }` 区分 `!!js` / `!!binary` / `!custom`，`scanner::Token` 额外给 `Anchor(名字)` / `Alias(名字)`：`saphyr-parser` 只给 anchor 编号、scanner 不公开，`Alias *x must follow its anchor` 与 `Unresolved alias: *x` 这两条文案就只能靠扫源码猜；④ **不通过**——两个候选的 `YamlEmitter` 都不输出 anchor / alias（`Yaml::Alias(_) => Ok(())` 静默丢掉；`saphyr` 只有双引号开关、没有行宽）。④ 由 **loader 自建的 emitter** 满足（第二段，本就在 D-M2-19 里：两条写回路径共用 serializer、alias 策略依赖 `ConfigValue` 的 `Rc` 身份，第三方 emitter 的值模型装不下共享节点）——解析侧一门标准（YAML 1.2 事件语法）交给 crate，写回侧 ~200 行的引号 / 折行 / alias 开关是我们自己的；`.json` 走同一条解析。
+**选型已定（2026-12-18，m2_dev_yaml 的 spike）**：`yaml-rust2` **0.13.2**（只取解析面，MIT OR Apache-2.0，纯 Rust）。四条判据的实测：① **通过**——YAML 1.2 事件解析器（plain 标量原样给文本，core schema 由 loader 自己按 1.2 core 解：`yes` 是字符串、`0123` 是十进制 123、`0o17` = 15、`0x1F` = 31、`0b101` 是字符串）；② **通过**——`parser::MarkedEventReceiver` 给每个事件的 `Marker`（字符下标 + 行 / 列），`ScanError::marker()` 给错误位置（`- id: a\n  name: [\n` 报 3:0 → 1 基 `$file:3:1`）；列按 UTF-16 由 `yaml::LineMap` 从字符下标换算；③ **通过（且是选它的理由）**——`Event` 带 `Tag { handle, suffix }` 区分 `!!js` / `!!binary` / `!custom`，`scanner::Token` 额外给 `Anchor(名字)` / `Alias(名字)`：`saphyr-parser` 只给 anchor 编号、scanner 不公开，`Alias *x must follow its anchor` 与 `Unresolved alias: *x` 这两条文案就只能靠扫源码猜；④ **不通过**——两个候选的 `YamlEmitter` 都不输出 anchor / alias（`Yaml::Alias(_) => Ok(())` 静默丢掉；`saphyr` 只有双引号开关、没有行宽）。④ **已由 loader 自建的 emitter 满足**（m2_dev_yaml 第二段，2026-12-18 落地）：`crates/cordis-loader/src/emit.rs` 的 `stringify(value, options, policy)` 一个骨架，`AliasPolicy::Expand`（`stringify_entries`）**不输出 alias**、`AliasPolicy::Preserve`（`dump_include`）对共享节点输出 `&ref1` / `*ref1`，`lineWidth` 默认 80、`-1` 关折叠；④ 的可观察性由 `crates/cordis-loader/tests/emit.rs` 的 6 条断言守住（S-YML-04）。为什么自建而不是换 crate：D-M2-19 的 alias 策略依赖 `ConfigValue` 的 `Rc` 身份，第三方 emitter 的值模型装不下共享节点——解析侧一门标准（YAML 1.2 事件语法）交给 crate，写回侧 ~200 行的引号 / 折行 / alias 开关是我们自己的；`.json` 走同一条解析。
 
 **CI 增加**：`cargo test -p cordis-loader`（新）、`cargo tree` 三条断言（写进 `Makefile` 的 `ci` 目标或 `scripts/`，谁加都行，但必须有门禁）、`make lint-wiki` 仍跑。
 
@@ -758,7 +766,7 @@ ConfigValue = Null | Bool | Int | Float | Str(Rc<str>) | Array(Rc<Vec<ConfigValu
 | U-2 | `group` / `include` 的载体在 M2 落、插件包在 M3；roadmap §5 写的「group、include 插件」与 M2 工作项 5 有重叠 | **已决（负责人 2026-12-18）：归属 M2，M3 只做插件包形态**；roadmap v0.5 §5 / §9 已改 | 已落 roadmap v0.5 与 wiki D16 |
 | U-3 | 契约里 API-15 / API-16 的签名（`handle.load_plugin(PluginSource, Value)`）与 loader 的 entry 树模型对不上 | CTO 在契约 v1.4 里定稿 | 改用本方案 §7.1.2 的 entry 树面；建议措辞见附录 B 第 5 条 |
 | U-4 | 账本待补 S13–S19：本方案已把 S14 / S15 / S16 定掉（§6.1），**S13 / S17 / S18 / S19 要随实现补齐** | 实现者：`docs/parity-schema.md` 就地加行，且**必须与实现同批提交**（缺行不算完成） | 施工时补齐；已定的四条先落 v0.2 的行 |
-| U-5 | YAML crate 的具体选型（名字 + 版本） | **已决（实现者，2026-12-18，m2_dev_yaml 的 spike）：`yaml-rust2` 0.13.2，只取解析面**；①②③ 实测通过，④ 由 loader 自建的 emitter 满足（第二段）；四条判据的实测结论见 §9.1 | 判据写死；选型进 PR 描述与账本 |
+| U-5 | YAML crate 的具体选型（名字 + 版本） | **已决（实现者，2026-12-18，m2_dev_yaml 的 spike）：`yaml-rust2` 0.13.2，只取解析面**；①②③ 实测通过；④ 两个候选的 emitter 都不过（不输出 anchor / alias），改由 loader 自建的 emitter 满足——本段（m2_dev_yaml 第二段，2026-12-18）已落地并实测可观察：`crates/cordis-loader/src/emit.rs` 的 `AliasPolicy` 一个开关，`tests/emit.rs` 6 条；四条判据的实测结论见 §9.1 | 判据写死；选型进 PR 描述与账本 |
 
 ### 11.4 退出条件（方案级 kill criteria）
 

@@ -15,6 +15,13 @@
 - **Patch**：按顺序应用；`insert` 条目立即建索引，同一 patch 列表后续项可覆盖；未命中告警跳过（`docs/technical-design.md#边插入边索引`）。
 - 配置热重读：diff → 最小化重挂载；观察 entry 初始化/状态/错误。
 
+## YAML 方言与源码位置 / alias 两条策略
+
+- **方言**：YAML 1.2 core（`yes` / `on` 是字符串、`0123` 是十进制 123）；`.json` 与 `.yaml` / `.yml` 走**同一条解析**。`!!js` 是认识的 tag 但**不求值**（D9）：报 `config.expression_unsupported` 并带源位置。位置 1 基行、列按 UTF-16 code units。入口 `crates/cordis-loader/src/yaml.rs#parse_entry_yaml`，位置与报错形状是 `crates/cordis-loader/src/yaml.rs#SourceLocation` 与 `crates/cordis-loader/src/yaml.rs#format_location`（`file:line:column`）。
+- **两条写回路径只差一个 alias 开关**（D-M2-19）：`stringify_entries`（entry 列表 / patch 片段）**不输出 alias**，重复结构写全；`Include::dump` 的序列化面**保留共享**，同一 `Rc` 节点第二次出现写 `*alias`、首次带 `&anchor`。两条都走同一个骨架 `crates/cordis-loader/src/emit.rs#stringify`，策略是 `crates/cordis-loader/src/emit.rs#AliasPolicy`——不各写一份，否则写回形状会漂移。序列化自建：YAML crate 的 emitter 不输出 anchor / alias（选型见 `docs/tech/m2-config-loader-design-v1.0.md#§9.1`）。
+- **位置链三支**（`Entry::get_location` 的数据层，entry 树那张卡接上）：文件本身 `crates/cordis-loader/src/locate.rs#Locator::file`、patch 覆盖（父 entry 的 `config.patches[i]`）`crates/cordis-loader/src/locate.rs#Locator::patch_override`、patch 内嵌（`insert` / `config` 前缀）`crates/cordis-loader/src/locate.rs#Locator::patch_embedded`；**运行时改过、还没落盘的值没有位置**（`crates/cordis-loader/src/locate.rs#Locator::runtime`）。
+- **别碰**：写回不产出 `!!js`（D9）；整数与浮点分开存（`crates/cordis-loader/src/value.rs#ConfigValue` 的 `Int` / `Float` 不互变，账本 S21）；`cordis-loader` 不出现 `std::fs`（不变式 6）。列号口径：行号恒准，集合节点的列是 yaml-rust2 给的 marker（块映射落在首个键之后的冒号上），带 tag 的节点取「值」的起点。
+
 ## 验收（M2，issue #3）
 
 - 含 group/include/patch/isolate 的示例配置正确装配。
