@@ -215,6 +215,12 @@ fn aliases_follow_the_dsh_seek_rules() {
         locate(&[at(0), key("config"), key("label"), key("deeper")]),
         (6, 17)
     );
+    // 跳过去之后下一段取不到：回退到跳转**前**的持有位置（`scoped` 键，第 5 行第 5 列）——
+    // dsh 的 `anchor` 只在成功下降时更新（index.ts:223 / :235），不是锚点定义里的 `defaults`。
+    assert_eq!(
+        locate(&[at(0), key("config"), key("scoped"), key("missing")]),
+        (5, 5)
+    );
 }
 
 // 序列项上的别名：取别名自己（索引路径的那一项，dsh 的 `anchor = item.range`）。
@@ -231,6 +237,8 @@ fn aliases_in_sequence_items_point_at_the_alias() {
     assert_eq!(locate(&[at(3)]), (4, 3));
     // 穿过别名的路径落到锚点定义里（`- &row {value: 1}` 里 1 在第 3 行第 16 列）。
     assert_eq!(locate(&[at(3), key("value")]), (3, 16));
+    // 序列项上的集合别名，下一段取不到：回退到 `*row` 自己（dsh 的 anchor = item.range，第 4 行第 3 列）。
+    assert_eq!(locate(&[at(3), key("missing")]), (4, 3));
 }
 
 // 跨行锚点：锚点在键上、定义体在下一行；别名指向它时路径停在别名取键、穿过去才到定义。

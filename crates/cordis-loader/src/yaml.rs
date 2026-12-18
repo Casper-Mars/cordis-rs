@@ -213,6 +213,8 @@ pub struct Document {
 struct NodeSpan {
     path: Vec<PathSeg>,
     offset: usize,
+    /// 这是个标量节点（`:235` 的 `isScalar(node)` 那一档）；集合与别名节点为 `false`。
+    scalar: bool,
 }
 
 impl Document {
@@ -239,48 +241,61 @@ impl Document {
     /// 路径 → 源码位置（dsh 的 `seek` 口径）：返回**最深的已存在祖先**的起始位置；
     /// 路径为空返回根节点的位置。空文档不会产出 `Document`，所以这里总是有根。
     ///
-    /// 别名照 dsh 的方式走，不复制子树（成本 O(路径长)）：
+    /// 别名照 dsh 的方式走，**不复制子树**（每步线性扫 `nodes` 与 `alias_sites`，成本
+    /// O(路径长 × (节点数 + 别名数))）：
     ///
     /// - 路径**穿过**别名（还有下一段要走）时改在锚点定义里继续走——dsh 循环头
     ///   `node = node.resolve(document)`；
     /// - 路径**停在**别名上时不解析——dsh 收尾 `isScalar(node) ? node.range : anchor` 里
     ///   `node` 还是 Alias，`isScalar` 为假 ⇒ 取别名节点记下的位置（映射值 = 持有它的键、
-    ///   序列项 / 根 = 别名自己）。
+    ///   序列项 / 根 = 别名自己）；
+    /// - 跳过去之后**下一段取不到**时回退到跳转前的持有位置（dsh 的 `anchor` 只在成功下降时
+    ///   更新，`:223` / `:235`）；只有跳过去的定义节点自己是标量时才取那个标量的位置。
     ///
     /// 位置口径的规则正本见设计 §8.7 的「位置口径」条。
     pub fn locate(&self, path: &[PathSeg]) -> Option<SourceLocation> {
         let mut base: Vec<PathSeg> = Vec::new();
         let mut remaining = path;
         let mut hops = 0usize;
-        loop {
-            if remaining.is_empty() {
-                break;
-            }
+        // 答案取哪个节点的 offset：`anchor` 的角色——成功下降一步就换成那一层；跳过别名后只有
+        // 「定义节点自己是标量」才换（集合沿用跳转前的那个持有位置）。
+        let mut answer = base.clone();
+        while !remaining.is_empty() {
             // 还要往下走：当前节点若是别名，跳到锚点定义（环保护：超过跳数就停在这一层）。
             if let Some(target) = self.alias_target(&base) {
                 let Some(definition) = target.path.clone() else {
-                    // 键上的锚点在模型里没有节点路径：dsh 那边解析成标量后返回它自己的 range。
+                    // 键上的锚点在模型里没有节点路径：实现直接返回键的位置（结果与 dsh 一致——
+                    // dsh 解析出来的是键那个标量，`:235` 返回它的 range）。
                     return Some(self.location_at(target.offset));
                 };
                 hops += 1;
                 if hops > MAX_ALIAS_HOPS {
                     break;
                 }
+                let scalar = self
+                    .nodes
+                    .iter()
+                    .find(|node| node.path == definition)
+                    .is_some_and(|node| node.scalar);
+                if scalar {
+                    answer = definition.clone();
+                }
                 base = definition;
                 continue;
             }
             let mut next = base.clone();
             next.push(remaining[0].clone());
-            // 这一段不存在 ⇒ 停在这一层（最深的已存在祖先）。
+            // 这一段不存在 ⇒ 停在这一层（最深的已存在祖先）：答案就是 `anchor` 那个位置。
             if !self.nodes.iter().any(|node| node.path == next) {
                 break;
             }
             base = next;
+            answer = base.clone();
             remaining = &remaining[1..];
         }
         self.nodes
             .iter()
-            .find(|node| node.path == base)
+            .find(|node| node.path == answer)
             .map(|node| self.location_at(node.offset))
     }
 
@@ -895,6 +910,7 @@ impl<'a> Builder<'a> {
         self.nodes.push(NodeSpan {
             path: node_path.clone(),
             offset: node_position,
+            scalar: is_scalar,
         });
         if anchor != 0 {
             // 记下定义：路径穿过别名时改到这里继续走（定义节点的路径 + 它自己的起点），见设计 §8.7。
