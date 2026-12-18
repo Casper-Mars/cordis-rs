@@ -142,7 +142,6 @@ fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
             "#[derive(Config)] 不支持带泛型参数的配置结构体：schema 要在编译期给出确定的形状",
         ));
     }
-    reject_serde_rename(&input.attrs)?;
     let named = match &input.data {
         Data::Struct(data) => match &data.fields {
             Fields::Named(named) => named,
@@ -172,6 +171,9 @@ fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
             ))
         }
     };
+    // 形状检查之后再查 serde 改名：枚举 / 元组结构体带 rename_all 时报的是「不支持的形状」，
+    // 而不是被 rename 报错掩盖真实原因。
+    reject_serde_rename(&input.attrs)?;
 
     let mut specs = Vec::new();
     for field in &named.named {

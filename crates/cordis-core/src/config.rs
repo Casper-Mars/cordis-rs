@@ -63,7 +63,8 @@ pub trait Config: Sized + Clone + 'static {
 
     /// volatile 引用枚举（K11）：`(路径, 类型擦除句柄)`；默认空（没有 volatile 引用的配置）。
     ///
-    /// `#[derive(Config)]` 生成它；手写实现可以按自己的字段返回。
+    /// `#[derive(Config)]` 只在配置结构体含 `Volatile<T>` 字段时生成它；不含时走本默认实现（空列表）。
+    /// 手写实现可以按自己的字段返回。
     fn volatile_refs(&self) -> Vec<(ConfigPath, VolatileHandle)> {
         Vec::new()
     }
