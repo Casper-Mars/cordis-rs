@@ -1,6 +1,6 @@
 [package]
 name = "cordis-loader"
-description = "Cordis V4 的装载层：entry 树 / patch / include / YAML / 解析；文件读写只走注入的 FileStore 接口（不变式 6）"
+description = "Cordis V4 的装载层：entry 树 / patch / include / YAML / 解析；文件读写与模块解析只走注入的 FileStore / PluginResolver 接口（不变式 6）"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,3 +8,6 @@ rust-version.workspace = true
 [dependencies]
 # 依赖面按 docs/tech/m2-config-loader-design-v1.0.md §9.1：只允许 cordis-core 与 serde_json
 # （后续卡再加 entry 树 / YAML 用到的那部分），不放异步运行时、HTTP 或 fs crate。
+# 插件 trait / Context / Fiber / CordisError 与插件配置值（Value）。
+cordis-core = { path = "../cordis-core" }
+serde_json = "1"

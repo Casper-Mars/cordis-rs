@@ -57,10 +57,10 @@
 | API-18 | `schema::{SchemaNode, SchemaMeta, ResolveOptions, resolve, simplify, ValidationError, Issue, Volatile<T>, VolatileHandle, ConfigPath, ResolvedConfig}`；`#[derive(Config)]`（core re-export） | schema 的数据模型、解析、简化、错误与 volatile 引用类型 | K10、K11、L1、L3、L12 | M2 |
 | API-19 | `Fiber::resolve_config(&Value) -> Result<ResolvedConfig, ValidationError>`（纯函数）；`Fiber::config_raw()`、`Fiber::effective_config()`、`Fiber::update(config)` 的两段式语义 | 配置两段式：raw 保留 / 候选解析纯 / 发布点唯一 / 惰性解析 | K10 | M1（面）/ M2（两段式） |
 | API-20 | `ContextKey<T>`、`ctx.annotate / annotation`、`ScopeCell`（`replace_isolate / replace_intercept / replace_parent`）、`ctx.with_scope_cell`、`Context::mint_label()` | entry 标记与 base 地址的承载（注解）；entry 节点上唯一可变的覆盖板（祖先覆盖链仍不可变） | K1、K2、K12、L4 | M2 |
-| API-21 | `fs::FileStore`（读整文件 / 写整文件并支持按预期内容的原子比较并写）、`fs::WriteOutcome`、`fs::FileError`、`fs::MemoryFileStore` | 文件访问注入；loader 唯一碰文件的方式（不变式 6 不开口子） | L6、L8、L12 | M2 |
-| API-22 | `resolve::{PluginResolver, ScopeKey, PluginFactory, PluginId, ResolveError}`、`Loader::builtins()`（预置 `cordis:group` / `cordis:include`） | 静态模块解析、项目 scope 缓存与内置名（数据契约） | L10（静态） | M2 |
+| API-21 | `fs::FileStore::{read(&Path) -> Result<String, FileError>, write(&Path, &str, Option<&str>) -> Result<WriteOutcome, FileError>}`、`fs::WriteOutcome::{Written, Stale}`、`fs::FileError::{NotFound, PermissionDenied, Other(String)}`、`fs::MemoryFileStore` | 文件访问注入；loader 唯一碰文件的方式（不变式 6 不开口子）；`expected = Some(text)` 是原子比较并写 | L6、L8、L12 | M2 |
+| API-22 | `resolve::{PluginResolver（scope_of(&Path) -> ScopeKey；resolve(&ScopeKey, &str) -> Result<Rc<dyn PluginFactory>, ResolveError>）, ScopeKey, PluginFactory（对象安全：spawn(&Context, Value) -> Result<Fiber, CordisError>；`Plugin` 是 `Sized` 的，写不出 `Rc<dyn Plugin>`）, plugin_factory, PluginId, ResolveError::{ModuleNotFound{name}, Other(String)}, StaticResolver, Builtins / BuiltinKind, ScopeMarkers, resolve_name}`、`Loader::builtins()`（预置 `cordis:group` / `cordis:include`；`Loader::builtins()` 本体属 Loader 卡，数据出处是 `resolve::Builtins::preinstalled`） | 静态模块解析、项目 scope 缓存（失败不缓存）与内置名（数据契约）；`resolve_name` 是「内置名 → 相对路径按 base 解析成绝对路径 → 宿主解析器」的优先级入口 | L10（静态） | M2 |
 | API-23 | `patch::{PatchOptions, PatchResult, PatchIndex, EntryOwner, apply_patches, route_journal, ensure_ids, ensure_insert_ids}` + `apply_entry_patches`（`apply_patches` 的再导出） | patch 组合算法唯一一份实现 | L7、L13（算法部分） | M2 |
-| API-24 | `cordis_runtime::StdFileStore`（`impl FileStore`，feature `std-fs` 默认开） | 默认文件实现（临时文件 + 替换 + 有限重试 + 原子比较并写）；本仓库唯一直接调 `std::fs` 的库位置 | 不变式 6 | M2 |
+| API-24 | `cordis_runtime::StdFileStore`（`impl FileStore`，feature `std-fs` 默认开；`--no-default-features` 仍能编） | 默认文件实现（临时文件 + 替换 + 有限重试 + 原子比较并写）；本仓库唯一直接调 `std::fs` 的库位置 | 不变式 6 | M2 |
 
 ## 3 v1.0 移出的条目（dsh 产品层，不在目标）
 

@@ -25,6 +25,7 @@
 | `wiki/` | 知识层：改哪儿 / 别碰哪儿 / 为什么。入口 `wiki/index.md`；锚点 `路径#符号`，`make lint-wiki` 校验 |
 | `scripts/lint-wiki.sh` | wiki 自检脚本 |
 | `crates/cordis-core/` | 内核 crate（对象模型 + 服务表 + 事件总线）：`src/` 12 个模块 + `tests/` **13 个用例文件**（api_signatures / effect_lifecycle / events / failure_isolation / fiber_state / internal_events / liveness / ownership / plugin_events / reentrant / scope / services / waits）+ `tests/support/` 测试驱动（实现 `LocalSpawner`）：行为基线 T-LIFE-* / S-*、签名用例、句柄释放与驱动不变量 |
+| `crates/cordis-loader/` | 装载层 crate（M2）：`src/` 2 个模块（`fs` / `resolve`）+ `tests/` 2 个用例文件（fs / resolve）：`FileStore` 注入接缝（API-21）与 `PluginResolver` / `StaticResolver` / `cordis:` 内置名（API-22，`cargo tree -p cordis-loader -e normal` 无异步运行时 / fs crate）；entry 树 / patch / include / YAML / 观察由后续卡落地 |
 | `crates/cordis-runtime/` | 执行器 crate（`src/` 3 个模块 + `lib.rs`）：`Runtime` / `RuntimeBuilder` / `RuntimeHandle`（API-9、API-10）、`RuntimeConfig`（API-11）、Logger 门面的 sink 接线与 `log_level` 阈值（本仓库唯一依赖 tokio 的地方）；`tests/` 4 个用例文件（api_signatures / exec / logging / hello）+ `tests/support/` |
 | `crates/cordis-runtime/examples/hello.rs` | **hello plugin 示例**：一份 hello plugin 定义（声明依赖 `hello.formatter` / 提供 `hello.greeter` 服务 / 监听 `hello/ping` 事件 / 卸载清理 effect）+ `run()` 走完「建 Runtime → 装载 → 补依赖 → 触发事件 → 卸载 → 关 Runtime」；`cargo run -p cordis-runtime --example hello` 打印观察面；`tests/hello.rs` 用 `#[path]` 收它进来做断言（卸载后监听 0 条、effect 清空、服务退出表、清理闭包写了日志） |
 | `Makefile` / `rust-toolchain.toml` / `.github/workflows/ci.yml` | 人用的 make 入口、工具链 pin、CI（lint / test 两个 job） |
@@ -38,11 +39,11 @@
 cargo fmt --all -- --check                              # 风格门：rustfmt 默认风格（仓库不放 rustfmt.toml）
 cargo clippy --workspace --all-targets -- -D warnings   # lint 门：warning 也当红
 cargo doc --workspace --no-deps                         # 文档门：rustdoc 断链会红
-cargo build --workspace                                 # 构建两个 crate 的 lib 单元（拒绝项：`missing_docs` / `missing_debug_implementations` / `forbid(unsafe_code)`，见本文件 §3 末尾）；示例与测试不在这条里编
+cargo build --workspace                                 # 构建各 workspace 成员的 lib 单元（拒绝项：`missing_docs` / `missing_debug_implementations` / `forbid(unsafe_code)`，见本文件 §3 末尾）；示例与测试不在这条里编
 cargo build --workspace --all-targets                   # 连示例与测试一起编译（hello 示例的编译面就是这条；`cargo test --workspace` 也会编它）
 cargo test -p cordis-core                               # 行为基线（T-LIFE-* / S-*）、签名用例（API-*）、句柄释放（ownership）与驱动不变量（liveness）
 cargo test -p cordis-runtime                            # 执行器（S-EXEC / S-FAIL-02）、签名用例与 hello plugin 示例测试
-cargo test --workspace                                  # 全量回归：core + runtime 的用例与 doctest
+cargo test --workspace                                  # 全量回归：core + loader + runtime 的用例与 doctest
 cargo run -p cordis-runtime --example hello             # hello plugin 示例：装载 → 触发事件 → 卸载 → 打印清理观察面
 cargo tree -p cordis-core -e normal                     # 依赖边界：std + futures trait + serde / serde_json + cordis-core-macros；无 tokio / 异步运行时 / HTTP / fs
 cargo tree -p cordis-loader -e normal                   # 依赖边界：无 tokio、无 fs crate（文件读写走注入接口）

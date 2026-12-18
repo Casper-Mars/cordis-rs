@@ -139,6 +139,26 @@
 - `packages/host/directory-picker-auto/tests/loader-composition.spec.ts`：`T-LOADERCOMP-06` — terminal debounced-write failure 在 teardown owner 处重新抛出（M2/M3）。
 - `packages/boot/plugin-manager/tests/patch.spec.ts`：保留注释/表达式/无关配置/最后覆盖；缺失 patch 文件创建并追加在 insert 后；name 断言覆盖；读失败不把目录覆盖成配置；最后匹配 named override 更新；M2/M3。
 
+### 3.5 解析与项目 scope（L10 静态；`scripts/cordis-loader-resolve.spec.ts` 5 条）
+
+**状态（2026-12-18，m2_dev_seams 第 2 段）**：S-RES-01 / S-RES-02 已移植，落点 `crates/cordis-loader/src/resolve.rs` + `crates/cordis-loader/tests/resolve.rs`；S-FS-01 只落 FileStore 分支（`crates/cordis-loader/tests/fs.rs` 的 `MemoryFileStore` + `crates/cordis-runtime/tests/file_store.rs` 的 `StdFileStore`），`flush()` 的 `loader.persistence` 错误归 Include 卡。
+
+**口径（D-M2-17）**：不复刻 Node 解析器的 `.cordis/resolve.mjs` 生成与 rename 重试；Rust 无 Node 内建模块（`node:path`）、无 `package.json` 的 `imports` / `exports` / self-reference 解析。上游 5 条逐条处置：
+
+| 上游用例（`scripts/cordis-loader-resolve.spec.ts`） | 处置 | 原因 / Rust 落点 |
+| --- | --- | --- |
+| loads import-only dependencies, subpaths and package mappings from the config project | 不适用（包解析）+ 可映射部分已落 | 不读 `package.json`、不扫 `node_modules`、不生成 `.cordis/resolve.mjs`（D-M2-17）；可映射的「项目内注册名在 base 的 scope 里解析 + 缺模块报 `ModuleNotFound`」落 `registered_name_resolves_from_the_static_registry_within_the_projects_scope` / `missing_name_and_missing_relative_path_are_module_not_found_at_the_entry_name` |
+| keeps project scopes independent and shares concurrent resolution within one scope | 已映射（S-RES-02） | `scope_of` 从 base 目录向上找项目标记得 `ScopeKey`；同 scope 命中缓存、不同 scope 各自缓存（`same_scope_reuses_the_cached_factory_and_skips_the_registry` / `different_scopes_keep_independent_cache_entries`）；并发不适用：解析是单线程同步的 |
+| imports relative, URL and builtin specifiers without changing their identity | 已映射（S-RES-01） | 相对路径按 base 解析成绝对路径后交宿主解析器（`relative_path_is_resolved_against_the_base_and_handed_to_the_resolver_as_an_absolute_path`）；`cordis:group` / `cordis:include` 走内置名表（`builtin_names_resolve_from_the_data_contract_without_consulting_the_resolver`）；URL 与 Node 内建模块（`node:path`）不适用（无 URL / 无 Node 内建；非相对非 `cordis:` 的 name 原样交宿主解析器） |
+| retains native import while helper creation is denied and retries it later | 不适用 | D-M2-17：不写 `.cordis/resolve.mjs`、不做 rename 重试；「失败之后下一轮能成功」映射到失败不缓存（`failed_resolution_is_not_cached_and_retrying_after_register_succeeds`） |
+| retains native import without a file-backed package scope | 不适用 | Rust API 的 base 就是文件系统路径（没有 URL / 缺省 base 形态；base 缺省由 EntryTree 卡定）；可映射口径：没有项目标记时 scope 退到 base 目录自身（最保守一档，`scope_of_falls_back_to_the_base_directory_when_no_marker_exists`） |
+
+| ID | 状态 | 落点 |
+| --- | --- | --- |
+| S-RES-01 | 已移植（2026-12-18） | `crates/cordis-loader/tests/resolve.rs`：内置名命中与缺失、相对路径按 base 解析成绝对路径、项目内注册名、找不到报 `ModuleNotFound` 且 `name` 是 entry 的 specifier、其它错误走 `Other` |
+| S-RES-02 | 已移植（2026-12-18） | 同文件：同 scope 命中缓存（`lookups` / `cache_hits` 可观察）、不同 scope 不共享、失败不缓存且登记后重试成功、`scope_of` 向上找项目标记（无标记退 base 目录） |
+| S-FS-01 | 部分移植（FileStore 分支已落；`flush()` 的 `loader.persistence` 归 Include 卡） | `crates/cordis-loader/tests/fs.rs`（读 / 写 / 不存在 / 只读 / Stale，`MemoryFileStore`）与 `crates/cordis-runtime/tests/file_store.rs`（`StdFileStore` 同一套断言） |
+
 ## 4. HMR 与配置监听（M3）
 
 ### 4.1 `packages/boot/hmr/tests/modules.spec.ts`（16 个用例）
