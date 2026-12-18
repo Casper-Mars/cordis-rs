@@ -22,6 +22,7 @@ use std::task::{Context as TaskContext, Poll, Waker};
 use futures_util::future::LocalBoxFuture;
 
 use crate::error::{CordisError, ErrorCode};
+use crate::event::EventBus;
 use crate::fiber::PluginRuntime;
 use crate::logger::{LogLevel, LogSink, Logger};
 
@@ -71,6 +72,8 @@ pub(crate) struct KernelState {
     pub(crate) spawner: Option<Weak<dyn LocalSpawner>>,
     pub(crate) log_sink: RefCell<Option<Rc<dyn LogSink>>>,
     pub(crate) runtimes: RefCell<HashMap<PluginKey, Rc<PluginRuntime>>>,
+    /// 事件总线（API-5；K8、K9）：每个内核一份，监听归 fiber（注册成 effect）。
+    pub(crate) events: EventBus,
 }
 
 impl KernelState {
@@ -84,6 +87,7 @@ impl KernelState {
             spawner,
             log_sink: RefCell::new(None),
             runtimes: RefCell::new(HashMap::new()),
+            events: EventBus::new(),
         })
     }
 

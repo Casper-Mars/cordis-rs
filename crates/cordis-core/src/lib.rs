@@ -18,9 +18,44 @@
 //!
 //! ## 语义来源
 //!
-//! 设计 `docs/tech/m1-kernel-design-v1.1.md` §6.2 / §6.4 / §6.5 / §7.1 / §7.3 / §7.4；
-//! parity 的 K1–K7、K12、K13（门面部分）、K16；行为用例 `docs/test-baseline.md` §1；
+//! 设计 `docs/tech/m1-kernel-design-v1.1.md` §6.2 / §6.4 / §6.5 / §6.6 / §7.1 / §7.2 / §7.3 /
+//! §7.4；parity 的 K1–K9、K12、K13（门面部分）、K16；行为用例 `docs/test-baseline.md` §1；
 //! 契约 `docs/embedding-contract.md` §2.1 / §2.2。
+//!
+//! ## 例子：事件与派发（API-5）
+//!
+//! 事件是类型化描述符，监听是三种形态之一的 hook；派发要显式给 `EventScope`（没有 thisArg）。
+//!
+//! ```
+//! use cordis_core::{Context, Event, EventScope, Hook, Next};
+//!
+//! #[derive(Clone, Debug, PartialEq)]
+//! struct Ping {
+//!     n: i32,
+//! }
+//!
+//! let root = Context::root();
+//! let ping: Event<Ping> = Event::new("demo/ping");
+//!
+//! // plain：给 emit / parallel
+//! root.on(ping, Hook::plain(|payload: &Ping| {
+//!     assert_eq!(payload.n, 1);
+//!     Ok(())
+//! })).expect("注册监听");
+//! root.emit(&ping, Ping { n: 1 }, EventScope::Unfiltered).expect("同步派发");
+//!
+//! // waterfall：监听包住 next，不调 next 即否决
+//! let pipe: Event<Ping> = Event::new("demo/pipe");
+//! root.on(pipe, Hook::waterfall::<i32, _>(|_payload: &Ping, next: Next<i32>| Ok(next.call()? + 1)))
+//!     .expect("注册 waterfall 监听");
+//! let out = root
+//!     .waterfall(&pipe, Ping { n: 0 }, EventScope::Unfiltered, || 41)
+//!     .expect("waterfall 派发");
+//! assert_eq!(out, 42);
+//!
+//! // 监听归 fiber：dispose 之后总线里不留它（`Context::event_hook_count` 是判据）
+//! assert_eq!(root.event_hook_count_of(0), 2);
+//! ```
 //!
 //! ## 例子：作用域树与日志门面（API-1、API-8）
 //!
@@ -97,16 +132,20 @@ mod config;
 mod context;
 mod effect;
 mod error;
+mod event;
 mod fiber;
 mod inject;
 mod kernel;
 mod logger;
 mod plugin;
 
+pub mod internal;
+
 pub use config::Config;
 pub use context::{Context, InterceptValue, Label, ServiceName};
 pub use effect::{Disposer, DisposerFuture, EffectId, EffectScope, EffectSnapshot};
 pub use error::{ConfigError, CordisError, ErrorCode};
+pub use event::{EmitError, Event, EventScope, Hook, HookForm, HookOptions, Next};
 pub use fiber::{Fiber, FiberState};
 pub use inject::Inject;
 pub use kernel::LocalSpawner;

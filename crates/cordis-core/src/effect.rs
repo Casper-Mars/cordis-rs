@@ -128,6 +128,11 @@ impl Disposer {
         }
     }
 
+    /// 这个 Disposer 背后的 effect 节点（用户自己造的 Disposer 没有）。
+    fn effect_node(&self) -> Option<Rc<EffectNode>> {
+        self.inner.effect.borrow().as_ref().and_then(Weak::upgrade)
+    }
+
     /// effect 节点的清理句柄：dispose 这个 Disposer 等于清掉该 effect 的整棵子树。
     pub(crate) fn for_effect(node: &Rc<EffectNode>, hook: PanicHook) -> Self {
         let handle =
@@ -855,6 +860,17 @@ fn attach_effect(ctx: &Context, owner: Option<Rc<EffectNode>>, node: Rc<EffectNo
         Some(parent) => parent.children.borrow_mut().push(node),
         None => ctx.fiber_cell().effects.borrow_mut().push(node),
     }
+}
+
+/// 回滚一个刚注册、还没被依赖的顶层 effect（§internal/plugin§ 发布失败时用）。
+///
+/// 只从归属列表摘掉，**不跑它的清理**：调用方（§create_plugin_fiber§ 的回滚）自己已经收了尾，
+/// 再跑一次清理等于让被回滚的那个 disposer 第二次生效。
+pub(crate) fn rollback_registered_effect(ctx: &Context, disposer: &Disposer) {
+    let Some(node) = disposer.effect_node() else {
+        return;
+    };
+    detach_effect_from_cell(&ctx.fiber_cell(), &node);
 }
 
 fn detach_effect(ctx: &Context, node: &Rc<EffectNode>) {
