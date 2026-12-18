@@ -92,6 +92,14 @@ impl KernelState {
         Logger::new(Rc::from(name), None, self.clone())
     }
 
+    /// 有没有可用的执行器（注入过、而且宿主还持有它）。
+    ///
+    /// 转移的调度要先用它决定「交给执行器」还是「留给等待点」：没有执行器时不该造出一个
+    /// 无人接手的任务（否则它被丢掉时会走 `InertiaDriver` 的 Drop 收口，凭空多记一条 warn）。
+    pub(crate) fn has_spawner(&self) -> bool {
+        self.spawner.as_ref().and_then(Weak::upgrade).is_some()
+    }
+
     /// 提交任务：没有执行器（或执行器已经没人持有了）就退回调用方，执行器拒绝就记日志并回 `Rejected`。
     ///
     /// `SpawnOutcome::Parked(task)` 意味着「这一轮没有被执行器接手」——调用方自己决定怎么收：

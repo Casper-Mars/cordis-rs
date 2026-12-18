@@ -18,7 +18,7 @@ use std::rc::Rc;
 
 use cordis_core::{
     Config, ConfigError, Context, CordisError, Disposer, ErrorCode, FiberState, LocalBoxFuture,
-    Plugin,
+    LocalSpawner, Plugin,
 };
 use serde_json::Value;
 use support::{flag_waker, poll_once, poll_until_woken, Gate, RecordingSink, TestDriver};
@@ -131,8 +131,13 @@ fn a_waiter_after_an_aborted_round_is_woken_and_converges() {
 
     // 等待方 B：只在被 wake 时才复 poll
     let mut b = Box::pin(fiber.await_settled());
-    let outcome = poll_until_woken(&mut b, &waker, &woken, 32);
-    let outcome = outcome.expect("abort 之后新的等待方必须被 wake 到收敛（X1 abort 支）");
+    let outcome = poll_until_woken(
+        &mut b,
+        &waker,
+        &woken,
+        32,
+        "abort 之后新的等待方必须被 wake 到收敛（X1 abort 支）",
+    );
     assert!(outcome.is_ok(), "重排的那一轮应当成功: {outcome:?}");
     assert_eq!(fiber.state(), FiberState::Active);
     assert_eq!(applies.get(), 2, "无执行器时 apply 重跑一次");
@@ -158,8 +163,13 @@ fn a_waiter_after_a_transition_panic_is_woken_and_converges() {
         .unwrap();
     let (waker, woken) = flag_waker();
     let mut waiting = Box::pin(exploding.await_settled());
-    let outcome = poll_until_woken(&mut waiting, &waker, &woken, 32)
-        .expect("转移级 panic 之后等待方必须被 wake 到收敛（X1 panic 支）");
+    let outcome = poll_until_woken(
+        &mut waiting,
+        &waker,
+        &woken,
+        32,
+        "转移级 panic 之后等待方必须被 wake 到收敛（X1 panic 支）",
+    );
     let error = outcome.expect_err("转移级 panic 要变成 fiber 的错误");
     assert_eq!(error.code, ErrorCode::PluginPanicked);
     assert_eq!(exploding.state(), FiberState::Failed);
@@ -204,8 +214,13 @@ fn dropping_the_executor_mid_round_does_not_strand_the_waiter() {
     gate.open();
 
     // 等待方仍要被 wake 到（执行器那一支的 Drop 收口重排了一轮，归等待方驱动）
-    let outcome = poll_until_woken(&mut waiting, &waker, &woken, 32)
-        .expect("执行器被丢之后等待方必须仍被 wake 到收敛（X2）");
+    let outcome = poll_until_woken(
+        &mut waiting,
+        &waker,
+        &woken,
+        32,
+        "执行器被丢之后等待方必须仍被 wake 到收敛（X2）",
+    );
     assert!(outcome.is_ok(), "重排的那一轮应当成功: {outcome:?}");
     assert_eq!(fiber.state(), FiberState::Active);
     assert_eq!(applies.get(), 2, "归等待方重排的那一轮又 apply 了一次");
@@ -244,4 +259,65 @@ fn dropping_a_waiter_with_an_executor_does_not_replay_apply() {
     assert_eq!(applies.get(), 1, "有执行器时丢等待方不重跑 apply");
     assert_eq!(cleaned.get(), 0, "没有半注册的 effect 要清");
     assert_eq!(fiber.effects().len(), 1);
+}
+/// 接收即丢型执行器：接受任务但从不 poll、立刻丢掉（Y1 的触发方式之一；仓库自己的
+/// `api_signatures.rs::NullSpawner` 也是这种形态）。
+struct DropAllSpawner;
+
+impl LocalSpawner for DropAllSpawner {
+    fn spawn_local(&self, task: LocalBoxFuture<'static, ()>) -> Result<(), CordisError> {
+        // 连首 poll 都没跑到就丢掉
+        drop(task);
+        Ok(())
+    }
+}
+
+/// Y1：执行器在任务的**首 poll 之前**就把它丢了（接收即丢型 spawner / 执行器还没跑到就被关）。
+/// 交给执行器的就是 `InertiaDriver` 本身，所以这时候也走它的 Drop 收口：清 `inertia`、
+/// 重排一轮（归等待点），等待方被 wake 到并收敛；`state()` 不会停在 `Loading`。
+#[test]
+fn a_waiter_survives_an_executor_that_drops_the_task_before_polling_it() {
+    // 宿主留着执行器（内核只持 `Weak`）：`spawner` 这个绑定要活到这个用例结束。
+    let spawner: Rc<dyn LocalSpawner> = Rc::new(DropAllSpawner);
+    let root = Context::root_with_spawner(spawner.clone());
+    let applies = Rc::new(Cell::new(0u32));
+    let cleaned = Rc::new(Cell::new(0u32));
+    let gate = Gate::new();
+    let fiber = root
+        .plugin(
+            GatedCountingPlugin {
+                applies: applies.clone(),
+                cleaned: cleaned.clone(),
+                gate: gate.clone(),
+            },
+            Value::Null,
+        )
+        .unwrap();
+    // 创建插件时这一轮就被交给了执行器，执行器立刻丢了它 → Drop 收口把这一轮重排给等待点。
+    gate.open();
+    let (waker, woken) = flag_waker();
+    let mut waiting = Box::pin(fiber.await_settled());
+    let outcome = poll_until_woken(
+        &mut waiting,
+        &waker,
+        &woken,
+        32,
+        "执行器在首 poll 之前丢掉任务时，等待方仍要被 wake 到收敛（Y1）",
+    );
+    assert!(outcome.is_ok(), "重排的那一轮应当成功: {outcome:?}");
+    assert_eq!(fiber.state(), FiberState::Active, "不会停在 Loading");
+    assert_eq!(applies.get(), 1, "apply 跑了一次");
+    assert_eq!(fiber.effects().len(), 1);
+
+    // dispose 同样要收敛（Y1 的另一半：dispose 也会永久 Pending）。
+    let mut disposing = Box::pin(fiber.dispose());
+    poll_until_woken(
+        &mut disposing,
+        &waker,
+        &woken,
+        32,
+        "执行器在首 poll 之前丢掉任务时，dispose 也要收敛（Y1）",
+    );
+    assert_eq!(fiber.state(), FiberState::Disposed);
+    assert_eq!(cleaned.get(), 1, "卸载把 effect 清掉了");
 }

@@ -58,27 +58,29 @@ pub fn poll_once<F: Future + ?Sized>(fut: &mut Pin<Box<F>>, waker: &Waker) -> Po
 /// 用无条件复 poll 的重试照样能过）。这里是真正的事件驱动：poll 一次；返回 `Pending` 且
 /// 这一轮里**没被 wake** 就停手。
 ///
-/// 返回 `Some(output)` = 在被 wake 的驱动下跑完了；`None` = 挂住了（缺陷）。
+/// 失败口径与其它驱动一致（`block_on` / `spin_until` / `run_until_stalled` 都是 panic）：
+/// 到上限、或没被 wake 就停手时 **panic**；`what` 是调用方给的断言说明，进 panic 消息。
 pub fn poll_until_woken<F: Future>(
     fut: &mut Pin<Box<F>>,
     waker: &Waker,
     woken: &Arc<AtomicBool>,
     max_polls: usize,
-) -> Option<F::Output> {
+    what: &str,
+) -> F::Output {
     let mut polls = 0;
     loop {
         // 先清标志再 poll：poll 里触发的 wake（包括注册之后立刻 fire 的）都能被看到。
         woken.store(false, Ordering::SeqCst);
         if let Poll::Ready(output) = poll_once(fut, waker) {
-            return Some(output);
+            return output;
         }
         polls += 1;
         if polls >= max_polls {
-            return None;
+            panic!("{what}: 等待的未来在 {max_polls} 次 poll 内没有完成");
         }
         if !woken.load(Ordering::SeqCst) {
             // 没被 wake：真实执行器不会复 poll，所以这就是「挂住了」。
-            return None;
+            panic!("{what}: 等待的未来挂住了（poll {polls} 次之后没有被 wake）");
         }
     }
 }

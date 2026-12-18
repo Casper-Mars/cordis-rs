@@ -362,32 +362,36 @@ impl FiberCell {
         // - 没被 poll 就被丢（执行器还没跑就关了）：什么都没开始，不必收口（否则会在
         //   `Parked` 那条路上自递归）；
         // - poll 过之后被丢（执行器中途被关）：driver 的 `Drop` 走与等待方那一支对称的收口（X2）。
-        let task_weak = Rc::downgrade(self);
-        let task_sig = sig.clone();
-        let task: LocalBoxFuture<'static, ()> = Box::pin(async move {
-            InertiaDriver::new(task_weak, task_sig).await;
-        });
-        match self.kernel.spawn(task) {
-            SpawnOutcome::Spawned => {
-                self.inertia_inline.set(false);
-            }
-            SpawnOutcome::Parked(_) => {
-                // 没有执行器接手：这一轮在等待点来驱动之前不需要存在 future。
-                self.inertia_inline.set(true);
-                self.claimed.set(false);
-            }
-            SpawnOutcome::Rejected(error) => {
-                // 执行器拒绝：这一轮没法驱动，别把等待方挂在信号上。
-                fiber_logger(self).log_error_code(
-                    LogLevel::Error,
-                    error.code,
-                    error.message.clone(),
-                );
-                if self.error.borrow().is_none() {
-                    *self.error.borrow_mut() = Some(error);
+        // 有执行器就把它**直接交出去**（driver 本身就是被 spawn 的 future，不包 async 块）：
+        // 任务在**首 poll 之前**被丢掉时（执行器还没跑到它就被关了 / 「接收即丢」型 spawner）
+        // 也走 `InertiaDriver::drop` 的收口（Y1）；没有执行器就只留给等待点（不建 driver）。
+        if self.kernel.has_spawner() {
+            // 先记「这一轮交给执行器」：执行器若马上把任务丢掉（首 poll 之前 / 中途），
+            // Drop 里的 abort_inertia → schedule_inline 会把它改回 true，这里不能覆盖回去（Y1）。
+            self.inertia_inline.set(false);
+            let driver = InertiaDriver::new(Rc::downgrade(self), sig.clone());
+            match self.kernel.spawn(Box::pin(driver)) {
+                SpawnOutcome::Spawned => {}
+                // 检查之后执行器就没了：退回的任务没被 poll，丢它时 Drop 已经收口（清 inertia +
+                // 重排 inline 的一轮），这里不用再做什么。
+                SpawnOutcome::Parked(_) => {}
+                // 执行器拒绝：任务被丢掉时 Drop 已经重排了一轮（归等待点）；这里把拒绝的错误记上，
+                // 重排的那一轮会按 Failed 收敛（`next_step` 的 FailedCleanup 分支）。
+                SpawnOutcome::Rejected(error) => {
+                    fiber_logger(self).log_error_code(
+                        LogLevel::Error,
+                        error.code,
+                        error.message.clone(),
+                    );
+                    if self.error.borrow().is_none() {
+                        *self.error.borrow_mut() = Some(error);
+                    }
                 }
-                self.finish_inertia(sig);
             }
+        } else {
+            // 没有执行器：这一轮在等待点来驱动之前不需要存在 future。
+            self.inertia_inline.set(true);
+            self.claimed.set(false);
         }
     }
 
@@ -929,12 +933,18 @@ impl Fiber {
     /// 这一轮激活失败时返回 fiber 记录的 `error`（`plugin.*` / `config.invalid` /
     /// `lifecycle.*`，见 §7.3）；成功收敛返回 `Ok(())`。
     ///
-    /// # Cancel（丢弃这个 future）
+    /// # Cancel safety
     ///
-    /// 与 `await_settled` 同一条口径：没有执行器时丢弃它 = 中止在飞的一轮并立刻重排一轮
-    /// （在飞行的 `apply` 被丢掉，下一个等待点会先 `run_unload` 清掉半注册的 effect 再
-    /// `apply` 一次，所以**无执行器时 `apply` 可能重跑一次**）；有执行器时这一轮归执行器
-    /// 队列，丢弃等待方不影响它、`apply` 不重跑。等待方被丢掉时会记一条 warn 并重排一轮（`abort_inertia`）。
+    /// 丢弃（drop）这个 future 的语义，其余三个公开 future（`restart` / `update` / `dispose`）
+    /// 都在这条口径上（它们各自只补一句差异，见各自的小节）。
+    ///
+    /// - **没有执行器**：等待点就是这一轮的驱动者，丢弃它 = 中止在飞的那一轮（在飞行的 `apply` 被丢掉）
+    ///   并立刻重排一轮。下一个等待点会**先 `run_unload` 清掉半注册的 effect，再 `apply` 一次**——
+    ///   所以无执行器时 `apply` 可能重跑一次（`calls` 从 1 变 2，半注册的 effect 计数为 1）。
+    /// - **有执行器**：这一轮在执行器队列里，丢弃等待方**不影响它**，`apply` 不重跑。
+    /// - 丢弃等待方时会记一条 `warn` 并重排一轮（`abort_inertia`）；
+    ///   用例：`tests/liveness.rs::a_waiter_after_an_aborted_round_is_woken_and_converges`（无执行器）、
+    ///   `tests/liveness.rs::dropping_a_waiter_with_an_executor_does_not_replay_apply`（有执行器）。
     pub fn await_settled(&self) -> impl Future<Output = Result<(), CordisError>> + 'static {
         let cell = self.cell.clone();
         async move {
@@ -945,12 +955,11 @@ impl Fiber {
 
     /// 重算一轮：`revision + 1` → 重算 epoch → 等收敛。`restart()` 不清 error（K3 边界）。
     ///
-    /// # Cancel（丢弃这个 future）
+    /// # Cancel safety
     ///
-    /// 与 `await_settled` 同一条口径：没有执行器时丢弃它 = 中止在飞的一轮并立刻重排一轮
-    /// （在飞行的 `apply` 被丢掉，下一个等待点会先 `run_unload` 清掉半注册的 effect 再
-    /// `apply` 一次，所以**无执行器时 `apply` 可能重跑一次**）；有执行器时这一轮归执行器
-    /// 队列，丢弃等待方不影响它、`apply` 不重跑。`revision` 已经 +1 的那部分不回滚。
+    /// 同 [`Fiber::await_settled`] 的「Cancel safety」小节（丢弃即中止在飞一轮并重排，
+    /// 无执行器时 `apply` 可能重跑一次）；追加一条差异：`revision` 已经 +1 的那部分
+    /// **不回滚**。
     ///
     /// # Errors
     ///
@@ -975,12 +984,10 @@ impl Fiber {
     /// `update()` 是唯一清 error 的入口（K4 边界），所以它也把 `Failed` 的 fiber 救回来：
     /// 清 error 之后配置轮次变了，驱动会真的重新走一次激活（m2）。
     ///
-    /// # Cancel（丢弃这个 future）
+    /// # Cancel safety
     ///
-    /// 与 `await_settled` 同一条口径：没有执行器时丢弃它 = 中止在飞的一轮并立刻重排一轮
-    /// （在飞行的 `apply` 被丢掉，下一个等待点会先 `run_unload` 清掉半注册的 effect 再
-    /// `apply` 一次，所以**无执行器时 `apply` 可能重跑一次**）；有执行器时这一轮归执行器
-    /// 队列，丢弃等待方不影响它、`apply` 不重跑。配置已经写进去的那部分**不回滚**（`config_raw` / `config_effective` / `error` 保持写入后的状态）。
+    /// 同 [`Fiber::await_settled`] 的「Cancel safety」小节；追加一条差异：配置已经写进去的
+    /// 那部分**不回滚**（`config_raw` / `config_effective` / `error` 保持写入后的状态）。
     ///
     /// # Errors
     ///
@@ -1024,12 +1031,11 @@ impl Fiber {
     ///
     /// 根 fiber 的 `dispose()` 等于 `restart()`（K4）。
     ///
-    /// # Cancel（丢弃这个 future）
+    /// # Cancel safety
     ///
-    /// `uid` 一清就已经是 `Disposed`（不可逆），但**卸载还要靠驱动**：
-    /// 没有执行器时丢弃它 = 中止在飞的那一轮卸载并立刻重排一轮，下一个等待点会接着把它跑完；
-    /// 有执行器时那一轮在执行器队列里，丢弃等待方不影响它。
-    /// 无论哪支，**丢弃 future 不等于「卸载已完成」**——要等一次新的 `dispose()` / `await_settled()`。
+    /// 同 [`Fiber::await_settled`] 的「Cancel safety」小节；追加一条差异：
+    /// `uid` 一清就已经是 `Disposed`（不可逆），但**卸载还要靠驱动**——
+    /// 丢弃 future 不等于「卸载已完成」，要等一次新的 `dispose()` / `await_settled()`。
     pub fn dispose(&self) -> impl Future<Output = ()> + 'static {
         let cell = self.cell.clone();
         async move {
