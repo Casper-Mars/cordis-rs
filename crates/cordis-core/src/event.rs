@@ -147,6 +147,11 @@ impl HookOptions {
 ///
 /// **只能调一次**：第二次调用返回 `internal` 错误（K8）。`Clone` 共享同一个「调过了」标记，
 /// 复制一份再调也一样报错。
+///
+/// **不得逃出这次派发**：`Next<R>` 是 `'static`（链是 `Rc`），把 `next` 存起来在派发结束后
+/// 再调会重跑下游链——终端有 take-once 兜底、已移除的 hook 有 `begin` 挡着，所以不是「二次
+/// 终端」，但「重跑」本身没有语义保证。要跨派发保留就得给 `Next` 加生命周期参数，那一层等
+/// 真有消费者时再说（M1 没有）。
 pub struct Next<R> {
     inner: ChainFn<R>,
     used: Rc<Cell<bool>>,
@@ -333,7 +338,11 @@ impl fmt::Display for EmitError {
 impl std::error::Error for EmitError {}
 
 impl From<EmitError> for CordisError {
-    /// 聚合成一条 `internal` 错误：每条 listener 错误进 `details`（错误码保留在文案里）。
+    /// 聚合成一条 `internal` 错误。
+    ///
+    /// 每条 listener 错误进 `details`，格式是 `<code>: <message>`（机读码在最前，外部按
+    /// `starts_with("plugin.invalid: ")` 这类前缀就能判别，不必去猜文案；listener 自己的
+    /// 补充细节跟在括号里）。
     fn from(value: EmitError) -> Self {
         let mut error = CordisError::new(
             ErrorCode::Internal,
@@ -344,10 +353,23 @@ impl From<EmitError> for CordisError {
             ),
         );
         for detail in &value.errors {
-            error = error.with_detail(detail.to_string());
+            error = error.with_detail(detail_text(detail));
         }
         error
     }
+}
+
+/// 一条 listener 错误的可读 + 可机读文本：`<code>: <message>`（外加它自己的补充细节）。
+fn detail_text(error: &CordisError) -> String {
+    let mut text = format!(
+        "{code}: {message}",
+        code = error.code,
+        message = error.message
+    );
+    for extra in &error.details {
+        text.push_str(&format!(" ({extra})"));
+    }
+    text
 }
 
 /// 总线里的一条 hook（注册期记下签名与归属）。
@@ -398,30 +420,38 @@ impl HookEntry {
 /// 顺序即调用顺序：默认追加在末尾，`prepend` 插到同名 hook 的最前。
 pub(crate) struct EventBus {
     hooks: RefCell<Vec<Rc<HookEntry>>>,
+    /// 事件名 → 参数类型的**永久**记账（§7.2 的签名冲突判定）。
+    ///
+    /// 不跟着 hook 的来去走：同名 hook 被全部摘掉之后再注册成另一种参数类型，仍然要报
+    /// `lifecycle.event_signature_conflict`——事件名是插件 ABI 的一部分（K9），一个内核里
+    /// 不应该先后有两种含义的同名事件。
+    signatures: RefCell<Vec<(&'static str, TypeId)>>,
 }
 
 impl EventBus {
     pub(crate) fn new() -> Self {
         Self {
             hooks: RefCell::new(Vec::new()),
+            signatures: RefCell::new(Vec::new()),
         }
     }
 
     /// 注册一条 hook；同名不同参数类型 → `lifecycle.event_signature_conflict`（§7.2）。
     pub(crate) fn register(&self, entry: Rc<HookEntry>) -> Result<(), CordisError> {
         {
-            let hooks = self.hooks.borrow();
-            if hooks
-                .iter()
-                .any(|item| item.name == entry.name && item.arg != entry.arg)
-            {
-                return Err(CordisError::new(
-                    ErrorCode::LifecycleEventSignatureConflict,
-                    format!(
-                        "event {name}: already registered with a different payload type",
-                        name = entry.name
-                    ),
-                ));
+            let mut signatures = self.signatures.borrow_mut();
+            match signatures.iter().find(|(name, _)| *name == entry.name) {
+                Some((_, arg)) if *arg != entry.arg => {
+                    return Err(CordisError::new(
+                        ErrorCode::LifecycleEventSignatureConflict,
+                        format!(
+                            "event {name}: already registered with a different payload type",
+                            name = entry.name
+                        ),
+                    ));
+                }
+                Some(_) => {}
+                None => signatures.push((entry.name, entry.arg)),
             }
         }
         let mut hooks = self.hooks.borrow_mut();

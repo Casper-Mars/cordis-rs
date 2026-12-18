@@ -138,8 +138,8 @@ fn t_life_08_publish_failure_rolls_back_parent_and_runtime_ownership() {
         error
             .details
             .iter()
-            .any(|d| d.contains("listener rejected the plugin")),
-        "监听者的错误进 details：{error}"
+            .any(|d| d.starts_with("plugin.invalid: ")),
+        "监听者的错误按 <code>: <message> 进 details（机读码在最前，不靠文案子串）：{error}"
     );
     // 回滚：父子所有权那条 effect 不在父 fiber 的 effect 表里，子 fiber 也从未激活
     let effects = root.fiber().effects();
@@ -247,10 +247,13 @@ fn t_life_11_parent_dispose_during_internal_plugin_leaves_no_unpublished_child()
     let parent_handle: Rc<RefCell<Option<Fiber>>> = Rc::new(RefCell::new(None));
     let child_seen: Rc<RefCell<Option<Fiber>>> = Rc::new(RefCell::new(None));
     let parent_dispose: Rc<RefCell<Option<PendingDispose>>> = Rc::new(RefCell::new(None));
+    // 第一次 poll 是不是 Pending 也要记到闭包外断言：hook 里的 panic 会被收口成 plugin.panicked。
+    let dispose_was_pending: Rc<RefCell<Option<bool>>> = Rc::new(RefCell::new(None));
     {
         let parent_handle = parent_handle.clone();
         let child_seen = child_seen.clone();
         let parent_dispose = parent_dispose.clone();
+        let dispose_was_pending = dispose_was_pending.clone();
         root.on(
             internal::plugin(),
             Hook::plain(move |event: &PluginEvent| {
@@ -265,10 +268,7 @@ fn t_life_11_parent_dispose_during_internal_plugin_leaves_no_unpublished_child()
                     let mut pending = Box::pin(parent.dispose());
                     let (waker, _) = flag_waker();
                     let first = poll_once(&mut pending, &waker);
-                    assert!(
-                        first.is_pending(),
-                        "父的 dispose 还要等卸载收敛（这一轮还在飞）"
-                    );
+                    *dispose_was_pending.borrow_mut() = Some(first.is_pending());
                     *parent_dispose.borrow_mut() = Some(pending as PendingDispose);
                 }
                 Ok(())
@@ -302,6 +302,11 @@ fn t_life_11_parent_dispose_during_internal_plugin_leaves_no_unpublished_child()
     };
     driver.block_on(parent.await_settled()).unwrap();
 
+    assert_eq!(
+        *dispose_was_pending.borrow(),
+        Some(true),
+        "发布期间 poll 的那一下 dispose 还是 Pending：父的卸载要等这一轮收口"
+    );
     // 父：被 dispose 了，而且卸载收敛了
     assert_eq!(
         parent.state(),

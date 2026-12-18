@@ -310,29 +310,37 @@ impl FiberCell {
         FiberState::Pending
     }
 
+    /// 置一个转移中态并发一条 `internal/status`（转移中态本身就是被观察到的状态）。
     fn set_transient(self: &Rc<Self>, state: FiberState) {
         self.transient.set(Some(state));
-        self.notify_status();
+        self.notify_status(state);
     }
 
+    /// 清掉转移中态。**这里不报事件**：清掉之后去哪一态得由调用点按真实转移说清楚——
+    /// 派生式推不出来（见 `notify_status` 的文档）。
     fn clear_transient(self: &Rc<Self>) {
         self.transient.set(None);
-        self.notify_status();
     }
 
-    /// 状态观测点（§10.2）：状态真变了就发 `internal/status`（带 fiber 与旧状态）。
+    /// 状态观测点（§10.2）：把 fiber 刚**真实到达**的状态报成一条 `internal/status`（带旧状态）。
+    ///
+    /// 新状态由调用点显式给，**不取派生的 `state()`**：派生式在转移的半途会推出没发生过的
+    /// 状态——「epoch 已就绪但还没 apply」「apply 失败但 error 还没写」都会推成 `Active`（D-M1-18），
+    /// 那会糊出幻影的 `Active ↔ 非 Active` 翻转（§6.4 的失败隔离口径要求这个翻转可信）。
+    /// 只由这几处调用：置转移中态（`set_transient`）、写完 error 的失败点、`clear_transient`
+    /// 之后由调用点补报收口状态、以及 `dispose` / 回滚（`Disposed`）。
     ///
     /// 观察者失败只记日志——状态已经改了，通知失败不能把纤维卡在半成品（§8.4 的失败隔离口径）。
-    fn notify_status(self: &Rc<Self>) {
-        let current = self.state();
-        let Some(previous) = self.last_status.get() else {
-            self.last_status.set(Some(current));
-            return;
-        };
-        if previous == current {
+    fn notify_status(self: &Rc<Self>, new_state: FiberState) {
+        let previous = self.last_status.get();
+        if previous == Some(new_state) {
             return;
         }
-        self.last_status.set(Some(current));
+        self.last_status.set(Some(new_state));
+        let Some(previous) = previous else {
+            // 还没有基线（构造时已设，走不到这里）：只记基线，不报事件。
+            return;
+        };
         let payload = StatusEvent::new(Fiber { cell: self.clone() }, previous);
         if let Err(error) = dispatch_emit(
             &self.kernel,
@@ -431,6 +439,7 @@ impl FiberCell {
                 // abort 那一步刚把 `Loading` 写回来，这里必须清掉，否则 state() 会从 Failed 变
                 // Loading（Z-b；`Fiber::dispose` 里同一个理由）。
                 self.clear_transient();
+                self.notify_status(FiberState::Failed);
             }
         } else {
             // 没有执行器：这一轮在等待点来驱动之前不需要存在 future。
@@ -488,6 +497,9 @@ impl FiberCell {
         self.claimed.set(false);
         // 转移任务若被 panic 收口（没走完 drive_transitions 的收尾），转移中态也要清掉。
         self.clear_transient();
+        // 这一轮收口了：此刻的 state() 就是真实落点（转移中态已清，error / uid 都写好过）。
+        let settled = self.state();
+        self.notify_status(settled);
         sig.fire(());
         if self.retrigger.replace(false) {
             self.schedule();
@@ -616,6 +628,9 @@ impl FiberCell {
         }
         if let Some(cell) = weak.upgrade() {
             cell.clear_transient();
+            // 这一轮收敛了：此刻的 state() 是真实落点（Disposed / Failed / Active / Pending）。
+            let settled = cell.state();
+            cell.notify_status(settled);
         }
     }
 
@@ -700,8 +715,9 @@ impl FiberCell {
                 );
                 *cell.error.borrow_mut() = Some(error);
                 cell.accept_activation(&snapshot_epoch, snapshot_config_revision);
-                // 失败可观察（§8.4 的异常路径表）：状态变成 Failed 就发 internal/status。
-                cell.notify_status();
+                // 失败可观察（§8.4 的异常路径表）：状态真的到了 Failed 才发 internal/status
+                // （error 已写、卸载已收口，这里报的就是 Failed）。
+                cell.notify_status(FiberState::Failed);
             }
         }
     }
@@ -783,6 +799,8 @@ async fn run_unload(weak: &Weak<FiberCell>) {
         }
     }
     if let Some(cell) = weak.upgrade() {
+        // 只清不报：卸载收口之后去哪一态由调用点说（失败路径要等 error 写完才是 Failed，
+        // 否则这里会推出一个幻影的 Active）。
         cell.clear_transient();
     }
 }
@@ -819,7 +837,7 @@ fn inertia_task(weak: Weak<FiberCell>, sig: Rc<Signal<()>>) -> LocalBoxFuture<'s
                     }
                     // 再排一轮转移：`drive_transitions` 的 Failed 分支会先把残留清理挂完。
                     cell.retrigger_for_cleanup();
-                    cell.notify_status();
+                    cell.notify_status(FiberState::Failed);
                 },
             )
             .await;
@@ -1048,6 +1066,10 @@ impl Fiber {
     /// 同 [`Fiber::await_settled`] 的「Cancel safety」小节；追加一条差异：配置已经写进去的
     /// 那部分**不回滚**（`config_raw` / `config_effective` / `error` 保持写入后的状态）。
     ///
+    /// 失败时的字段口径：`internal/config` / `internal/commit` / `internal/update` 三条链上
+    /// 任一观察者报错都让这次更新整体失败，**一个字段都不写**（`config` / `config_raw` /
+    /// `config_effective` / `config_revision` / `error` 全保持原值，连续失败也不漂）。
+    ///
     /// # Errors
     ///
     /// - `lifecycle.inactive_context`：fiber 已 dispose。
@@ -1079,7 +1101,8 @@ impl Fiber {
             )?;
             // 2) 校验解析后的候选：不合法就停在这里，一个字段都不改。
             let typed = builder(&candidate)?;
-            // 3) internal/commit：落原始值（观察者失败 → 中止这次更新，状态不变）。
+            // 3) internal/commit：落原始值。**这一条**的观察者失败就中止更新——此刻还一个字段
+            // 都没写，所以中止之后状态确实不变。
             if let Err(error) = dispatch_emit(
                 &cell.kernel,
                 &internal::commit(),
@@ -1088,9 +1111,9 @@ impl Fiber {
             ) {
                 return Err(CordisError::from(error));
             }
-            *cell.config.borrow_mut() = Some(typed);
-            *cell.config_raw.borrow_mut() = candidate.clone();
             // 4) internal/update waterfall：这条 fiber 自己的 hook 链（K9），不调 next 即保留实例。
+            // **三次写入都在它之后**：hook 返回 Err 就整条链上抛，一个字段都不改（不会留
+            // 「config 是新值、config_effective 还是旧值」那种半截状态）。
             let decision = dispatch_waterfall(
                 &cell.kernel,
                 &internal::update(),
@@ -1100,20 +1123,26 @@ impl Fiber {
                 },
                 || UpdateDecision::Apply,
             )?;
+            // 5) 落字段：commit 已过，类型化配置与原始值总归要落（K10 的「commit 落原始值」）。
+            *cell.config.borrow_mut() = Some(typed);
+            *cell.config_raw.borrow_mut() = candidate.clone();
             if decision == UpdateDecision::Retain {
-                // 保留实例：不重挂、不清 error、不推进配置轮次。
+                // 保留实例：不重挂、不清 error、不推进配置轮次、不写 effective（它还是上次激活值）。
                 return Ok(());
             }
             *cell.config_effective.borrow_mut() = Some(candidate);
             cell.config_revision.set(cell.config_revision.get() + 1);
             *cell.error.borrow_mut() = None;
-            // error 一清就是一次状态变化（Failed → Loading），发一条 internal/status。
-            cell.notify_status();
             // 配置轮次变了就要重挂，而 epoch 可能没变（m2）：只有 refresh 没排转移时才补排一次，
             // 免得每次 update 都多起一条空转移（返工 3 minor）。
             if !cell.refresh() {
                 cell.schedule();
             }
+            // 状态观测点放在这里：清 error 之后要去哪一态由 refresh / schedule → note_loading
+            // 决定（Failed → Loading），所以不在这里抢报一个还没到的状态——此刻的 state() 已是
+            // 真实落点（要么是 note_loading 置的 Loading，要么是派生出来的 Pending）。
+            let settled = cell.state();
+            cell.notify_status(settled);
             cell.settled().await;
             cell.error.borrow().clone().map_or(Ok(()), Err)
         }
@@ -1143,12 +1172,9 @@ impl Fiber {
             // uid 一清，状态就该按 §6.4 判定顺序第一条给出 `Disposed`：之前排好但没跑的那一轮
             // 留下的 `Loading` 不能盖住它（N2）。
             cell.clear_transient();
-            *cell.epoch.borrow_mut() = Epoch::Inactive;
-            if let Some(runtime) = &cell.runtime {
-                runtime.detach(&cell);
-            }
-            // teardown 通知（internal/plugin 的 disposed 视图；§8.3 第 1 步）：
-            // 单个观察者失败不影响所有者清理与其它观察者（T-LIFE-09）。
+            // 次序照 §8.3 第 1 步：uid 清空 → 发 internal/plugin（disposed 视图）→ 摘运行记录 →
+            // epoch 变 Inactive → 发 internal/status（Disposed）。teardown 通知的失败被隔离
+            // （T-LIFE-09）：单个观察者失败不影响所有者清理与其它观察者。
             let raw = cell.config_raw.borrow().clone();
             let teardown = dispatch_emit(
                 &cell.kernel,
@@ -1166,6 +1192,12 @@ impl Fiber {
                     ),
                 );
             }
+            if let Some(runtime) = &cell.runtime {
+                runtime.detach(&cell);
+            }
+            *cell.epoch.borrow_mut() = Epoch::Inactive;
+            // 状态收口：观察者读到的 fiber 已经是最终的 Disposed 视图。
+            cell.notify_status(FiberState::Disposed);
             cell.schedule();
             cell.settled().await;
         }
@@ -1257,6 +1289,7 @@ pub(crate) fn rollback_unpublished(parent: &Context, ownership: &Disposer, cell:
         runtime.detach(cell);
     }
     cell.clear_transient();
+    cell.notify_status(FiberState::Disposed);
 }
 
 /// 插件体装载（API-3）：把 `Plugin` 擦除成运行记录 + fiber。

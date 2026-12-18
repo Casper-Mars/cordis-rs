@@ -398,7 +398,7 @@ fn s_evt_07_signature_mismatch_is_skipped_and_logged() {
     let sink = RecordingSink::new();
     root.install_log_sink(Rc::new(sink.clone()));
     let plain_calls = Rc::new(Cell::new(0));
-    {
+    let plain_disposer = {
         let plain_calls = plain_calls.clone();
         root.on(
             ask(),
@@ -407,9 +407,10 @@ fn s_evt_07_signature_mismatch_is_skipped_and_logged() {
                 Ok(())
             }),
         )
-        .unwrap();
-    }
-    root.on(ask(), Hook::query::<i32, _>(|_: &Ping| Ok(Some(7))))
+        .unwrap()
+    };
+    let query_disposer = root
+        .on(ask(), Hook::query::<i32, _>(|_: &Ping| Ok(Some(7))))
         .unwrap();
 
     // bail 只跑 query 形态：plain hook 被跳过 + 记一次告警
@@ -439,6 +440,23 @@ fn s_evt_07_signature_mismatch_is_skipped_and_logged() {
         .unwrap_err();
     assert_eq!(error.code, ErrorCode::LifecycleEventSignatureConflict);
     assert_eq!(root.event_hook_count(), 2, "被拒的注册不留条目");
+
+    // 签名记账是**永久**的（K9 的事件名是 ABI）：把同名的 hook 全摘掉之后，换成另一种参数类型
+    // 注册仍然要报冲突——不能靠「摘干净了就换含义」绕过 §7.2。
+    drive(plain_disposer.dispose());
+    drive(query_disposer.dispose());
+    assert_eq!(root.event_hook_count(), 0, "同名的 hook 已经摘干净");
+    let error = root
+        .on(Event::<i64>::new("test/ask"), Hook::plain(|_: &i64| Ok(())))
+        .unwrap_err();
+    assert_eq!(
+        error.code,
+        ErrorCode::LifecycleEventSignatureConflict,
+        "同名换参数类型：hook 摘光了也照样冲突"
+    );
+    // 同名换回原参数类型：照常注册（记账只拦「改含义」，不拦「重新注册」）
+    root.on(ask(), Hook::plain(|_: &Ping| Ok(()))).unwrap();
+    assert_eq!(root.event_hook_count(), 1);
 }
 
 /// S-EVT-08 · K8：filter 与 global——Filtered 作用域只投给所属 fiber 的 hook，global 绕过。
