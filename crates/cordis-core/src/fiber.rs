@@ -311,8 +311,22 @@ impl FiberCell {
     }
 
     /// 置一个转移中态并发一条 `internal/status`（转移中态本身就是被观察到的状态）。
+    ///
+    /// **已 dispose 的 fiber（`uid` 为 `None`）只走清理流程：瞬态照置，但不再发
+    /// `internal/status`。**
+    ///
+    /// - 瞬态**照置**：清理期间 `state()` 要读 `Unloading`——卡 1 的 S-STATE-01 步骤④
+    ///   （`tests/fiber_state.rs` 的 `cleanup:Unloading`）就是这个口径。
+    /// - **不再上报**：`Disposed` 是终态（§6.4 判定顺序第一条「`uid` 为 None → `Disposed`」），
+    ///   终态之后再报一条 `Loading` / `Unloading` 就是「终态复活」。这条路径真实存在：apply 在飞
+    ///   时 fiber 被 dispose，`run_load` 的「被取代的激活」分支与 `run_unload` 都会走到这里，
+    ///   于是序列会变成 `(Loading,Disposed) → (Disposed,Unloading) → (Unloading,Disposed)`。
     fn set_transient(self: &Rc<Self>, state: FiberState) {
         self.transient.set(Some(state));
+        if self.uid.get().is_none() {
+            // 终态之后不再报新状态（瞬态照置，见文档）。
+            return;
+        }
         self.notify_status(state);
     }
 

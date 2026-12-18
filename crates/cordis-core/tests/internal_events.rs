@@ -11,6 +11,9 @@ mod support;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use std::future::Future;
+use std::pin::Pin;
+
 use cordis_core::internal::{
     self, CommitEvent, ConfigEvent, DispatchEvent, GetEvent, ListenerEvent, PluginEvent,
     PluginPhase, ServiceEvent, SetEvent, StatusEvent, UpdateDecision, UpdateEvent,
@@ -19,7 +22,10 @@ use cordis_core::{
     Context, CordisError, Disposer, ErrorCode, Event, EventScope, FiberState, Hook, HookForm, Next,
 };
 use serde_json::{json, Value};
-use support::{RecordingSink, TestDriver, TestPlugin};
+use support::{flag_waker, poll_once, RecordingSink, TestDriver, TestPlugin};
+
+/// 一次只 poll 过一遍、留着后面驱动到完成的 dispose future。
+type PendingDispose = Pin<Box<dyn Future<Output = ()>>>;
 
 /// `internal/listener` 的 payload 形状：(事件名, 形态, once, global)。
 type ListenerShape = (&'static str, HookForm, bool, bool);
@@ -339,6 +345,60 @@ fn internal_status_reports_a_failed_activation_without_any_cleanup_work() {
     assert!(
         transitions.borrow().iter().all(|(old, new)| old != new),
         "status 上报里不该有 (X, X) 的自转：{:?}",
+        transitions.borrow()
+    );
+}
+
+/// §6.4 判定顺序第一条（Minor 1 的回归断言）：apply 在飞时被 dispose，`internal/status` 不在终态
+/// 之后再报一条瞬态（不会出现 `Disposed → Unloading` 这种「终态复活」）。
+#[test]
+fn internal_status_never_reports_a_transient_after_the_fiber_is_disposed() {
+    let driver = TestDriver::new();
+    let root = driver.context();
+    let transitions = status_recorder(&root);
+    let dispose_handle: Rc<RefCell<Option<PendingDispose>>> = Rc::new(RefCell::new(None));
+    let fiber = root
+        .plugin(
+            TestPlugin::new("self-disposing", {
+                let dispose_handle = dispose_handle.clone();
+                move |ctx: Context| {
+                    let dispose_handle = dispose_handle.clone();
+                    Box::pin(async move {
+                        // 激活还在飞的时候把自己 dispose 掉：只 poll 一次（同步部分就位——
+                        // `uid` 清空、teardown 通知、排卸载），收敛留给后面的驱动。
+                        let mut pending = Box::pin(ctx.fiber().dispose());
+                        let (waker, _) = flag_waker();
+                        let _ = poll_once(&mut pending, &waker);
+                        *dispose_handle.borrow_mut() = Some(pending as PendingDispose);
+                        Ok(())
+                    })
+                }
+            }),
+            Value::Null,
+        )
+        .unwrap();
+    let _ = driver.block_on(fiber.await_settled());
+    assert_eq!(fiber.state(), FiberState::Disposed, "终态正确");
+    let pending = dispose_handle.borrow_mut().take();
+    if let Some(pending) = pending {
+        driver.block_on(pending);
+    }
+    assert_eq!(fiber.state(), FiberState::Disposed);
+
+    assert_eq!(
+        transitions.borrow().as_slice(),
+        [
+            (FiberState::Pending, FiberState::Loading),
+            (FiberState::Loading, FiberState::Disposed),
+        ],
+        "uid 清空之后就是 Disposed：被取代的激活 / 卸载收口都不再报 Loading 或 Unloading"
+    );
+    assert!(
+        transitions
+            .borrow()
+            .iter()
+            .all(|(old, _)| *old != FiberState::Disposed),
+        "终态之后不再上报新状态（§6.4 判定顺序第一条：uid 为 None → Disposed）：{:?}",
         transitions.borrow()
     );
 }
