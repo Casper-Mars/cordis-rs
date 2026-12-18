@@ -2,7 +2,7 @@
 
 > 面向在本仓库工作的 AI 编码代理与开发者。**先读这一份**，再翻设计文档与 wiki。
 > 事实源：内核语义以 `docs/` 为准，已落地的接口与行为以 `crates/cordis-core` 与
-> `crates/cordis-runtime` 的代码 + 测试为准（M1 五张卡已全部落地在 `feature/cordis-rs-2`，见 §5）。
+> `crates/cordis-runtime` 的代码 + 测试为准（M1 卡 1–4 已合入 `feature/cordis-rs-2`，卡 5 的 hello 示例在本卡 PR，见 §5）。
 
 ## 1. 这是什么
 
@@ -42,7 +42,8 @@ docker exec -e CARGO_TARGET_DIR=/target -w /work/<worktree 相对 repos 的路�
 cargo fmt --all -- --check                              # 风格门：rustfmt 默认风格（仓库不放 rustfmt.toml）
 cargo clippy --workspace --all-targets -- -D warnings   # lint 门：warning 也当红
 cargo doc --workspace --no-deps                         # 文档门：rustdoc 断链会红
-cargo build --workspace                                 # 构建两个 crate + hello 示例（拒绝项：`missing_docs` / `missing_debug_implementations` / `forbid(unsafe_code)`，见本文件 §3 末尾）
+cargo build --workspace                                 # 构建两个 crate 的 lib 单元（拒绝项：`missing_docs` / `missing_debug_implementations` / `forbid(unsafe_code)`，见本文件 §3 末尾）；示例与测试不在这条里编
+cargo build --workspace --all-targets                   # 连示例与测试一起编译（hello 示例的编译面就是这条；`cargo test --workspace` 也会编它）
 cargo test -p cordis-core                               # 行为基线（T-LIFE-* / S-*）、签名用例（API-*）、句柄释放（ownership）与驱动不变量（liveness）
 cargo test -p cordis-runtime                            # 执行器（S-EXEC / S-FAIL-02）、签名用例与 hello plugin 示例测试
 cargo test --workspace                                  # M1 全量回归：core + runtime 的用例与 doctest
@@ -83,12 +84,12 @@ clippy / doc / `make lint-wiki`；`test` job：build / test），在 push 到 ma
 ## 5. 当前阶段与工作方式
 
 - M0 已完成（2026-12-17）：产出 `docs/parity.md`、`docs/test-baseline.md`、`docs/embedding-contract.md`。
-- M1 五张卡全部落地在 `feature/cordis-rs-2`（base 分支，逐卡 PR 合入）：
+- M1 五张卡：卡 1–4 已合入 `feature/cordis-rs-2`（逐卡 PR），卡 5（hello 示例与全量回归）在本卡 PR `task/m1_dev_hello` —— 合并前 base 侧还没有 hello 示例：
   1. 对象模型（Context 树 / Fiber 六态 / Effect / inject / Plugin / Config / Logger / `LocalSpawner`）— `task/m1_dev_core`（PR #9）；
   2. 事件总线与 `internal/*` 事件契约 — `task/m1_dev_events`（PR #11）；
   3. 服务注册表与 DI 收敛（`provide` / `get` / `service` / `ServiceKey`）— `task/m1_dev_service`（PR #12）；
   4. 单线程执行器 `Runtime` / `RuntimeHandle` 与 Logger sink 接线 — `task/m1_dev_runtime`（PR #13）；
-  5. hello plugin 示例（AC9）与 M1 全量回归 — `task/m1_dev_hello`（本卡）。
+  5. hello plugin 示例（AC9）与 M1 全量回归 — `task/m1_dev_hello`（PR #14，**未合并**：合并前 base 侧还没有 hello 示例）。
 - M1 的退出条件（roadmap §3）现在有判据：`cargo test --workspace` 全绿（T-LIFE-01–11、S-*、各卡签名用例）
   + `cargo run -p cordis-runtime --example hello` 能声明依赖、提供服务、监听事件、卸载清理。
 - 2026-12-17 边界收口（D14）：目标收回到 cordis-v4，里程碑与 issue 已重审（`docs/roadmap.md` §12）。

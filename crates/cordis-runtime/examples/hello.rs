@@ -156,7 +156,8 @@ impl Plugin for HelloPlugin {
             })?;
 
             // ② **提供服务**：provide 自己就是一条 effect —— 卸载时内核会把它从服务表里撤掉
-            //    （并等依赖方清完），宿主不需要单独留着返回的 disposer。
+            //    （并等依赖方清完）。返回的 disposer 直接丢掉即可：`Disposer` 没有 `impl Drop`，
+            //    留着与丢掉都不改变退役时机（退役只由 fiber 卸载或主动 `dispose()` 触发）。
             let greeter = Rc::new(Greeter {
                 formatter,
                 greeted: Cell::new(0),
@@ -185,8 +186,13 @@ impl Plugin for HelloPlugin {
 /// 记录日志的 sink（宿主侧，API-8 的消费端）：示例用它把门面写下的消息收起来。
 ///
 /// 生产宿主会换成自己的 exporter（M3）；M1 只有一个 sink，由 `Runtime::install_log_sink` 装
-/// （它前面还有一道 `RuntimeConfig.log_level` 阈值）。示例独立成 crate，所以这里自带一个小实现，
-/// 不复用 `tests/support` 的测试工具。
+/// （它前面还有一道 `RuntimeConfig.log_level` 阈值）。
+///
+/// **这是仓库里第三份同类实现，是有意不复用**（不是漏看）：另外两份在
+/// `crates/cordis-core/tests/support/mod.rs`（`RecordingSink`）与
+/// `crates/cordis-runtime/tests/support/mod.rs`（`RecordingSink`）—— 它们是各 crate 的**测试脚手架**，
+/// 只有 `#[cfg(test)]` 的测试 crate 看得见；示例是独立 crate，看不见 `tests/support`，也不该把
+/// 测试脚手架从库里导出。示例要的是「宿主侧的消费端长什么样」，自带十几行更清楚。
 #[derive(Debug, Default)]
 pub struct RecordingSink {
     /// 收到的记录（按先后顺序）。
@@ -268,8 +274,11 @@ pub fn run() -> Result<Observation, CordisError> {
     let state_before_dependency = hello.state();
 
     // 3) 宿主补上依赖服务（它也是根 fiber 的一条 effect）：DI 收敛 → hello 自动激活。
+    //    返回的 Disposer 直接丢掉即可：`Disposer` 没有 `impl Drop`，丢弃它**不会**撤掉服务 ——
+    //    只有主动 `dispose()` 才退役（`crates/cordis-core/src/effect.rs`）。宿主这里不主动撤，
+    //    是要让 `shutdown()` 逆序清根 fiber 的 effect 时一起撤（见第 6 步的观察面）。
     let formatter = Rc::new(Formatter::new("hello"));
-    let _formatter_of = root.provide(FORMATTER, formatter.clone())?;
+    let _ = root.provide(FORMATTER, formatter.clone())?;
     handle.block_on(hello.await_settled())??;
     let state_after_dependency = hello.state();
 
