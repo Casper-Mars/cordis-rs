@@ -4,7 +4,7 @@
 - 作者：CTO
 - 输入：issue #3（2026-12-18 正文，13 条工作项 + 交付物 + 退出条件 + kill criteria）· `docs/roadmap.md` §4 / §10 · `docs/parity.md` K10 / K11 / L1–L13（L9 不做）· `docs/technical-design.md` §6 / §7 · `AGENTS.md` §3 / §4 · 拍板与前置约定 v0.1（两处 CTO 约定）· schema 语义对照账本 v0.1
 - 事实基线：cordis-rs `main` @ `f963419`（`git rev-parse HEAD` 复核）；上游 deepseek-harness @ `d87fa15`（vendor 行号指 `vendor/schemastery/src/index.ts`、`vendor/loader/src/**`、`vendor/include/src/**`、`vendor/cordis/src/**`）
-- 落点：本文件 `docs/tech/m2-config-loader-design-v1.0.md`（正文）；`docs/schema-parity.md`（附录 A 的账本 v0.2）；文档同步改法见附录 B（连同交付段落地）
+- 落点：本文件 `docs/tech/m2-config-loader-design-v1.0.md`（正文）；`docs/parity-schema.md`（附录 A 的账本 v0.2）；文档同步改法见附录 B（连同交付段落地）
 - 拍板记录（2026-12-18，负责人）：U-1 L11 两半都在 M2（按 dsh 语义）；U-2 group / include 的载体在 M2、M3 只做插件包形态；U-3 契约 v1.4 由 CTO 出草案；M1 的 `Fiber::update` 惰性改准获同意。
 - 口径：编号 `D-M2-xx` 是本方案的实现层决定（§7.4），不另立 ADR；两处 CTO 约定（derive 落 `cordis-core-macros`、loader 走注入的文件访问接口）已在拍板单里记过，这里补接口、代价与退出条件（§1.3）。全文不写排期与人日、不写实现代码；顺序只表达「谁先谁后、依赖什么、前置条件是什么」。
 
@@ -18,7 +18,7 @@
 2. **volatile 是固定对象路径上的一个稳定引用**。只有 volatile 值变化时不重挂：先逐个提交引用，再发一次 `loader/volatile-update`；普通值也变了就退回普通更新路径（K11）。
 3. **entry 树是数据骨架**。字段是 `id / name / config / group / disabled / inject / isolate / intercept`，未知字段原样保留；patch 按顺序叠加、`insert` 立刻建索引；include 是「文件即数据」的那一层，**冲突时文件赢**（L1、L2、L4、L5、L6、L7）。
 4. **文件读写与模块解析都是注入接口**。loader 不碰 `std::fs`（不变式 6 不新增例外）；YAML 走 YAML 1.2 core + 源码位置；`!!js` 只识别、不求值、按解析错误报（带文件与行列，D9）。
-5. **schema 语义用一份账本钉住**。v0.2 起头版随 M2 落进 `docs/schema-parity.md`（附录 A），施工时发现差异就地加行，不留「以后再说」。
+5. **schema 语义用一份账本钉住**。v0.2 起头版随 M2 落进 `docs/parity-schema.md`（附录 A），施工时发现差异就地加行，不留「以后再说」。
 
 改动面：`cordis-core` 新增 `schema` 模块与两段式解析（**不新增运行时依赖方向的边**：core 仍不依赖执行器 / fs / HTTP）；新增 `cordis-core-macros`（proc-macro）与 `cordis-loader`（entry 树 / patch / include / YAML / 解析 / 观察）；`cordis-runtime` 只多一个默认 `FileStore` 实现。最需要盯的假设是 §11.1 的 A-1（YAML 解析器能否给出节点位置与 tag/anchor 事件）与 A-2（共享值模型能否让 alias 写回对齐）。
 
@@ -81,7 +81,7 @@
 | 10 | 配置热重读：文件变更触发差异比较与最小化重挂载 | `cordis-loader::include` + `entry` | L3；P10 | T-RELOAD-01/02/05、T-LV-12 | §8.3 |
 | 11 | Loader 观察：entry 初始化 / 状态 / 错误可查询；**并含 L11 的 8 分支自 dispose 判定** | `cordis-loader::{loader,observer}` | L11 | `cordis-entry-commit.spec.ts`「reports explicit Fiber saves and self-disposal but ignores child disposal」「keeps adopted entries and does not report file-driven removal or owner teardown」 | §6.4、§8.9 |
 | 12 | Patch 组合算法导出：`applyEntryPatches` 等价物（带 `PatchResult`），与 L7 同一份实现 | `cordis-loader::patch`（一处实现 + 一个再导出） | L13（算法部分）；P5 | `cordis-entry-commit.spec.ts`；T-RELOAD-03 | §6.5、§8.5 |
-| 13 | schema 语义对照账本：v0.1 起头版落进 `docs/`，写明「施工时补齐」口径 | `docs/schema-parity.md` | K10 / K11 / L1 / L3 / L12 里的 schema 语义 | —（它是判据本身） | 附录 A |
+| 13 | schema 语义对照账本：v0.1 起头版落进 `docs/`，写明「施工时补齐」口径 | `docs/parity-schema.md` | K10 / K11 / L1 / L3 / L12 里的 schema 语义 | —（它是判据本身） | 附录 A |
 
 ### 2.2 非目标（明确不做 + 原因）
 
@@ -755,7 +755,7 @@ ConfigValue = Null | Bool | Int | Float | Str(Rc<str>) | Array(Rc<Vec<ConfigValu
 | U-1 | issue 第 11 条只写「Loader 观察：entry 初始化 / 状态 / 错误可查询」，parity L11 的另一半是「8 分支自 dispose 判定（写回 disabled）」——两半是否都算 M2 | **已决（负责人 2026-12-18）：按 dsh 语义，两半都在 M2**；issue 第 11 条的措辞补一句即可（对外动作另批） | 已在 roadmap v0.5 §4 按两半写 |
 | U-2 | `group` / `include` 的载体在 M2 落、插件包在 M3；roadmap §5 写的「group、include 插件」与 M2 工作项 5 有重叠 | **已决（负责人 2026-12-18）：归属 M2，M3 只做插件包形态**；roadmap v0.5 §5 / §9 已改 | 已落 roadmap v0.5 与 wiki D16 |
 | U-3 | 契约里 API-15 / API-16 的签名（`handle.load_plugin(PluginSource, Value)`）与 loader 的 entry 树模型对不上 | CTO 在契约 v1.4 里定稿 | 改用本方案 §7.1.2 的 entry 树面；建议措辞见附录 B 第 5 条 |
-| U-4 | 账本待补 S13–S19：本方案已把 S14 / S15 / S16 定掉（§6.1），**S13 / S17 / S18 / S19 要随实现补齐** | 实现者：`docs/schema-parity.md` 就地加行，且**必须与实现同批提交**（缺行不算完成） | 施工时补齐；已定的四条先落 v0.2 的行 |
+| U-4 | 账本待补 S13–S19：本方案已把 S14 / S15 / S16 定掉（§6.1），**S13 / S17 / S18 / S19 要随实现补齐** | 实现者：`docs/parity-schema.md` 就地加行，且**必须与实现同批提交**（缺行不算完成） | 施工时补齐；已定的四条先落 v0.2 的行 |
 | U-5 | YAML crate 的具体选型（名字 + 版本） | 实现者按 §9.1 判据在 spike 之后定 | 判据写死；选型进 PR 描述与账本 |
 
 ### 11.4 退出条件（方案级 kill criteria）
@@ -766,9 +766,9 @@ ConfigValue = Null | Bool | Int | Float | Str(Rc<str>) | Array(Rc<Vec<ConfigValu
 - **若 `ScopeCell` 无法在不变式 1 / K1 下无痛加入**（要动父链或要重造 fiber）：退到「entry 的 isolate / intercept 变化一律走重挂」，代价是 L4 的「原地换表不改 fiber 身份」不成立 —— 此时必须重开一次设计，不硬上。
 - **若两处 CTO 约定被现实推翻**（derive 合并进 sdk / FileStore 长出 fs 细节）：按 §1.3 各自的退出条件切档，并在 `AGENTS.md` §4 写清例外与代价。
 
-## 附录 A · schema 语义对照账本 v0.2（落 `docs/schema-parity.md`）
+## 附录 A · schema 语义对照账本 v0.2（落 `docs/parity-schema.md`）
 
-**落点与形状**：`docs/schema-parity.md`，标题「schema 语义对照账本（Schemastery → cordis-core::schema）」，首行写明版本（v0.2，2026-12-18）、上游基线（deepseek-harness `d87fa15`，行号指 `vendor/schemastery/src/index.ts`，962 行）、挂载点（parity 的 K10 / K11 / L1 / L3 / L12）与用法。v0.1 的 12 行**逐行保留**（只加列，不改原记录），新增一列「Rust 落法」，并把 v0.1 的 7 条「待补」变成一张「待补（施工时补齐）」子表。
+**落点与形状**：`docs/parity-schema.md`（v0.1 起头版已在库里；v0.2 由本方案补齐「Rust 落法」列与 7 条待补的处置）。v0.1 的 12 行**逐行保留**（只加列，不改原记录），新增一列「Rust 落法」，并把 v0.1 的 7 条「待补」变成一张「待补（施工时补齐）」子表 + 三条 Rust 侧约束行。
 
 **使用口径（写进文件头，三条）**：
 
@@ -826,7 +826,7 @@ ConfigValue = Null | Bool | Int | Float | Str(Rc<str>) | Array(Rc<Vec<ConfigValu
   - 在 Patch 之前加：「- [ ] 模块解析与项目 scope：`cordis:` 内置名、按项目 scope 缓存、找不到报在 name 位置（L10 的静态部分）。」
   - 在 Loader 观察之后加：「- [ ] commit 回写与 schema simplify：运行时 config 反序列化成可写形状、volatile 引用落成普通值（L12）。」
 - 第 9 条（原来把「Loader 观察」与「组合导出」写在一条）**拆成两条**：「Loader 观察：entry 初始化 / 状态 / 错误可查询（L11；含 8 分支自 dispose 判定）」与「Patch 组合算法导出：`applyEntryPatches` 等价物（带 `PatchResult`），与 L7 同一份实现（L13 的算法部分，不做 CLI）；『不启动树输出生效配置』的库级导出在 M3」。
-- 交付物加一行：「schema 语义对照账本（`docs/schema-parity.md`，起头版先行、M2 期间边做边补）」。
+- 交付物加一行：「schema 语义对照账本（`docs/parity-schema.md`，起头版先行、M2 期间边做边补）」。
 - §5（M3）的组合导出一条补注：「（M2 已交算法 `apply_entry_patches`；M3 只做库级出口）」。
 - §11 当前状态：M1 那行结尾「下一个里程碑 M2 未开始」→「M2 已立项（issue #3），技术方案 v1.0 见 `docs/tech/m2-config-loader-design-v1.0.md`」。
 - 目标行「对应 parity 的 K10 / K11 / L1–L13（去掉表达式）」不用改（L9 仍未做）。
@@ -842,7 +842,7 @@ ConfigValue = Null | Bool | Int | Float | Str(Rc<str>) | Array(Rc<Vec<ConfigValu
 - 「`cargo tree -p cordis-core -e normal`（依赖边界：只有 std + futures trait + serde_json，无 tokio / 异步运行时 / HTTP）」→「`cargo tree -p cordis-core -e normal`（依赖边界：std + futures trait + serde / serde_json + `cordis-core-macros`；无 tokio / 异步运行时 / HTTP / fs）」。
 - 工作区那句「成员为 `crates/cordis-core` 与 `crates/cordis-runtime`（依赖方向单向：runtime → core）」→「成员为 `crates/cordis-core`、`crates/cordis-core-macros`、`crates/cordis-loader`、`crates/cordis-runtime`（方向单向：`runtime → loader → core`，`core → core-macros`，`core-macros` 无运行时依赖）」。
 - 常用命令加两条：「`cargo test -p cordis-loader`」「`cargo tree -p cordis-loader -e normal`（loader 不得依赖 tokio 或 fs crate）」。
-- 目录结构表加两行（`crates/cordis-core-macros/`、`crates/cordis-loader/`）与 `docs/schema-parity.md`、`docs/tech/m2-config-loader-design-v1.0.md`。
+- 目录结构表加两行（`crates/cordis-core-macros/`、`crates/cordis-loader/`）与 `docs/parity-schema.md`、`docs/tech/m2-config-loader-design-v1.0.md`。
 
 **B4 `AGENTS.md` §4 不变式 6（loader 取文件的方式）**
 
@@ -876,7 +876,7 @@ ConfigValue = Null | Bool | Int | Float | Str(Rc<str>) | Array(Rc<Vec<ConfigValu
 | 交付物 | 落点 | 谁交 |
 | --- | --- | --- |
 | M2 技术方案（本文件） | `docs/tech/m2-config-loader-design-v1.0.md` | 本卡（设计） |
-| schema 语义对照账本 v0.2 | `docs/schema-parity.md` | 本卡给全文（附录 A）；交付段落盘并随实现补 S13 / S17 / S18 / S19 |
+| schema 语义对照账本 v0.2 | `docs/parity-schema.md` | 本卡给全文（附录 A）；交付段落盘并随实现补 S13 / S17 / S18 / S19 |
 | `crates/cordis-loader`（entry 树 / patch / include / YAML / 解析 / 观察 / 文件注入） | 仓库 | 实施段 |
 | `crates/cordis-core` 的 `schema` 模块 + 两段式 + `ScopeCell` / 注解 | 仓库 | 实施段 |
 | `crates/cordis-core-macros`（`#[derive(Config)]`） | 仓库 | 实施段 |

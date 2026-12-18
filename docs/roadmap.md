@@ -1,8 +1,8 @@
 # cordis-rs Roadmap
 
-> 状态：v0.5 · 2026-12-18（M2 工作项与 issue #3 对齐；group / include 的归属改准；目标边界与里程碑表不变）
-> 配套文档：[technical-design.md](technical-design.md) · [parity.md](parity.md) · [test-baseline.md](test-baseline.md)
-> v0.5 修订：§4 工作项补 L8 / L10 静态 / L12 并把组合导出单列（与 issue #3 一致）、§4 交付物加 schema 语义对照账本、§5 的 group / include 改为「插件包形态」（载体在 M2）、§9 映射表相应拆行、§11 状态更新。
+> 状态：v0.5 · 2026-12-18（M2 工作项与 issue #3 对齐；group / include 的归属改准；里程碑与边界不变）
+> 配套文档：[technical-design.md](technical-design.md) · [parity.md](parity.md) · [parity-schema.md](parity-schema.md) · [test-baseline.md](test-baseline.md)
+> v0.5 修订：§4 工作项补 L8 / L10（静态）/ L12 三条并把组合导出单列（与 issue #3 一致）、交付物加 schema 语义对照账本（`docs/parity-schema.md`）、§5 的 group / include 改为「插件包形态」（载体在 M2）、§9 映射表相应拆行、§10 风险表与 §11 状态更新。
 > v0.4 修订：§3 工作项与退出条件、§11 当前状态按 2026-12-18 的 M1 实际改写（M1 已完成）；里程碑表与 §0 / §8 边界不变。
 > v0.3 修订：项目目标是**用 Rust 重写 dsh 所用的 Cordis V4**（`vendor/cordis` + `vendor/loader` + 自带插件 include / group / timer / hmr / logger-console），**不是重写 dsh**。v0.2 把 dsh 产品层（Host Ports、引擎协议 facade、session/turn、preset/profile、dsh 集成）混进了里程碑，本次全部移出。变更清单见 §12。
 
@@ -104,7 +104,7 @@
 - `crates/cordis-loader`
 - `crates/cordis-core::schema`（无表达式模块，D9）
 - 配置与 loader 行为测试
-- schema 语义对照账本（`docs/schema-parity.md`；起头版先行、M2 期间边做边补）
+- schema 语义对照账本（`docs/parity-schema.md`；起头版先行、M2 期间边做边补）
 
 **退出条件**
 - 一份包含 group / include / patch / isolate 的示例配置可正确装配。
@@ -197,7 +197,7 @@
 | 风险 | 影响 | 缓解 |
 | --- | --- | --- |
 | 表达式：已定不做（D9） | dsh 现有 profile 不能原样复用，要重写 | 接受重写；环境值改走宿主注入 / 默认值，条件装载改走 profile 组合 |
-| Schemastery 语义对齐不全 | 配置行为偏差 | parity 条目逐项测试；volatile / 默认值单独用例 |
+| Schemastery 语义对齐不全 | 配置行为偏差 | parity 条目逐项测试；volatile / 默认值单独用例；逐符号对照见 `docs/parity-schema.md`（v0.1 起头，M2 施工时补齐，2026-12-18 负责人定「起头 + 边做边补」） |
 | 生命周期重入遗漏 | 清理泄漏 / 挂起 | 直接移植 dsh P2 场景为测试（T-LIFE-01–11） |
 | WIT 契约覆盖不了对象 / Effect 语义 | 动态插件能力受限 | 可选 A 的 spike 先验；必要时补 resource / 回调协议或回退子进程 |
 | 范围再膨胀 | 里程碑目标被稀释 | 本文件 §0 / §8 是边界；新工作项先过边界，不进里程碑 |
@@ -210,7 +210,7 @@
 - [x] 路线图 v0.3（本文件）：目标收回到 cordis-v4，里程碑与 issue 重审（§12）。
 - [x] 路线图 v0.4（本文件，2026-12-18）：M1 完成状态同步（§3 / §11）；里程碑与边界不变。
 - [x] M1（issue #2）：对象模型 / 事件 / 服务表 / 执行器 / hello 示例与全量回归全部实现；技术方案 v1.3 已与实现对齐（`docs/tech/m1-kernel-design-v1.1.md`）。拆解见 `docs/plans/m1-tasks.md` v2。
-- [ ] M2（issue #3）：已立项；技术方案 v1.0 已确认（`docs/tech/m2-config-loader-design-v1.0.md`），schema 语义对照账本起头版在 `docs/schema-parity.md`；工作项见 §4（已与 issue #3 对齐）。
+- [ ] M2（issue #3）：输入已就绪（工作项见 §4，已与 issue #3 对齐；schema 语义对照账本起头版在 `docs/parity-schema.md`）；技术方案 v1.0 已确认（`docs/tech/m2-config-loader-design-v1.0.md`）；**施工尚未开始**。
 
 ## 12 本次重审记录（2026-12-17）
 
@@ -227,6 +227,6 @@
 
 ### v0.5 补记（2026-12-18）
 
-9. **§4 工作项与 issue #3 对齐**：issue 正文已补 L8（YAML 方言与源码位置）、L10 的静态部分（模块解析与项目 scope）、L12（commit 回写与 schema simplify），并把「Loader 观察」与「组合导出」拆成两条；本文件 §4 同步补齐，交付物加 schema 语义对照账本（`docs/schema-parity.md`）。
+9. **§4 工作项与 issue #3 对齐**：issue 正文已补 L8（YAML 方言与源码位置）、L10 的静态部分（模块解析与项目 scope）、L12（commit 回写与 schema simplify），并把「Loader 观察」与「组合导出」拆成两条；本文件 §4 同步补齐，交付物加 schema 语义对照账本（`docs/parity-schema.md`）。
 10. **group / include 的归属改准**（负责人 2026-12-18 拍板）：M2 的退出条件（示例配置要能装配 group / include）与 L10 的 `cordis:` 内置名都要求它们在 M2 就有载体 —— M2 交载体（`cordis:group` / `cordis:include`），M3 只做插件包形态。§5 与 §9 同步改。
 11. **Loader 观察按 dsh 语义写全**（2026-12-18）：L11 不只是查询面，还包含 8 分支自 dispose 判定（把 `disabled` 写回）；§4 工作项已按两半写。
