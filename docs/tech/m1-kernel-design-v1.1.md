@@ -111,7 +111,7 @@
 
 ## 4 现状与改动点
 
-现状（v1.3）：M1 卡 1–4 已把本章的交付物合入 `feature/cordis-rs-2`（`crates/cordis-core`、`crates/cordis-runtime`、T-LIFE 移植 + S-* 测试），卡 5 的 hello 示例与全量回归验收通过、PR #14 待合并（文件落点见 §10.1 的归属表）。本章保留方案期的 crate 级切分，不改成文件级改动清单。
+现状（v1.3）：M1 卡 1–5 已把本章的交付物合入 `feature/cordis-rs-2`（`crates/cordis-core`、`crates/cordis-runtime`、T-LIFE 移植 + S-* 测试、hello 示例与全量回归；文件落点见 §10.1 的归属表）。本章保留方案期的 crate 级切分，不改成文件级改动清单。
 
 | 新增 crate | 内容 | 依赖 | 谁用 |
 | --- | --- | --- | --- |
@@ -578,13 +578,13 @@ M1 的触发点与作用域（D-M1-28）：`internal/plugin`（发布与 teardow
 | D-M1-47 | 日志阈值只在 `Runtime::install_log_sink` 那一层生效：门面 → `threshold_sink(log_level, sink)` → 宿主 sink；宿主直接 `Context::install_log_sink` 装的 sink 没有阈值；级别序 `error < warn < info < debug`，阈值表示「这条及更重要的都收」（默认 `info` 吞 `debug`） | core 的 `Logger` 门面不按级别过滤（D-M1-08），阈值是宿主配置，接在 Runtime 装 sink 的那一层最自然，也不必改 core | §9.2 / §10.2 / API-8 / API-11 |
 | D-M1-48 | 启动顺序合成一步：root context 由 `RuntimeBuilder::build` 建（带执行器注入点 `Context::root_with_spawner`），宿主用 `runtime.root_context()` 拿；内核只持 `Weak<dyn LocalSpawner>`，强引用在 `Core` 上活到 Runtime 结束 | 注入点要求建上下文时就拿到执行器，「先建 root 再建 Runtime」在本 crate 里做不到；§9.3 的 1)、2) 步因此是同一动作 | §9.3 / §5.1 / API-9 |
 | D-M1-49 | 执行器关闭或拒绝提交时 `spawn_local` 回 `internal`；内核侧把这一轮当场收敛成 `Failed` 并向等待方上抛同一条错误 | 关闭之后不该再有一段半跑的激活；错误码由执行器实现给，Runtime 给 `internal`（沿用 D-M1-15） | §8.4 / §7.3 |
-| D-M1-50 | hello plugin 示例（卡 5，PR #14，**合并后**落在 `crates/cordis-runtime` 的示例与测试）用 `#[path]` 让测试收示例进来（示例与测试共用同一份插件定义），四件事各有独立断言（3 条用例）：声明依赖 / 提供服务 / 监听事件 / 卸载清理 | 示例本身就是 M1 退出条件的判据；`#[path]` 复用让「示例走不通」与「断言挂红」不会分叉（示例文件名或位置一改，测试的路径要同步改，编译期报错不静默）。PR #14 合并前 base 侧还没有 hello 示例 | §10.1 / 附录 A |
+| D-M1-50 | hello plugin 示例（卡 5，PR #14 已合入）落在 `crates/cordis-runtime/examples/hello.rs`；`crates/cordis-runtime/tests/hello.rs` 用 `#[path]` 收示例进来（示例与测试共用同一份插件定义），四件事各有独立断言（3 条用例：声明依赖 / 提供服务 + 监听事件合在一条但断言分开 / 卸载清理） | 示例本身就是 M1 退出条件的判据；`#[path]` 复用让「示例走不通」与「断言挂红」不会分叉（示例文件名或位置一改，测试的路径要同步改，编译期报错不静默） | §10.1 / 附录 A |
 
 D-M1-19 的完整清单以 rustdoc 为准，不逐一列在表里；卡 1 落地时的快照（PR #9 §4 第 11 条）包括 `Context::id / parent / fiber / scope_label / intercept_layers / install_log_sink / root_with_spawner`、`Fiber::uid / name / revision / config_revision / config_raw / config_effective / effects / ctx`、`Disposer::from_fn / from_future / noop / is_disposed`、`DisposerFuture`、`Label::id`、`Inject::none / of / push / with / names / contains / is_empty`、`EffectId::generation / seq`、`EffectSnapshot::id / parent / label / children`、`LogLevel::as_str`、`LogRecord` 的 6 个 pub 字段、`CordisError` 的 3 个 pub 字段、`ConfigError::new / message`、`EffectScope` / `LogSink` / `LocalSpawner` 类型本身。卡 2–4 的增量额外公开面：`on_with` / `waterfall_async` / `HookOptions` / `HookForm` / `EmitError`（`event` / `errors` 访问器）/ `Context::event_hook_count` / `event_hook_count_of`（卡 2）；`provide_with_check`（卡 3）；`shutdown_timeout` / `yield_now` / `threshold_sink` / `Runtime::config` / `RuntimeConfig::new` / `with_log_level`（卡 4，D-M1-46）；`cordis_core::internal` 的十个事件描述符与 payload。
 
 ## 8 关键流程
 
-> 范围注记（v1.3）：§8 描述的事件发射点、服务表与依赖收敛、执行器都已按 M1 卡 1–4 落地并在本版改准（实现层决定见 §7.4）；卡 5 的 hello 示例把「装载 → 补依赖 → 触发事件 → 卸载 → 关 Runtime」端到端走了一遍（卡 5 / PR #14，**未合并**；base 侧尚未有该示例；§10.1 / 附录 A）。
+> 范围注记（v1.3）：§8 描述的事件发射点、服务表与依赖收敛、执行器都已按 M1 卡 1–4 落地并在本版改准（实现层决定见 §7.4）；卡 5 的 hello 示例把「装载 → 补依赖 → 触发事件 → 卸载 → 关 Runtime」端到端走了一遍（卡 5，PR #14 已合并；§10.1 / 附录 A）。
 
 ### 8.1 装载与激活（K3、K4、K7）
 
@@ -708,7 +708,7 @@ M1 只有这一个字段；`data_dir` / `workspace_dir` / `plugin_dirs` 随 port
 | S-SVC-01–06 + DI 收敛端到端 | 卡 3 服务表 | `crates/cordis-core/tests/services.rs` |
 | S-EXEC-01–03；S-FAIL-02 | 卡 4 执行器 | `crates/cordis-runtime/tests/` 的 `exec` / `logging` |
 | API 签名用例（API-1–API-11、API-17 各自的项） | 每卡自测 | `crates/cordis-core/tests/api_signatures.rs`（5 条）+ `crates/cordis-runtime/tests/api_signatures.rs`（3 条） |
-| hello plugin 示例（AC9，四件事各有独立断言，3 条用例） | 卡 5 | `crates/cordis-runtime` 的 hello 测试（3 条；`#[path]` 复用示例，卡 5 交付后） |
+| hello plugin 示例（AC9，四件事各有独立断言，3 条用例） | 卡 5 | `crates/cordis-runtime/tests/hello.rs`（3 条；`#[path]` 复用 `crates/cordis-runtime/examples/hello.rs`） |
 
 **M1 全量回归计数**：见文末附录 A（`#[test]` 与 doctest 的逐二进制计数）。
 
@@ -771,7 +771,7 @@ M1 的观察面只有三样（宿主可读，不引入端口或协议）：
 
 ## 附录 A M1 全量回归计数（合并后仓库实际）
 
-计数口径：源码里的 `#[test]`（`grep -rn '#\[test\]' crates | wc -l`）+ 两个 crate 的 doctest；与本仓库 `cargo test --workspace` 的 test result 逐项对得上（core 14 个测试目标 / runtime 4 个 / 2 个 doctest 目标）。当前分支基线 = `aee49aa`（卡 1–4 已合入，卡 5 的 PR #14 未合并）：
+计数口径：源码里的 `#[test]`（`grep -rn '#\[test\]' crates | wc -l` = 116）+ 两个 crate 的 doctest；与本仓库 `cargo test --workspace` 的 test result 逐项对得上（core 14 个测试目标 / runtime 5 个 / 2 个 doctest 目标）。当前仓库 = `feature/cordis-rs-2` 合入 M1 卡 1–5 之后（含 PR #14 的 hello 示例，`7456a01`）：
 
 | 测试目标 | `#[test]` |
 | --- | --- |
@@ -794,10 +794,10 @@ M1 的观察面只有三样（宿主可读，不引入端口或协议）：
 | runtime `api_signatures` | 3 |
 | runtime `exec` | 11 |
 | runtime `logging` | 5 |
-| runtime `hello`（卡 5，PR #14 合并后才有） | — |
-| **runtime 小计（基线）** | **19** |
-| **`#[test]` 合计（基线）** | **113** |
+| runtime `hello`（卡 5，PR #14） | 3 |
+| **runtime 小计** | **22** |
+| **`#[test]` 合计** | **116** |
 | doctest（`cordis_core` 4 / `cordis_runtime` 5） | 9 |
-| **总数（基线）** | **122** |
+| **总数** | **125** |
 
-卡 5（`task/m1_dev_hello` / PR #14）新增 hello 测试的 3 条 `#[test]`（示例与测试共用同一份插件定义）；合并后计数为 core 94 + runtime 22 = `#[test]` 116，加 doctest 9 共 125。平台 breakdown 卡的卡片说明（不在本仓库内）写「111 条」，与实测基线 113 差 2；以实测为准（未删任何既有用例）。
+卡 5（`task/m1_dev_hello` / PR #14，已合入）新增 `crates/cordis-runtime/tests/hello.rs` 的 3 条 `#[test]`（示例与测试共用同一份插件定义）：core 94 + runtime 22 = `#[test]` 116，加 doctest 9 共 125。平台 breakdown 卡的卡片说明（不在本仓库内）写「111 条」，与合入卡 5 之前的实测基线 113 差 2；以实测为准（未删任何既有用例）。

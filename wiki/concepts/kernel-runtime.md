@@ -32,7 +32,7 @@
 - 事件（卡 2）：hook 全同步（异步入口保留）、`EventScope` 公开两形态且无谓词、签名冲突永久记账；`internal/status` 只在真实转移点报、`internal/config` 只进 `Fiber::update`、`internal/get` / `set` / `listener` 仍只留派发点（D-M1-21 – D-M1-31）。
 - 服务表（卡 3）：`Impl` 只持提供方 fiber 的 `Weak`、`provide_with_check` 的可用性谓词只在依赖就绪判断里被问（`get` / `service` 不看它）、`notify` 是同步级联、A↔B 交叉依赖无环检测（D-M1-32 – D-M1-40）。
 - 状态与 effect（卡 1）：`Loading` 从激活转移排好起算（含已排队未驱动）；`Fiber::error()` 返回克隆值、`effect_async` 返回 `Result`、`Config` 带 `Clone + to_raw`；Context 的 `filter` 字段不建（过滤走 `EventScope`），`scope` 查不到回落 `root_labels` 已落地，`Fiber::name()` 的祖先推导仍未做（§6.2 / §6.4 已注明）。
-- 卡 5（PR #14，**未合并**）：hello plugin 示例（声明依赖 / 提供服务 / 监听事件 / 卸载清理）交付后落在 `crates/cordis-runtime`（示例 + 测试，卡 5 交付后）；M1 全量回归计数见设计文档附录 A。
+- 卡 5（PR #14 已合并）：hello plugin 示例（`crates/cordis-runtime/examples/hello.rs` + `crates/cordis-runtime/tests/hello.rs`，3 条用例）把「声明依赖 / 提供服务 / 监听事件 / 卸载清理」端到端走通；M1 全量回归计数见设计文档附录 A。
 
 ## crate 现状
 
