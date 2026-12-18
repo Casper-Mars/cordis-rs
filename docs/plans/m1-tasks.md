@@ -1,8 +1,9 @@
 # M1 开发任务拆解计划（v2，经一次自审修订）
 
-> 输入：技术方案 v1.1（`docs/tech/m1-kernel-design-v1.1.md` @ `a72580f`）· roadmap v0.3 · issue #2（9 项）
+> 输入：技术方案 v1.1（`docs/tech/m1-kernel-design-v1.1.md` @ `a72580f`；现有 v1.2 已与卡 1 实现对齐）· roadmap v0.3 · issue #2（9 项）
 > 状态：待实施；人读版，平台侧以 breakdown 卡的 JSON 为准（本文件与 JSON 内容一致）。
 > 口径：一个任务 = 一个可独立验收的交付结果；不写文件名、函数名、提交顺序；不写排期与人日。
+> 修订（2026-12-18）：§2 第 8 条按 Leader 裁决改准（S-STATE-01–06 全归卡 1；卡 3 的 DI 收敛用例归 S-SVC 组）；§1 卡 3 行同步；其余不变。
 
 ## 1 任务表（5 个）
 
@@ -10,7 +11,7 @@
 | --- | --- | --- | --- | --- | --- |
 | 1 | cordis-core 对象模型：Context 树、Fiber 六态、Effect 与 inject | — | API-1、API-3、API-4、API-6、API-7、API-8、API-17 | K1–K7、K12、K13（门面）、K16 | T-LIFE-01–06、10；S-STATE-01–06；S-SCOPE-01–05；S-REENTRANT-01–02；S-FAIL-01/04 |
 | 2 | EventBus 与 internal 事件契约（含把内核发射点接上） | 1 | API-5 | K8、K9 | S-EVT-01–08；T-LIFE-07/08/09/11 |
-| 3 | ServiceRegistry 与依赖收敛（DI 端到端） | 1、2 | API-2 | K2、K3 | S-SVC-01–06；S-STATE-04/05（DI 用例） |
+| 3 | ServiceRegistry 与依赖收敛（DI 端到端） | 1、2 | API-2 | K2、K3 | S-SVC-01–06（DI 收敛用例归本组，不用 S-STATE-04/05） |
 | 4 | 单线程执行器、RuntimeHandle 与日志 sink 接线 | 1、2 | API-9、API-10、API-11 | K4、K13 | S-EXEC-01–03；S-FAIL-02 |
 | 5 | hello plugin 与 M1 端到端验收 | 1–4 | API-1–API-11、API-17 综合 | 全部 M1 条目 | 示例四件事 + 全量回归 |
 
@@ -35,11 +36,11 @@
 5. **Logger 放错卡**：fiber 失败要 `logger.error`，门面却在执行器卡。改：Logger 门面进对象模型卡；执行器卡只接 sink 与 `log_level`。
 6. **漏项**：`getEffects()` 诊断树、fiber 的 name 推导、在已 dispose 的 fiber 上 plugin 报错、激活时 Config 校验（`config.invalid`）、「`ctx.get` 不走 `internal/get`（M2 loader 才接）」这条口径，上一版都没写。补进对应卡。
 7. **Context 与 Fiber 合卡的理由**：context 节点持有 fiber、fiber 持有 effect 栈，拆开必须给对方留桩，属技术分层。按合并测试（能否一次验收）合并成一张「对象模型」卡。
-8. **设计文档的一处不一致**（需同步改方案）：§2.1 说「DI 的验证用例是 S-STATE-04/05」，但 §10.1 的 S-STATE 内容里没有这两条。拆解按 §2.1 的意图把 S-STATE-04/05 定义为 DI 收敛用例（缺依赖 Pending → 就绪 apply → 撤下 unload → 替换重挂），归服务卡；建议改方案时把 §10.1 那行补齐。
+8. **S-STATE 归属（已按 Leader 裁决改准）**：设计 §2.1 曾把 DI 的验证用例写成 S-STATE-04/05，而设计 §10.1 的 S-STATE 内容是六态矩阵 / 被取代的激活 / Failed 只能 update 恢复 / restart-dispose / 根 fiber 的 dispose==restart / await 重抛，没有 DI 收敛用例。**裁决**：S-STATE-01–06 全部归卡 1（内容按设计 §10.1 该组条目按序编号）；卡 3 的 DI 收敛用例归 S-SVC 组，不用 S-STATE-04/05。§1 卡 1 行保持 S-STATE-01–06，卡 3 行的用例归属同步改准；设计文档 §2.1 / §3 的 DI 验证列也不再引用 S-STATE-04/05。
 
 ## 3 集成点
 
-- 每张卡带自己那张 API 的签名编译用例，合起来就是契约 v1.1 的 M1 面（API-1–API-11、API-17）；对象模型卡把 `missing_docs` 门禁立起来，后续卡必须合规。
+- 每张卡带自己那张 API 的签名编译用例，合起来就是契约 v1.2 的 M1 面（API-1–API-11、API-17）；对象模型卡把 `missing_docs` 门禁立起来，后续卡必须合规。
 - 测试驱动：卡 1–3 用实现 `LocalSpawner` 的最小驱动（`LocalPool`）跑，不依赖卡 4；卡 4 起才切到 tokio current_thread + LocalSet。
 - 退出条件（roadmap §3）：T-LIFE-01–11 全绿；hello plugin 能声明依赖、提供服务、监听事件、卸载清理。
 

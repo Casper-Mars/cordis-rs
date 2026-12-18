@@ -1,6 +1,6 @@
-# 内核库 API 最小契约（cordis-v4）v1.1
+# 内核库 API 最小契约（cordis-v4）v1.2
 
-> 状态：v1.1 · 2026-12-17（**边界收口：只给内核库 API，协议与 Host Ports 移出**）
+> 状态：v1.2 · 2026-12-18（**与 M1 卡 1 实现对齐**：`docs/tech/m1-kernel-design-v1.1.md` v1.2 §7.4 的 D-M1-09–D-M1-20；v1.1 的「只给内核库 API，协议与 Host Ports 移出」不变）
 > 关联：[roadmap.md](roadmap.md)（目标与里程碑）· [parity.md](parity.md)（语义来源）· [technical-design.md](technical-design.md) · [test-baseline.md](test-baseline.md) · [wiki/decisions.md](../wiki/decisions.md)（D14）
 > 定位：本文件是「内核对外接口最小集合」的唯一出处。**只覆盖 cordis-v4（core + loader + 自带插件）**。
 
@@ -27,18 +27,18 @@
 | --- | --- | --- | --- | --- |
 | API-1 | `Context::root()`、`ctx.extend()`、`ctx.isolate(name, label)`、`ctx.intercept(name, cfg)` | 作用域树：子上下文、隔离作用域、按服务的配置层 | K1、K2、K12 | M1 |
 | API-2 | `ServiceKey<T>`、`ctx.provide(key, impl) -> Disposer`、`ctx.get(key) -> Option<Rc<T>>`、`ctx.service(name)` | 服务注册、类型化查询与字符串动态查询 | K2 | M1 |
-| API-3 | `trait Plugin { type Config; fn inject(&self) -> Inject; fn apply(self: Rc<Self>, ctx, config) -> Result<(), CordisError>; }`、`ctx.plugin(plugin, config) -> Fiber`、`ctx.inject(deps, apply)` | 插件声明与装载；缺依赖保持 Pending；单插件失败不影响他人 | K3、K7 | M1 |
-| API-4 | `ctx.effect(label, init: FnOnce() -> Disposer)`、`Disposer`（可异步清理） | 可逆 effect：注册即副作用、LIFO 清理、卸载期拒绝注册 | K5、K6 | M1 |
+| API-3 | `trait Plugin { type Config; fn inject(&self) -> Inject; fn apply(self: Rc<Self>, ctx, config) -> LocalBoxFuture<'static, Result<(), CordisError>>; }`、`ctx.plugin(plugin, config) -> Fiber`、`ctx.inject(deps, apply)` | 插件声明与装载；缺依赖保持 Pending；单插件失败不影响他人 | K3、K7 | M1 |
+| API-4 | `ctx.effect(label, init) -> Result<Disposer, CordisError>`、`ctx.effect_async(label, init) -> Result<Disposer, CordisError>`（M1：注册门被拒可观察）、`Disposer`（可异步清理） | 可逆 effect：注册即副作用、LIFO 清理、卸载期拒绝注册 | K5、K6 | M1 |
 | API-5 | `ctx.on / once / emit / parallel / serial / bail / waterfall`、`Event<T>`、`EventScope` | 五种派发、context 过滤、监听归属 fiber | K8、K9 | M1 |
-| API-6 | `Fiber::state() / await_settled() / restart() / update(config) / dispose()` | 六态与转移；配置更新入口 | K3、K4、K10 | M1 |
-| API-7 | `trait Config { fn validate(raw: &Value) -> Result<Self, ConfigError>; }` | 配置校验与默认值（volatile 标记与 schema = M2） | K10 | M1（最小校验） |
+| API-6 | `Fiber::state() / error() -> Option<CordisError>`（克隆值）、`await_settled() / restart() / update(config) / dispose()` | 六态与转移；配置更新入口；失败原因可查询 | K3、K4、K10 | M1 |
+| API-7 | `trait Config: Sized + Clone + 'static { fn validate(raw: &Value) -> Result<Self, ConfigError>; fn to_raw(&self) -> Value; }` | 配置校验与默认值（volatile 标记与 schema = M2）；`Clone` 供重挂时重新交给 `apply`，`to_raw` 写 `config_effective` | K10 | M1（最小校验） |
 | API-8 | `ctx.logger(name) -> Logger`（error / warn / info / debug） | 日志门面（失败可观察） | K13 | M1（门面）；exporter 与级别过滤 = M3 |
 
 ### 2.2 宿主面
 
 | 编号 | 接口（最小签名，示意） | 语义 | 语义来源 | 最小里程碑 |
 | --- | --- | --- | --- | --- |
-| API-9 | `Runtime::builder(RuntimeConfig).build()`、`runtime.handle()`、`runtime.root_context()`、`handle.shutdown()` | Runtime 生命周期与优雅关闭 | K4、K5 | M1 |
+| API-9 | `Runtime::builder(RuntimeConfig).build()`、`runtime.handle()`、`runtime.root_context()`、`handle.shutdown()`；执行器经 `Context::root_with_spawner(spawner)` 注入 | Runtime 生命周期与优雅关闭；执行器接缝（内核只持 `Weak<dyn LocalSpawner>`，`Rc` 归宿主，宿主丢了执行器就退回等待点驱动） | K4、K5 | M1 |
 | API-10 | `handle.spawn_local(fut)`、`handle.run_on_reactor(closure)`、`handle.block_on(fut)` | 宿主把 !Send 的工作投到逻辑环上 | K4 | M1 |
 | API-11 | `RuntimeConfig { log_level }` | 宿主配置（M1 只有一个字段；其余随 loader / 产品层后移） | — | M1 |
 | API-17 | `CordisError`、`ErrorCode`（lifecycle / plugin / config / internal 分类，`code` 稳定可机读） | 统一错误类型 | K4 | M1 |
@@ -90,6 +90,7 @@
 
 ## 6 变更记录
 
+- **v1.2（2026-12-18）**：与 M1 卡 1 实现对齐。API-4 `effect_async` 返回 `Result<Disposer, CordisError>`（注册门被拒可观察）；API-6 补 `error()` 返回克隆值 `Option<CordisError>`；API-7 `Config` 加 `Clone + to_raw`；API-9 补 `Context::root_with_spawner` 注入点与「内核只持 `Weak` 执行器」。语义见 `docs/tech/m1-kernel-design-v1.1.md` §7.4 的 D-M1-09–D-M1-20。
 - **v1.1（2026-12-17）**：目标收回到 cordis-v4 后重写。删掉协议（PROTO / EVT）、Host Ports（PORT）、session / turn / approval、事件投影与 preset / profile；只留内核库 API（API-1–11、API-15 / API-16、API-17）。新增 §3 说明移出项与理由；API-2 的 `get` 签名按 M1 方案 D-M1-01 写成 `Option<Rc<T>>`。
 - **v1.0（2026-12-17）**：M0 交付；当时按「可嵌入 agent 内核（harness SDK）」的口径写了库 API + 协议 + Host Ports 三类清单（此口径已作废，见 D14）。
 

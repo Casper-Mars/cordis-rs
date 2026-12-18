@@ -31,4 +31,4 @@ M0 语义不可等价 → 暂停重评；M1 LocalSet 扛不住 → `spawn_blocki
 
 ## 当前状态
 
-M0 已完成（2026-12-17，issue #1 关闭）。M1 方案 v1.1 已交（`docs/tech/m1-kernel-design-v1.1.md`），等评审；拆解卡在方案确认后才拆。范围修正与文档同步见 `docs/roadmap.md#12 本次重审记录（2026-12-17）`。
+M0 已完成（2026-12-17，issue #1 关闭）。M1 方案 v1.2 已与卡 1 实现对齐（`docs/tech/m1-kernel-design-v1.1.md`）；拆解见 `docs/plans/m1-tasks.md` v2；卡 1（`cordis-core` 对象模型）已实现、任务 PR 待合并，卡 2–5 未开始。范围修正与文档同步见 `docs/roadmap.md#12 本次重审记录（2026-12-17）`。

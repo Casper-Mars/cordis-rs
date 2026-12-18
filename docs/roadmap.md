@@ -200,7 +200,7 @@
 - [x] 技术方案 v0.1 完成（`docs/technical-design.md`）；v0.2 已按本次边界收口调整。
 - [x] M0 完成（2026-12-17，issue #1 关闭）：`docs/parity.md`、`docs/test-baseline.md`。
 - [x] 路线图 v0.3（本文件）：目标收回到 cordis-v4，里程碑与 issue 重审（§12）。
-- [ ] M1（issue #2）：技术方案 v1.1 已交，等评审；拆解卡 `m1_breakdown` 等方案确认。
+- [ ] M1（issue #2）：技术方案 v1.2 已与卡 1 实现对齐（`docs/tech/m1-kernel-design-v1.1.md`）；拆解见 `docs/plans/m1-tasks.md` v2；卡 1（`cordis-core` 对象模型）已实现、任务 PR 待合并，卡 2–5 未开始。
 
 ## 12 本次重审记录（2026-12-17）
 
