@@ -332,6 +332,19 @@ impl FiberCell {
     ///
     /// 观察者失败只记日志——状态已经改了，通知失败不能把纤维卡在半成品（§8.4 的失败隔离口径）。
     fn notify_status(self: &Rc<Self>, new_state: FiberState) {
+        // 兜底不变量：**传进来的状态必须就是此刻 `state()` 报的状态**。调用点要是忘了先把
+        // 转移中态清掉（或早于 error / uid 的写入），这里就会炸出来，而不是发一条「新状态与
+        // fiber.state() 对不上」的事件、再被下面的去重把真正的那条抹掉。
+        //
+        // 口径：debug 构建才检查（`debug_assert`）。它是给开发/测试的内网——转移任务里的 panic
+        // 会被 fiber 的 panic 边界收口成 `plugin.panicked` + 一条 error 日志（D-M1-16），所以
+        // 那种情况下表现为那两条日志；`update` / `dispose` / 回滚里的 panic 则直接打给调用方。
+        // 真正守语义的还是逐条的 status 序列用例（tests/internal_events.rs 里那三条）。
+        debug_assert_eq!(
+            self.state(),
+            new_state,
+            "notify_status 传的状态与此刻 fiber.state() 不一致：调用点要先清转移中态 / 先写 error"
+        );
         let previous = self.last_status.get();
         if previous == Some(new_state) {
             return;
@@ -439,7 +452,10 @@ impl FiberCell {
                 // abort 那一步刚把 `Loading` 写回来，这里必须清掉，否则 state() 会从 Failed 变
                 // Loading（Z-b；`Fiber::dispose` 里同一个理由）。
                 self.clear_transient();
-                self.notify_status(FiberState::Failed);
+                // 此刻 state() 是真实落点：error 已写 → Failed；fiber 已经在同一轮里被 dispose
+                // （uid 清空）→ Disposed。不写死 Failed，免得把已 dispose 的 fiber 报成 Failed。
+                let settled = self.state();
+                self.notify_status(settled);
             }
         } else {
             // 没有执行器：这一轮在等待点来驱动之前不需要存在 future。
@@ -715,8 +731,14 @@ impl FiberCell {
                 );
                 *cell.error.borrow_mut() = Some(error);
                 cell.accept_activation(&snapshot_epoch, snapshot_config_revision);
-                // 失败可观察（§8.4 的异常路径表）：状态真的到了 Failed 才发 internal/status
-                // （error 已写、卸载已收口，这里报的就是 Failed）。
+                // 失败可观察（§8.4 的异常路径表）：状态真的到了 Failed 才发 internal/status。
+                //
+                // **先清转移中态**：`run_unload` 在没有清理工作时早退（不走到它自己的
+                // `clear_transient`），这里不补一刀的话 `transient` 还停在 `Unloading`——
+                // 事件里的新状态是 Failed、观察者读 `state()` 却是 Unloading（自转），而且
+                // `last_status` 已被推到 Failed，收口处那次报 Failed 会被去重吃掉，最终
+                // Failed 一条事件都发不出去。
+                cell.clear_transient();
                 cell.notify_status(FiberState::Failed);
             }
         }
@@ -837,7 +859,12 @@ fn inertia_task(weak: Weak<FiberCell>, sig: Rc<Signal<()>>) -> LocalBoxFuture<'s
                     }
                     // 再排一轮转移：`drive_transitions` 的 Failed 分支会先把残留清理挂完。
                     cell.retrigger_for_cleanup();
-                    cell.notify_status(FiberState::Failed);
+                    // 同样先清转移中态再报：panic 可能发生在 `Loading` / `Unloading` 里，
+                    // 不清就会报出「新状态与 state() 对不上」的一条事件。报的状态取清完瞬态后
+                    // 的真实落点（error 已写 → Failed；fiber 已经 dispose → Disposed）。
+                    cell.clear_transient();
+                    let settled = cell.state();
+                    cell.notify_status(settled);
                 },
             )
             .await;
@@ -1141,6 +1168,11 @@ impl Fiber {
             // 状态观测点放在这里：清 error 之后要去哪一态由 refresh / schedule → note_loading
             // 决定（Failed → Loading），所以不在这里抢报一个还没到的状态——此刻的 state() 已是
             // 真实落点（要么是 note_loading 置的 Loading，要么是派生出来的 Pending）。
+            //
+            // 前提：这里的 `state()` 靠 `schedule() → note_loading()` 已经置了 `Loading`。
+            // M1 没有「配置轮次变了却不重挂」的分支（`needs_load` 对配置轮次恒为真），所以它一定
+            // 落到 Loading；将来若有卡改了 `needs_load`，这条观测点会静默退化成报 `Active`——那时
+            // 要连同这里一起改（`notify_status` 的 debug_assert 会在测试里立刻戳穿）。
             let settled = cell.state();
             cell.notify_status(settled);
             cell.settled().await;
@@ -1175,6 +1207,10 @@ impl Fiber {
             // 次序照 §8.3 第 1 步：uid 清空 → 发 internal/plugin（disposed 视图）→ 摘运行记录 →
             // epoch 变 Inactive → 发 internal/status（Disposed）。teardown 通知的失败被隔离
             // （T-LIFE-09）：单个观察者失败不影响所有者清理与其它观察者。
+            //
+            // **有意如此**：teardown 通知发在 `runtime.detach` 之前，所以观察者此刻还能在运行
+            // 记录里看到自己这条 fiber（同名插件此时再装一条会与「即将被摘掉的这条」短暂共存）。
+            // 这是 §8.3 第 1 步的次序（先通知、再摘记录），M1 没有消费者依赖它。
             let raw = cell.config_raw.borrow().clone();
             let teardown = dispatch_emit(
                 &cell.kernel,

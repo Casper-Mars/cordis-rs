@@ -425,6 +425,10 @@ pub(crate) struct EventBus {
     /// 不跟着 hook 的来去走：同名 hook 被全部摘掉之后再注册成另一种参数类型，仍然要报
     /// `lifecycle.event_signature_conflict`——事件名是插件 ABI 的一部分（K9），一个内核里
     /// 不应该先后有两种含义的同名事件。
+    ///
+    /// **容量**：只增不删、没有上限也没有回收（一条记录 32 字节左右），表长最多等于这个内核
+    /// 里注册过的**不同事件名**数——M1 的事件名都是 `&'static str` 常量（十个 internal + 插件
+    /// 自己定义的那几个），不会无界增长，所以不做容量上限与淘汰。
     signatures: RefCell<Vec<(&'static str, TypeId)>>,
 }
 

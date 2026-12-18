@@ -73,7 +73,9 @@ fn s_fail_01_single_plugin_failure_does_not_affect_other_fibers() {
         "根 fiber 不受影响"
     );
 
-    // 失败可观察：logger 记了一条带错误码的 error（internal/status 在下一张卡）
+    // 失败可观察：logger 记了一条带错误码的 error（internal/status 已在事件层卡接上：
+    // apply 失败与 panic 收口都会发一条带旧状态的 internal/status，见 tests/internal_events.rs 的
+    // internal_status_reports_a_failed_activation_* 两条用例）
     let records = sink.records();
     let failure = records
         .iter()

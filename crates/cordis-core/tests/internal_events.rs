@@ -300,6 +300,49 @@ fn internal_status_reports_a_failed_activation_without_a_phantom_active() {
     );
 }
 
+/// 失败路径（返工 2 的回归网）· §8.4：apply 失败且**没有任何清理工作**时，最终 Failed 照样上报一次。
+///
+/// 这条是上一版漏掉的那支：`run_unload` 在没有清理工作时早退、不清转移中态，于是
+/// 「报 Failed」那一刻观察者读到的还是 `Unloading`（自转），而收口处的去重会把真正的 Failed
+/// 吃掉——最终一条 Failed 事件都发不出去。
+#[test]
+fn internal_status_reports_a_failed_activation_without_any_cleanup_work() {
+    let driver = TestDriver::new();
+    let root = driver.context();
+    let transitions = status_recorder(&root);
+    let fiber = root
+        .plugin(
+            // apply 什么都不注册就直接失败：has_cleanup_work() 为假，run_unload 会早退
+            TestPlugin::new("failing-without-effects", |_: Context| {
+                Box::pin(async {
+                    Err(CordisError::new(
+                        ErrorCode::PluginInvalid,
+                        "apply rejected before registering anything",
+                    ))
+                })
+            }),
+            Value::Null,
+        )
+        .unwrap();
+    let _ = driver.block_on(fiber.await_settled());
+    assert_eq!(fiber.state(), FiberState::Failed);
+    assert_eq!(
+        transitions.borrow().as_slice(),
+        [
+            (FiberState::Pending, FiberState::Loading),
+            (FiberState::Loading, FiberState::Unloading),
+            (FiberState::Unloading, FiberState::Failed),
+        ],
+        "无清理工作的失败路径也必须以 Failed 收尾（不自转、不丢最后一条）"
+    );
+    // 没有自转：任何一次上报的旧状态都不等于新状态
+    assert!(
+        transitions.borrow().iter().all(|(old, new)| old != new),
+        "status 上报里不该有 (X, X) 的自转：{:?}",
+        transitions.borrow()
+    );
+}
+
 /// 救回路径（Major 1 的回归网）· K4：Failed → update() 的 status 序列是 Failed → Loading → Active，
 /// 中间没有「Failed → Active」的幻影（清 error 之后要重挂，先去 Loading）。
 #[test]
