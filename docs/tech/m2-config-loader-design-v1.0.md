@@ -617,6 +617,8 @@ ConfigValue = Null | Bool | Int | Float | Str(Rc<str>) | Array(Rc<Vec<ConfigValu
 
 **YAML 依赖的选型判据（四条都要满足，缺一条就换或自建薄解析层）**：① YAML 1.2 core；② 节点起始位置（行 / 列）与错误位置；③ tag / anchor / alias 可观察（区分 `!!js` 与未知 tag）；④ 序列化支持「关闭 alias 输出」与「保留共享节点输出 alias」两种模式。**候选**：`saphyr` / `saphyr-parser` 一族（YAML 1.2、事件带 marker）。M2 的第一步前置就是用它跑一个最小解析 spike 验证 ①–④（§11.1 A-1），不过就按 §11.4 的退出条件处置。
 
+**选型已定（2026-12-18，m2_dev_yaml 的 spike）**：`yaml-rust2` **0.13.2**（只取解析面，MIT OR Apache-2.0，纯 Rust）。四条判据的实测：① **通过**——YAML 1.2 事件解析器（plain 标量原样给文本，core schema 由 loader 自己按 1.2 core 解：`yes` 是字符串、`0123` 是十进制 123、`0o17` = 15、`0x1F` = 31、`0b101` 是字符串）；② **通过**——`parser::MarkedEventReceiver` 给每个事件的 `Marker`（字符下标 + 行 / 列），`ScanError::marker()` 给错误位置（`- id: a\n  name: [\n` 报 3:0 → 1 基 `$file:3:1`）；列按 UTF-16 由 `yaml::LineMap` 从字符下标换算；③ **通过（且是选它的理由）**——`Event` 带 `Tag { handle, suffix }` 区分 `!!js` / `!!binary` / `!custom`，`scanner::Token` 额外给 `Anchor(名字)` / `Alias(名字)`：`saphyr-parser` 只给 anchor 编号、scanner 不公开，`Alias *x must follow its anchor` 与 `Unresolved alias: *x` 这两条文案就只能靠扫源码猜；④ **不通过**——两个候选的 `YamlEmitter` 都不输出 anchor / alias（`Yaml::Alias(_) => Ok(())` 静默丢掉；`saphyr` 只有双引号开关、没有行宽）。④ 由 **loader 自建的 emitter** 满足（第二段，本就在 D-M2-19 里：两条写回路径共用 serializer、alias 策略依赖 `ConfigValue` 的 `Rc` 身份，第三方 emitter 的值模型装不下共享节点）——解析侧一门标准（YAML 1.2 事件语法）交给 crate，写回侧 ~200 行的引号 / 折行 / alias 开关是我们自己的；`.json` 走同一条解析。
+
 **CI 增加**：`cargo test -p cordis-loader`（新）、`cargo tree` 三条断言（写进 `Makefile` 的 `ci` 目标或 `scripts/`，谁加都行，但必须有门禁）、`make lint-wiki` 仍跑。
 
 ### 9.2 宿主接线顺序（只写顺序与前置条件）
@@ -756,7 +758,7 @@ ConfigValue = Null | Bool | Int | Float | Str(Rc<str>) | Array(Rc<Vec<ConfigValu
 | U-2 | `group` / `include` 的载体在 M2 落、插件包在 M3；roadmap §5 写的「group、include 插件」与 M2 工作项 5 有重叠 | **已决（负责人 2026-12-18）：归属 M2，M3 只做插件包形态**；roadmap v0.5 §5 / §9 已改 | 已落 roadmap v0.5 与 wiki D16 |
 | U-3 | 契约里 API-15 / API-16 的签名（`handle.load_plugin(PluginSource, Value)`）与 loader 的 entry 树模型对不上 | CTO 在契约 v1.4 里定稿 | 改用本方案 §7.1.2 的 entry 树面；建议措辞见附录 B 第 5 条 |
 | U-4 | 账本待补 S13–S19：本方案已把 S14 / S15 / S16 定掉（§6.1），**S13 / S17 / S18 / S19 要随实现补齐** | 实现者：`docs/parity-schema.md` 就地加行，且**必须与实现同批提交**（缺行不算完成） | 施工时补齐；已定的四条先落 v0.2 的行 |
-| U-5 | YAML crate 的具体选型（名字 + 版本） | 实现者按 §9.1 判据在 spike 之后定 | 判据写死；选型进 PR 描述与账本 |
+| U-5 | YAML crate 的具体选型（名字 + 版本） | **已决（实现者，2026-12-18，m2_dev_yaml 的 spike）：`yaml-rust2` 0.13.2，只取解析面**；①②③ 实测通过，④ 由 loader 自建的 emitter 满足（第二段）；四条判据的实测结论见 §9.1 | 判据写死；选型进 PR 描述与账本 |
 
 ### 11.4 退出条件（方案级 kill criteria）
 
