@@ -51,7 +51,8 @@ pub const GREETER: ServiceKey<Greeter> = ServiceKey::new("hello.greeter");
 
 ### 最小可运行例子：提供、取回、动态查询
 
-仓库里 `crates/cordis-core/src/service.rs:56-66` 的文档测试就是最小的一遍（`cargo test` 会跑）：
+仓库里 `crates/cordis-core/src/service.rs:56-66` 的文档测试就是最小的一遍（`cargo test` 会跑；
+围栏在第 56 / 66 行，代码在第 57–65 行）：
 
 ```rust
 use cordis_core::{Context, ServiceKey};

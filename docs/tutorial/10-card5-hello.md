@@ -77,7 +77,10 @@ impl Plugin for HelloPlugin {
 `apply`（`hello.rs:133-182`）分四步，**顺序是设计过的**：
 
 ```rust
-// 只是片段：crates/cordis-runtime/examples/hello.rs:138-181（删去注释与空行）
+// 只是片段：crates/cordis-runtime/examples/hello.rs:138-181
+// 片段里的 ①②③④ 是**按执行顺序**重排的（取依赖 → 注册清理 → 提供服务 → 监听事件）；
+// 源文件按「四件事」编号：②提供服务 `hello.rs:158`、③监听事件 `hello.rs:167`、④卸载清理 `hello.rs:149`。
+// 除编号与删掉的空行 / 长注释外，代码与源文件一致。
 Box::pin(async move {
     // ① 取依赖。依赖不到位根本不会走到 apply（epoch 没就绪）；取不到说明声明的依赖与实际不符
     let formatter = ctx.get(&FORMATTER).ok_or_else(|| {

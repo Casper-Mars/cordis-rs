@@ -130,8 +130,7 @@ fn main() {
 本仓库对应的写法是「先把要用的 `Rc` / `Signal` 克隆出来，再 `async move` 搬进去」：
 
 ```rust
-// 只是片段：crates/cordis-core/src/fiber.rs:1438-1443
-let handle = child.clone();
+// 只是片段：crates/cordis-core/src/fiber.rs:1438-1443（与源文件逐行一致）
 let owned = {
     let handle = child.clone();
     Disposer::from_future(async move {
@@ -139,6 +138,9 @@ let owned = {
     })
 };
 ```
+
+（`child` 是上一行 `fiber.rs:1436` 造出来的子 fiber 句柄；把 `child.clone()` 克隆一份搬进
+`async move`，是因为 `child` 在后面还要再用——见 `fiber.rs:1454`。）
 
 ## 4.4 `Box::pin` 为什么离不开
 
@@ -243,6 +245,7 @@ pub trait LocalSpawner {
 `block_on` 的原型。这段在仓库的文档测试里，**可由 cargo test 直接运行**：
 
 ```rust
+// 只是片段：按 crates/cordis-core/src/lib.rs:106-117 改写（把模块路径写全，便于单独看）
 fn block_on<F: std::future::Future>(fut: F) -> F::Output {
     struct Noop;
     impl std::task::Wake for Noop {

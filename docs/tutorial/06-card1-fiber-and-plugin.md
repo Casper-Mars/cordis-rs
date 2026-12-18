@@ -10,6 +10,7 @@
 `Inject`（`crates/cordis-core/src/inject.rs:10`）就是一个名字列表：
 
 ```rust
+// 只是片段：crates/cordis-core/src/inject.rs:9-12
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Inject {
     names: Vec<Rc<str>>,
@@ -42,6 +43,7 @@ API 很小，读一遍就够：
 `Plugin`（`crates/cordis-core/src/plugin.rs:19-37`，第 03 章已经见过）要求三件事：
 
 ```rust
+// 只是片段：crates/cordis-core/src/plugin.rs:19-37（注释按本文口吻改写）
 pub trait Plugin: Sized + 'static {
     type Config: Config;                                   // 见 6.3
     fn name(&self) -> &str;                                // 插件名
@@ -155,6 +157,7 @@ M2。`serde_json::Value` 自己也实现了 `Config`（`config.rs:28`），所�
 `Fiber`（`crates/cordis-core/src/fiber.rs:1094-1096`）是你手里的句柄：
 
 ```rust
+// 只是片段：crates/cordis-core/src/fiber.rs:1093-1096
 #[derive(Clone)]
 pub struct Fiber {
     pub(crate) cell: Rc<FiberCell>,

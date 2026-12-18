@@ -7,7 +7,7 @@
 
 ## 9.1 卡 4 解决什么问题
 
-按 `docs/plans/m1-tasks.md` §1 第 4 行：卡 4 做代**单线程执行器、RuntimeHandle 与日志 sink 接线**。
+按 `docs/plans/m1-tasks.md` §1 第 4 行：卡 4 做**单线程执行器、RuntimeHandle 与日志 sink 接线**。
 接口面是 API-9（`Runtime::builder / handle / shutdown`）、API-10（`spawn_local /
 run_on_reactor / block_on`）、API-11（`RuntimeConfig`），parity 是 K4 与 K13，验收用例是
 `S-EXEC-01–03` 与 `S-FAIL-02`。
@@ -172,7 +172,8 @@ pub fn yield_now() -> impl Future<Output = ()> + 'static {
 
 ## 9.6 一个可以直接跑的 Runtime 例子
 
-`crates/cordis-runtime/src/runtime.rs:586-592` 的文档测试（`cargo test -p cordis-runtime` 会跑）：
+`crates/cordis-runtime/src/runtime.rs:581-592` 的文档测试（`cargo test -p cordis-runtime` 会跑；
+围栏在第 580 / 593 行）：
 
 ```rust
 use std::cell::Cell;
@@ -235,12 +236,12 @@ assert!(ran.get());
 
 卡 1 有 `Logger` 门面（`ctx.logger(name)`），卡 4 负责把它接到宿主的 sink 上，并加一道**阈值**。
 
-`RuntimeConfig`（`crates/cordis-runtime/src/config.rs:21-27`）在 M1 **只有 `log_level` 一个字段**
+`RuntimeConfig`（`crates/cordis-runtime/src/config.rs:20-27`）在 M1 **只有 `log_level` 一个字段**
 （设计决定 D-M1-03：`data_dir` / `workspace_dir` / `plugin_dirs` 的消费者在 Host Ports 与 loader，
 后移了）：
 
 ```rust
-// 只是片段：crates/cordis-runtime/src/config.rs:21-36
+// 只是片段：crates/cordis-runtime/src/config.rs:20-36（删掉了字段与 default 的文档注释）
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RuntimeConfig {
     pub log_level: LogLevel,       // 默认 Info

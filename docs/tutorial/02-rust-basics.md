@@ -46,6 +46,11 @@ fn main() {
 | `Vec<T>` | 可增长的数组 | 事件总线的 hook 列表 |
 | `HashMap<K, V>` | 键值表 | 服务表 `by_label: HashMap<Label, Rc<Impl>>` |
 
+表里 `Option<T>` / `Result<T, E>` / `Vec<T>` / `HashMap<K, V>` 的**尖括号里是类型占位**：
+`T`、`E`、`K`、`V` 现在还不是具体类型，等你去用的时候再填（比如 `Option<u32>`）。这种「先留个
+占位」的写法叫**泛型**，03 章 3.7 节会细讲；现在你只要会把 `Option<u32>` 读成「装着 `u32`
+的 Option」就行。
+
 ## 2.2 函数：参数、返回值、最后一行的值
 
 ```rust
@@ -236,6 +241,11 @@ fn main() {
 
 （**可直接运行**）。
 
+顺手认识一个写法：`raw.parse::<u32>()` 里的 **`::<u32>`** 叫 **turbofish**——在**调用点**
+把泛型参数指定出来。`parse` 本身要返回「某种类型」，靠这个 `::<u32>` 告诉编译器「就要 `u32`」。
+本仓库里同类的写法有 `.downcast::<T>()`、`Hook::query::<R, _>(...)`、`TypeId::of::<P>()`；
+尖括号里的 `_` 是「这个让编译器推」。2.10 的速查表里也记了这一行。
+
 两个关键点：
 
 - **`?` 会自动把错误类型转成当前函数的错误类型**，前提是存在一个 `From` 转换。本仓库就有：
@@ -394,6 +404,7 @@ pub use fiber::{Fiber, FiberState};
 `lib.rs:126-130` 有这几行：
 
 ```rust
+// 只是片段：crates/cordis-core/src/lib.rs:126-130（删掉一行原有注释、补了四条说明注释）
 #![deny(missing_docs)]                       // 公开的东西没写文档就编译不过
 #![deny(missing_debug_implementations)]      // 公开类型没实现 Debug 就编译不过
 #![deny(rustdoc::broken_intra_doc_links)]    // 文档里的链接断链就编译不过
@@ -465,6 +476,7 @@ mod tests {
 | `#[must_use]` | 「这个返回值别丢」编译会提醒你 | `HookOptions::prepend`（`event.rs:124`） |
 | `#[allow(clippy::too_many_arguments)]` | 对这条 clippy 警告放行 | `fiber.rs:178` |
 | `let _ = ...;` | 故意不要这个值 | `fiber.rs:615` |
+| `f::<T>(...)` / `.parse::<u32>()` | turbofish：在调用点指定泛型参数（`_` = 让编译器推） | `parse::<u32>`（2.5 节）、`.downcast::<T>()`（`context.rs:342`） |
 
 ## 2.11 动手练
 

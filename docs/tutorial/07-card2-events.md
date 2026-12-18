@@ -75,6 +75,8 @@ pub fn plugin() -> Event<PluginEvent> {
 | `Waterfall` | `Hook::waterfall::<R, _>(...)` | `Fn(&T, Next<R>) -> Result<R, CordisError>`，可以包住下游 | `waterfall` / `waterfall_async` |
 
 三个构造方法分别在 `event.rs:216`（`plain`）、`:236`（`query`）、`:258`（`waterfall`）。
+表里 `::<R, _>` 是 **turbofish**（在调用点指定泛型参数，`_` = 让编译器推，见 02 章 2.5）：
+`query` / `waterfall` 的返回类型写不出一个统一的，得由调用方给出 `R`。
 
 三种形态共用一个 hook 列表（`EventBus.hooks`），派发时按「名字 + 参数类型 + **返回类型** + 形态」
 筛出匹配的（`select`，`event.rs:540-590`）。**不匹配的跳过并记一条 warn**
@@ -212,8 +214,13 @@ hello 示例就是用后者证明「卸载之后这个 fiber 名下 hook 数是 
    `if name.starts_with("internal/") { return; }`。否则会无限递归。
 2. `internal/status` 的 payload **只带旧状态**，新状态由观察者读 `fiber.state()`
    （`internal.rs:81` 的文档）。这样「事件里的新状态」与「此刻读到的状态」不会打架。
-3. 那四个「只建派发点」的事件不是摆设：它们有名字、有 payload 类型、有形态，只是**没有人发**。
-   M2 的 loader 会接上。
+3. 那**三个**「只建派发点」的事件（`internal/get` / `internal/set` / `internal/listener`）不是
+   摆设：它们有名字、有 payload 类型、有形态，只是**没有人发**。M2 的 loader 会接上。
+
+   > 口径提醒：`crates/cordis-core/src/internal.rs:16` 的模块注释把这块写成「四个」，但它**自己的
+   > 表**（`internal.rs:5-14`）只标了三条；`grep -n "internal::" crates/cordis-core/src/*.rs` 也只找到
+   > 7 个真派发点（plugin / status / service / update / commit / config / dispatch）。**以表与代码为准
+   > = 3 条**。那句注释与它自己的表不符是源文档的口径问题——本文不改代码，只在交付回执里回报。
 
 ## 7.10 事件与状态：internal/status 为什么要「报真实到达的状态」
 
@@ -299,7 +306,8 @@ assert_eq!(root.event_hook_count_of(0), 2);
    （第 57 行）怎么用一个小事件把五种派发一次走完。
 2. 读 `crates/cordis-core/src/event.rs:540-590` 的 `select`，回答：一个 `query` 形态的 hook
    为什么会在一场 `emit` 里被跳过？它被跳过时做了什么？
-3. 读 `crates/cordis-core/src/internal.rs:1-17` 的表，把「M1 只建派发点」的四个事件抄下来。
+3. 读 `crates/cordis-core/src/internal.rs:1-17` 的表，把「M1 只建派发点」的**三个**事件抄下来
+   （表里只有 3 条；第 16 行注释写「四个」，以表与代码为准——顺手把这条口径不一致报给仓库 owner）。
 4. 用 `grep -n "internal/status" crates/cordis-core/src/fiber.rs` 找出谁在发这个事件，
    再回答：为什么新状态不放进 payload？
 

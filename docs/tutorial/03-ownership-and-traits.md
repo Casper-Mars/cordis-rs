@@ -119,8 +119,8 @@ Rust 给了一个「把借用检查推迟到运行时」的容器：
 
 - `RefCell<T>`：`borrow()` 拿只读借用，`borrow_mut()` 拿可写借用。**违反规则不会编译报错，
   而是运行时 panic**（"already borrowed"）。
-- `Cell<T>`：只能放 `Copy` 的小值（比如 `u64`、`bool`、`Option<u64>`），用 `get()` /
-  `set()` 读写，不需要借用。
+- `Cell<T>`：不用借用的读写容器。**`get()` 要求 `T: Copy`**（本仓库拿它存 `u64`、`bool`、
+  `Option<u64>` 这类小值）；`set()` 对任意 `T` 都能用。
 
 ```rust
 use std::cell::RefCell;
@@ -231,15 +231,19 @@ fn apply(n: u32, f: impl Fn(u32)) {
 要么是 `'static` 的常量。所以你会看到这样的写法（`crates/cordis-core/src/fiber.rs:1438-1443`）：
 
 ```rust
-// 只是片段：子 fiber 的 disposer 交给父 fiber 的 effect
-let handle = child.clone();          // 先把句柄克隆一份（Rc 多一张票）
+// 只是片段：crates/cordis-core/src/fiber.rs:1438-1443（与源文件逐行一致，未加注释）
 let owned = {
     let handle = child.clone();
     Disposer::from_future(async move {
-        handle.dispose().await;      // 闭包自己拿着这份句柄
+        handle.dispose().await;
     })
 };
 ```
+
+读法：`child` 是上面造出来的子 fiber 句柄（`fiber.rs:1436` 的 `let child = Fiber { cell:
+cell.clone() };`）。第 1439 行的 `let handle = child.clone();` 把句柄克隆一份交给 `async move`
+——`child` 在后面发布 `internal/plugin` 时还要再用（`fiber.rs:1454` 的 `child.clone()`），所以
+不能把它整个搬进闭包，得多克隆一张票（`Rc::clone` 不复制内容，只是引用计数 +1——就是 3.3 节讲的那件事）。
 
 ## 3.7 trait：接口、默认方法、关联类型
 
@@ -351,6 +355,9 @@ fn main() {
 ```
 
 （**可直接运行**）。
+
+（`downcast_ref::<u32>()` / `downcast::<String>()` 里那对尖括号是 **turbofish**：在调用点把泛型
+参数写出来，见 02 章 2.5 与 2.10 的速查表。）
 
 本仓库里的三处用法，认一下就好：
 

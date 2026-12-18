@@ -5,7 +5,8 @@
 
 ## 11.1 先看模块图
 
-`cordis-core` 有 12 个源文件（都在 `crates/cordis-core/src/`）。它们不是平铺的，谁用谁大致是这样：
+`cordis-core` 的 `crates/cordis-core/src/` 里一共 **13 个文件**：12 个模块 + `lib.rs`（模块图只画
+那 12 个模块，`lib.rs` 是目录页）。它们不是平铺的，谁用谁大致是这样：
 
 ```text
                  error.rs（错误码与 CordisError，谁都能用，不依赖别人）
@@ -84,7 +85,8 @@
 | Context | 「你现在站在哪儿」的句柄：属于某个 fiber、带作用域覆写 | `context.rs:95` |
 | 作用域覆盖链 scope | 名字 → 隔离标签 的一条链（沿 Context 树往上找） | `context.rs:46` |
 | 隔离标签 Label | 「同 label 即同作用域」的那个编号 | `context.rs:29` |
-| intercept | 按名字给子树加一层配置（顺序即优先级） | `context.rs:265` |
+| intercept（构造） | 按名字给子树加一层配置（顺序即优先级） | `context.rs:211` |
+| intercept 取层 | 把这个子树里某名字的配置层按优先级取出来 | `context.rs:265` |
 | Fiber | 一次插件激活的运行时身份（六态、依赖、effect 列表） | `fiber.rs:1094` / `:118` |
 | Fiber 六态 | Pending / Loading / Active / Failed / Unloading / Disposed | `fiber.rs:40` |
 | epoch | 「依赖是否就绪」的判定值（Inactive 或 Active{revision, deps}） | `fiber.rs:106` |

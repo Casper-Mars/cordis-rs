@@ -76,6 +76,7 @@ hello-rust/
 `src/main.rs` 里原本是这样（**可直接运行**）：
 
 ```rust
+// 可直接运行：完整的 src/main.rs
 fn main() {
     println!("Hello, world!");
 }
@@ -111,10 +112,12 @@ fn main() {
 > `cargo clippy --workspace --all-targets -- -D warnings`、`cargo doc --workspace --no-deps`、
 > `cargo test --workspace`。`-D warnings` 的意思是「把警告当错误」：连一个警告都不许有。
 
-## 1.5 hello-rust 里的第二个文件：测试
+## 1.5 测试长什么样
 
-`cargo new` 还会在 `src/main.rs` 末尾放一个测试。你现在不用懂它，只要知道**Rust 的测试
-就是普通函数加一个 `#[test]` 标签**：
+`cargo new` 建出来的 bin 工程（有 `src/main.rs` 的那种）**不带测试文件**——想看它自带的测试
+骨架，得建一个库工程：`cargo new --lib demo-lib`，它会在 `src/lib.rs` 末尾放一段
+`#[cfg(test)] mod tests { ... }`。你现在不用懂那段骨架，只要记住**Rust 的测试就是普通函数加
+一个 `#[test]` 标签**，自己往 `src/main.rs` 里加一个就行：
 
 ```rust
 fn add(a: i32, b: i32) -> i32 {

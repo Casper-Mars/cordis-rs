@@ -50,6 +50,7 @@ API-8（Logger 门面）、API-17（错误），对应 parity 的 K1–K7、K12�
 `Context` 定义在 `crates/cordis-core/src/context.rs:94-97`：
 
 ```rust
+// 只是片段：crates/cordis-core/src/context.rs:94-97
 #[derive(Clone)]
 pub struct Context {
     pub(crate) node: Rc<ContextNode>,
@@ -195,7 +196,7 @@ where
 然后**交回一个 `Disposer`**（怎么撤销）。注册本身可能失败（返回 `Result`）——为什么必须返回
 错误而不是「总是成功」？看 5.5.3 的「注册门」。
 
-实际用法（仓库文档测试 `lib.rs:83-124` 里 `Greeter` 的 `apply`，这里截核心两行）：
+实际用法（仓库文档测试 `lib.rs:83-124` 里 `Greeter` 的 `apply`，这里截了函数体，行号 98-103）：
 
 ```rust
 // 只是片段：crates/cordis-core/src/lib.rs:98-103
@@ -301,6 +302,7 @@ pub(crate) fn assert_can_register_effect(&self) -> Result<(), CordisError> {
 `Disposer`（`effect.rs:36`）内部是一个三态状态机（`effect.rs:51-55`）：
 
 ```rust
+// 只是片段：crates/cordis-core/src/effect.rs:51-55（注释是本文加的）
 enum DisposerState {
     Live,                     // 还没清过
     Running(Rc<Signal<()>>),  // 正在清：别人来了就等这个信号
@@ -323,7 +325,7 @@ setup 失败（返回 `Err` 或者 **panic**）时要回滚已收集的东西。
 `register_effect_sync`（`effect.rs:684-733`）里就地做：
 
 ```rust
-// 只是片段：crates/cordis-core/src/effect.rs:725-731
+// 只是片段：crates/cordis-core/src/effect.rs:725-731（去掉原文第 727 行那条注释、补了行内注释）
 Err(error) => {
     node.finish_setup(SetupState::Failed);
     detach_effect(ctx, &node);                 // 从归属列表摘掉
@@ -366,7 +368,7 @@ M1 的日志非常克制：**四级 + 一个 sink**（设计决定 D-M1-08）。
 
 1. **门面自己不按级别过滤**（`logger.rs:1-4` 的注释）。过滤在 `cordis-runtime` 装进去的那层
    sink 上（`crates/cordis-runtime/src/log.rs:63` 的 `threshold_sink`），用的是
-   `RuntimeConfig.log_level`（`crates/cordis-runtime/src/config.rs:21`）。
+   `RuntimeConfig.log_level`（`crates/cordis-runtime/src/config.rs:26`）。
    **所以 core 里 debug 也会真的走到 sink。**
 2. **sink 失败只丢这一条**：`Logger::emit`（`logger.rs:129-146`）用 `catch_unwind` 包住
    `sink.log(&record)`，panic 被吃掉，内核不受影响。
