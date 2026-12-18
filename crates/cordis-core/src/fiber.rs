@@ -1,0 +1,1152 @@
+//! Fiber 六态与转移（API-6；K3、K4、K7）。
+//!
+//! **状态判定顺序不能换**（§6.4）：1) `uid` 为 `None` → `Disposed`；2) `error` 有值 → `Failed`；
+//! 3) `epoch` 非 `Inactive` → `Active`；4) 否则 → `Pending`。转移中态（`Loading` /
+//! `Unloading`）由转移代码显式设置，不由上式推导（并优先于推导值）。
+//!
+//! **epoch 与 config_revision 分开**（§6.4，m2）：`epoch = Active{revision, 依赖的 impl uid}` 是「依赖是否
+//! 就绪且未变」的判定值；`config_revision` 只表示配置被更新过（`update()` 递增），用于
+//! 「被取代的更新不覆盖缓存」与「配置变了要重挂」。两者任一变化都要重新激活。
+
+use std::any::Any;
+use std::cell::{Cell as StdCell, RefCell};
+use std::future::Future;
+use std::pin::Pin;
+use std::rc::{Rc, Weak};
+use std::task::{Context as TaskContext, Poll};
+
+use futures_util::future::{join_all, LocalBoxFuture};
+use serde_json::Value;
+
+use crate::config::Config;
+use crate::context::{Context, ContextNode, InterceptOverlay, ScopeOverlay};
+use crate::effect::{snapshot, Disposer, EffectCleanupWait, EffectNode, EffectSnapshot};
+use crate::error::{inactive_context, inactive_effect, CordisError, ErrorCode};
+use crate::inject::Inject;
+use crate::kernel::{guard_result, guard_unit, KernelState, PluginKey, Signal};
+use crate::logger::{LogLevel, Logger};
+
+/// Fiber 的六态（K4 / §6.4）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FiberState {
+    /// 依赖未就绪，等收敛。
+    Pending,
+    /// 正在激活：从「激活转移排好」到「apply 收尾」都算——既包括 apply 正在跑，
+    /// 也包括已排队、还没被执行器（或等待点）驱动的那一段（没有执行器且从不 await 的 fiber
+    /// 会一直停在这一态）。
+    Loading,
+    /// 已激活。
+    Active,
+    /// 激活失败（只有 `update()` 能清错误并恢复）。
+    Failed,
+    /// 正在卸载（清理中，注册门关闭）。
+    Unloading,
+    /// 已 dispose（`uid` 为 `None`，之后 restart / update / effect 全部拒绝）。
+    Disposed,
+}
+
+/// 插件体：类型擦除后的 apply。
+pub(crate) type ApplyFn =
+    Rc<dyn Fn(Context, Rc<dyn Any>) -> LocalBoxFuture<'static, Result<(), CordisError>>>;
+
+/// 配置构造：把配置原文校验成类型化配置（类型擦除）。
+pub(crate) type ConfigBuilder = Rc<dyn Fn(&Value) -> Result<Rc<dyn Any>, CordisError>>;
+
+/// 配置导出：把类型化配置导回配置原文（写 `Fiber::config_effective`，§6.4）。
+pub(crate) type ConfigExporter = Rc<dyn Fn(&Rc<dyn Any>) -> Value>;
+
+/// 插件运行记录（K7）：按插件身份复用，多个 fiber 共用名字与 Config。
+pub(crate) struct PluginRuntime {
+    name: Rc<str>,
+    fibers: RefCell<Vec<Weak<FiberCell>>>,
+}
+
+impl PluginRuntime {
+    pub(crate) fn new(name: Rc<str>) -> Self {
+        Self {
+            name,
+            fibers: RefCell::new(Vec::new()),
+        }
+    }
+
+    /// 插件名（同一插件的多个 fiber 共用同一个 `Rc<str>`）。
+    pub(crate) fn name(&self) -> Rc<str> {
+        self.name.clone()
+    }
+
+    pub(crate) fn attach(&self, cell: &Rc<FiberCell>) {
+        self.fibers.borrow_mut().push(Rc::downgrade(cell));
+    }
+
+    pub(crate) fn detach(&self, cell: &Rc<FiberCell>) {
+        self.fibers
+            .borrow_mut()
+            .retain(|weak| !matches!(weak.upgrade(), Some(item) if Rc::ptr_eq(&item, cell)));
+    }
+}
+
+/// 依赖收敛的判定值（K3 / §6.4）：`Inactive` 或 `Active{revision, 依赖的 impl uid}`。
+///
+/// 不含 `config_revision`：配置更新是另一条判定（见模块注释与 `needs_load`）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Epoch {
+    Inactive,
+    Active { revision: u64, deps: Vec<u64> },
+}
+
+impl Epoch {
+    pub(crate) fn is_active(&self) -> bool {
+        matches!(self, Epoch::Active { .. })
+    }
+}
+
+/// Fiber 的内部状态（`Rc<RefCell>`，`!Send`）。
+pub(crate) struct FiberCell {
+    uid: StdCell<Option<u64>>,
+    ctx_id: u64,
+    is_root: bool,
+    name: Rc<str>,
+    parent_node: Weak<ContextNode>,
+    scope: Option<Rc<ScopeOverlay>>,
+    intercept: Option<Rc<InterceptOverlay>>,
+    pub(crate) kernel: Rc<KernelState>,
+    /// 顶层 effect（注册序），清理完成或回滚后移除（§6.5）。
+    pub(crate) effects: RefCell<Vec<Rc<EffectNode>>>,
+    /// 在 unload 快照前启动的清理（回滚 / 被取代的激活）：卸载要 join 它们。
+    pending_cleanups: RefCell<Vec<Rc<EffectNode>>>,
+    inject: RefCell<Inject>,
+    apply: Option<ApplyFn>,
+    builder: Option<ConfigBuilder>,
+    exporter: Option<ConfigExporter>,
+    config: RefCell<Option<Rc<dyn Any>>>,
+    config_raw: RefCell<Value>,
+    config_effective: RefCell<Option<Value>>,
+    runtime: Option<Rc<PluginRuntime>>,
+    revision: StdCell<u64>,
+    config_revision: StdCell<u64>,
+    epoch: RefCell<Epoch>,
+    applied_epoch: RefCell<Epoch>,
+    /// 当前 Active 状态对应的配置轮次（`config_revision`）；与 `applied_epoch` 一起判「要不要重挂」。
+    applied_config_revision: StdCell<u64>,
+    /// 转移中态（`Loading` / `Unloading`）；`None` 时由派生式给出状态。
+    transient: StdCell<Option<FiberState>>,
+    error: RefCell<Option<CordisError>>,
+    /// 当前在跑的那一轮转移（等待方挂在它的信号上）。
+    inertia: RefCell<Option<Rc<Signal<()>>>>,
+    /// 这一轮转移由等待点推进（没有执行器接手驱动）。有执行器时等待点不抢 poll：
+    /// 否则 apply 里新排的 setup 任务只落在执行器队列里，等待方一收敛就返回、没人再驱动它。
+    inertia_inline: StdCell<bool>,
+    /// 这一轮已经被某个等待点认领（在驱动）——防止两个等待点各起一轮。
+    claimed: StdCell<bool>,
+    retrigger: StdCell<bool>,
+    /// 当前这一代 effect 的代际（每次激活 +1）。
+    effect_generation: StdCell<u64>,
+}
+
+impl FiberCell {
+    /// 新建一个插件 fiber（内部）。
+    // 理由（R13）：这是 fiber 的内部构造器，参数就是「擦除后的插件部件」逐项（uid / ctx / 名字 /
+    // 父上下文 / 内核 / inject / apply / builder / exporter / config / runtime）；收成
+    // `PluginParts` 结构体会让 `create_plugin_fiber` 多一层没有语义的搬运，等下一张卡加
+    // 服务依赖时再一起收。
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new_plugin(
+        uid: u64,
+        ctx_id: u64,
+        name: Rc<str>,
+        parent: &Context,
+        kernel: Rc<KernelState>,
+        inject: Inject,
+        apply: ApplyFn,
+        builder: ConfigBuilder,
+        exporter: ConfigExporter,
+        config: Rc<dyn Any>,
+        runtime: Rc<PluginRuntime>,
+    ) -> Rc<Self> {
+        Rc::new(Self {
+            uid: StdCell::new(Some(uid)),
+            ctx_id,
+            is_root: false,
+            name,
+            parent_node: Rc::downgrade(&parent.node),
+            scope: parent.node.scope.clone(),
+            intercept: parent.node.intercept.clone(),
+            kernel,
+            effects: RefCell::new(Vec::new()),
+            pending_cleanups: RefCell::new(Vec::new()),
+            inject: RefCell::new(inject),
+            apply: Some(apply),
+            builder: Some(builder),
+            exporter: Some(exporter),
+            config: RefCell::new(Some(config)),
+            config_raw: RefCell::new(Value::Null),
+            config_effective: RefCell::new(None),
+            runtime: Some(runtime),
+            revision: StdCell::new(0),
+            config_revision: StdCell::new(0),
+            epoch: RefCell::new(Epoch::Inactive),
+            applied_epoch: RefCell::new(Epoch::Inactive),
+            applied_config_revision: StdCell::new(0),
+            // 转移中态只由 run_load / run_unload 设置；`None` 时状态由 §6.4 的判定顺序推导
+            // （含「uid 已清 → Disposed」这一条，不能被一个过期的 Pending 盖住）。
+            transient: StdCell::new(None),
+            error: RefCell::new(None),
+            inertia: RefCell::new(None),
+            inertia_inline: StdCell::new(false),
+            claimed: StdCell::new(false),
+            retrigger: StdCell::new(false),
+            effect_generation: StdCell::new(0),
+        })
+    }
+
+    /// 根 fiber（uid 0、无插件体、epoch 直接就绪；K4）。
+    pub(crate) fn new_root(
+        kernel: Rc<KernelState>,
+        parent_node: Weak<ContextNode>,
+        ctx_id: u64,
+    ) -> Rc<Self> {
+        let ready = Epoch::Active {
+            revision: 0,
+            deps: Vec::new(),
+        };
+        Rc::new(Self {
+            uid: StdCell::new(Some(0)),
+            ctx_id,
+            is_root: true,
+            name: Rc::from("root"),
+            parent_node,
+            scope: None,
+            intercept: None,
+            kernel,
+            effects: RefCell::new(Vec::new()),
+            pending_cleanups: RefCell::new(Vec::new()),
+            inject: RefCell::new(Inject::none()),
+            apply: None,
+            builder: None,
+            exporter: None,
+            config: RefCell::new(None),
+            config_raw: RefCell::new(Value::Null),
+            config_effective: RefCell::new(None),
+            runtime: None,
+            revision: StdCell::new(0),
+            config_revision: StdCell::new(0),
+            epoch: RefCell::new(ready.clone()),
+            applied_epoch: RefCell::new(ready),
+            applied_config_revision: StdCell::new(0),
+            transient: StdCell::new(None),
+            error: RefCell::new(None),
+            inertia: RefCell::new(None),
+            inertia_inline: StdCell::new(false),
+            claimed: StdCell::new(false),
+            retrigger: StdCell::new(false),
+            effect_generation: StdCell::new(0),
+        })
+    }
+
+    /// 当前这一代 effect 的代际（§6.5 的 generation）。
+    pub(crate) fn effect_generation(&self) -> u64 {
+        self.effect_generation.get()
+    }
+
+    pub(crate) fn uid(&self) -> Option<u64> {
+        self.uid.get()
+    }
+
+    /// 注册门（T-LIFE-05）：`uid` 非空且 state 不是 `Unloading`。
+    pub(crate) fn assert_can_register_effect(&self) -> Result<(), CordisError> {
+        if self.uid.get().is_none() {
+            return Err(inactive_effect("fiber is disposed"));
+        }
+        if self.state() == FiberState::Unloading {
+            return Err(inactive_effect("fiber is unloading"));
+        }
+        Ok(())
+    }
+
+    /// 挂子 fiber 的门（K7 边界）：已 dispose 的 fiber 上不能装插件。
+    pub(crate) fn assert_can_attach_plugin(&self) -> Result<(), CordisError> {
+        if self.uid.get().is_none() {
+            return Err(inactive_context("plugin"));
+        }
+        Ok(())
+    }
+
+    /// 登记一条在快照之前就启动的清理，卸载要 join 它（T-LIFE-03、T-LIFE-10）。
+    pub(crate) fn add_pending_cleanup(&self, node: Rc<EffectNode>) {
+        let mut pending = self.pending_cleanups.borrow_mut();
+        pending.retain(|item| !item.cleanup_is_done());
+        pending.push(node);
+    }
+
+    /// 六态判定（顺序不能换，§6.4）。
+    pub(crate) fn state(&self) -> FiberState {
+        self.transient.get().unwrap_or_else(|| self.derived_state())
+    }
+
+    fn derived_state(&self) -> FiberState {
+        if self.uid.get().is_none() {
+            return FiberState::Disposed;
+        }
+        if self.error.borrow().is_some() {
+            return FiberState::Failed;
+        }
+        if self.epoch.borrow().is_active() {
+            return FiberState::Active;
+        }
+        FiberState::Pending
+    }
+
+    fn set_transient(&self, state: FiberState) {
+        self.transient.set(Some(state));
+    }
+
+    fn clear_transient(&self) {
+        self.transient.set(None);
+    }
+
+    fn has_cleanup_work(&self) -> bool {
+        !self.effects.borrow().is_empty() || !self.pending_cleanups.borrow().is_empty()
+    }
+
+    fn compute_epoch(&self) -> Epoch {
+        let inject = self.inject.borrow();
+        let mut deps = Vec::new();
+        for name in inject.names() {
+            // M1 的服务表在下一张卡：查不到实现就停在 Inactive（Pending）。
+            match self.kernel.find_dependency(name) {
+                Some(impl_uid) => deps.push(impl_uid),
+                None => return Epoch::Inactive,
+            }
+        }
+        Epoch::Active {
+            revision: self.revision.get(),
+            deps,
+        }
+    }
+
+    /// 重算 epoch；变了才驱动转移（K4：只在 epoch 变化时驱动）。返回是否排了转移。
+    pub(crate) fn refresh(self: &Rc<Self>) -> bool {
+        let new_epoch = self.compute_epoch();
+        let changed = {
+            let mut epoch = self.epoch.borrow_mut();
+            if *epoch == new_epoch {
+                false
+            } else {
+                *epoch = new_epoch;
+                true
+            }
+        };
+        if changed {
+            self.schedule();
+        }
+        changed
+    }
+
+    /// 起（或续上）一条转移任务：`inertia` 串行化，同一时刻只有一条在跑（K4）。
+    ///
+    /// 这一轮的 future **不存进任何长期对象**：有执行器就交给执行器队列（任务归它所有），
+    /// 没有执行器就只留下 `inertia` 信号，由等待点在 `settled()` 里自己起一轮来跑
+    /// （future 归等待方所有）。所以既没有「fiber → 任务 → fiber」的强环，也不依赖 Context 的寿命。
+    pub(crate) fn schedule(self: &Rc<Self>) {
+        if self.inertia.borrow().is_some() {
+            self.retrigger.set(true);
+            return;
+        }
+        let sig = Signal::new();
+        *self.inertia.borrow_mut() = Some(sig.clone());
+        self.note_loading();
+        // 这一轮转移的 future **不存进任何长期对象**：有执行器就交给执行器队列（任务归它所有），
+        // 没有执行器就由等待点在 `settled()` 里自己起一轮（归等待方所有）。见 PR §4 的所有权模型。
+        // 有执行器就把它**直接交出去**（driver 本身就是被 spawn 的 future，不包 async 块）：
+        // 任务在**首 poll 之前**被丢掉时（执行器还没跑到它就被关了 / 「接收即丢」型 spawner）
+        // 也走 `InertiaDriver::drop` 的收口（Y1）；poll 过之后被丢走同一条收口（X2）；
+        // 没有执行器就只留给等待点（不造 driver）。
+        if let Some(spawner) = self.kernel.spawner() {
+            // 先记「这一轮交给执行器」：执行器若马上把任务丢掉（首 poll 之前 / 中途），
+            // Drop 里的 abort_inertia → schedule_inline 会把它改回 true，这里不能覆盖回去（Y1）。
+            self.inertia_inline.set(false);
+            let driver = InertiaDriver::new(Rc::downgrade(self), sig.clone());
+            // 这里只会「交出去」或「被拒绝」两种情况：执行器是从上面那份 `Rc` 直接用的（Z-c），
+            // 不存在「检查之后执行器又没了」的第三种。
+            if let Err(error) = self.kernel.spawn_on(&spawner, Box::pin(driver)) {
+                // 执行器拒绝：任务在 `spawn_local` 里就被丢掉 → Drop 已经收口（清 inertia +
+                // 重排 inline 的一轮）。这里把拒绝的错误记上，重排的那一轮会按 Failed 收敛
+                // （`next_step` 的 FailedCleanup 分支）。
+                fiber_logger(self).log_error_code(
+                    LogLevel::Error,
+                    error.code,
+                    error.message.clone(),
+                );
+                if self.error.borrow().is_none() {
+                    *self.error.borrow_mut() = Some(error);
+                }
+                // error 一写就不该被旧的 transient 盖住（§6.4 判定顺序第 2 条：error 有值 → Failed）：
+                // abort 那一步刚把 `Loading` 写回来，这里必须清掉，否则 state() 会从 Failed 变
+                // Loading（Z-b；`Fiber::dispose` 里同一个理由）。
+                self.clear_transient();
+            }
+        } else {
+            // 没有执行器：这一轮在等待点来驱动之前不需要存在 future。
+            self.inertia_inline.set(true);
+            self.claimed.set(false);
+        }
+    }
+
+    /// 失败收口后给残留的清理再排一轮（`drive_transitions` 的 Failed 分支会把它们挂完）。
+    fn retrigger_for_cleanup(self: &Rc<Self>) {
+        if self.has_cleanup_work() {
+            self.retrigger.set(true);
+        }
+    }
+
+    /// 等待方被中途丢掉时（`InertiaDriver` 的 Drop）：这一轮没人驱动了。
+    ///
+    /// 清掉 inertia（别的等待方不会永久 Pending）、发信号、记一条 warn，**并再排一轮**——
+    /// 下一个等待点会重新驱动；apply 被丢弃后，新一轮会先 `run_unload` 清掉半注册的 effect 再重来。
+    pub(crate) fn abort_inertia(self: &Rc<Self>, sig: Rc<Signal<()>>) {
+        fiber_logger(self).log_error_code(
+            LogLevel::Warn,
+            ErrorCode::Internal,
+            "fiber transition dropped before the round finished: its driver (waiter or executor queue) was dropped; re-scheduled",
+        );
+        let _ = self.inertia.borrow_mut().take();
+        self.claimed.set(false);
+        sig.fire(());
+        // 这里就直接登记下一轮（不尝试再塞给执行器：驱动都被丢了，塞过去只会再被丢掉，做成
+        // `Drop → schedule → 任务被丢 → Drop` 的自递归）；也不要再置 `retrigger`（X5），
+        // 那会让下一轮完成时再排一轮空转移。
+        self.schedule_inline();
+    }
+
+    /// 只登记一轮给等待点（不尝试交给执行器）：丢弃驱动之后的收口用。
+    fn schedule_inline(self: &Rc<Self>) {
+        *self.inertia.borrow_mut() = Some(Signal::new());
+        self.inertia_inline.set(true);
+        self.claimed.set(false);
+        self.note_loading();
+    }
+
+    /// 这一轮是激活就把转移中态置 `Loading`（两个「不设」见 `schedule` 的注释）。
+    fn note_loading(self: &Rc<Self>) {
+        if self.uid.get().is_some() && self.error.borrow().is_none() {
+            let epoch = self.epoch.borrow().clone();
+            if self.needs_load(&epoch) {
+                self.set_transient(FiberState::Loading);
+            }
+        }
+    }
+
+    fn finish_inertia(self: &Rc<Self>, sig: Rc<Signal<()>>) {
+        let _ = self.inertia.borrow_mut().take();
+        self.claimed.set(false);
+        // 转移任务若被 panic 收口（没走完 drive_transitions 的收尾），转移中态也要清掉。
+        self.clear_transient();
+        sig.fire(());
+        if self.retrigger.replace(false) {
+            self.schedule();
+        }
+    }
+
+    /// 等当前 inertia 链结束（`await()` / `await_settled()`）。
+    ///
+    /// 挂在 inertia 信号上（注册 waker，由真实执行器唤醒）。没有执行器接手时，**等待点就是
+    /// 唯一的驱动点**：每一轮由它认领（`claimed`）并自己起一份转移 future 来 poll；
+    /// 这个 future 归等待方所有（不落进 fiber / 内核），所以不构成强环。
+    pub(crate) async fn settled(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        let mut driver: Option<InertiaDriver> = None;
+        std::future::poll_fn(move |cx: &mut TaskContext<'_>| loop {
+            // 1) 认领这一轮（只允许一个等待点驱动）
+            if driver.is_none() {
+                if let Some(cell) = weak.upgrade() {
+                    let claimable = cell.inertia_inline.get()
+                        && !cell.claimed.get()
+                        && cell.inertia.borrow().is_some();
+                    if claimable {
+                        if let Some(sig) = cell.inertia.borrow().clone() {
+                            cell.claimed.set(true);
+                            driver = Some(InertiaDriver::new(weak.clone(), sig));
+                        }
+                    }
+                }
+            }
+            // 2) 推进自己手里的那一轮
+            if let Some(current) = driver.as_mut() {
+                match Pin::new(current).poll(cx) {
+                    Poll::Pending => return Poll::Pending,
+                    Poll::Ready(()) => driver = None,
+                }
+                // 这一轮跑完了：**回到 ① 复检**——它可能刚刚又排了新一轮（retrigger /
+                // 失败收口的再排），那一轮没有别的驱动者，必须由这里接着认领并驱动。
+                // 以前这里落到 ③ 去等新一轮的信号，而那一轮没人 fire（`claimed == false`、
+                // 没有执行器）→ 等待方永久 Pending（X1）。
+                continue;
+            }
+            // 3) 手里没有可驱动的轮次：等 inertia 的信号（别的驱动者在跑，或还没到认领条件）
+            let current = match weak.upgrade() {
+                Some(cell) => cell.inertia.borrow().clone(),
+                None => None,
+            };
+            match current {
+                None => return Poll::Ready(()),
+                Some(sig) => {
+                    if sig.poll_ready(cx).is_pending() {
+                        return Poll::Pending;
+                    }
+                    // 信号被点亮（别的驱动者跑完了这一轮）：回到 ① 复检。
+                }
+            }
+        })
+        .await
+    }
+
+    /// 是否要（重新）激活：epoch 变了，或配置轮次变了（§6.4，m2）。
+    fn needs_load(&self, epoch: &Epoch) -> bool {
+        epoch != &*self.applied_epoch.borrow()
+            || (epoch.is_active()
+                && self.config_revision.get() != self.applied_config_revision.get())
+    }
+
+    fn accept_activation(&self, epoch: &Epoch, config_revision: u64) {
+        *self.applied_epoch.borrow_mut() = epoch.clone();
+        self.applied_config_revision.set(config_revision);
+    }
+
+    /// 转移循环：把 fiber 收敛到当前 epoch + 配置轮次对应的状态。
+    ///
+    /// 全程只持 `Weak<FiberCell>`：每一步在短作用域里 upgrade 出来做完同步判断就丢掉，
+    /// **不把强引用带过 await**——否则这一轮转移的 future 就持有它驱动的 fiber（M1 / N1）。
+    /// （`apply` 拿到的 `Context` 会强持 fiber，那是「激活还活着」的正常状态；它由等待方或
+    /// 执行器队列持有，见 PR §4 的所有权模型。）
+    async fn drive_transitions(weak: Weak<FiberCell>) {
+        loop {
+            let Some(cell) = weak.upgrade() else {
+                return;
+            };
+            let step = cell.next_step();
+            // 强引用在块末释放（`cell` 只活到这一行结束）。
+            drop(cell);
+            match step {
+                Step::Settled => break,
+                Step::Dispose => {
+                    // dispose 路径：清掉本轮的 effect 后置 Disposed（§8.3）。
+                    run_unload(&weak).await;
+                    if let Some(cell) = weak.upgrade() {
+                        *cell.applied_epoch.borrow_mut() = Epoch::Inactive;
+                    }
+                    break;
+                }
+                Step::FailedCleanup {
+                    epoch,
+                    config_revision,
+                } => {
+                    // Failed 不自动重试：只有 update() 清 error 后重算（K3 边界）。
+                    // 失败路径也可能留下待清理的 effect（转移被 panic 收口）：先挂完再收敛。
+                    run_unload(&weak).await;
+                    let Some(cell) = weak.upgrade() else {
+                        return;
+                    };
+                    *cell.applied_epoch.borrow_mut() = epoch;
+                    cell.applied_config_revision.set(config_revision);
+                    break;
+                }
+                Step::Deactivate => {
+                    run_unload(&weak).await;
+                    let Some(cell) = weak.upgrade() else {
+                        return;
+                    };
+                    *cell.applied_epoch.borrow_mut() = Epoch::Inactive;
+                }
+                Step::Activate {
+                    epoch,
+                    config_revision,
+                } => {
+                    // 需要（重新）激活：先清掉上一代的 effect。
+                    run_unload(&weak).await;
+                    Self::run_load(&weak, epoch, config_revision).await;
+                }
+            }
+        }
+        if let Some(cell) = weak.upgrade() {
+            cell.clear_transient();
+        }
+    }
+
+    /// 加载：`Loading` → apply →（`Active` / `Failed` / 被取代的 `Unloading`）。
+    async fn run_load(
+        weak: &Weak<FiberCell>,
+        snapshot_epoch: Epoch,
+        snapshot_config_revision: u64,
+    ) {
+        // 先把这一轮要用的东西取出来，然后放掉强引用（`ctx` 里的强引用是 apply 自己拿着的）。
+        let prepared = {
+            let Some(cell) = weak.upgrade() else {
+                return;
+            };
+            cell.set_transient(FiberState::Loading);
+            // 本轮激活的代际：本轮注册的 effect 都带这个 generation（§6.5）。
+            cell.effect_generation
+                .set(cell.kernel.next_effect_generation());
+            match cell.apply.clone() {
+                None => {
+                    // 没有插件体（根 fiber）：直接就绪。
+                    if *cell.epoch.borrow() == snapshot_epoch
+                        && cell.config_revision.get() == snapshot_config_revision
+                    {
+                        cell.accept_activation(&snapshot_epoch, snapshot_config_revision);
+                    }
+                    None
+                }
+                Some(apply) => {
+                    let config = cell
+                        .config
+                        .borrow()
+                        .clone()
+                        .unwrap_or_else(|| Rc::new(Value::Null) as Rc<dyn Any>);
+                    let ctx = Fiber { cell: cell.clone() }.ctx();
+                    Some((apply, config, ctx))
+                }
+            }
+        };
+        let Some((apply, config, ctx)) = prepared else {
+            return;
+        };
+        // 激活期间：apply 拿到的 `Context` 持有它自己的 fiber（在飞行的工作，不是停放任务）。
+        let outcome = guard_result(apply(ctx, config.clone())).await;
+
+        let Some(cell) = weak.upgrade() else {
+            return;
+        };
+        if *cell.epoch.borrow() != snapshot_epoch
+            || cell.config_revision.get() != snapshot_config_revision
+        {
+            // 被取代的激活：清理被取代的这一代，但不覆盖新目标（§6.4 Loading → Unloading）。
+            cell.set_transient(FiberState::Unloading);
+            drop(cell);
+            run_unload(weak).await;
+            if let Some(cell) = weak.upgrade() {
+                *cell.applied_epoch.borrow_mut() = Epoch::Inactive;
+            }
+            return;
+        }
+        match outcome {
+            Ok(()) => {
+                cell.accept_activation(&snapshot_epoch, snapshot_config_revision);
+                // config_effective：本次激活实际用的配置（§6.4，m5）。
+                if let Some(exporter) = &cell.exporter {
+                    *cell.config_effective.borrow_mut() = Some(exporter(&config));
+                }
+            }
+            Err(error) => {
+                // 失败回滚：清本轮 effect，记 error，不自动重试（§8.4 异常路径表）。
+                cell.set_transient(FiberState::Unloading);
+                let name = cell.name.clone();
+                drop(cell);
+                run_unload(weak).await;
+                let Some(cell) = weak.upgrade() else {
+                    return;
+                };
+                fiber_logger(&cell).log_error_code(
+                    LogLevel::Error,
+                    error.code,
+                    format!("plugin {name} failed: {message}", message = error.message),
+                );
+                *cell.error.borrow_mut() = Some(error);
+                cell.accept_activation(&snapshot_epoch, snapshot_config_revision);
+            }
+        }
+    }
+
+    /// 这一轮转移要做什么（同步读状态，不带强引用出去）。
+    fn next_step(&self) -> Step {
+        if self.uid.get().is_none() && !self.is_root {
+            return Step::Dispose;
+        }
+        let epoch = self.epoch.borrow().clone();
+        let config_revision = self.config_revision.get();
+        // Failed：清残留后把 epoch 与配置轮次记成已处理，避免变成自动重试。
+        if self.error.borrow().is_some() {
+            return Step::FailedCleanup {
+                epoch,
+                config_revision,
+            };
+        }
+        if !self.needs_load(&epoch) {
+            return Step::Settled;
+        }
+        if !epoch.is_active() {
+            return Step::Deactivate;
+        }
+        Step::Activate {
+            epoch,
+            config_revision,
+        }
+    }
+}
+
+/// 一轮转移的下一步（`FiberCell::next_step` 的产物）。
+enum Step {
+    /// 已收敛，什么都不用做。
+    Settled,
+    /// 已 dispose：清完残留就收尾。
+    Dispose,
+    /// Failed：清完残留把这两项记成已处理，然后收尾。
+    FailedCleanup { epoch: Epoch, config_revision: u64 },
+    /// epoch 不可用：清残留、记 Inactive，再循环。
+    Deactivate,
+    /// 需要（重新）激活。
+    Activate { epoch: Epoch, config_revision: u64 },
+}
+
+/// 卸载：顶层 effect 并发（各自内部逆序串行），并 join 快照前启动的子清理（§8.3）。
+///
+/// 同样只持 `Weak`：清理 future 自己持 effect 节点，节点对 fiber 只有 `Weak`（`owner`）。
+async fn run_unload(weak: &Weak<FiberCell>) {
+    // 先把要清的东西取出来，强引用在块末丢掉。
+    let mut waits: Vec<LocalBoxFuture<'static, ()>> = {
+        let Some(cell) = weak.upgrade() else {
+            return;
+        };
+        if !cell.has_cleanup_work() {
+            return;
+        }
+        cell.set_transient(FiberState::Unloading);
+        let effects: Vec<Rc<EffectNode>> = std::mem::take(&mut *cell.effects.borrow_mut());
+        let pending: Vec<Rc<EffectNode>> = std::mem::take(&mut *cell.pending_cleanups.borrow_mut());
+        effects
+            .into_iter()
+            .rev()
+            // 用 EffectCleanupWait 而不是只等信号：清理 future 要有人 poll。
+            .chain(pending)
+            .map(|node| Box::pin(EffectCleanupWait { node }) as LocalBoxFuture<'static, ()>)
+            .collect()
+    };
+    while !waits.is_empty() {
+        join_all(std::mem::take(&mut waits)).await;
+        // 清理期间新起的清理（回滚等）也要 join 到收敛。
+        let Some(cell) = weak.upgrade() else {
+            return;
+        };
+        let more: Vec<Rc<EffectNode>> = std::mem::take(&mut *cell.pending_cleanups.borrow_mut());
+        drop(cell);
+        for node in more {
+            waits.push(Box::pin(EffectCleanupWait { node }));
+        }
+    }
+    if let Some(cell) = weak.upgrade() {
+        cell.clear_transient();
+    }
+}
+
+/// 一轮转移的 future。
+///
+/// 它只持 `Weak<FiberCell>`——`apply` 起来之后才会经它拿到的 `Context` 强持 fiber（那是「激活
+/// 还活着」的正常状态）。**它归驱动它的人所有**：有执行器时是执行器队列里的任务，没有执行器时是
+/// 等待点（`FiberCell::settled` 起的 `InertiaDriver`）。没有任何长期对象存它，所以不成环。
+fn inertia_task(weak: Weak<FiberCell>, sig: Rc<Signal<()>>) -> LocalBoxFuture<'static, ()> {
+    Box::pin({
+        let drive_weak = weak.clone();
+        let panic_weak = weak.clone();
+        let finish_weak = weak;
+        async move {
+            guard_unit(
+                async move { FiberCell::drive_transitions(drive_weak).await },
+                move |payload| {
+                    // 转移里的一次 unwind：记日志 + 记成 fiber 失败 + 回滚本轮 effect（PR §4 第 10 条）。
+                    let Some(cell) = panic_weak.upgrade() else {
+                        return;
+                    };
+                    let error = CordisError::new(
+                        ErrorCode::PluginPanicked,
+                        format!("fiber transition panicked: {payload}"),
+                    );
+                    fiber_logger(&cell).log_error_code(
+                        LogLevel::Error,
+                        error.code,
+                        error.message.clone(),
+                    );
+                    if cell.error.borrow().is_none() {
+                        *cell.error.borrow_mut() = Some(error);
+                    }
+                    // 再排一轮转移：`drive_transitions` 的 Failed 分支会先把残留清理挂完。
+                    cell.retrigger_for_cleanup();
+                },
+            )
+            .await;
+            // 收尾：fiber 还在就交给它（清 inertia、发信号、必要时再排一轮）；
+            // 已经被丢光就只点亮信号——此时没有等待方，也没有状态要收。
+            match finish_weak.upgrade() {
+                Some(cell) => cell.finish_inertia(sig),
+                None => sig.fire(()),
+            }
+        }
+    })
+}
+
+/// 一轮转移的驱动句柄：**等待点手里的一份**（没有执行器时）与**交给执行器的那份**是同一个类型。
+///
+/// 两支的 `Drop` 收口必须对称（PR `4.1 的驱动不变量）：谁驱动这一轮谁负责「被丢掉时收口」——
+/// 等待方被 drop、执行器（连同队列里的任务）被 drop，都走 `FiberCell::abort_inertia`：
+/// 清 `inertia`、发信号唤醒别的等待方、记一条 warn，然后重新排一轮（那一轮在没执行器时由
+/// 下一个等待点认领并驱动）。
+struct InertiaDriver {
+    fut: LocalBoxFuture<'static, ()>,
+    weak: Weak<FiberCell>,
+    sig: Rc<Signal<()>>,
+    done: bool,
+}
+
+impl InertiaDriver {
+    fn new(weak: Weak<FiberCell>, sig: Rc<Signal<()>>) -> Self {
+        Self {
+            fut: inertia_task(weak.clone(), sig.clone()),
+            weak,
+            sig,
+            done: false,
+        }
+    }
+}
+
+impl Future for InertiaDriver {
+    type Output = ();
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<()> {
+        match self.fut.as_mut().poll(cx) {
+            Poll::Ready(()) => {
+                self.done = true;
+                Poll::Ready(())
+            }
+            Poll::Pending => Poll::Pending,
+        }
+    }
+}
+
+impl Drop for InertiaDriver {
+    fn drop(&mut self) {
+        if self.done {
+            return;
+        }
+        match self.weak.upgrade() {
+            Some(cell) => cell.abort_inertia(self.sig.clone()),
+            None => self.sig.fire(()),
+        }
+    }
+}
+
+fn fiber_logger(cell: &Rc<FiberCell>) -> Logger {
+    Logger::new(Rc::from("cordis.fiber"), cell.uid(), cell.kernel.clone())
+}
+
+/// 插件 fiber 的句柄（`Clone`；内部 `Rc`，不是值对象）。
+#[derive(Clone)]
+pub struct Fiber {
+    pub(crate) cell: Rc<FiberCell>,
+}
+
+impl std::fmt::Debug for Fiber {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Fiber")
+            .field("name", &self.name())
+            .field("uid", &self.uid())
+            .field("state", &self.state())
+            .field("revision", &self.revision())
+            .finish()
+    }
+}
+
+impl Fiber {
+    /// 当前六态（§6.4 的判定顺序）。
+    pub fn state(&self) -> FiberState {
+        self.cell.state()
+    }
+
+    /// 激活失败的原因；只有 `update()` 清（K4 边界）。
+    ///
+    /// 形态说明（m1）：§7.1 的示意签名写 `Option<&CordisError>`，但状态在 `RefCell` 里、
+    /// 借用跨不过回调重入（与 D-M1-01 同一个原因），所以返回克隆值。
+    pub fn error(&self) -> Option<CordisError> {
+        self.cell.error.borrow().clone()
+    }
+
+    /// fiber 身份；dispose 后为 `None`（状态判定的第一条）。
+    pub fn uid(&self) -> Option<u64> {
+        self.cell.uid()
+    }
+
+    /// fiber 名字：M1 里就是插件名（`ctx.inject` 的匿名插件是 `anonymous`），根 fiber 是 `root`。
+    ///
+    /// K4 的「取自最近的有名祖先」在 M1 落不了地：§6.2 的 Context 没有 name 字段，
+    /// 这一项连同 `internal/plugin` 的命名规则一起留给后续卡。
+    pub fn name(&self) -> &str {
+        &self.cell.name
+    }
+
+    /// 激活轮次（`restart()` 递增，进 epoch）。
+    pub fn revision(&self) -> u64 {
+        self.cell.revision.get()
+    }
+
+    /// 配置更新轮次（`update()` 递增；不进 epoch，见模块注释）。
+    pub fn config_revision(&self) -> u64 {
+        self.cell.config_revision.get()
+    }
+
+    /// 原始配置文本（M1 只有写入点：`update()` 写；`ctx.plugin` 的原文由 M2 的 loader 提供）。
+    pub fn config_raw(&self) -> Value {
+        self.cell.config_raw.borrow().clone()
+    }
+
+    /// 最近一次激活或保留实例的更新实际用的配置（§6.4）：激活成功时与 `update()` 都写。
+    pub fn config_effective(&self) -> Option<Value> {
+        self.cell.config_effective.borrow().clone()
+    }
+
+    /// effect 诊断树（顶层条目，对应 dsh 的 `getEffects()`）。
+    pub fn effects(&self) -> Vec<EffectSnapshot> {
+        self.cell
+            .effects
+            .borrow()
+            .iter()
+            .map(|node| snapshot(node, None))
+            .collect()
+    }
+
+    /// 本 fiber 自己的上下文（`parent.extend` + 绑定 fiber，§6.4）。
+    pub fn ctx(&self) -> Context {
+        Context::from_parts(
+            self.cell.ctx_id,
+            self.cell.parent_node.upgrade(),
+            self.cell.clone(),
+            self.cell.scope.clone(),
+            self.cell.intercept.clone(),
+            self.cell.kernel.clone(),
+        )
+    }
+
+    /// 等当前 inertia 链结束，并把启动错误重抛（§6.4；改名以避开关键字）。
+    ///
+    /// # Errors
+    ///
+    /// 这一轮激活失败时返回 fiber 记录的 `error`（`plugin.*` / `config.invalid` /
+    /// `lifecycle.*`，见 §7.3）；成功收敛返回 `Ok(())`。
+    ///
+    /// # Cancel safety
+    ///
+    /// 丢弃（drop）这个 future 的语义，其余三个公开 future（`restart` / `update` / `dispose`）
+    /// 都在这条口径上（它们各自只补一句差异，见各自的小节）。
+    ///
+    /// - **没有执行器**：等待点就是这一轮的驱动者，丢弃它 = 中止在飞的那一轮（在飞行的 `apply` 被丢掉）
+    ///   并立刻重排一轮。下一个等待点会**先 `run_unload` 清掉半注册的 effect，再 `apply` 一次**——
+    ///   所以无执行器时 `apply` 可能重跑一次（`calls` 从 1 变 2，半注册的 effect 计数为 1）。
+    /// - **有执行器**：这一轮在执行器队列里，丢弃等待方**不影响它**，`apply` 不重跑。
+    /// - 丢弃等待方时会记一条 `warn` 并重排一轮（`abort_inertia`）；
+    ///   用例：`tests/liveness.rs::a_waiter_after_an_aborted_round_is_woken_and_converges`（无执行器）、
+    ///   `tests/liveness.rs::dropping_a_waiter_with_an_executor_does_not_replay_apply`（有执行器）。
+    pub fn await_settled(&self) -> impl Future<Output = Result<(), CordisError>> + 'static {
+        let cell = self.cell.clone();
+        async move {
+            cell.settled().await;
+            cell.error.borrow().clone().map_or(Ok(()), Err)
+        }
+    }
+
+    /// 重算一轮：`revision + 1` → 重算 epoch → 等收敛。`restart()` 不清 error（K3 边界）。
+    ///
+    /// # Cancel safety
+    ///
+    /// 同 [`Fiber::await_settled`] 的「Cancel safety」小节（丢弃即中止在飞一轮并重排，
+    /// 无执行器时 `apply` 可能重跑一次）；追加一条差异：`revision` 已经 +1 的那部分
+    /// **不回滚**。
+    ///
+    /// # Errors
+    ///
+    /// - `lifecycle.inactive_context`：fiber 已 dispose。
+    /// - 收敛后仍有 `error` 时原样重抛（`restart()` 不清 error，所以 `Failed` 的 fiber
+    ///   会继续返回同一条错误，要 `update()` 才能恢复）。
+    pub fn restart(&self) -> impl Future<Output = Result<(), CordisError>> + 'static {
+        let cell = self.cell.clone();
+        async move {
+            if cell.uid.get().is_none() {
+                return Err(inactive_context("restart"));
+            }
+            cell.revision.set(cell.revision.get() + 1);
+            let _ = cell.refresh();
+            cell.settled().await;
+            cell.error.borrow().clone().map_or(Ok(()), Err)
+        }
+    }
+
+    /// 换配置：校验 → 写 `config_raw` / `config_effective` → 清 error → `config_revision + 1` → 等收敛。
+    ///
+    /// `update()` 是唯一清 error 的入口（K4 边界），所以它也把 `Failed` 的 fiber 救回来：
+    /// 清 error 之后配置轮次变了，驱动会真的重新走一次激活（m2）。
+    ///
+    /// # Cancel safety
+    ///
+    /// 同 [`Fiber::await_settled`] 的「Cancel safety」小节；追加一条差异：配置已经写进去的
+    /// 那部分**不回滚**（`config_raw` / `config_effective` / `error` 保持写入后的状态）。
+    ///
+    /// # Errors
+    ///
+    /// - `lifecycle.inactive_context`：fiber 已 dispose。
+    /// - `config.invalid`：`Config::validate` 拒绝这份配置（此时不改任何状态）。
+    /// - `internal`：根 fiber 没有插件体、也就没有可校验的配置。
+    /// - 重新激活失败时返回该次激活的错误。
+    pub fn update(&self, config: Value) -> impl Future<Output = Result<(), CordisError>> + 'static {
+        let cell = self.cell.clone();
+        async move {
+            if cell.uid.get().is_none() {
+                return Err(inactive_context("update"));
+            }
+            let typed = match &cell.builder {
+                Some(builder) => builder(&config)?,
+                None => {
+                    // 根 fiber 没有插件体，也就没有可校验的配置（m10：不用 plugin.invalid，
+                    // 那是「插件形态非法」，与这里语义不符）。
+                    return Err(CordisError::new(
+                        ErrorCode::Internal,
+                        "fiber has no plugin configuration to update",
+                    ));
+                }
+            };
+            *cell.config.borrow_mut() = Some(typed);
+            *cell.config_raw.borrow_mut() = config.clone();
+            *cell.config_effective.borrow_mut() = Some(config);
+            cell.config_revision.set(cell.config_revision.get() + 1);
+            *cell.error.borrow_mut() = None;
+            // 配置轮次变了就要重挂，而 epoch 可能没变（m2）：只有 refresh 没排转移时才补排一次，
+            // 免得每次 update 都多起一条空转移（返工 3 minor）。
+            if !cell.refresh() {
+                cell.schedule();
+            }
+            cell.settled().await;
+            cell.error.borrow().clone().map_or(Ok(()), Err)
+        }
+    }
+
+    /// 卸载并置 `Disposed`；返回时该 fiber 的所有 effect 已完成清理（§10.2 的卸载收敛判据）。
+    ///
+    /// 根 fiber 的 `dispose()` 等于 `restart()`（K4）。
+    ///
+    /// # Cancel safety
+    ///
+    /// 同 [`Fiber::await_settled`] 的「Cancel safety」小节；追加一条差异：
+    /// `uid` 一清就已经是 `Disposed`（不可逆），但**卸载还要靠驱动**——
+    /// 丢弃 future 不等于「卸载已完成」，要等一次新的 `dispose()` / `await_settled()`。
+    pub fn dispose(&self) -> impl Future<Output = ()> + 'static {
+        let cell = self.cell.clone();
+        async move {
+            if cell.is_root {
+                let _ = Fiber { cell: cell.clone() }.restart().await;
+                return;
+            }
+            if cell.uid.get().is_none() {
+                cell.settled().await;
+                return;
+            }
+            cell.uid.set(None);
+            // uid 一清，状态就该按 §6.4 判定顺序第一条给出 `Disposed`：之前排好但没跑的那一轮
+            // 留下的 `Loading` 不能盖住它（N2）。
+            cell.clear_transient();
+            *cell.epoch.borrow_mut() = Epoch::Inactive;
+            if let Some(runtime) = &cell.runtime {
+                runtime.detach(&cell);
+            }
+            cell.schedule();
+            cell.settled().await;
+        }
+    }
+}
+
+/// 造一个插件 fiber：校验调用方 → 复用运行记录 → 建子上下文 → 挂到父 fiber 的 effect → 起转移。
+// 理由同 `new_plugin`（R13）：入参就是「创建一条插件 fiber 需要的东西」逐项，没有可合并的
+// 重复语义。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn create_plugin_fiber(
+    parent: &Context,
+    name: Rc<str>,
+    inject: Inject,
+    apply: ApplyFn,
+    builder: ConfigBuilder,
+    exporter: ConfigExporter,
+    config: Rc<dyn Any>,
+    key: PluginKey,
+) -> Result<Fiber, CordisError> {
+    let parent_cell = parent.fiber_cell();
+    parent_cell.assert_can_attach_plugin()?;
+    let kernel = parent_cell.kernel.clone();
+    let runtime = kernel.intern_runtime(key, name);
+    // 同一插件的多个 fiber 共用同一条运行记录与名字（K7）。
+    let name = runtime.name();
+    let uid = kernel.next_fiber_uid();
+    let ctx_id = kernel.next_ctx_id();
+    let cell = FiberCell::new_plugin(
+        uid,
+        ctx_id,
+        name.clone(),
+        parent,
+        kernel,
+        inject,
+        apply,
+        builder,
+        exporter,
+        config,
+        runtime.clone(),
+    );
+    let child = Fiber { cell: cell.clone() };
+    // 子 fiber 的 disposer 由父 fiber 的 effect 拥有（K4）。
+    let owned = {
+        let handle = child.clone();
+        Disposer::from_future(async move {
+            handle.dispose().await;
+        })
+    };
+    let label = format!("plugin:{name}");
+    parent.effect(&label, |_scope| Ok(owned))?;
+    runtime.attach(&cell);
+    cell.refresh();
+    Ok(child)
+}
+
+/// 插件体装载（API-3）：把 `Plugin` 擦除成运行记录 + fiber。
+pub(crate) fn spawn_plugin<P: crate::plugin::Plugin>(
+    parent: &Context,
+    plugin: P,
+    config: P::Config,
+) -> Result<Fiber, CordisError> {
+    let name: Rc<str> = Rc::from(plugin.name());
+    let inject = plugin.inject();
+    let plugin = Rc::new(plugin);
+    let apply_plugin = plugin.clone();
+    let apply: ApplyFn =
+        Rc::new(
+            move |ctx: Context, raw: Rc<dyn Any>| match raw.downcast::<P::Config>() {
+                Ok(typed) => apply_plugin.clone().apply(ctx, (*typed).clone()),
+                Err(_) => Box::pin(async {
+                    Err(CordisError::new(
+                        ErrorCode::PluginInvalid,
+                        "plugin config type mismatch",
+                    ))
+                }) as LocalBoxFuture<'static, Result<(), CordisError>>,
+            },
+        );
+    let builder: ConfigBuilder = Rc::new(move |raw: &Value| {
+        let typed = P::Config::validate(raw).map_err(CordisError::from)?;
+        Ok(Rc::new(typed) as Rc<dyn Any>)
+    });
+    let exporter: ConfigExporter = Rc::new(|raw: &Rc<dyn Any>| {
+        raw.downcast_ref::<P::Config>()
+            .map_or(Value::Null, |config| config.to_raw())
+    });
+    let key: PluginKey = (std::any::TypeId::of::<P>(), name.clone());
+    create_plugin_fiber(
+        parent,
+        name,
+        inject,
+        apply,
+        builder,
+        exporter,
+        Rc::new(config),
+        key,
+    )
+}

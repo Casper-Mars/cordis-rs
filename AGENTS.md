@@ -1,7 +1,8 @@
 # AGENTS.md — cordis-rs
 
 > 面向在本仓库工作的 AI 编码代理与开发者。**先读这一份**，再翻设计文档与 wiki。
-> 当前无代码，事实源是 `docs/`；代码落地后事实源切到代码。
+> 事实源：内核语义以 `docs/` 为准，已落地的接口与行为以 `crates/cordis-core` 的代码 + 测试为准
+> （M1 第 1 张卡：对象模型已落地，服务表 / 事件 / 执行器是后续卡）。
 
 ## 1. 这是什么
 
@@ -23,16 +24,46 @@
 | `docs/roadmap.md` | 路线图 v0.3：M0–M3 + 可选扩展（目标 = cordis-v4） |
 | `wiki/` | 知识层：改哪儿 / 别碰哪儿 / 为什么。入口 `wiki/index.md`；锚点 `路径#符号`，`make lint-wiki` 校验 |
 | `scripts/lint-wiki.sh` | wiki 自检脚本 |
+| `crates/cordis-core/` | 内核对象模型 crate：`src/` 10 个模块 + `tests/` **9 个用例文件**（api_signatures / effect_lifecycle / failure_isolation / fiber_state / liveness / ownership / reentrant / scope / waits）+ `tests/support/` 测试驱动（实现 `LocalSpawner`）（行为基线 T-LIFE-* / S-*、签名用例、句柄释放与驱动不变量）（M1 第 1 张卡） |
+| `Makefile` / `rust-toolchain.toml` / `.github/workflows/ci.yml` | 人用的 make 入口、工具链 pin、CI（lint / test 两个 job） |
 | `AGENTS.md` | 本文件：Agent/贡献者导航与规则 |
 
 ## 3. 常用命令
 
+**agent 直接跑 cargo**（cargo 只在项目开发容器里，容器里没有 make，也不需要它）：
+
 ```bash
-make lint-wiki   # docs/wiki/*.md 与 wiki/index.md 锚点存活检查
+docker exec -e CARGO_TARGET_DIR=/target -w /work/<worktree 相对 repos 的路径> dsh-cordis-rs-dev bash -c '<cmd>'
+```
+
+```bash
+cargo fmt --all -- --check                              # 风格门：rustfmt 默认风格（仓库不放 rustfmt.toml）
+cargo clippy --workspace --all-targets -- -D warnings   # lint 门：warning 也当红
+cargo doc --workspace --no-deps                         # 文档门：rustdoc 断链会红
+cargo build -p cordis-core                              # 构建内核 crate（拒绝项：`missing_docs` / `missing_debug_implementations` / `forbid(unsafe_code)`，见本文件 §3 末尾）
+cargo test -p cordis-core                               # 行为基线（T-LIFE-* / S-*）、签名用例（API-*）、句柄释放（ownership）与驱动不变量（liveness）
+cargo tree -p cordis-core -e normal                     # 依赖边界：只有 std + futures trait + serde_json，无 tokio / 异步运行时 / HTTP
+make lint-wiki                                          # docs/wiki/*.md 与 wiki/index.md 锚点存活（agent 容器里直接跑，不需要 toolchain）
 git log --oneline -10
 ```
 
-（当前无构建/测试命令；代码落地后补充。）
+工具链：`rust-toolchain.toml` 固定 channel 与 clippy / rustfmt 组件，MSRV 记在
+`[workspace.package].rust-version`。CI 在 `.github/workflows/ci.yml`（`lint` job：rustfmt /
+clippy / doc / `make lint-wiki`；`test` job：build / test），在 push 到 main 与 pull_request 上触发，
+工具链由 `rust-toolchain.toml` 驱动（workflow 里不写版本号）。
+
+**`Makefile` 是给人用的**（`make build` / `test` / `fmt` / `fmt-check` / `clippy` / `doc` /
+`lint` / `ci` / `lint-wiki`；`lint` = wiki + fmt-check + clippy + doc，`ci` 再串 build + test），
+需要一个有 cargo 的环境；agent 不用它。
+
+工作区：仓库根 `Cargo.toml` 是 workspace，成员为 `crates/cordis-core`。crate 根开
+`#![deny(missing_docs)]`、`#![deny(missing_debug_implementations)]` 与 `#![forbid(unsafe_code)]`；
+公开的错误类型（`ErrorCode` / `CordisError`）带 `#[non_exhaustive]`，外部按 `_` 分支匹配、
+用 `CordisError::new` 构造。
+
+执行器：`cordis-core` 只声明 `LocalSpawner` 这一个单方法 trait，不带执行器也不带驱动入口；
+任务由注入的执行器驱动（`Context::root_with_spawner`）。测试侧的最小驱动在
+`crates/cordis-core/tests/support`（实现 `LocalSpawner`），`cordis-runtime` 接 tokio current_thread + LocalSet。
 
 ## 4. 设计不变式（别碰）
 
@@ -45,7 +76,8 @@ git log --oneline -10
 
 ## 5. 当前阶段与工作方式
 
-- M0 已完成（2026-12-17）：产出 `docs/parity.md`、`docs/test-baseline.md`、`docs/embedding-contract.md`；下一步 M1（issue #2）。
+- M0 已完成（2026-12-17）：产出 `docs/parity.md`、`docs/test-baseline.md`、`docs/embedding-contract.md`。
+- M1 进行中：`crates/cordis-core` 的对象模型（Context 树 / Fiber 六态 / Effect / inject / Plugin / Config / Logger / `LocalSpawner`）已落地在 `task/m1_dev_core`（PR #9，base `feature/cordis-rs-2`）；服务注册表、`internal/*` 事件、执行器（`cordis-runtime`）与 hello plugin 是后续卡。
 - 2026-12-17 边界收口（D14）：目标收回到 cordis-v4，里程碑与 issue 已重审（`docs/roadmap.md` §12）。
 - 未决问题见 `wiki/decisions.md`（Open 区）；未确认前不要按猜测写实现。
 - 改设计/路线图/分发方案时：同步改 `docs/*.md`，再改 `wiki/` 对应页；新 wiki 页必须登记到 `wiki/index.md`。
