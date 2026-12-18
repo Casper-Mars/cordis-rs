@@ -312,8 +312,8 @@ M1 已经有 `ConfigBuilder` / `ConfigExporter` 两个类型擦除函数（`fibe
 | 概念 | 形状 | 说明 |
 | --- | --- | --- |
 | `ScopeKey` | `{ root: PathBuf }`（由 config 的 base 目录向上找项目标记决定） | 项目 scope 的键；**缓存键**。标记由宿主给（默认：最近祖先里的 `.cordis/` 或 `cordis.toml`）；M2 不做 Node 的 `.cordis/resolve.mjs` 生成与 rename 重试（那是 Node 解析器的落地方式，不是语义） |
-| `PluginId` / `PluginFactory` | 工厂能造出 `Rc<dyn Plugin>` | 静态注册的插件产物（Tier 1）；M2 不引入动态后端 |
-| `PluginResolver` trait | `scope_of(base: &BaseLocation) -> ScopeKey`；`resolve(scope: &ScopeKey, name: &str) -> Result<Rc<dyn PluginFactory>, ResolveError>` | 宿主注入；`StaticResolver` 提供注册表实现 + 按 scope 缓存的解析结果（失败不缓存，可重试） |
+| `PluginId` / `PluginFactory` | 对象安全的工厂：`PluginFactory::spawn(&Context, Value) -> Result<Fiber, CordisError>`（`plugin_factory(|| P)` 适配任意 `Plugin`） | 静态注册的插件产物（Tier 1）；M2 不引入动态后端。`Plugin` 是 `Sized` 的（`apply(self: Rc<Self>, ..)`、关联 `Config`），`Rc<dyn Plugin>` 写不出来，于是把「造实例 + 校验配置 + `ctx.plugin`」压成一个对象安全方法；代价：拿不到 `Rc<dyn Plugin>` 本体、配置统一以 `Value` 进门（2026-12-18 按契约 API-22 改准） |
+| `PluginResolver` trait | `scope_of(base: &Path) -> ScopeKey`；`resolve(scope: &ScopeKey, name: &str) -> Result<Rc<dyn PluginFactory>, ResolveError>` | 宿主注入（`base` 是配置文件路径，即 base_url 的文件系统形态；全仓不引入 `BaseLocation` / URL 类型，2026-12-18 按契约 API-22 改准）；`StaticResolver` 提供注册表实现 + 按 scope 缓存的解析结果（失败不缓存，可重试） |
 | `ResolveError` | `ModuleNotFound { name }` / `Other(String)` | `ModuleNotFound` 报在 `name` 位置（§8.8） |
 
 **`EntryTree::import(name)` 的优先级**（L10）：`cordis:` 前缀 → loader 的 builtins（M2 预置 `cordis:group` / `cordis:include`，其余报 `ModuleNotFound`）→ 相对路径（`./`、`../`，以 `base_url` 解析成绝对路径后交给宿主解析器）→ 宿主解析器按 name 解析。**只有「这个 name 本身找不到」才包成 `ModuleNotFound`**（插件内部缺依赖不误报成 entry 的 name 找不到；Rust 侧表现为 `ResolveError` 的归属判定）。
@@ -577,8 +577,8 @@ ConfigValue = Null | Bool | Int | Float | Str(Rc<str>) | Array(Rc<Vec<ConfigValu
 
 ### 8.8 模块解析与项目 scope（L10 静态）
 
-1. `cordis:` 前缀 → `loader.builtins[name[7..]]`（M2 预置 `cordis:group`、`cordis:include`）；没有 → `ModuleNotFound`。
-2. 相对路径（`./`、`../`）→ 以 `ctx.base_url` 解析成绝对路径，交给宿主解析器的 `resolve`（静态注册表按「路径 → 工厂」查）。
+1. `cordis:` 前缀 → `loader.builtins[name[7..]]`（M2 预置 `cordis:group`、`cordis:include`）；没有 → `ModuleNotFound`。**差异注记（2026-12-18，m2_dev_seams）**：Rust 实现 `resolve::Builtins` 的键是**完整 specifier**（`cordis:group` / `cordis:include`），不是 `name[7..]` 的 suffix —— 以 `docs/embedding-contract.md` API-22 为准；理由：内置名是数据契约，profile 里写的就是 `cordis:include`，键与配置字面量一致。
+2. 相对路径（`./`、`../`）→ 以 `ctx.base_url` 解析成绝对路径，交给宿主解析器的 `resolve`（静态注册表按「路径 → 工厂」查）。**差异注记（2026-12-18，m2_dev_seams）**：loader 不钳制越出项目根的相对路径（`resolve_relative` / `normalize_path` 是纯词法归一，`../../../etc/x.yml` 原样交宿主）；包含性检查归宿主解析器。
 3. 其它 name → `PluginResolver::resolve(scope_of(base_url), name)`。
 4. **找不到时**：只有「这个 name 本身解析不到」才包成 `loader.module_not_found`；拿到 `ModuleNotFound` 后由 entry 补上 `(at name, file:line:col)` + 外层 frames（`_report_import` / `relocate`），**报在 `name` 位置**（L10 的落点）。
 5. **scope 缓存**：`scope_of(base_url)` → 最近祖先里的项目标记 → `ScopeKey{root}`；解析结果按 scope 缓存，**失败不缓存**（下一轮可重试，对应 dsh 的「写失败删缓存项」语义）；静态注册表意味着同一 scope 的 name → 工厂在 M2 运行期内是常量，缓存只是备忘。

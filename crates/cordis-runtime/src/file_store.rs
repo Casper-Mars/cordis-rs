@@ -26,9 +26,12 @@ const TEMP_NAME_ATTEMPTS: u32 = 8;
 ///
 /// - `read`：读整个文件为 UTF-8 文本；不存在回 [`FileError::NotFound`]；无权限回
 ///   [`FileError::PermissionDenied`]；其余（含非 UTF-8 内容）回 [`FileError::Other`]。
-/// - `write`：在同目录写临时文件 → 复核 `expected` → `rename` 覆盖目标。`rename` 失败时目标文件
-///   保持原样，临时文件会被清掉（失败不落半截文件）。
+/// - `write`：先复核 `expected` → 在同目录写临时文件 → `rename` 前再复核 `expected` → `rename` 覆盖
+///   目标。`rename` 失败时目标文件保持原样，临时文件会被清掉（失败不落半截文件）。
 /// - `expected = Some(text)`：目标不存在、或内容不等于 `text` 时回 [`WriteOutcome::Stale`]，不写文件。
+/// - **优先序**：`Stale` 先于只读判断（[`FileError::PermissionDenied`]）——`expected` 不符时压根不写
+///   文件，目标只读与否无关（那是「别人改了文件」的冲突，不是「没权限」）；内容相符（或
+///   `expected = None`）之后才轮到只读检查、临时文件与 `rename` 的失败。
 /// - 目标文件存在且是**只读**（`Permissions::readonly()`）时，`write` 回
 ///   [`FileError::PermissionDenied`] 且不替换它——只读是显式契约，不随运行用户（root）而变。
 /// - `rename` 的瞬态失败（Windows 的 EACCES / EPERM / EBUSY 等）会有限次重试，之后才归一成
@@ -55,16 +58,17 @@ impl FileStore for StdFileStore {
         content: &str,
         expected: Option<&str>,
     ) -> Result<WriteOutcome, FileError> {
-        ensure_writable(path)?;
-
-        // expected = Some：先看一次，Stale 的常见情形不必造临时文件。
-        // 真正的防线是 rename 前的复核（见下）。
+        // expected 复核先于只读判断：Stale 时根本不写文件，目标只读与否无关（冲突是「别人改了
+        // 文件」，不是「没权限」）。Stale 的常见情形也不必造临时文件；真正的防线是 rename 前的
+        // 复核（见下）。
         if let Some(expected) = expected {
             match current_content(path)? {
                 Some(current) if current == expected => {}
                 _ => return Ok(WriteOutcome::Stale),
             }
         }
+
+        ensure_writable(path)?;
 
         let temp = write_temp_file(path, content)?;
 

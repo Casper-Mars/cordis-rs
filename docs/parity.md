@@ -348,7 +348,7 @@
 - **来源**：`vendor/loader/src/resolve.ts#createResolve`、`vendor/loader/src/resolve.ts#_createResolve`、`vendor/loader/src/resolve.ts#resolveScope`、`vendor/loader/src/resolve.ts#findScope`、`vendor/loader/src/config/tree.ts#EntryTree.import`、`vendor/loader/src/config/tree.ts#ModuleNotFoundError`、`vendor/loader/src/internal.ts#ModuleLoader.fromInternal`、`vendor/README.md#P13`
 - **测试**：scripts/cordis-loader-resolve.spec.ts 5 条
 - **处置**：可改形态——Node 解析器加生成 helper 文件换成 Rust 的 PluginResolver（静态注册加可选动态后端）；保留「按项目 scope 缓存解析、找不到报在 name 位置」。
-- **边界**：cordis: 内置名是数据契约（profile 里就写 cordis:include）；loader.internal 依赖 --expose-internals，见 §7。
+- **边界**：cordis: 内置名是数据契约（profile 里就写 cordis:include）；loader.internal 依赖 --expose-internals，见 §7。**差异注记（2026-12-18，m2_dev_seams）**：Rust 实现的 `Builtins` 键是完整 specifier（`cordis:group` / `cordis:include`），不是 `name[7..]` 的 suffix（以 `docs/embedding-contract.md` API-22 为准；理由：内置名是数据契约，profile 里就写完整名字）；相对路径只做词法归一，不钳制越出项目根的路径（包含性检查归宿主解析器）。
 - **基线 / 里程碑**：— / M2（静态）/ M4（动态）
 
 #### L11 · Loader 事件与自 dispose 判定

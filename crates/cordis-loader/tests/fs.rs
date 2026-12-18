@@ -276,6 +276,57 @@ fn fail_next_write_with_permission_denied_surface() {
     assert_eq!(store.snapshot(&file), None);
 }
 
+// ---------- 一次性读失败（后续 Include / patch 卡的「读失败不把目录覆盖成配置」注入点） ----------
+
+#[test]
+fn fail_next_read_applies_once_and_keeps_content() {
+    let store = MemoryFileStore::new();
+    let file = path("config.yml");
+    store.set_file(&file, "a: 1\n");
+
+    store.fail_next_read(FileError::Other("disk unreadable".to_owned()));
+    assert_eq!(
+        store.read(&file),
+        Err(FileError::Other("disk unreadable".to_owned()))
+    );
+    // 一次性：下一次读正常。
+    assert_eq!(store.read(&file).expect("第二次读"), "a: 1\n");
+
+    // 读失败优先于 NotFound：缺失文件也先回配置的错。
+    store.fail_next_read(FileError::PermissionDenied);
+    assert_eq!(
+        store.read(&path("absent.yml")),
+        Err(FileError::PermissionDenied)
+    );
+    assert_eq!(store.read(&path("absent.yml")), Err(FileError::NotFound));
+    // 读失败不改内容。
+    assert_eq!(store.snapshot(&file).as_deref(), Some("a: 1\n"));
+}
+
+// ---------- expected 优先于只读 ----------
+
+#[test]
+fn stale_expected_is_reported_before_read_only() {
+    let store = MemoryFileStore::new();
+    let file = path("locked.yml");
+    store.set_file(&file, "a: external\n");
+    store.set_read_only(&file, true);
+
+    // 别人改了文件（expected 不符）→ Stale，不是 PermissionDenied（Stale 先于只读判断）。
+    assert_eq!(
+        store.write(&file, "a: 2\n", Some("a: 1\n")),
+        Ok(WriteOutcome::Stale)
+    );
+    assert_eq!(store.snapshot(&file).as_deref(), Some("a: external\n"));
+
+    // expected 匹配时才轮到只读判断。
+    assert_eq!(
+        store.write(&file, "a: 2\n", Some("a: external\n")),
+        Err(FileError::PermissionDenied)
+    );
+    assert_eq!(store.snapshot(&file).as_deref(), Some("a: external\n"));
+}
+
 // ---------- 错误与结果的形态 ----------
 
 #[test]

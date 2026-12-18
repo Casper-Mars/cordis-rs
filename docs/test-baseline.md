@@ -156,8 +156,8 @@
 | ID | 状态 | 落点 |
 | --- | --- | --- |
 | S-RES-01 | 已移植（2026-12-18） | `crates/cordis-loader/tests/resolve.rs`：内置名命中与缺失、相对路径按 base 解析成绝对路径、项目内注册名、找不到报 `ModuleNotFound` 且 `name` 是 entry 的 specifier、其它错误走 `Other` |
-| S-RES-02 | 已移植（2026-12-18） | 同文件：同 scope 命中缓存（`lookups` / `cache_hits` 可观察）、不同 scope 不共享、失败不缓存且登记后重试成功、`scope_of` 向上找项目标记（无标记退 base 目录） |
-| S-FS-01 | 部分移植（FileStore 分支已落；`flush()` 的 `loader.persistence` 归 Include 卡） | `crates/cordis-loader/tests/fs.rs`（读 / 写 / 不存在 / 只读 / Stale，`MemoryFileStore`）与 `crates/cordis-runtime/tests/file_store.rs`（`StdFileStore` 同一套断言） |
+| S-RES-02 | 已移植（2026-12-18） | 同文件：同 scope 命中缓存（`lookups` / `cache_hits` 可观察）、不同 scope 不共享、失败不缓存且登记后重试成功、`scope_of` 向上找项目标记（无标记退 base 目录）、`Builtins` 键是完整 specifier（不是 suffix）的断言、无目录成分的相对 base 按 `.` 算（`relative_base_without_a_directory_component_resolves_against_dot`） |
+| S-FS-01 | 部分移植（FileStore 分支已落；`flush()` 的 `loader.persistence` 归 Include 卡） | `crates/cordis-loader/tests/fs.rs`（读 / 写 / 不存在 / 只读 / Stale，`MemoryFileStore`；另有 `fail_next_read` 一次性读失败与「Stale 先于只读」优先序）与 `crates/cordis-runtime/tests/file_store.rs`（`StdFileStore` 同一套断言 + 「Stale 先于只读」） |
 
 ## 4. HMR 与配置监听（M3）
 

@@ -259,6 +259,36 @@ fn read_only_target_is_rejected_with_permission_denied() {
     set_read_only(&file, false);
 }
 
+#[test]
+fn stale_expected_is_reported_before_read_only() {
+    let fixture = StdFixture {
+        store: StdFileStore::new(),
+        dir: TempDir::new("stale-readonly"),
+    };
+    let store = &fixture.store;
+    let file = fixture.path("locked.yml");
+    store.write(&file, "a: 1\n", None).expect("先写一份");
+    // 外部进程改了内容，再把目标标成只读。
+    fs::write(&file, "a: external\n").expect("外部改动");
+    set_read_only(&file, true);
+
+    assert_eq!(
+        store.write(&file, "a: 2\n", Some("a: 1\n")),
+        Ok(WriteOutcome::Stale),
+        "expected 不符先于只读判断（Stale 根本不写文件）"
+    );
+    assert_eq!(store.read(&file).expect("外部改动保留"), "a: external\n");
+
+    // expected 匹配时才轮到只读判断。
+    assert_eq!(
+        store.write(&file, "a: 2\n", Some("a: external\n")),
+        Err(FileError::PermissionDenied)
+    );
+    assert_eq!(store.read(&file).expect("只读仍可读"), "a: external\n");
+
+    set_read_only(&file, false);
+}
+
 /// 把文件标成只读 / 恢复可写（Unix 用 `PermissionsExt` 明确给模式，避免 clippy 的
 /// `permissions_set_readonly_false`；其它平台走 `Permissions::set_readonly`）。
 #[cfg(unix)]

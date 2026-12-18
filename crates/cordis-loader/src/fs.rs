@@ -61,6 +61,10 @@ pub trait FileStore {
     ///   [`WriteOutcome::Written`]；内容不同**或文件不存在**时不写，回 [`WriteOutcome::Stale`]。
     /// - `expected = None`：无条件写（文件不存在则新建）。
     ///
+    /// **优先序**：`Stale` 先于 `PermissionDenied` / `NotFound` / `Other` —— `expected` 不符时压根不
+    /// 写文件，目标只读与否无关（那是「别人改了文件」的冲突，不是「没权限」）；`expected` 相符
+    /// （或为 `None`）之后才轮到权限与其它 IO 失败。
+    ///
     /// 失败（[`FileError`]）时目标文件保持写之前的内容，不留半截文件。
     fn write(
         &self,
@@ -72,16 +76,20 @@ pub trait FileStore {
 
 /// 内存文件存储：测试与给 include / journal 卡构造分支用的 [`FileStore`] 实现。
 ///
-/// 内容只存在内存里；路径按 [`Path`] 原样当键，不解析相对路径。可按需配置三件事：
+/// 内容只存在内存里；路径按 [`Path`] 原样当键，不解析相对路径。可按需配置四件事：
 ///
 /// - **下一次写失败**：[`MemoryFileStore::fail_next_write`]（一次性，消费后自动清除，不改文件内容）；
+/// - **下一次读失败**：[`MemoryFileStore::fail_next_read`]（一次性，消费后自动清除；优先于正常读，
+///   即使文件存在也回配置的错）；
 /// - **内容被外部改**：[`MemoryFileStore::set_file`] 直接改内容（绕过 `expected` 检查，模拟别的进程写了文件）；
-/// - **只读**：[`MemoryFileStore::set_read_only`]（写回 [`FileError::PermissionDenied`]，读不受影响）。
+/// - **只读**：[`MemoryFileStore::set_read_only`]（写回 [`FileError::PermissionDenied`]，读不受影响；
+///   `expected` 不符的 `Stale` 先于只读判断，与 [`FileStore::write`] 的优先序一致）。
 #[derive(Debug, Default)]
 pub struct MemoryFileStore {
     files: RefCell<BTreeMap<PathBuf, String>>,
     read_only: RefCell<BTreeSet<PathBuf>>,
     next_write_error: RefCell<Option<FileError>>,
+    next_read_error: RefCell<Option<FileError>>,
 }
 
 impl MemoryFileStore {
@@ -116,14 +124,25 @@ impl MemoryFileStore {
 
     /// 让下一次 `write` 失败并回 `error`。一次性：被消费后自动清除，之后照常写。
     ///
-    /// 被只读拒绝的 `write` 不消费这个一次性失败（先判只读）。
+    /// 被只读拒绝的 `write` 不消费这个一次性失败（先判只读）；`expected` 不符回 `Stale` 的 `write`
+    /// 也不消费它（`Stale` 先于只读与这次一次性失败）；顺序是 `expected` 复核 → 只读 → 一次性失败。
     pub fn fail_next_write(&self, error: FileError) {
         *self.next_write_error.borrow_mut() = Some(error);
+    }
+
+    /// 让下一次 `read` 失败并回 `error`。一次性：被消费后自动清除，之后照常读。
+    ///
+    /// 优先于正常读：即使文件存在也回配置的错（给后续卡的「读失败不把目录覆盖成配置」用）。
+    pub fn fail_next_read(&self, error: FileError) {
+        *self.next_read_error.borrow_mut() = Some(error);
     }
 }
 
 impl FileStore for MemoryFileStore {
     fn read(&self, path: &Path) -> Result<String, FileError> {
+        if let Some(error) = self.next_read_error.borrow_mut().take() {
+            return Err(error);
+        }
         self.files
             .borrow()
             .get(path)
@@ -137,18 +156,19 @@ impl FileStore for MemoryFileStore {
         content: &str,
         expected: Option<&str>,
     ) -> Result<WriteOutcome, FileError> {
-        if self.read_only.borrow().contains(path) {
-            return Err(FileError::PermissionDenied);
-        }
-        if let Some(error) = self.next_write_error.borrow_mut().take() {
-            return Err(error);
-        }
+        // 优先序与 FileStore::write 的契约一致：expected 不符（Stale）先于只读与一次性写失败。
         let mut files = self.files.borrow_mut();
         if let Some(expected) = expected {
             match files.get(path) {
                 Some(current) if current == expected => {}
                 _ => return Ok(WriteOutcome::Stale),
             }
+        }
+        if self.read_only.borrow().contains(path) {
+            return Err(FileError::PermissionDenied);
+        }
+        if let Some(error) = self.next_write_error.borrow_mut().take() {
+            return Err(error);
         }
         files.insert(path.to_path_buf(), content.to_owned());
         Ok(WriteOutcome::Written)

@@ -203,6 +203,12 @@ fn builtin_names_resolve_from_the_data_contract_without_consulting_the_resolver(
         builtins.names().collect::<Vec<_>>(),
         vec![CORDIS_GROUP, CORDIS_INCLUDE]
     );
+    // 键是完整 specifier（cordis:group / cordis:include），不是去前缀的 suffix（契约 API-22）。
+    assert!(builtins.contains(CORDIS_GROUP));
+    assert!(builtins.contains(CORDIS_INCLUDE));
+    assert!(!builtins.contains("group"));
+    assert!(!builtins.contains("include"));
+    assert_eq!(builtins.get("group"), None);
     let base = Path::new("/proj/src/cordis.yml");
     let resolver = UnreachableResolver;
 
@@ -281,6 +287,11 @@ fn relative_path_is_resolved_against_the_base_and_handed_to_the_resolver_as_an_a
     assert_eq!(
         resolve_relative(base, "./sub/../plugin.js"),
         PathBuf::from("/proj/src/plugin.js")
+    );
+    // 不钳制越出项目根的路径：纯词法归一的产物原样交宿主解析器（包含性检查归宿主）。
+    assert_eq!(
+        resolve_relative(base, "../../../etc/x.yml"),
+        PathBuf::from("/etc/x.yml")
     );
     assert!(is_relative_specifier("./plugin.js"));
     assert!(is_relative_specifier("../plugin.js"));
@@ -417,6 +428,24 @@ fn scope_of_walks_up_to_the_nearest_project_marker() {
     assert_eq!(
         closure.scope_of(Path::new("/by-closure/src/cordis.yml")),
         ScopeKey::new("/by-closure")
+    );
+}
+
+#[test]
+fn relative_base_without_a_directory_component_resolves_against_dot() {
+    // 没有目录成分的相对 base（如 `cordis.yml`）按当前目录形态 `.` 算，不把文件自身当目录。
+    assert_eq!(
+        resolve_relative(Path::new("cordis.yml"), "./p.js"),
+        PathBuf::from("p.js")
+    );
+    assert_eq!(
+        resolve_relative(Path::new("src/cordis.yml"), "./p.js"),
+        PathBuf::from("src/p.js")
+    );
+    let resolver = StaticResolver::new(MarkedDirs::new(&[]));
+    assert_eq!(
+        resolver.scope_of(Path::new("cordis.yml")),
+        ScopeKey::new(".")
     );
 }
 

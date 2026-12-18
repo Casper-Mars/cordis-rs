@@ -115,8 +115,10 @@ pub enum BuiltinKind {
 
 /// `cordis:` 内置名表：名字是数据契约（profile 里就写 `cordis:include`），不是宿主的注册项。
 ///
-/// 键是**完整 specifier**（`cordis:group` / `cordis:include`）。[`Builtins::preinstalled`] 是 M2
-/// 预置的两个；`Loader::builtins()`（Loader 卡）返回的就是这张表的引用。
+/// 键是**完整 specifier**（`cordis:group` / `cordis:include`），**不是去前缀的 suffix**（不是
+/// `group` / `include`）——内置名是数据契约，profile 里写的就是完整名字；口径以契约 API-22 为准
+/// （设计 §8.8 的 `loader.builtins[name[7..]]` 是 Node 侧的写法，已加差异注记）。
+/// [`Builtins::preinstalled`] 是 M2 预置的两个；`Loader::builtins()`（Loader 卡）返回的就是这张表。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Builtins {
     entries: BTreeMap<String, BuiltinKind>,
@@ -533,7 +535,11 @@ pub fn is_relative_specifier(name: &str) -> bool {
 
 /// 把相对 specifier 按 base 解析成路径：相对 base 所在目录，词法归一（不查文件系统）。
 ///
-/// base 是绝对路径时产物是绝对路径；base 是相对路径时产物按字面归一（不取当前目录）。
+/// base 是绝对路径时产物是绝对路径；base 是相对路径时产物按字面归一（不取当前目录）；没有目录
+/// 成分的 base（如 `cordis.yml`）按当前目录形态（`.`）算。
+///
+/// **不钳制越出项目根的路径**：`../../../etc/x.yml` 按词法归一后原样交宿主解析器；包含性检查归
+/// 宿主解析器（这里不是安全边界）。
 pub fn resolve_relative(base: &Path, name: &str) -> PathBuf {
     normalize_path(&base_dir(base).join(name))
 }
@@ -547,7 +553,7 @@ pub fn resolve_relative(base: &Path, name: &str) -> PathBuf {
 ///
 /// 只有「这个 name 本身找不到」（[`ResolveError::ModuleNotFound`]）才是找不到，其它错误原样走
 /// [`ResolveError::Other`]。相对路径找不到时 `ModuleNotFound.name` 用**原 specifier**（entry 报在
-/// `name` 位置，§8.8 第 4 条）。
+/// `name` 位置，§8.8 第 4 条）。相对路径只做词法归一、不钳制越出项目根；包含性检查归宿主解析器。
 ///
 /// `base` 是配置文件路径（base_url 的文件系统形态），`resolve_name` 会调
 /// [`PluginResolver::scope_of`] 得 scope；内置名命中时不查解析器。
@@ -592,11 +598,15 @@ pub fn resolve_name(
 }
 
 /// base 的目录：base 是配置文件路径，目录取它的父目录（设计 §6.6）。
+///
+/// 没有目录成分的相对 base（如 `cordis.yml`）按当前目录形态 `.` 算，而不是把文件自身当目录；
+/// 绝对路径到根（`/cordis.yml`）时父目录就是 `/`。
 fn base_dir(base: &Path) -> PathBuf {
     let normalized = normalize_path(base);
     match normalized.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
-        _ => normalized,
+        Some(_) => PathBuf::from("."),
+        None => normalized,
     }
 }
 
