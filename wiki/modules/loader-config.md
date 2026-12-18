@@ -11,7 +11,7 @@
 ## Loader 结构
 
 - Entry 树字段：`id / name / config / group / disabled / inject / isolate / intercept`，未知字段保留。
-- `group` 嵌套子树；`include` 挂载 yaml/json 子树。
+- `group` 嵌套子树；`include` 挂载 yaml/json 子树。两者的**载体**在 M2 落地（`cordis:group` / `cordis:include`），M3 只做插件包形态。
 - **Patch**：按顺序应用；`insert` 条目立即建索引，同一 patch 列表后续项可覆盖；未命中告警跳过（`docs/technical-design.md#边插入边索引`）。
 - 配置热重读：diff → 最小化重挂载；观察 entry 初始化/状态/错误。
 
