@@ -22,7 +22,7 @@
 | [ops/plugin-distribution](ops/plugin-distribution.md) | 构建 wasm32-wasip2、OCI/wkg 发布、宿主 CLI 安装与 lockfile | `docs/plugin-distribution.md#wkg oci push` |
 | [ops/embedding-shells](ops/embedding-shells.md) | **后置**：外壳-协议-内核三层；Host Ports；Web/桌面/移动/服务矩阵 | `docs/embedding-compatibility.md#Host Ports（原清单，后置）` |
 | [../docs/embedding-contract.md](../docs/embedding-contract.md) | 内核库 API 最小契约（只含 cordis-v4；协议 / Host Ports 已移出） | `docs/embedding-contract.md#后置清单` |
-| [../docs/tech/m1-kernel-design-v1.1.md](../docs/tech/m1-kernel-design-v1.1.md) | M1 内核技术方案：Cordis V4 内核（Context/Service/Event/Fiber/Effect）+ 单线程执行器的模块、状态、接口与验收 | `docs/tech/m1-kernel-design-v1.1.md#Fiber` |
+| [../docs/tech/m1-kernel-design-v1.1.md](../docs/tech/m1-kernel-design-v1.1.md) | M1 内核技术方案 v1.2：Cordis V4 内核（Context/Service/Event/Fiber/Effect）+ 单线程执行器的模块、状态、接口与验收（与卡 1 实现对齐） | `docs/tech/m1-kernel-design-v1.1.md#Fiber` |
 | [ops/roadmap](ops/roadmap.md) | M0–M6 里程碑、issues #1–#7、退出条件与 kill criteria | `docs/roadmap.md#M0` |
 | [decisions](decisions.md) | 已定决策 D1–D14 与未决问题；决策正文在 git log | `wiki/decisions.md#D14 项目边界` |
 
