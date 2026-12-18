@@ -358,9 +358,13 @@ fn scan_aliases(source: &str) -> AliasScan {
     scan
 }
 
+/// yaml-rust2 对「alias 指向不存在的锚点」给的 ScanError 文案：判据只认这一处常量，文案一改就会
+/// 红在 `the_unknown_anchor_wording_is_pinned` 上（不会静默把 alias 错降级成 Syntax）。
+const UNKNOWN_ANCHOR_INFO: &str = "unknown anchor";
+
 /// 解析器的「未知锚点」错就是 alias 错（见 [parse_entry_yaml] 的顺序说明）。
 fn is_unknown_anchor(error: &ScanError) -> bool {
-    error.info().contains("unknown anchor")
+    error.info().contains(UNKNOWN_ANCHOR_INFO)
 }
 
 /// 建树：事件 → `ConfigValue` + 每个节点的起始位置。
@@ -392,6 +396,11 @@ enum Frame {
         object: ConfigObject,
         /// 已读出、还没配上值的键（`None` = 下一个节点是键）。
         key: Option<Rc<str>>,
+        /// 这个键在源码里的起点：**键持有的集合节点**用它的位置（见 `Builder::push_value`）。
+        key_offset: Option<usize>,
+        /// 首个键的起点：序列项里的块映射节点取它的位置（yaml-rust2 的 `MappingStart` marker
+        /// 落在首个键之后的冒号上，不是集合的起点）。
+        first_key_offset: Option<usize>,
         anchor: usize,
         start: usize,
     },
@@ -458,6 +467,23 @@ impl<'a> Builder<'a> {
         matches!(self.stack.last(), Some(Frame::Mapping { key: None, .. }))
     }
 
+    /// 记下一个键：键名 + 它的起点（键持有的集合值要用这个位置）。
+    fn start_key(&mut self, text: Rc<str>, offset: usize) {
+        if let Some(Frame::Mapping {
+            key,
+            key_offset,
+            first_key_offset,
+            ..
+        }) = self.stack.last_mut()
+        {
+            *key = Some(text);
+            *key_offset = Some(offset);
+            if first_key_offset.is_none() {
+                *first_key_offset = Some(offset);
+            }
+        }
+    }
+
     /// 下一个值节点的路径（键位置返回 `None`）。
     fn value_path(&self) -> Option<Vec<PathSeg>> {
         match self.stack.last() {
@@ -514,9 +540,41 @@ impl<'a> Builder<'a> {
         offset: usize,
     ) {
         if self.expecting_key() {
-            if let Some(Frame::Mapping { key, .. }) = self.stack.last_mut() {
-                *key = Some(Rc::from(text));
+            // 键位与值位走**同一份** tag 校验：`!!js` 是认识的 tag（D9 → 报错带位置），未知 tag 与
+            // 解不出的 core tag 同样不能因为「它是个键」就漏过去。
+            match resolve_scalar(text, style, tag) {
+                Ok(_) => {}
+                Err(ScalarError::Expression(expression)) => {
+                    self.fail(
+                        YamlErrorKind::ExpressionUnsupported,
+                        format!("YAML config expressions (!!js) are not supported; replace {expression:?} with a static value"),
+                        offset,
+                    );
+                    return;
+                }
+                Err(ScalarError::UnknownTag(tag)) => {
+                    self.fail(
+                        YamlErrorKind::UnknownTag,
+                        format!("Unresolved tag: {tag}"),
+                        offset,
+                    );
+                    return;
+                }
+                Err(ScalarError::InvalidValue(tag)) => {
+                    self.fail(
+                        YamlErrorKind::InvalidTagValue,
+                        format!("Cannot resolve a scalar with tag {tag}"),
+                        offset,
+                    );
+                    return;
+                }
             }
+            // 键名取原文（`123: v` 的键就是 "123"，与 core 解出的值无关）；键上的锚点要登记——
+            // `&a key: 1` 之后 `other: *a` 的值就是那个键字符串。
+            if anchor != 0 {
+                self.anchors.insert(anchor, ConfigValue::str(text));
+            }
+            self.start_key(Rc::from(text), offset);
             return;
         }
         match resolve_scalar(text, style, tag) {
@@ -526,7 +584,7 @@ impl<'a> Builder<'a> {
                     self.empty_document = true;
                     return;
                 }
-                self.push_value(value, offset, anchor);
+                self.push_value(value, offset, anchor, false);
             }
             Err(ScalarError::Expression(expression)) => self.fail(
                 YamlErrorKind::ExpressionUnsupported,
@@ -568,9 +626,11 @@ impl<'a> Builder<'a> {
                 return;
             }
             if canonical != format!("{CORE_PREFIX}{wanted}") {
+                // core tag 打在不相搭的集合上（`!!seq {…}` / `!!str [...]`）：这是「认识的 tag
+                // 解不出值」，不是未知 tag。
                 self.fail(
-                    YamlErrorKind::UnknownTag,
-                    format!("Unresolved tag: {canonical}"),
+                    YamlErrorKind::InvalidTagValue,
+                    format!("Cannot resolve a collection with tag {canonical}"),
                     offset,
                 );
                 return;
@@ -596,6 +656,8 @@ impl<'a> Builder<'a> {
                 path,
                 object: ConfigObject::new(),
                 key: None,
+                key_offset: None,
+                first_key_offset: None,
                 anchor,
                 start: offset,
             }
@@ -617,30 +679,49 @@ impl<'a> Builder<'a> {
                 anchor,
                 start,
                 ..
-            } => self.push_value(ConfigValue::array(items), start, anchor),
+            } => self.push_value(ConfigValue::array(items), start, anchor, true),
             Frame::Mapping {
                 object,
                 anchor,
                 start,
+                first_key_offset,
                 ..
-            } => self.push_value(ConfigValue::object(object), start, anchor),
+            } => {
+                // 序列项里的块映射取它自己首个键的位置（yaml-rust2 的 `MappingStart` marker 落在
+                // 首个键之后的冒号上）；被键持有的映射另算——见 [`Builder::push_value`]。
+                let position = first_key_offset.unwrap_or(start);
+                self.push_value(ConfigValue::object(object), position, anchor, true)
+            }
         }
     }
 
     fn alias(&mut self, id: usize, offset: usize) {
         if self.expecting_key() {
-            self.fail(
-                YamlErrorKind::NonScalarKey,
-                "Map keys must be scalars".into(),
-                offset,
-            );
+            // 别名也能当键（上游 YAML 库接受）：指向标量的别名用它的文本作键名；
+            // 指向集合的别名当键才报 `NonScalarKey`（键在模型里只有字符串，不做复杂键）。
+            match self.anchors.get(&id) {
+                Some(value) => match key_text(value) {
+                    Some(text) => self.start_key(Rc::from(text.as_str()), offset),
+                    None => self.fail(
+                        YamlErrorKind::NonScalarKey,
+                        "Map keys must be scalars".into(),
+                        offset,
+                    ),
+                },
+                None => self.fail(
+                    YamlErrorKind::RecursiveAlias,
+                    "Alias refers to an anchor that has not finished parsing".into(),
+                    offset,
+                ),
+            }
             return;
         }
         match self.anchors.get(&id) {
             // 共享节点：克隆 ConfigValue 只动 Rc，alias 与锚点上的节点身份相同（S21）。
+            // 位置取 `*alias` 自己的起点（`collection = false`）。
             Some(value) => {
                 let value = value.clone();
-                self.push_value(value, offset, 0);
+                self.push_value(value, offset, 0, false);
             }
             None => self.fail(
                 YamlErrorKind::RecursiveAlias,
@@ -651,11 +732,24 @@ impl<'a> Builder<'a> {
     }
 
     /// 把一个已成形节点挂到父容器上，并记下它（或它的 alias）的起始位置。
-    fn push_value(&mut self, value: ConfigValue, start: usize, anchor: usize) {
+    /// 位置口径（对齐 dsh 的 `seek`，「A collection is represented by the key that holds it」）：
+    ///
+    /// - **被键持有的集合**取「持有它的键」的起点（`config:\n  value: 1` 的位置是 `config` 那一列）；
+    /// - 标量取它自己的起点（带 tag 的标量取「值」的起点）；别名取 `*alias` 的起点。
+    ///
+    /// `collection` 为真表示传进来的是集合节点（数组 / 对象），走第一条口径。
+    fn push_value(&mut self, value: ConfigValue, start: usize, anchor: usize, collection: bool) {
         enum Target {
             Root,
-            Sequence { path: Vec<PathSeg>, index: usize },
-            Mapping { path: Vec<PathSeg>, key: Rc<str> },
+            Sequence {
+                path: Vec<PathSeg>,
+                index: usize,
+            },
+            Mapping {
+                path: Vec<PathSeg>,
+                key: Rc<str>,
+                key_offset: Option<usize>,
+            },
             MissingKey,
             DuplicateKey(Rc<str>),
         }
@@ -666,13 +760,18 @@ impl<'a> Builder<'a> {
                 index: items.len(),
             },
             Some(Frame::Mapping {
-                path, key, object, ..
+                path,
+                key,
+                object,
+                key_offset,
+                ..
             }) => match key {
                 None => Target::MissingKey,
                 Some(name) if object.contains_key(name) => Target::DuplicateKey(name.clone()),
                 Some(name) => Target::Mapping {
                     path: path.clone(),
                     key: name.clone(),
+                    key_offset: *key_offset,
                 },
             },
         };
@@ -693,7 +792,11 @@ impl<'a> Builder<'a> {
                     offset: start,
                 });
             }
-            Target::Mapping { path, key } => {
+            Target::Mapping {
+                path,
+                key,
+                key_offset,
+            } => {
                 if let Some(Frame::Mapping {
                     object, key: slot, ..
                 }) = self.stack.last_mut()
@@ -701,9 +804,14 @@ impl<'a> Builder<'a> {
                     *slot = None;
                     object.insert(key.clone(), value.clone());
                 }
+                let position = if collection {
+                    key_offset.unwrap_or(start)
+                } else {
+                    start
+                };
                 self.nodes.push(NodeSpan {
                     path: extend_path(path, PathSeg::Key(key)),
-                    offset: start,
+                    offset: position,
                 });
             }
             Target::MissingKey => self.fail(
@@ -752,6 +860,26 @@ enum ScalarError {
 /// `!<tag:yaml.org,2002:js>` 是空 handle + 全名——三种写法在这里落到同一个字符串上。
 fn canonical_tag(tag: &Tag) -> String {
     format!("{}{}", tag.handle, tag.suffix)
+}
+
+/// 别名指向的标量 → 它能当键名的那段文本（集合不能当键：键在模型里只有字符串）。
+fn key_text(value: &ConfigValue) -> Option<String> {
+    match value {
+        ConfigValue::Null => Some("null".to_owned()),
+        ConfigValue::Bool(flag) => Some(flag.to_string()),
+        ConfigValue::Int(number) => Some(number.to_string()),
+        ConfigValue::Float(number) => Some(if number.is_nan() {
+            ".nan".to_owned()
+        } else if *number == f64::INFINITY {
+            ".inf".to_owned()
+        } else if *number == f64::NEG_INFINITY {
+            "-.inf".to_owned()
+        } else {
+            format!("{number:?}")
+        }),
+        ConfigValue::Str(text) => Some(text.to_string()),
+        ConfigValue::Array(_) | ConfigValue::Object(_) => None,
+    }
 }
 
 /// 标量 → `ConfigValue`（YAML 1.2 core，外加「`!!js` 是认识的 tag」）。
@@ -823,8 +951,8 @@ fn core_bool(text: &str) -> Option<ConfigValue> {
 
 /// core schema 的整数字法：`[-+]?[0-9]+`（十进制，前导零照算十进制）/ `0o[0-7]+` / `0x[0-9a-fA-F]+`。
 ///
-/// 十进制溢出 `i64` 时落成 `Float`（JS 只有一个 number，这里保留「数值还是数值」），超出 `i128`
-/// 的按字符串处理。
+/// 十进制溢出 `i64` 时落成 `Float`（JS 只有一个 number，这里保留「数值还是数值」）；连 `i128`
+/// 都放不下的整数由 `core_plain` 落到 `core_float`（纯数字串是合法浮点字法），同样是 `Float`。
 fn core_int(text: &str) -> Option<ConfigValue> {
     let (radix, digits, negative) = if let Some(hex) = text.strip_prefix("0x") {
         (16, hex, false)
@@ -885,4 +1013,32 @@ fn is_core_float_syntax(text: &str) -> bool {
         !part.is_empty() && digits_only(part)
     });
     mantissa_ok && exponent_ok
+}
+
+/// 钉住 yaml-rust2 的文案：`is_unknown_anchor` 靠 [`UNKNOWN_ANCHOR_INFO`] 判定「这条 ScanError 是
+/// alias 错而不是语法错」，crate 改文案这条会红，而不是静默降级。
+#[cfg(test)]
+mod wording_tests {
+    use super::UNKNOWN_ANCHOR_INFO;
+    use yaml_rust2::parser::{Event, MarkedEventReceiver, Parser};
+    use yaml_rust2::scanner::Marker;
+
+    struct Sink;
+
+    impl MarkedEventReceiver for Sink {
+        fn on_event(&mut self, _event: Event, _mark: Marker) {}
+    }
+
+    #[test]
+    fn the_unknown_anchor_wording_is_pinned() {
+        let mut parser = Parser::new_from_str("- id: a\n  config: *missing\n");
+        let error = parser
+            .load(&mut Sink, true)
+            .expect_err("unresolved alias should fail the parse");
+        assert!(
+            error.info().contains(UNKNOWN_ANCHOR_INFO),
+            "yaml-rust2 changed the unresolved-alias wording: {}",
+            error.info()
+        );
+    }
 }

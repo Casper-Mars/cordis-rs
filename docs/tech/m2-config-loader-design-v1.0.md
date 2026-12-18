@@ -577,8 +577,11 @@ ConfigValue = Null | Bool | Int | Float | Str(Rc<str>) | Array(Rc<Vec<ConfigValu
 
 **实现口径与差异（m2_dev_yaml 实测，2026-12-18；落点 `crates/cordis-loader/src/yaml.rs` / `emit.rs` / `locate.rs`）**：
 
-- **带 tag 的节点位置取「值」的起点**：`!!int 16` 落到 `16` 那一列（`!!js` 同理——dsh 的 tag 起点与这里差几列，报错读起来仍指到那个值上）。
-- **集合节点的 marker 由 yaml-rust2 在首个结构事件上给**：块映射落在「首个键之后的冒号」那一列、块序列落在首个 `-`、flow 集合落在 `[` / `{`。所以 `locate` 对集合节点的列是「集合体的起点」而不是键的起点；**行号恒准**，`Entry::get_location` 以行号为主、列号辅助。
+- **位置口径对齐 dsh 的 `seek`**（`vendor/include/src/index.ts:216` 的注释「A collection is represented by the key that holds it」）：**被键持有的集合**取「持有它的键」的起点——`config:\n  value: 1` 里 `config` 这个集合的位置是 `config` 那一列（第 2 行），不是集合体首行（第 3 行）；序列项里的块映射取它自己**首个键**的起点（yaml-rust2 的 `MappingStart` marker 落在首个键之后的冒号上，所以 `Builder` 自己记下首个键位置，不直接用 marker）；块序列取首个 `-`；flow 集合取 `[` / `{`；**标量**取自己的起点。行号与列号都与 dsh 同口径（实现见 `yaml.rs` 的 `Builder::push_value` / `start_key`，用例见 `tests/locate.rs::collection_positions_follow_the_dsh_seek_rule`）。
+- **带 tag 的节点取「值」的起点**：`!!int 16` 落到 `16` 那一列、`!!js foo: bar` 也落到 `foo` 那一列（dsh 的 tag 起点与这里差几列，报错读起来仍指到那个值上）。**键位与值位走同一份 tag 校验**：`!!js foo: bar`、`!custom key: v` 都报错带位置，不会因为「它是个键」漏过去；键名取原文（`!!int 0x10: v` 的键是 `"0x10"`），键上的锚点也登记（`&a key: 1` 之后 `other: *a` 的值就是那个键字符串）。
+- **别名作键**：显式键写法（`? *a` + `: v`）可用，指向标量的别名拿它的文本当键名；指向集合的别名当键报 `NonScalarKey`（模型里键只有字符串）。隐式写法 `*a: v` 被 yaml-rust2 的 scanner 当语法错先拦下（上游 YAML 库接受这一写法，这是与上游的**方言差异**，不另报 `NonScalarKey`）。
+- **core tag 打在不相搭的集合上**（`!!seq {…}` / `!!str [...]`）报 `InvalidTagValue`（「Cannot resolve a collection with tag …」），不是 `UnknownTag`——tag 是认识的，只是解不出值。
+- **超大整数**：十进制溢出 `i64` 落成 `Float`（JS 只有一个 number），连 `i128` 都放不下的整数由 `core_plain` 落到 `core_float`（纯数字串是合法浮点字法），同样是 `Float`。
 - **形状错各报一条（带位置、取第一条）**：重复键（`Map keys must be unique: <key>`）、非标量键（`Map keys must be scalars`）、多文档（`Source contains multiple documents`）、自引用 / 循环 alias（`Alias refers to an anchor that has not finished parsing`）——上游 YAML 库同样拒这几类。
 - **写回形状**：字符串一律单引号（键也是），含控制字符（换行 / 制表符）的走双引号加转义；dsh 的 js-yaml 只在必要时加引号 ⇒ 写回字节不保证与 dsh 一致，读回语义一致（L8 的处置是「可改形态」）。浮点写成能往返的最短形态（`1.0` 不写 `1`，否则读回会变 `Int`）。
 - **三支位置映射**：数据层是 `crates/cordis-loader/src/locate.rs` 的 `Locator`（`file` / `patch_override` / `patch_embedded` / `runtime`），三支最终都落到 `Document::locate` 的同一次 `seek`；`runtime`（运行时改过、还没落盘）恒为 `None`。
@@ -627,7 +630,7 @@ ConfigValue = Null | Bool | Int | Float | Str(Rc<str>) | Array(Rc<Vec<ConfigValu
 
 **选型已定（2026-12-18，m2_dev_yaml 的 spike）**：`yaml-rust2` **0.13.2**（只取解析面，MIT OR Apache-2.0，纯 Rust）。四条判据的实测：① **通过**——YAML 1.2 事件解析器（plain 标量原样给文本，core schema 由 loader 自己按 1.2 core 解：`yes` 是字符串、`0123` 是十进制 123、`0o17` = 15、`0x1F` = 31、`0b101` 是字符串）；② **通过**——`parser::MarkedEventReceiver` 给每个事件的 `Marker`（字符下标 + 行 / 列），`ScanError::marker()` 给错误位置（`- id: a\n  name: [\n` 报 3:0 → 1 基 `$file:3:1`）；列按 UTF-16 由 `yaml::LineMap` 从字符下标换算；③ **通过（且是选它的理由）**——`Event` 带 `Tag { handle, suffix }` 区分 `!!js` / `!!binary` / `!custom`，`scanner::Token` 额外给 `Anchor(名字)` / `Alias(名字)`：`saphyr-parser` 只给 anchor 编号、scanner 不公开，`Alias *x must follow its anchor` 与 `Unresolved alias: *x` 这两条文案就只能靠扫源码猜；④ **不通过**——两个候选的 `YamlEmitter` 都不输出 anchor / alias（`Yaml::Alias(_) => Ok(())` 静默丢掉；`saphyr` 只有双引号开关、没有行宽）。④ **已由 loader 自建的 emitter 满足**（m2_dev_yaml 第二段，2026-12-18 落地）：`crates/cordis-loader/src/emit.rs` 的 `stringify(value, options, policy)` 一个骨架，`AliasPolicy::Expand`（`stringify_entries`）**不输出 alias**、`AliasPolicy::Preserve`（`dump_include`）对共享节点输出 `&ref1` / `*ref1`，`lineWidth` 默认 80、`-1` 关折叠；④ 的可观察性由 `crates/cordis-loader/tests/emit.rs` 的 6 条断言守住（S-YML-04）。为什么自建而不是换 crate：D-M2-19 的 alias 策略依赖 `ConfigValue` 的 `Rc` 身份，第三方 emitter 的值模型装不下共享节点——解析侧一门标准（YAML 1.2 事件语法）交给 crate，写回侧 ~200 行的引号 / 折行 / alias 开关是我们自己的；`.json` 走同一条解析。
 
-**CI 增加**：`cargo test -p cordis-loader`（新）、`cargo tree` 三条断言（写进 `Makefile` 的 `ci` 目标或 `scripts/`，谁加都行，但必须有门禁）、`make lint-wiki` 仍跑。
+**CI 增加**：`cargo test -p cordis-loader`（新；已被 `cargo test --workspace` 覆盖）、`cargo tree` 三条断言、`make lint-wiki` 仍跑。**归属**：`cargo tree` 三条断言（含 `cargo tree -p cordis-loader -e normal` 无 tokio / 无 fs crate）由并行卡 `task/m2_dev_seams`（PR #23）落到 `scripts/check-deps.sh`；`m2_dev_yaml` 不新建门禁脚本（本卡只在自检里跑 `cargo tree -p cordis-loader -e normal` 看过依赖面），门禁本身以那张卡为准。
 
 ### 9.2 宿主接线顺序（只写顺序与前置条件）
 

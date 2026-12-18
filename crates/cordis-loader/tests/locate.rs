@@ -52,11 +52,11 @@ fn file_branch_seeks_into_the_document() {
         (id.filename.as_str(), id.line, id.column),
         ("cordis.yml", 1, 7)
     );
-    // 多出来的一段落回最深的已存在祖先（那个 patch 项是个块映射，列号口径见下面那条用例）。
+    // 多出来的一段落回最深的已存在祖先（那个 patch 项是序列项里的块映射，取它自己首个键的起点）。
     let ancestor = locator
         .locate(&[key("config"), key("patches"), at(0), key("missing")])
         .expect("祖先的位置");
-    assert_eq!((ancestor.line, ancestor.column), (4, 11));
+    assert_eq!((ancestor.line, ancestor.column), (4, 9));
 
     // 第二个 entry（index 1）的 config.value 直接写在文件里（第 13 行）。
     let plain = Locator::file(document, &[at(1)]);
@@ -78,7 +78,7 @@ fn patch_override_branch_maps_to_the_parent_patches_entry() {
 
     // 路径在 patch 里找不到时，退回 patch 项那个节点（seek 的口径）。
     let fallback = locator.locate(&[key("missing")]).expect("patch 项的位置");
-    assert_eq!((fallback.line, fallback.column), (4, 11));
+    assert_eq!((fallback.line, fallback.column), (4, 9));
 
     // 前缀就是 parent_base ++ config.patches[i]。
     assert_eq!(
@@ -153,11 +153,13 @@ fn format_location_is_file_line_column() {
     assert_eq!(located.to_string(), "cordis.yml:6:18");
 }
 
-// 列号口径（A 段记下的差异，设计 §8.7 的注记）：行号恒准，列号按「节点起点」给，但集合的 marker 是
-// yaml-rust2 发事件时的那一列 —— 块映射落在首个键之后的冒号上，块序列落在首个 `-` 上，flow 集合落在
-// `[` / `{` 上；带 tag 的节点取「值」的起点（不是 tag 的起点）。
+// 位置口径对齐 dsh 的 seek（「A collection is represented by the key that holds it」，见 `locate.rs`
+// 模块文档与设计 §8.7 的实现口径段）：
+// - 被键持有的集合取「**持有它的键**」的起点（`config:` 那一列，不是集合体首行）；
+// - 序列项里的块映射取它自己首个键的起点、块序列取首个 `-`、flow 集合取 `[` / `{`；
+// - 标量取值本身的起点；带 tag 的标量取「值」的起点（不是 tag 的起点）。
 #[test]
-fn collection_nodes_report_the_marker_yaml_rust2_gives() {
+fn collection_positions_follow_the_dsh_seek_rule() {
     let source = "- id: a\n  config:\n    value: 1\n- [1, 2]\n- k: v\n- !!int 16\n";
     let document = parse_entry_yaml("rows.yml", source).unwrap().unwrap();
     let locate = |path: &[PathSeg]| {
@@ -165,10 +167,11 @@ fn collection_nodes_report_the_marker_yaml_rust2_gives() {
         (located.line, located.column)
     };
     assert_eq!(locate(&[]), (1, 1)); // 根块序列：首个 -
-    assert_eq!(locate(&[at(0)]), (1, 5)); // 块映射：首个键 id 之后的冒号
+    assert_eq!(locate(&[at(0)]), (1, 3)); // 序列项里的块映射：它自己首个键 id
     assert_eq!(locate(&[at(0), key("id")]), (1, 7)); // 标量：值的起点
-    assert_eq!(locate(&[at(0), key("config")]), (3, 10)); // 嵌套块映射：首个键 value 之后的冒号
-    assert_eq!(locate(&[at(1)]), (4, 3)); // flow 序列：[
-    assert_eq!(locate(&[at(2)]), (5, 4)); // 块映射：首个键 k 之后的冒号
+    assert_eq!(locate(&[at(0), key("config")]), (2, 3)); // 键持有的集合：持有它的键 config（dsh 同口径）
+    assert_eq!(locate(&[at(0), key("config"), key("value")]), (3, 12)); // 标量：值的起点
+    assert_eq!(locate(&[at(1)]), (4, 3)); // flow 集合：[
+    assert_eq!(locate(&[at(2)]), (5, 3)); // 序列项里的块映射：首个键 k
     assert_eq!(locate(&[at(3)]), (6, 9)); // 带 tag 的标量：值 16 的起点，不是 !!int 的起点
 }

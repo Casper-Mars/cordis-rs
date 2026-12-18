@@ -331,3 +331,76 @@ fn json_uses_the_same_parse_path() {
     assert_eq!(broken.kind(), YamlErrorKind::Syntax);
     assert_eq!(broken.location().line, 1);
 }
+
+// 键位与值位走同一份 tag 校验：`!!js` / 未知 tag / 解不出的 core tag 都不能因为「它是个键」就漏过去。
+#[test]
+fn tagged_keys_are_validated_like_values() {
+    let expression = parse_entry_yaml("rows.yml", "!!js process.env.KEY: value\n").unwrap_err();
+    assert_eq!(expression.kind(), YamlErrorKind::ExpressionUnsupported);
+    assert_eq!(expression.code(), "config.expression_unsupported");
+    assert_eq!(
+        (expression.location().line, expression.location().column),
+        (1, 6)
+    );
+    // 显式键写法（`? !!js foo`）同样报。
+    let explicit = parse_entry_yaml("rows.yml", "? !!js foo\n: bar\n").unwrap_err();
+    assert_eq!(explicit.kind(), YamlErrorKind::ExpressionUnsupported);
+
+    // 未知 tag 的键也报（`!custom key: value`）。
+    let custom = parse_entry_yaml("rows.yml", "!custom key: value\n").unwrap_err();
+    assert_eq!(custom.kind(), YamlErrorKind::UnknownTag);
+    assert!(
+        custom.message().contains("!custom"),
+        "unexpected message: {custom}"
+    );
+    assert_eq!((custom.location().line, custom.location().column), (1, 9));
+
+    // 认得的 core tag 打在键上：键名仍取原文（`!!int 0x10: v` 的键是 "0x10"）。
+    let tagged_key = parse_entry_yaml("rows.yml", "!!int 0x10: v\n")
+        .unwrap()
+        .unwrap();
+    assert_eq!(tagged_key.value().get("0x10"), Some(&ConfigValue::str("v")));
+}
+
+// 键上的锚点要登记（`&a key: 1` 之后 `other: *a` 的值就是那个键字符串）；别名也能当键。
+#[test]
+fn anchors_and_aliases_work_on_keys() {
+    let document = parse_entry_yaml("rows.yml", "&a key: 1\nother: *a\n")
+        .unwrap()
+        .unwrap();
+    assert_eq!(document.value().get("key"), Some(&ConfigValue::Int(1)));
+    assert_eq!(
+        document.value().get("other"),
+        Some(&ConfigValue::str("key"))
+    );
+
+    // 别名作键：显式键写法（`? *a` + `: v`）可用，指向标量的别名拿它的文本当键名。
+    // （隐式写法 `*a: v` 被 yaml-rust2 的 scanner 当语法错先拦下，走不到这里——见设计 §8.7 注记。）
+    let alias_key = parse_entry_yaml("rows.yml", "first: &a str\n? *a\n: v\n")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        alias_key.value().get("first"),
+        Some(&ConfigValue::str("str"))
+    );
+    assert_eq!(alias_key.value().get("str"), Some(&ConfigValue::str("v")));
+
+    // 别名指向集合时当键：不做复杂键，报 NonScalarKey（文案与事实相符）。
+    let collection_key = parse_entry_yaml("rows.yml", "first: &a [1]\n? *a\n: v\n").unwrap_err();
+    assert_eq!(collection_key.kind(), YamlErrorKind::NonScalarKey);
+    assert_eq!(collection_key.message(), "Map keys must be scalars");
+}
+
+// 集合上的 core tag 打错了（`!!seq {…}` / `!!str [...]`）是「认识的 tag 解不出值」，
+// 不是未知 tag（`InvalidTagValue`，文案说清是集合）。
+#[test]
+fn core_tags_on_mismatched_collections_are_value_errors() {
+    let seq_tag = parse_entry_yaml("rows.yml", "- !!seq {a: 1}\n").unwrap_err();
+    assert_eq!(seq_tag.kind(), YamlErrorKind::InvalidTagValue);
+    assert!(
+        seq_tag.message().contains("tag:yaml.org,2002:seq"),
+        "unexpected message: {seq_tag}"
+    );
+    let str_tag = parse_entry_yaml("rows.yml", "- !!str [1]\n").unwrap_err();
+    assert_eq!(str_tag.kind(), YamlErrorKind::InvalidTagValue);
+}
