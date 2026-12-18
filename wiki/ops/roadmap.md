@@ -2,6 +2,7 @@
 
 > 2026-12-17 重审（roadmap v0.3）：目标收回到 **cordis-v4**（dsh `vendor/` 七个包），dsh 产品层移出（`wiki/decisions.md#D14 项目边界`）。
 > 2026-12-18 状态同步（roadmap v0.4）：M1 完成，里程碑与边界不变；见下「当前状态」。
+> 2026-12-18 状态同步（roadmap v0.5）：M2 工作项与 issue #3 对齐（补 L8 / L10 静态 / L12），schema 语义对照账本起头版入库（`docs/parity-schema.md`）；里程碑与边界不变。
 
 ## 里程碑
 
@@ -32,4 +33,4 @@ M0 语义不可等价 → 暂停重评；M1 LocalSet 扛不住 → `spawn_blocki
 
 ## 当前状态
 
-M0 已完成（2026-12-17，issue #1 关闭）。M1 已完成（2026-12-18）：对象模型 / 事件 / 服务表 / 执行器 / hello 示例与全量回归全部实现，退出条件（全量回归全绿 + hello plugin 示例）达成；技术方案 v1.3 已与实现对齐（`docs/tech/m1-kernel-design-v1.1.md`）。拆解见 `docs/plans/m1-tasks.md` v2。范围修正与文档同步见 `docs/roadmap.md#12 本次重审记录（2026-12-17）`。
+M0 已完成（2026-12-17，issue #1 关闭）。M1 已完成（2026-12-18）：对象模型 / 事件 / 服务表 / 执行器 / hello 示例与全量回归全部实现，退出条件（全量回归全绿 + hello plugin 示例）达成；技术方案 v1.3 已与实现对齐（`docs/tech/m1-kernel-design-v1.1.md`）。拆解见 `docs/plans/m1-tasks.md` v2。范围修正与文档同步见 `docs/roadmap.md#12 本次重审记录（2026-12-17）`。M2 的输入已就绪（2026-12-18）：issue #3 工作项补齐 L8 / L10（静态）/ L12，schema 语义对照账本起头版在 `docs/parity-schema.md`（v0.1）；**M2 施工未开始**。
