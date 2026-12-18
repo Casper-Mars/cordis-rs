@@ -1,6 +1,7 @@
 //! 依赖声明（K3）：插件声明「要哪些服务」，缺依赖时 fiber 停在 Pending。
 //!
-//! M1 只保留「需要哪些服务名」；intercept 元数据随服务表一起落在下一张卡。
+//! M1 只保留「需要哪些服务名」（解析与 epoch 在 fiber 的依赖收敛里，服务表见 `service` 模块）；
+//! intercept 元数据仍留在后续卡。
 
 use std::rc::Rc;
 

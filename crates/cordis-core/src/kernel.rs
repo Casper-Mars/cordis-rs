@@ -21,10 +21,14 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use futures_util::future::LocalBoxFuture;
 
+use crate::context::{Label, ServiceName};
 use crate::error::{CordisError, ErrorCode};
-use crate::event::EventBus;
-use crate::fiber::PluginRuntime;
+use crate::event::{dispatch_emit, DispatchScope, EventBus};
+use crate::fiber::{FiberCell, PluginRuntime};
+use crate::internal;
+use crate::internal::ServiceEvent;
 use crate::logger::{LogLevel, LogSink, Logger};
+use crate::service::ServiceRegistry;
 
 /// 内核自己的插件运行记录键：类型身份 + 名字（K7）。
 pub(crate) type PluginKey = (std::any::TypeId, Rc<str>);
@@ -72,6 +76,8 @@ pub(crate) struct KernelState {
     pub(crate) spawner: Option<Weak<dyn LocalSpawner>>,
     pub(crate) log_sink: RefCell<Option<Rc<dyn LogSink>>>,
     pub(crate) runtimes: RefCell<HashMap<PluginKey, Rc<PluginRuntime>>>,
+    /// 服务注册表（§6.3；API-2）：隔离标签 → 实现 + 根作用域表。
+    pub(crate) services: ServiceRegistry,
     /// 事件总线（API-5；K8、K9）：每个内核一份，监听归 fiber（注册成 effect）。
     pub(crate) events: EventBus,
 }
@@ -87,6 +93,7 @@ impl KernelState {
             spawner,
             log_sink: RefCell::new(None),
             runtimes: RefCell::new(HashMap::new()),
+            services: ServiceRegistry::new(),
             events: EventBus::new(),
         })
     }
@@ -186,12 +193,64 @@ impl KernelState {
         generation
     }
 
-    /// 依赖查找的接缝（K3）：M1 的服务表在下一张卡，这里恒返回 `None`。
+    /// 服务表变化后的依赖收敛（K2、K3；§8.2 第 2 步）。
     ///
-    /// 返回值是依赖实现在依赖 epoch 里的身份（impl uid）。有依赖而查不到实现时，
-    /// fiber 的 epoch 保持 `Inactive`，停在 `Pending`。
-    pub(crate) fn find_dependency(&self, _name: &str) -> Option<u64> {
-        None
+    /// 两件事，同一批：
+    /// 1. **逐 fiber 校验依赖 + 重算 epoch**：只挑「`inject` 含这个服务名」且「作用域标签相同」的
+    ///    fiber（作用域过滤按服务被钉住的标签比）；
+    /// 2. **按作用域发 `internal/service`**：可收到它的 hook 归在「作用域标签相同」的那些 fiber
+    ///    名下（外加 `global` 的 hook），所以走 crate 内部的 `DispatchScope::OwnedBy`
+    ///    （公开的 `EventScope` 只有 `Unfiltered` / `Filtered` 两形态）。
+    ///
+    /// 目标先收集齐、借用先收起来再 `refresh`：重算 epoch 会驱动转移、发 `internal/status`，
+    /// 监听者可能重入注册表。
+    pub(crate) fn notify_service(self: &Rc<Self>, name: &ServiceName, label: Label) {
+        let cells: Vec<Rc<FiberCell>> = {
+            let runtimes = self.runtimes.borrow();
+            runtimes
+                .values()
+                .flat_map(|runtime| runtime.fiber_cells())
+                .filter_map(|weak| weak.upgrade())
+                .collect()
+        };
+        let mut targets: Vec<Rc<FiberCell>> = Vec::new();
+        let mut owners: Vec<u64> = Vec::new();
+        for cell in cells {
+            if cell.label_for(name) != Some(label) {
+                continue;
+            }
+            let Some(uid) = cell.uid() else {
+                continue;
+            };
+            owners.push(uid);
+            if cell.injects(name) {
+                targets.push(cell);
+            }
+        }
+        // 根 fiber 不进运行记录，但监听挂在根上下文上是常态（uid 0）：它的作用域就是根表。
+        if self.services.root_label(name) == Some(label) && !owners.contains(&0) {
+            owners.push(0);
+        }
+        for cell in targets {
+            cell.refresh();
+        }
+        let payload = ServiceEvent::new(name.clone());
+        if let Err(error) = dispatch_emit(
+            self,
+            &internal::service(),
+            payload,
+            &DispatchScope::OwnedBy { fiber_uids: owners },
+        ) {
+            // 观察者失败只记日志：服务表已经改了，通知失败不能把收敛卡住（§8.4 的失败隔离）。
+            self.logger("cordis.services").log_error_code(
+                LogLevel::Warn,
+                ErrorCode::Internal,
+                format!(
+                    "internal/service observers failed: {error}",
+                    error = CordisError::from(error)
+                ),
+            );
+        }
     }
 
     /// 按插件身份复用运行记录（K7）：同一插件多个 fiber 共用名字与 Config。

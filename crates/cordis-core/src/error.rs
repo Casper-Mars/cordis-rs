@@ -15,7 +15,7 @@ pub enum ErrorCode {
     LifecycleInactiveEffect,
     /// `lifecycle.inactive_context`：在已 dispose 的 fiber 上 plugin / update / restart。
     LifecycleInactiveContext,
-    /// `lifecycle.service_conflict`：同 label 重复 provide（服务表落点见下一卡）。
+    /// `lifecycle.service_conflict`：同 label 重复 provide（落点：`Context::provide`）。
     LifecycleServiceConflict,
     /// `lifecycle.event_signature_conflict`：同名字不同参数类型注册。
     LifecycleEventSignatureConflict,

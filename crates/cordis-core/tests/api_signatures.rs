@@ -1,7 +1,7 @@
-//! 签名用例：API-1 / API-3 / API-4 / API-5 / API-6 / API-7 / API-8 / API-17。
+//! 签名用例：API-1 / API-2 / API-3 / API-4 / API-5 / API-6 / API-7 / API-8 / API-17。
 //!
 //! 形态对得上 docs/tech/m1-kernel-design-v1.1.md §7.1 的签名与 §7.4 的改名：
-//! - D-M1-01：`ctx.get` 返回 `Rc<T>`（`get` 属服务卡，这里只钉 `Context` 的树入口）；
+//! - D-M1-01：`ctx.get` 返回 `Rc<T>`（服务卡落地：API-2 的签名在本文件末尾钉住）；
 //! - API-6：`await()` 改名 `await_settled()`；
 //! - D-M1-05：`effect_async` 与显式 `EffectScope`；
 //! - API-8：`ctx.logger(name) -> Logger`；
@@ -14,11 +14,13 @@ mod support;
 
 use std::rc::Rc;
 
+use std::any::Any;
+
 use cordis_core::internal;
 use cordis_core::{
     Config, ConfigError, Context, CordisError, Disposer, EffectScope, EmitError, ErrorCode, Event,
     EventScope, Fiber, FiberState, Hook, HookOptions, Inject, InterceptValue, Label,
-    LocalBoxFuture, LocalSpawner, LogLevel, Logger, Next, ServiceName,
+    LocalBoxFuture, LocalSpawner, LogLevel, Logger, Next, ServiceKey, ServiceName,
 };
 use serde_json::Value;
 
@@ -41,6 +43,11 @@ impl Config for DemoConfig {
 
 /// `ctx.inject` 的匿名插件体形状。
 type InjectApply = fn(Context) -> LocalBoxFuture<'static, Result<(), CordisError>>;
+/// API-2 的 provide 形状：`(&Context, ServiceKey<T>, Rc<T>) -> Result<Disposer, CordisError>`。
+type ProvideFn = fn(&Context, ServiceKey<u32>, Rc<u32>) -> Result<Disposer, CordisError>;
+/// API-2 的 provide（带可用性谓词，K3 的 `impl.check`）形状。
+type ProvideCheckedFn =
+    fn(&Context, ServiceKey<u32>, Rc<u32>, fn(&u32) -> bool) -> Result<Disposer, CordisError>;
 /// 同步 effect 的 init 形状（`ctx.effect` / `EffectScope::effect`）。
 type EffectInit = fn(&EffectScope) -> Result<Disposer, CordisError>;
 /// 异步 effect 的 init 形状（`ctx.effect_async` / `EffectScope::effect_async`）。
@@ -137,6 +144,17 @@ fn api_signatures_match_design_v1_1() {
     let _: fn(&Context, ServiceName, InterceptValue) -> Context = Context::intercept;
     let _: fn(Rc<dyn LocalSpawner>) -> Context = Context::root_with_spawner;
     let _: fn(&Context) -> Fiber = Context::fiber;
+
+    // API-2：ServiceKey<T> / provide / get / service（K2；D-M1-01：get 返回 Rc<T>）
+    let key: ServiceKey<u32> = ServiceKey::new("api-signature/u32");
+    let _: &'static str = key.name();
+    fn assert_service_key_shape<T: Copy + Clone + std::fmt::Debug>() {}
+    assert_service_key_shape::<ServiceKey<u32>>();
+    let _: ProvideFn = Context::provide::<u32>;
+    let _: fn(&Context, &ServiceKey<u32>) -> Option<Rc<u32>> = Context::get::<u32>;
+    let _: fn(&Context, &str) -> Option<Rc<dyn Any>> = Context::service;
+    // 带可用性谓词的 provide（K3 的 impl.check；D-M1-19 的额外公开 API）
+    let _: ProvideCheckedFn = Context::provide_with_check::<u32>;
 
     // API-3：ctx.plugin / ctx.inject
     let _: fn(&Context, SignaturePlugin, Value) -> Result<Fiber, CordisError> =
@@ -435,4 +453,34 @@ fn api_signatures_are_usable_end_to_end() {
         .is_ok());
     driver.block_on(fiber.dispose());
     assert_eq!(fiber.state(), FiberState::Disposed);
+}
+
+/// 签名不是死代码：API-2 的服务面按上面的形状真跑一遍（provide / get / service / disposer）。
+#[test]
+fn api2_service_surface_is_usable_end_to_end() {
+    let driver = support::TestDriver::new();
+    let root = driver.context();
+    let key: ServiceKey<u32> = ServiceKey::new("api-signature/service");
+
+    assert!(root.get(&key).is_none(), "还没 provide");
+    let disposer = root
+        .provide(key, Rc::new(7u32))
+        .expect("provide 成功时给的是 Disposer");
+    assert_eq!(root.get(&key).map(|value| *value), Some(7));
+    assert_eq!(
+        root.service("api-signature/service")
+            .and_then(|value| value.downcast_ref::<u32>().copied()),
+        Some(7),
+        "字符串动态查询读到同一个实现"
+    );
+
+    // 同 label 重复 provide -> lifecycle.service_conflict（K2 边界）
+    let conflict = root
+        .provide(key, Rc::new(8u32))
+        .expect_err("重复 provide 必须报错");
+    assert_eq!(conflict.code, ErrorCode::LifecycleServiceConflict);
+    assert_eq!(root.get(&key).map(|value| *value), Some(7), "表没被改");
+
+    driver.block_on(disposer.dispose());
+    assert!(root.get(&key).is_none(), "退役之后读不到");
 }
