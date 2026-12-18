@@ -24,7 +24,7 @@
 | `docs/roadmap.md` | 路线图 v0.3：M0–M3 + 可选扩展（目标 = cordis-v4） |
 | `wiki/` | 知识层：改哪儿 / 别碰哪儿 / 为什么。入口 `wiki/index.md`；锚点 `路径#符号`，`make lint-wiki` 校验 |
 | `scripts/lint-wiki.sh` | wiki 自检脚本 |
-| `crates/cordis-core/` | 内核对象模型 crate：`src/` 10 个模块 + `tests/` 8 个用例文件（行为基线 T-LIFE-* / S-*、签名用例、句柄释放）（M1 第 1 张卡） |
+| `crates/cordis-core/` | 内核对象模型 crate：`src/` 10 个模块 + `tests/` **9 个用例文件**（api_signatures / effect_lifecycle / failure_isolation / fiber_state / liveness / ownership / reentrant / scope / waits）+ `tests/support/` 测试驱动（实现 `LocalSpawner`）（行为基线 T-LIFE-* / S-*、签名用例、句柄释放与驱动不变量）（M1 第 1 张卡） |
 | `Makefile` / `rust-toolchain.toml` / `.github/workflows/ci.yml` | 人用的 make 入口、工具链 pin、CI（lint / test 两个 job） |
 | `AGENTS.md` | 本文件：Agent/贡献者导航与规则 |
 
@@ -41,7 +41,7 @@ cargo fmt --all -- --check                              # 风格门：rustfmt �
 cargo clippy --workspace --all-targets -- -D warnings   # lint 门：warning 也当红
 cargo doc --workspace --no-deps                         # 文档门：rustdoc 断链会红
 cargo build -p cordis-core                              # 构建内核 crate（拒绝项：`missing_docs` / `missing_debug_implementations` / `forbid(unsafe_code)`，见本文件 §3 末尾）
-cargo test -p cordis-core                               # 行为基线用例（T-LIFE-* / S-*）与签名用例（API-*）
+cargo test -p cordis-core                               # 行为基线（T-LIFE-* / S-*）、签名用例（API-*）、句柄释放（ownership）与驱动不变量（liveness）
 cargo tree -p cordis-core -e normal                     # 依赖边界：只有 std + futures trait + serde_json，无 tokio / 异步运行时 / HTTP
 make lint-wiki                                          # docs/wiki/*.md 与 wiki/index.md 锚点存活（agent 容器里直接跑，不需要 toolchain）
 git log --oneline -10
