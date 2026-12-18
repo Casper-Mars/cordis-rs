@@ -1,7 +1,8 @@
 # cordis-rs Roadmap
 
-> 状态：v0.4 · 2026-12-18（M1 完成状态同步；目标边界与里程碑仍按 v0.3）
-> 配套文档：[technical-design.md](technical-design.md) · [parity.md](parity.md) · [test-baseline.md](test-baseline.md)
+> 状态：v0.5 · 2026-12-18（M2 工作项与 issue #3 对齐；里程碑与边界不变）
+> 配套文档：[technical-design.md](technical-design.md) · [parity.md](parity.md) · [parity-schema.md](parity-schema.md) · [test-baseline.md](test-baseline.md)
+> v0.5 修订：§4 工作项补 L8 / L10（静态）/ L12 三条（此前漏登记，与 issue #3 不一致），交付物加 schema 语义对照账本；§10 风险表与 §11 各一处指向；里程碑与边界不变。
 > v0.4 修订：§3 工作项与退出条件、§11 当前状态按 2026-12-18 的 M1 实际改写（M1 已完成）；里程碑表与 §0 / §8 边界不变。
 > v0.3 修订：项目目标是**用 Rust 重写 dsh 所用的 Cordis V4**（`vendor/cordis` + `vendor/loader` + 自带插件 include / group / timer / hmr / logger-console），**不是重写 dsh**。v0.2 把 dsh 产品层（Host Ports、引擎协议 facade、session/turn、preset/profile、dsh 集成）混进了里程碑，本次全部移出。变更清单见 §12。
 
@@ -91,14 +92,19 @@
 - [ ] volatile 更新路径：仅 volatile 字段变化时不 remount，提交引用并发出 `loader/volatile-update`（K11）。
 - [ ] Entry 树：id / name / config / group / disabled / inject / isolate / intercept / 未知字段保留（L1、L2）。
 - [ ] group 嵌套子树；include 文件挂载与 subtree 生命周期（L5、L6）。
+- [ ] YAML 方言与源码位置：YAML 1.2 core 解析；`!!js` 只识别不求值、按解析错误报（带文件与行列）；写回路径的别名策略各自对齐（L8）。
+- [ ] 模块解析与项目 scope：`cordis:` 内置名、按项目 scope 缓存解析、找不到报在 name 位置（L10 的静态部分）。
 - [ ] Patch：按顺序应用、`insert` 边插入边索引、id 覆盖、不匹配告警跳过（L7）。
+- [ ] commit 回写与 schema simplify：运行时 config 反序列化成可写形状、volatile 引用落成普通值（L12）。
 - [ ] 配置热重读：文件变更触发差异比较与最小化重挂载（L3）。
-- [ ] Loader 观察：entry 初始化 / 状态 / 错误可查询（L11）；组合导出（`applyEntryPatches` 等价物，L13 的算法部分）。
+- [ ] Loader 观察：entry 初始化 / 状态 / 错误可查询（L11）。
+- [ ] Patch 组合算法导出：`applyEntryPatches` 等价物（带 `PatchResult`），与 L7 同一份实现（L13 的算法部分）；「不启动树输出生效配置」的库级导出在 M3。
 
 **交付物**
 - `crates/cordis-loader`
 - `crates/cordis-core::schema`（无表达式模块，D9）
 - 配置与 loader 行为测试
+- schema 语义对照账本（`docs/parity-schema.md`，起头版先行，M2 期间边做边补）
 
 **退出条件**
 - 一份包含 group / include / patch / isolate 的示例配置可正确装配。
@@ -190,7 +196,7 @@
 | 风险 | 影响 | 缓解 |
 | --- | --- | --- |
 | 表达式：已定不做（D9） | dsh 现有 profile 不能原样复用，要重写 | 接受重写；环境值改走宿主注入 / 默认值，条件装载改走 profile 组合 |
-| Schemastery 语义对齐不全 | 配置行为偏差 | parity 条目逐项测试；volatile / 默认值单独用例 |
+| Schemastery 语义对齐不全 | 配置行为偏差 | parity 条目逐项测试；volatile / 默认值单独用例；逐符号对照见 `docs/parity-schema.md`（v0.1 起头，M2 施工时补齐，2026-12-18 负责人定「起头 + 边做边补」） |
 | 生命周期重入遗漏 | 清理泄漏 / 挂起 | 直接移植 dsh P2 场景为测试（T-LIFE-01–11） |
 | WIT 契约覆盖不了对象 / Effect 语义 | 动态插件能力受限 | 可选 A 的 spike 先验；必要时补 resource / 回调协议或回退子进程 |
 | 范围再膨胀 | 里程碑目标被稀释 | 本文件 §0 / §8 是边界；新工作项先过边界，不进里程碑 |
@@ -202,7 +208,8 @@
 - [x] M0 完成（2026-12-17，issue #1 关闭）：`docs/parity.md`、`docs/test-baseline.md`。
 - [x] 路线图 v0.3（本文件）：目标收回到 cordis-v4，里程碑与 issue 重审（§12）。
 - [x] 路线图 v0.4（本文件，2026-12-18）：M1 完成状态同步（§3 / §11）；里程碑与边界不变。
-- [x] M1（issue #2）：对象模型 / 事件 / 服务表 / 执行器 / hello 示例与全量回归全部实现；技术方案 v1.3 已与实现对齐（`docs/tech/m1-kernel-design-v1.1.md`）。拆解见 `docs/plans/m1-tasks.md` v2。下一个里程碑 M2 未开始。
+- [x] M1（issue #2）：对象模型 / 事件 / 服务表 / 执行器 / hello 示例与全量回归全部实现；技术方案 v1.3 已与实现对齐（`docs/tech/m1-kernel-design-v1.1.md`）。拆解见 `docs/plans/m1-tasks.md` v2。
+- [x] M2 的输入已就绪（2026-12-18）：issue #3 工作项补齐 L8 / L10（静态）/ L12 并写入交付物；schema 语义对照账本起头版入库（`docs/parity-schema.md`）。**M2 施工尚未开始。**
 
 ## 12 本次重审记录（2026-12-17）
 

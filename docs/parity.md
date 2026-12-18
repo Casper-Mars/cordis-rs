@@ -548,7 +548,7 @@
 
 | 编号 | 问题 | 影响条目 | 缺什么信息 | 谁定 |
 | --- | --- | --- | --- | --- |
-| O5 | Schemastery schema 语义（volatile 之外的默认值 / 惰性 / union / transform）没有对照 | K11、L3 | 缺一份 schema 对照账本；本页只按 P8 的摘要登记了 volatile 相关语义 | 本账本范围外，建议 M2 前补齐 |
+| O5 | Schemastery schema 语义（volatile 之外的默认值 / 惰性 / union / transform）没有对照 | K11、L3 | 本页只按 P8 的摘要登记了 volatile 相关语义；逐符号对照在 [parity-schema.md](parity-schema.md)（v0.1 起头：12 条已确认 / 7 条待补） | 负责人 2026-12-18：起头 + M2 施工时边做边补 |
 
 **O1 已决（2026-12-17，人签认）**：不做配置表达式——内核不实现 !!js 或受限 AST，也不提供转换器；dsh 现有 profile 接受重写（wiki/decisions.md D9）。受影响条目已收敛：L9 改「不要」，L8 / L13 / L5 / L1 措辞同步。
 
