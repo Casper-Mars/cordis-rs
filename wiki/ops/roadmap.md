@@ -1,6 +1,7 @@
 # 运维页：路线图与 Issues
 
-> 2026-12-17 重审：目标收回到 **cordis-v4**（dsh `vendor/` 七个包），dsh 产品层移出（`wiki/decisions.md#D14 项目边界`）。
+> 2026-12-17 重审（roadmap v0.3）：目标收回到 **cordis-v4**（dsh `vendor/` 七个包），dsh 产品层移出（`wiki/decisions.md#D14 项目边界`）。
+> 2026-12-18 状态同步（roadmap v0.4）：M1 完成，里程碑与边界不变；见下「当前状态」。
 
 ## 里程碑
 

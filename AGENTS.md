@@ -21,7 +21,7 @@
 | `docs/plugin-distribution.md` | 插件构建-发布-安装（Wasm Component） |
 | `docs/embedding-contract.md` | 内核库 API 最小契约（v1.3，只含 cordis-v4；已与 M1 卡 1–5 实现对齐） |
 | `docs/embedding-compatibility.md` | 后置背景：外壳-协议-内核 + Host Ports（不在目标） |
-| `docs/roadmap.md` | 路线图 v0.3：M0–M3 + 可选扩展（目标 = cordis-v4） |
+| `docs/roadmap.md` | 路线图 v0.4：M0–M3 + 可选扩展（目标 = cordis-v4；M1 已完成） |
 | `wiki/` | 知识层：改哪儿 / 别碰哪儿 / 为什么。入口 `wiki/index.md`；锚点 `路径#符号`，`make lint-wiki` 校验 |
 | `scripts/lint-wiki.sh` | wiki 自检脚本 |
 | `crates/cordis-core/` | 内核 crate（对象模型 + 服务表 + 事件总线）：`src/` 12 个模块 + `tests/` **13 个用例文件**（api_signatures / effect_lifecycle / events / failure_isolation / fiber_state / internal_events / liveness / ownership / plugin_events / reentrant / scope / services / waits）+ `tests/support/` 测试驱动（实现 `LocalSpawner`）：行为基线 T-LIFE-* / S-*、签名用例、句柄释放与驱动不变量（M1 第 1–3 张卡） |

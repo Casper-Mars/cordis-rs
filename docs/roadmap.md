@@ -1,7 +1,8 @@
 # cordis-rs Roadmap
 
-> 状态：v0.3 · 2026-12-17（**目标收回到 cordis-v4，重审里程碑与 issue**）
+> 状态：v0.4 · 2026-12-18（M1 完成状态同步；目标边界与里程碑仍按 v0.3）
 > 配套文档：[technical-design.md](technical-design.md) · [parity.md](parity.md) · [test-baseline.md](test-baseline.md)
+> v0.4 修订：§3 工作项与退出条件、§11 当前状态按 2026-12-18 的 M1 实际改写（五张卡验收通过）；里程碑表与 §0 / §8 边界不变。
 > v0.3 修订：项目目标是**用 Rust 重写 dsh 所用的 Cordis V4**（`vendor/cordis` + `vendor/loader` + 自带插件 include / group / timer / hmr / logger-console），**不是重写 dsh**。v0.2 把 dsh 产品层（Host Ports、引擎协议 facade、session/turn、preset/profile、dsh 集成）混进了里程碑，本次全部移出。变更清单见 §12。
 
 ## 0 目标与边界
@@ -200,6 +201,7 @@
 - [x] 技术方案 v0.1 完成（`docs/technical-design.md`）；v0.2 已按本次边界收口调整。
 - [x] M0 完成（2026-12-17，issue #1 关闭）：`docs/parity.md`、`docs/test-baseline.md`。
 - [x] 路线图 v0.3（本文件）：目标收回到 cordis-v4，里程碑与 issue 重审（§12）。
+- [x] 路线图 v0.4（本文件，2026-12-18）：M1 完成状态同步（§3 / §11）；里程碑与边界不变。
 - [x] M1（issue #2）：五张卡（卡 1 对象模型、卡 2 事件、卡 3 服务表、卡 4 执行器、卡 5 hello 示例与全量回归）全部实现并验收通过；技术方案 v1.3 已与卡 2–5 实现对齐（`docs/tech/m1-kernel-design-v1.1.md`）；卡 1–4 的任务 PR（#9 / #11 / #12 / #13）已合入 `feature/cordis-rs-2`，卡 5 的任务 PR #14 待合并。拆解见 `docs/plans/m1-tasks.md` v2。下一个里程碑 M2 未开始。
 
 ## 12 本次重审记录（2026-12-17）

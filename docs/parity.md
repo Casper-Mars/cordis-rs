@@ -7,7 +7,7 @@
 > 关联：[roadmap.md](roadmap.md) §2 · [technical-design.md](technical-design.md) §3/§5 · [embedding-compatibility.md](embedding-compatibility.md) · [wiki/decisions.md](../wiki/decisions.md)
 >
 > 分工：本页登记「能力 → 行为 → 来源与测试 → 处置 → 里程碑」。用例级移植清单在 `docs/test-baseline.md`，内核库 API 最小契约在 `docs/embedding-contract.md`，四个关键决策的选项与代价在 `wiki/decisions.md` / `crs_m0_adr`。
-> **范围（2026-12-17 收口）**：本账本的取数范围 = dsh `vendor/` 的七个包（cordis / loader / include / group / timer / hmr / logger-console），即本项目的目标（roadmap v0.3 §0）。dsh 产品层（agent / session / preset / profile / Host Ports / 协议 facade）不登记，见 roadmap §8。
+> **范围（2026-12-17 收口）**：本账本的取数范围 = dsh `vendor/` 的七个包（cordis / loader / include / group / timer / hmr / logger-console），即本项目的目标（roadmap v0.4 §0）。dsh 产品层（agent / session / preset / profile / Host Ports / 协议 facade）不登记，见 roadmap §8。
 
 ## 0. 结论
 

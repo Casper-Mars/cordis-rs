@@ -24,7 +24,7 @@
 | [../docs/embedding-contract.md](../docs/embedding-contract.md) | 内核库 API 最小契约（只含 cordis-v4；协议 / Host Ports 已移出） | `docs/embedding-contract.md#后置清单` |
 | [../docs/tech/m1-kernel-design-v1.1.md](../docs/tech/m1-kernel-design-v1.1.md) | M1 内核技术方案 v1.3：Cordis V4 内核（Context/Service/Event/Fiber/Effect）+ 单线程执行器的模块、状态、接口与验收（与 M1 卡 1–5 实现对齐） | `docs/tech/m1-kernel-design-v1.1.md#Fiber` |
 | [ops/roadmap](ops/roadmap.md) | M0–M6 里程碑、issues #1–#7、退出条件与 kill criteria | `docs/roadmap.md#M0` |
-| [decisions](decisions.md) | 已定决策 D1–D14 与未决问题；决策正文在 git log | `wiki/decisions.md#D14 项目边界` |
+| [decisions](decisions.md) | 已定决策 D1–D15 与未决问题；决策正文在 git log | `wiki/decisions.md#D14 项目边界` |
 
 ## 陷阱
 
