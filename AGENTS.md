@@ -45,7 +45,7 @@ cargo test -p cordis-runtime                            # 执行器（S-EXEC / S
 cargo test --workspace                                  # 全量回归：core + runtime 的用例与 doctest
 cargo run -p cordis-runtime --example hello             # hello plugin 示例：装载 → 触发事件 → 卸载 → 打印清理观察面
 cargo tree -p cordis-core -e normal                     # 依赖边界：只有 std + futures trait + serde_json，无 tokio / 异步运行时 / HTTP
-make lint-wiki                                          # docs/wiki/*.md 与 wiki/index.md 锚点存活（不需要 toolchain）
+make lint-wiki                                          # 仓库根 wiki/ 与 wiki/index.md 锚点存活（不需要 toolchain）
 git log --oneline -10
 ```
 
