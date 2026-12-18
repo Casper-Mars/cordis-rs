@@ -119,11 +119,14 @@ fn main() {
 要点：
 
 - `#[derive(...)]`：让编译器自动生成一些实现。`Clone`（可复制一份）、`Copy`（赋值时直接
-  复制而不是「转移所有权」）、`Debug`（`:?}` 打印）、`PartialEq` / `Eq`（能 `==` 比较）。
-  本仓库的 `Label` 就带这一行（`crates/cordis-core/src/context.rs:28-29`）。
+  复制而不是「转移所有权」）、`Debug`（`:?}` 打印）、`PartialEq` / `Eq`（能 `==` 比较）、
+  `Hash`（能当 `HashMap` 的键来查）。本仓库的 `Label` 就带这一行
+  （`crates/cordis-core/src/context.rs:28-29`）。
 - `impl X { ... }`：给类型 X 加函数。第一个参数是 `self` / `&self` / `&mut self` 的叫**方法**，
   否则叫**关联函数**。
 - `Self`：在 `impl` 块里指「正在实现的这个类型」。
+- `prefix.to_owned()`：把 `&str` 复制成自己拥有的 `String`（`Formatter` 的字段是 `String`，
+  直接存借来的 `prefix` 活不过函数，所以要复制一份）。
 - `Formatter` 那段就是 `crates/cordis-runtime/examples/hello.rs` 里 `Formatter` 的简化版
   （真实文件第 54–71 行）。
 
@@ -333,6 +336,9 @@ pub fn names(&self) -> impl Iterator<Item = &str> + '_ {
 }
 ```
 
+（`+ '_` 是**生命周期占位**的写法，白话 =「返回的这个迭代器是借着 `self` 的数据的，`self` 活着
+它才能用」。现在你只要认得它、知道别删它就行。）
+
 ```rust
 // 只是片段：crates/cordis-core/src/inject.rs:51-53
 pub fn contains(&self, name: &str) -> bool {
@@ -472,7 +478,7 @@ mod tests {
 | `Rc::ptr_eq(a, b)` | 两个 `Rc` 是不是指向同一个对象 | `service.rs:188` |
 | `Default::default()` / `#[derive(Default)]` | 「全默认值」的构造 | `inject.rs:9`、`RuntimeConfig` |
 | `impl Into<String>` | 「能变成 String 的任意类型」当参数 | `CordisError::new`（`error.rs:79`） |
-| `-> impl Iterator<Item = &str> + '_` | 返回一个迭代器（不泄露具体类型） | `inject.rs:46` |
+| `-> impl Iterator<Item = &str> + '_` | 返回一个迭代器（不泄露具体类型）；`'_` = 借用的生命周期占位（见 2.7） | `inject.rs:46` |
 | `#[must_use]` | 「这个返回值别丢」编译会提醒你 | `HookOptions::prepend`（`event.rs:124`） |
 | `#[allow(clippy::too_many_arguments)]` | 对这条 clippy 警告放行 | `fiber.rs:178` |
 | `let _ = ...;` | 故意不要这个值 | `fiber.rs:615` |

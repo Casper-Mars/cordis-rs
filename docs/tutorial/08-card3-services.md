@@ -66,7 +66,8 @@ assert!(root.service("clock").is_some(), "动态查询也读得到同一个实�
 drop(disposer);
 ```
 
-（**可直接运行**：这是 `service.rs` 里的文档测试。）
+（**可直接运行**：这是 `service.rs` 里的**文档测试**——`cargo test` 会整段跑它；不是独立程序，
+别单独抄进 `src/main.rs`。）
 
 最后一行 `drop(disposer)` 值得停一下：**丢掉 `Disposer` 不会触发退役**（第 05 章 5.5.4 说过）。
 这里只是为了让 doc 测试别留一个没用的变量；真正的退役要 `disposer.dispose().await` 或者
@@ -185,7 +186,8 @@ pub(crate) fn resolve(ctx: &Context, name: &str) -> Option<Rc<Impl>> {
 
 还有一个容易搞混的点（`context.rs:338-339` 的文档）：**`get` 不看可用性谓词**（下面 8.9 节的
 `check`）。谓词只回答「依赖方能不能装载」，不回答「这个值还能不能读」——与 dsh 的 `_getImpl`
-同一条口径。提供方自己读自己的服务也不该被谓词挡住。
+同一条口径（**dsh** = deepseek-harness，这套内核要对齐的上游 JS 实现，见 `docs/parity.md` 的表头；
+`_getImpl` 是它那边的同名取值函数）。提供方自己读自己的服务也不该被谓词挡住。
 
 ## 8.6 Impl：一次 provide 的产物
 

@@ -134,7 +134,8 @@ assert!(root.scope_label("metrics").is_none());
 root.logger("demo").info("hello");
 ```
 
-（**可直接运行**：这段就在 `lib.rs` 的模块注释里，属于文档测试。）
+（**可直接运行**：这段在 `lib.rs` 的模块注释里，属于**文档测试**——`cargo test` 会整段跑它；它不是
+独立程序（没有 `fn main`、还用到 crate 依赖），别单独抄进 `src/main.rs`。）
 
 读法：`root.isolate("metrics".into(), None)` 返回一个**新** Context；`scoped` 上查
 `"metrics"` 有标签，`root` 上查不到。注意 `label` 传 `None` 让内核自己分配一个（`context.rs:201`）。

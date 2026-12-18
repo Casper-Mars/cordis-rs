@@ -23,7 +23,8 @@ run_on_reactor / block_on`）、API-11（`RuntimeConfig`），parity 是 K4 与 
 
 - **为什么单线程**：内核状态全是 `Rc` / `RefCell`（`!Send`）。它们在哪个线程上被建出来，就
   只能在那个线程上被碰。这样「确定性」最好：没有锁、没有竞态，Cordis 在 JS 里那种「一样输入
-  一样时序」的语义才能落地。**要并行就多开几个 `Runtime`**（多 realm，设计 D2）。
+  一样时序」的语义才能落地。**要并行就多开几个 `Runtime`**（多 realm——一个 `Runtime` 就是一个
+  独立的小世界，各自的根上下文与服务表互不相通，设计 D2）。
 - **`tokio current_thread` 运行时**：给这个线程一个「时间轮」（`enable_time`，用于
   `shutdown_timeout` 与将来定时器）与一个「`block_on` 入口」。注意这里**没有开 I/O**：
   `crates/cordis-runtime/Cargo.toml:12` 的 features 只有 `rt` / `sync` / `time`。
@@ -190,7 +191,8 @@ handle.block_on(yield_now()).expect("驱动一轮");
 assert!(ran.get());
 ```
 
-（**可直接运行**：这是 `cordis-runtime` 的文档测试。）
+（**可直接运行**：这是 `cordis-runtime` 的**文档测试**——`cargo test` 会整段跑它；不是独立程序，
+别单独抄进 `src/main.rs`。）
 
 读三行：
 

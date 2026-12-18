@@ -64,7 +64,7 @@ Rust 的语法概念可以先不求甚解：05 章之后每章遇到语法都有
 | 08 | [卡 3：服务表与依赖注入](08-card3-services.md) | `ServiceKey`、provide / get、隔离标签、依赖收敛、退役 | 卡 3 |
 | 09 | [卡 4：单线程执行器与日志接线](09-card4-runtime.md) | `LocalSpawner`、`Runtime` / `RuntimeHandle`、LocalSet、`shutdown`、阈值 sink | 卡 4 |
 | 10 | [卡 5：hello plugin 端到端](10-card5-hello.md) | 四件事一条线走完、观察面与断言 | 卡 5 |
-| 11 | [读码路线图与术语表](11-reading-map-and-glossary.md) | 从哪个文件读起、模块依赖图、术语表 | — |
+| 11 | [读码路线图、术语表与下一步](11-reading-map-and-glossary.md) | 从哪个文件读起、模块依赖图、术语表 | — |
 
 ## 四、代码块约定
 
@@ -74,6 +74,13 @@ Rust 的语法概念可以先不求甚解：05 章之后每章遇到语法都有
 | --- | --- |
 | **可直接运行** | 完整可编译的程序，复制到 `src/main.rs` 就能 `cargo run`；或仓库里已经存在的文档测试（`cargo test` 会真的跑它）。 |
 | **只是片段** | 从真实代码里截的一段，省略了上下文，**单独编译不过**。看懂它在讲什么就行，别抄走编译。 |
+
+「可直接运行」有两种，别混：
+
+1. **完整程序**（01–04 章那些带 `fn main` 的块）：复制进一个工程的 `src/main.rs` 就能 `cargo run`。
+2. **仓库里的文档测试**（05–09 章那些标了 `文件:行` 的块）：它们住在源码的 `///` 注释里，
+   `cargo test` 会整段跑它们（`cargo test --doc`）；但它们**不是独立程序**——里面有顶层 `let`、
+   用到 crate 依赖、也没有 `fn main`，单独抄进 `src/main.rs` 编不过。
 
 每个「指到真实代码」的地方都给 `路径:行号`，形如
 `crates/cordis-core/src/context.rs:200`（`isolate` 的定义）。行号取自 M1 卡 1–4 的合并点

@@ -115,17 +115,28 @@ fn futures_block_on<F: std::future::Future>(fut: F) -> F::Output {
 （要有 `'static`）。
 
 ```rust
-fn spawn_like(text: String) -> impl std::future::Future<Output = String> + 'static {
+use std::future::Future;
+use std::task::{Context, Poll, Waker};
+
+fn spawn_like(text: String) -> impl Future<Output = String> + 'static {
     async move { text.to_uppercase() }      // 把 text 搬进未来
 }
 
 fn main() {
-    let fut = spawn_like(String::from("cordis"));
-    println!("{:?}", fut);                  // 只造了未来，没跑
+    // 只造了「提货单」：这时候什么都还没跑
+    let mut fut = Box::pin(spawn_like(String::from("cordis")));
+    // 得有人 poll 它——这里 main 自己来。这个未来没有 await 点，第一次 poll 就 Ready
+    let mut cx = Context::from_waker(Waker::noop());
+    match fut.as_mut().poll(&mut cx) {
+        Poll::Ready(value) => println!("{value}"),   // CORDIS
+        Poll::Pending => unreachable!("这个未来没有 await 点，第一次 poll 就该是 Ready"),
+    }
 }
 ```
 
-（**可直接运行**，`main` 只打印一下结构）。
+（**可直接运行**：`main` 自己 poll 了一次，输出 `CORDIS`。顺带说一个坑：`impl Future` **不实现
+`Debug`**，所以「造完就 `println!("{:?}", fut)`」编译不过——这也正好说明「未来」不是值，poll 过
+才有值。）
 
 本仓库对应的写法是「先把要用的 `Rc` / `Signal` 克隆出来，再 `async move` 搬进去」：
 
@@ -139,8 +150,8 @@ let owned = {
 };
 ```
 
-（`child` 是上一行 `fiber.rs:1436` 造出来的子 fiber 句柄；把 `child.clone()` 克隆一份搬进
-`async move`，是因为 `child` 在后面还要再用——见 `fiber.rs:1454`。）
+（`child` 是上两行 `fiber.rs:1436` 造出来的子 fiber 句柄（1437 是那行注释、片段从 1438 起）；把
+`child.clone()` 克隆一份搬进 `async move`，是因为 `child` 在后面还要再用——见 `fiber.rs:1454`。）
 
 ## 4.4 `Box::pin` 为什么离不开
 

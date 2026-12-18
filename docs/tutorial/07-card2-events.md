@@ -64,6 +64,9 @@ pub fn plugin() -> Event<PluginEvent> {
 `lifecycle.event_signature_conflict`。而且这条记账**永久有效**——即使 hook 全摘了，名字与
 类型的对应也不许改（`event.rs:455-463` 的注释：事件名是插件 ABI 的一部分，K9）。
 
+> **ABI** 是「二进制接口」的缩写，白话就是「**插件之间约定好的对外契约**」：名字、参数形状、
+> 返回形状一旦改了，别的插件就对不上。本仓库里事件名、服务名都是这种契约。
+
 ## 7.4 三形态 hook
 
 `Hook<T>`（`event.rs:195`）是「一条监听」。它的形态有三：
@@ -218,9 +221,10 @@ hello 示例就是用后者证明「卸载之后这个 fiber 名下 hook 数是 
    摆设：它们有名字、有 payload 类型、有形态，只是**没有人发**。M2 的 loader 会接上。
 
    > 口径提醒：`crates/cordis-core/src/internal.rs:16` 的模块注释把这块写成「四个」，但它**自己的
-   > 表**（`internal.rs:5-14`）只标了三条；`grep -n "internal::" crates/cordis-core/src/*.rs` 也只找到
-   > 7 个真派发点（plugin / status / service / update / commit / config / dispatch）。**以表与代码为准
-   > = 3 条**。那句注释与它自己的表不符是源文档的口径问题——本文不改代码，只在交付回执里回报。
+   > 表**（`internal.rs:5-14`）只标了三条；`grep -n "internal::" crates/cordis-core/src/*.rs` 实测命中
+   > 12 行、**8 处派发调用**，覆盖 **7 种事件**（plugin / status / service / update / commit / config /
+   > dispatch；其中 `internal/plugin` 有两处：装载前与 teardown）。**以表与代码为准 = 3 条**。
+   > 那句注释与它自己的表不符是源文档的口径问题——本文不改代码，只在交付回执里回报。
 
 ## 7.10 事件与状态：internal/status 为什么要「报真实到达的状态」
 
@@ -296,7 +300,8 @@ assert_eq!(out, 42);
 assert_eq!(root.event_hook_count_of(0), 2);
 ```
 
-（**可直接运行**：这是 `lib.rs` 里的文档测试。）
+（**可直接运行**：这是 `lib.rs` 里的**文档测试**——`cargo test` 会整段跑它；不是独立程序，别单独
+抄进 `src/main.rs`。）
 
 注意最后一行：两条监听挂在**根 fiber**（uid 0）名下，所以 `event_hook_count_of(0)` 是 2。
 

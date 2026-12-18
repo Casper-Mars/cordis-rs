@@ -73,10 +73,11 @@ hello-rust/
     └── main.rs       # 程序入口（有 fn main() 的文件）
 ```
 
-`src/main.rs` 里原本是这样（**可直接运行**）：
+`src/main.rs` 里生成的就是下面这样（`cargo new` 写进文件的**只有 `fn main` 那三行**；第一行 `//`
+注释是本文加的标注——**可直接运行**）：
 
 ```rust
-// 可直接运行：完整的 src/main.rs
+// 可直接运行：完整的 src/main.rs（这行注释是本文标注，实际文件里没有）
 fn main() {
     println!("Hello, world!");
 }
