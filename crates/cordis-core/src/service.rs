@@ -16,12 +16,12 @@
 //!
 //! 1. `Impl.ctx`（提供方上下文）在这里是 `provider: Weak<FiberCell>` + `isolate: Label`：用到它的
 //!    只有「提供方 fiber 的状态 / 身份 / 作用域标签」三件事，存强 `Context` 会凑成
-//!    `fiber.provisions → Impl → ctx → 提供方 fiber` 的强环（同卡 1 的 X6 口径：清理闭包不许
+//!    `fiber.provisions → Impl → ctx → 提供方 fiber` 的强环（同 D-M1-31 的口径：清理闭包不许
 //!    强持自己的句柄）。
 //! 2. `Impl.release`（最后一个 dependent 走时唤醒退役等待）不需要单独的信号：等待方直接 join
 //!    依赖方的 `settled()`，依赖方卸载收敛就把它唤醒（见 `wait_dependents`）。
 //!
-//! `props`（名字 → 属性种类）随 accessor 一起留给后续卡：M1 只有 service，没有访问器可声明。
+//! `props`（名字 → 属性种类）随 accessor 一起留待后续里程碑：M1 只有 service，没有访问器可声明。
 //!
 //! ## 一个 provide 的完整生命周期（§8.2）
 //!
@@ -306,7 +306,7 @@ pub(crate) fn provide(
     let disposer = ctx.effect(&label_text, move |_scope| {
         // 标签：上下文覆盖链里有就用它，否则取/分配根作用域表的默认标签（§8.2 第 1 步）。
         // **分配放在 setup 里**：注册门（已 dispose / Unloading）在 setup 之前就拒绝了，
-        // 那时不该在根表里留下一枚指向空实现的标签（评审 3）。
+        // 那时不该在根表里留下一枚指向空实现的标签。
         let label = match setup_ctx.label_for(name) {
             Some(label) => label,
             None => setup_kernel
@@ -392,13 +392,13 @@ async fn retire_provision(
     }
 }
 
-/// 等一批依赖方收敛（K6）——提供方卸载、provide 的 disposer 共用这一份（评审 2）。
+/// 等一批依赖方收敛（K6）——提供方卸载、provide 的 disposer 共用这一份。
 ///
 /// `pending` 每轮给出「此刻还挂在 dependents 里的 fiber」。等待方直接 join 它们的 `settled()`：
 /// **没有执行器时这里就是依赖方卸载的驱动点**（有执行器时只是等它们的信号）。依赖方的卸载
 /// 之所以已经排上，是因为提供方的状态已经翻出 `Active`（见 `FiberCell::notify_status`）。
 ///
-/// 能力边界（评审 5）：
+/// 能力边界：
 /// - 它只打断「依赖方 `settled()` 立即就绪、但一个都没从 dependents 里掉」的忙等：那样一轮
 ///   走完快照没变，说明有通知漏发（bug 路径），记一条 warn 之后放行，不空转；
 /// - 「清理永不 settle」的等待**不设默认超时**（§8.4 的异常路径表），这里照样等下去。
@@ -479,7 +479,7 @@ mod tests {
         panic!("block_on: 未来在 10000 次轮询内没有完成");
     }
 
-    /// 评审 3：注册门拒绝的 provide 不该在根作用域表里留下半截条目。
+    /// 注册门拒绝的 provide 不该在根作用域表里留下半截条目。
     #[test]
     fn a_rejected_provide_does_not_allocate_a_default_label() {
         let root = Context::root();

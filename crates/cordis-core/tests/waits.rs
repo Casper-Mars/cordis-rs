@@ -1,4 +1,4 @@
-//! core 的等待原语必须能被真实执行器唤醒（评审 M3）。
+//! core 的等待原语必须能被真实执行器唤醒。
 //!
 //! 这里用一个「只在被 wake 时才复 poll」的迷你执行器：第一次 poll 等不到，只有当 core 在信号
 //! 触发时真的 wake 了登记过的 waker，这个测试才会走到 Ready。若 `Signal` 不注册 waker，
@@ -143,7 +143,7 @@ fn dispose_waits_are_woken_by_the_executor() {
     panic!("没有执行器时，等待点自己应当能把停放的转移推到收敛");
 }
 
-/// 返工 3（minor）：一次 `update()` 只排一轮转移——`refresh()` 已经排了转移时不再补排，
+/// 一次 `update()` 只排一轮转移——`refresh()` 已经排了转移时不再补排，
 /// 不会因为「refresh + 无条件 schedule」多跑一条空轮次。
 #[test]
 fn update_schedules_a_single_transition_round() {

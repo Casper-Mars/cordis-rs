@@ -172,7 +172,7 @@ pub(crate) struct FiberCell {
 
 impl FiberCell {
     /// 新建一个插件 fiber（内部）。
-    // 理由（R13）：这是 fiber 的内部构造器，参数就是「擦除后的插件部件」逐项（uid / ctx / 名字 /
+    // 理由：这是 fiber 的内部构造器，参数就是「擦除后的插件部件」逐项（uid / ctx / 名字 /
     // 父上下文 / 内核 / inject / apply / builder / exporter / config / runtime）；收成
     // `PluginParts` 结构体会让 `create_plugin_fiber` 多一层没有语义的搬运。
     #[allow(clippy::too_many_arguments)]
@@ -333,7 +333,7 @@ impl FiberCell {
     /// **已 dispose 的 fiber（`uid` 为 `None`）只走清理流程：瞬态照置，但不再发
     /// `internal/status`。**
     ///
-    /// - 瞬态**照置**：清理期间 `state()` 要读 `Unloading`——卡 1 的 S-STATE-01 步骤④
+    /// - 瞬态**照置**：清理期间 `state()` 要读 `Unloading`——S-STATE-01 步骤④
     ///   （`tests/fiber_state.rs` 的 `cleanup:Unloading`）就是这个口径。
     /// - **不再上报**：`Disposed` 是终态（§6.4 判定顺序第一条「`uid` 为 None → `Disposed`」），
     ///   终态之后再报一条 `Loading` / `Unloading` 就是「终态复活」。这条路径真实存在：apply 在飞
@@ -555,7 +555,7 @@ impl FiberCell {
         *self.inertia.borrow_mut() = Some(sig.clone());
         self.note_loading();
         // 这一轮转移的 future **不存进任何长期对象**：有执行器就交给执行器队列（任务归它所有），
-        // 没有执行器就由等待点在 `settled()` 里自己起一轮（归等待方所有）。见 PR §4 的所有权模型。
+        // 没有执行器就由等待点在 `settled()` 里自己起一轮（归等待方所有）。见 D-M1-15 的所有权模型。
         // 有执行器就把它**直接交出去**（driver 本身就是被 spawn 的 future，不包 async 块）：
         // 任务在**首 poll 之前**被丢掉时（执行器还没跑到它就被关了 / 「接收即丢」型 spawner）
         // 也走 `InertiaDriver::drop` 的收口（Y1）；poll 过之后被丢走同一条收口（X2）；
@@ -616,7 +616,7 @@ impl FiberCell {
         self.claimed.set(false);
         sig.fire(());
         // 这里就直接登记下一轮（不尝试再塞给执行器：驱动都被丢了，塞过去只会再被丢掉，做成
-        // `Drop → schedule → 任务被丢 → Drop` 的自递归）；也不要再置 `retrigger`（X5），
+        // `Drop → schedule → 任务被丢 → Drop` 的自递归）；也不要再置 `retrigger`，
         // 那会让下一轮完成时再排一轮空转移。
         self.schedule_inline();
     }
@@ -723,7 +723,7 @@ impl FiberCell {
     /// 全程只持 `Weak<FiberCell>`：每一步在短作用域里 upgrade 出来做完同步判断就丢掉，
     /// **不把强引用带过 await**——否则这一轮转移的 future 就持有它驱动的 fiber（M1 / N1）。
     /// （`apply` 拿到的 `Context` 会强持 fiber，那是「激活还活着」的正常状态；它由等待方或
-    /// 执行器队列持有，见 PR §4 的所有权模型。）
+    /// 执行器队列持有，见 D-M1-15 的所有权模型。）
     async fn drive_transitions(weak: Weak<FiberCell>) {
         loop {
             let Some(cell) = weak.upgrade() else {
@@ -998,7 +998,7 @@ fn inertia_task(weak: Weak<FiberCell>, sig: Rc<Signal<()>>) -> LocalBoxFuture<'s
             guard_unit(
                 async move { FiberCell::drive_transitions(drive_weak).await },
                 move |payload| {
-                    // 转移里的一次 unwind：记日志 + 记成 fiber 失败 + 回滚本轮 effect（PR §4 第 10 条）。
+                    // 转移里的一次 unwind：记日志 + 记成 fiber 失败 + 回滚本轮 effect（D-M1-16）。
                     let Some(cell) = panic_weak.upgrade() else {
                         return;
                     };
@@ -1037,7 +1037,7 @@ fn inertia_task(weak: Weak<FiberCell>, sig: Rc<Signal<()>>) -> LocalBoxFuture<'s
 
 /// 一轮转移的驱动句柄：**等待点手里的一份**（没有执行器时）与**交给执行器的那份**是同一个类型。
 ///
-/// 两支的 `Drop` 收口必须对称（PR `4.1 的驱动不变量）：谁驱动这一轮谁负责「被丢掉时收口」——
+/// 两支的 `Drop` 收口必须对称（D-M1-17 的驱动不变量）：谁驱动这一轮谁负责「被丢掉时收口」——
 /// 等待方被 drop、执行器（连同队列里的任务）被 drop，都走 `FiberCell::abort_inertia`：
 /// 清 `inertia`、发信号唤醒别的等待方、记一条 warn，然后重新排一轮（那一轮在没执行器时由
 /// 下一个等待点认领并驱动）。
@@ -1114,7 +1114,7 @@ impl Fiber {
 
     /// 激活失败的原因；只有 `update()` 清（K4 边界）。
     ///
-    /// 形态说明（m1）：§7.1 的示意签名写 `Option<&CordisError>`，但状态在 `RefCell` 里、
+    /// 形态说明：§7.1 的示意签名写 `Option<&CordisError>`，但状态在 `RefCell` 里、
     /// 借用跨不过回调重入（与 D-M1-01 同一个原因），所以返回克隆值。
     pub fn error(&self) -> Option<CordisError> {
         self.cell.error.borrow().clone()
@@ -1128,7 +1128,7 @@ impl Fiber {
     /// fiber 名字：M1 里就是插件名（`ctx.inject` 的匿名插件是 `anonymous`），根 fiber 是 `root`。
     ///
     /// K4 的「取自最近的有名祖先」在 M1 落不了地：§6.2 的 Context 没有 name 字段，
-    /// 这一项连同 `internal/plugin` 的命名规则一起留给后续卡。
+    /// 这一项连同 `internal/plugin` 的命名规则一起留给后续里程碑。
     pub fn name(&self) -> &str {
         &self.cell.name
     }
@@ -1244,7 +1244,7 @@ impl Fiber {
     /// 换配置：校验 → 写 `config_raw` / `config_effective` → 清 error → `config_revision + 1` → 等收敛。
     ///
     /// `update()` 是唯一清 error 的入口（K4 边界），所以它也把 `Failed` 的 fiber 救回来：
-    /// 清 error 之后配置轮次变了，驱动会真的重新走一次激活（m2）。
+    /// 清 error 之后配置轮次变了，驱动会真的重新走一次激活。
     ///
     /// # Cancel safety
     ///
@@ -1268,7 +1268,7 @@ impl Fiber {
                 return Err(inactive_context("update"));
             }
             let Some(builder) = cell.builder.clone() else {
-                // 根 fiber 没有插件体，也就没有可校验的配置（m10：不用 plugin.invalid，
+                // 根 fiber 没有插件体，也就没有可校验的配置（不用 plugin.invalid，
                 // 那是「插件形态非法」，与这里语义不符）。
                 return Err(CordisError::new(
                     ErrorCode::Internal,
@@ -1318,8 +1318,8 @@ impl Fiber {
             *cell.config_effective.borrow_mut() = Some(candidate);
             cell.config_revision.set(cell.config_revision.get() + 1);
             *cell.error.borrow_mut() = None;
-            // 配置轮次变了就要重挂，而 epoch 可能没变（m2）：只有 refresh 没排转移时才补排一次，
-            // 免得每次 update 都多起一条空转移（返工 3 minor）。
+            // 配置轮次变了就要重挂，而 epoch 可能没变：只有 refresh 没排转移时才补排一次，
+            // 免得每次 update 都多起一条空转移。
             if !cell.refresh() {
                 cell.schedule();
             }
@@ -1329,7 +1329,7 @@ impl Fiber {
             //
             // 前提：这里的 `state()` 靠 `schedule() → note_loading()` 已经置了 `Loading`。
             // M1 没有「配置轮次变了却不重挂」的分支（`needs_load` 对配置轮次恒为真），所以它一定
-            // 落到 Loading；将来若有卡改了 `needs_load`，这条观测点会静默退化成报 `Active`——那时
+            // 落到 Loading；将来若改了 `needs_load`，这条观测点会静默退化成报 `Active`——那时
             // 要连同这里一起改（`notify_status` 的 debug_assert 会在测试里立刻戳穿）。
             let settled = cell.state();
             cell.notify_status(settled);
@@ -1360,7 +1360,7 @@ impl Fiber {
             }
             cell.uid.set(None);
             // uid 一清，状态就该按 §6.4 判定顺序第一条给出 `Disposed`：之前排好但没跑的那一轮
-            // 留下的 `Loading` 不能盖住它（N2）。
+            // 留下的 `Loading` 不能盖住它。
             cell.clear_transient();
             // 次序照 §8.3 第 1 步：uid 清空 → 发 internal/plugin（disposed 视图）→ 摘运行记录 →
             // epoch 变 Inactive → 发 internal/status（Disposed）。teardown 通知的失败被隔离
@@ -1399,7 +1399,7 @@ impl Fiber {
 }
 
 /// 造一个插件 fiber：校验调用方 → 复用运行记录 → 建子上下文 → 挂到父 fiber 的 effect → 起转移。
-// 理由同 `new_plugin`（R13）：入参就是「创建一条插件 fiber 需要的东西」逐项，没有可合并的
+// 理由同 `new_plugin`：入参就是「创建一条插件 fiber 需要的东西」逐项，没有可合并的
 // 重复语义。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn create_plugin_fiber(

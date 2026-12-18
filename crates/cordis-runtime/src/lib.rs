@@ -1,6 +1,6 @@
 //! # cordis-runtime
 //!
-//! Cordis V4 内核的**单线程执行器**（M1 第 4 张卡）：`Runtime` / `RuntimeBuilder` /
+//! Cordis V4 内核的**单线程执行器**（M1）：`Runtime` / `RuntimeBuilder` /
 //! `RuntimeHandle`（API-9、API-10）、`RuntimeConfig`（API-11），以及 Logger 门面到 sink 的接线
 //! （含 `log_level` 阈值）。
 //!
@@ -14,8 +14,8 @@
 //!   `LocalSet` 的执行器注入进去，并自己留着那份 `Rc<dyn LocalSpawner>`（内核只持 `Weak`）。
 //! - **API-10 的三个入口要求在内核线程上调用**：错线程返回 `lifecycle.wrong_thread`，不 panic
 //!   （§5.3）。`RuntimeHandle` 因此是 `Send` 的纯数据句柄（编号 + 内核线程 id）。
-//! - **本卡不做**：`spawn_blocking`、多线程内核（D2）、hello plugin（卡 5）、Host Ports / 协议
-//!   facade / session（本阶段边界之外）。
+//! - **M1 的边界**：不做 `spawn_blocking`、不做多线程内核（D2）、不带 Host Ports / 协议 facade /
+//!   session（本阶段边界之外）。
 //!
 //! ## 启动与关闭（§9.3）
 //!

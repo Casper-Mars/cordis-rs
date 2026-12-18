@@ -6,7 +6,7 @@
 //! 2. **只跑一次**：`Disposer` 的状态是 `Live → Running → Done`，第二次调用返回同一次的结果（join）。
 //! 3. **注册门**：`uid` 非空且 state 不是 `Unloading`（T-LIFE-05）；`Pending` / `Loading` 期间合法（T-LIFE-06）。
 //!
-//! 清理次序（设计没有定义「子 effect 与 own disposer 谁先」，本卡定下并钉住，见 PR §4 / m4）：
+//! 清理次序（设计没有定义「子 effect 与 own disposer 谁先」，本实现定下并钉住，见 §7.4 D-M1-11）：
 //! 同一个 effect 内**逆注册序**——先按逆序清子 effect，最后跑自己的 disposer。
 //!
 //! panic 收口（§5.1、§7.3，M2）：setup 用 `guard` 收口成「setup 失败」，清理由 `catch_unwind` 兜住
@@ -187,7 +187,7 @@ impl DisposerInner {
                 true
             }
             Some(Cleanup::Sync(run)) => {
-                // 为什么 `AssertUnwindSafe` 可靠（R5）：清理闭包只在这一次调用里被 consume，
+                // 为什么 `AssertUnwindSafe` 可靠：清理闭包只在这一次调用里被 consume，
                 // unwind 之后它已经没了；下面照样 `finish()` 把状态收成 Done 并发信号，
                 // 等待方看到的是「清理结束」，不会读到半写的 Disposer 状态。
                 if let Err(payload) = catch_unwind(AssertUnwindSafe(run)) {
@@ -222,7 +222,7 @@ impl DisposerInner {
 
 /// `Disposer::dispose` 返回的等待句柄。
 ///
-/// `#[must_use]`：`d.dispose();`（不 await、不 drop）会静默丢掉这次等待（R3）——
+/// `#[must_use]`：`d.dispose();`（不 await、不 drop）会静默丢掉这次等待——
 /// `impl Future` 有 trait 级 must_use，具体结构体没有，所以这里显式标上。
 #[must_use = "dispose() 返回的等待句柄要 await 或显式 drop，否则这次等待会被静默丢掉"]
 pub struct DisposerFuture {
@@ -273,8 +273,8 @@ impl Future for DisposerFuture {
                 Poll::Pending
             }
             Some(Err(payload)) => {
-                // 异步清理 panic：收口 + 记日志，状态照常收尾（M2 ②）。
-                // 为什么 `AssertUnwindSafe` 可靠（R5）：被 poll 的清理 future 一旦 unwind 就被丢掉
+                // 异步清理 panic：收口 + 记日志，状态照常收尾。
+                // 为什么 `AssertUnwindSafe` 可靠：被 poll 的清理 future 一旦 unwind 就被丢掉
                 // （`running` 不再放回），紧接着 `finish()` 把状态收成 Done 并唤醒等待方。
                 self.inner
                     .log_panic(&crate::kernel::panic_message(&*payload));
@@ -309,7 +309,7 @@ pub(crate) struct EffectNode {
     pub(crate) label: Rc<str>,
     /// 归属 fiber（清理完成后从它的 effect 列表里摘掉自己；也用来记日志）。
     owner: Weak<FiberCell>,
-    /// 父 effect（`None` = fiber 顶层）；诊断树用它表达父子关系（m3）。
+    /// 父 effect（`None` = fiber 顶层）；诊断树用它表达父子关系。
     parent: Option<EffectId>,
     pub(crate) setup: RefCell<SetupState>,
     pub(crate) setup_signal: Rc<Signal<()>>,
@@ -319,7 +319,7 @@ pub(crate) struct EffectNode {
     cleanup_future: RefCell<Option<LocalBoxFuture<'static, ()>>>,
     /// 没有执行器时，异步 setup 的 future 停放在这里，由等待点（`EffectCleanupWait`）推进。
     ///
-    /// 这样就不会出现「节点已入表、setup 永不开始、清理永久等 setup 屏障」的挂死（返工 3 major）。
+    /// 这样就不会出现「节点已入表、setup 永不开始、清理永久等 setup 屏障」的挂死。
     setup_driver: RefCell<Option<LocalBoxFuture<'static, ()>>>,
 }
 
@@ -475,7 +475,7 @@ impl EffectSnapshot {
         self.id
     }
 
-    /// 父 effect 的身份；顶层条目为 `None`（m3：§6.5 的 `parent` 字段）。
+    /// 父 effect 的身份；顶层条目为 `None`（§6.5 的 `parent` 字段）。
     pub fn parent(&self) -> Option<EffectId> {
         self.parent
     }
@@ -507,7 +507,7 @@ pub(crate) fn snapshot(node: &Rc<EffectNode>, parent: Option<EffectId>) -> Effec
     }
 }
 
-/// 等一个 effect 节点的清理完成；需要时先触发它。panic 在这里收口（M2 ②）。
+/// 等一个 effect 节点的清理完成；需要时先触发它。panic 在这里收口。
 pub(crate) struct EffectCleanupWait {
     pub(crate) node: Rc<EffectNode>,
 }
@@ -553,7 +553,7 @@ impl Future for EffectCleanupWait {
             }
             Some(Err(payload)) => {
                 // 清理里的 unwind：记日志 + 收口，不穿透等待方，其它清理照常进行（K6 失败隔离）。
-                // 为什么 `AssertUnwindSafe` 可靠（R5）：这个 future 随后就被丢掉，`finish_effect_cleanup`
+                // 为什么 `AssertUnwindSafe` 可靠：这个 future 随后就被丢掉，`finish_effect_cleanup`
                 // 把节点状态收成 Done 并唤醒等待方，没人再 poll 它。
                 node.log_panic("cleanup", &crate::kernel::panic_message(&*payload));
                 finish_effect_cleanup(node);
@@ -576,10 +576,10 @@ pub(crate) fn trigger_effect_cleanup(node: &Rc<EffectNode>) -> Rc<Signal<()>> {
         *state = EffectCleanupState::Running(sig.clone());
         sig
     };
-    // 清理顺序：等 setup 屏障 → 子清理逆序串行 → 自己的 disposer（§6.5 + PR §4 的 m4 口径）。
+    // 清理顺序：等 setup 屏障 → 子清理逆序串行 → 自己的 disposer（§6.5 + D-M1-11）。
     //
     // **只持 `Weak<EffectNode>`**：这个 future 就存在节点自己身上（`node.cleanup_future`），
-    // 如果它持强 `Rc<EffectNode>`，清理停在 Pending 时就是 `node → future → node` 的自环（N3）。
+    // 如果它持强 `Rc<EffectNode>`，清理停在 Pending 时就是 `node → future → node` 的自环。
     // 每一段要做的事都先把信号 / 子节点 / own disposer 取出来再 await，不把节点带过 await 点。
     let node_weak = Rc::downgrade(node);
     let future: LocalBoxFuture<'static, ()> = Box::pin(async move {
@@ -617,7 +617,7 @@ fn poll_effect_cleanup_once(node: &Rc<EffectNode>) {
     if let Some(inner) = fut.as_mut() {
         let waker = noop_waker();
         let mut cx = TaskContext::from_waker(&waker);
-        // 为什么 `AssertUnwindSafe` 可靠（R5）：这里的 poll 只是把「同步清理」就地跑完，
+        // 为什么 `AssertUnwindSafe` 可靠：这里的 poll 只是把「同步清理」就地跑完，
         // 一旦 unwind 就丢弃这个 future 并把节点收成 Done，不会在 unwind 之后再用它。
         match catch_unwind(AssertUnwindSafe(|| inner.as_mut().poll(&mut cx))) {
             Ok(Poll::Ready(())) => {
@@ -679,7 +679,7 @@ fn panic_hook(cell: &Rc<FiberCell>, label: &str) -> PanicHook {
 ///
 /// `owner` 为 `None` 时挂在 fiber 顶层；为 `Some` 时挂在父 effect 下。
 ///
-/// 失败（含 setup 内 panic，B1）时**就地**完成逆序回滚再返回错误（m7）；回滚里有异步清理时，
+/// 失败（含 setup 内 panic）时**就地**完成逆序回滚再返回错误；回滚里有异步清理时，
 /// 剩下的交给 owner 的卸载 join（T-LIFE-03）。
 pub(crate) fn register_effect_sync<F>(
     ctx: &Context,
@@ -700,9 +700,9 @@ where
         node: node.clone(),
         ctx: ctx.clone(),
     };
-    // B1：setup 内的 panic 也要收敛成「setup 失败」，不能让节点停在 setup=Pending
+    // setup 内的 panic 也要收敛成「setup 失败」，不能让节点停在 setup=Pending
     //（否则 run_unload 会永久 join 在 setup 屏障上）。
-    // 为什么 `AssertUnwindSafe` 可靠（R5）：`init` 是 `FnOnce`，这一次调用里就 consume 掉了；
+    // 为什么 `AssertUnwindSafe` 可靠：`init` 是 `FnOnce`，这一次调用里就 consume 掉了；
     // unwind 之后我们立刻把节点收敛成 setup 失败并摘表回滚，不会再碰 `scope` 或节点半写状态。
     let outcome = catch_unwind(AssertUnwindSafe(|| init(&scope))).unwrap_or_else(|payload| {
         Err(CordisError::new(
@@ -735,7 +735,7 @@ where
 /// 异步 effect 注册（`ctx.effect_async`）：注册先于 setup（T-LIFE-01、T-LIFE-10）。
 ///
 /// 注册门失败返回 `lifecycle.inactive_effect`，调用方能够观察到被拒（M1）；
-/// 因此返回类型与 §7.1 的示意（`-> Disposer`）不同，见 PR §4。
+/// 因此返回类型与 §7.1 的示意（`-> Disposer`）不同，见 §7.4 D-M1-10。
 pub(crate) fn register_effect_async<F>(
     ctx: &Context,
     owner: Option<Rc<EffectNode>>,
@@ -758,7 +758,7 @@ where
     let setup_task: LocalBoxFuture<'static, ()> = Box::pin({
         let hook = hook.clone();
         async move {
-            // 异步 setup 的 panic 也收口成「setup 失败」（M2 ②），不穿透任务队列。
+            // 异步 setup 的 panic 也收口成「setup 失败」，不穿透任务队列。
             let outcome = guard_result(init).await;
             // setup 跑完之后再升级：fiber 已经没人持有时，这次 setup 没有落点，直接结束。
             let (Some(node), Some(cell)) = (setup_node.upgrade(), setup_cell.upgrade()) else {
@@ -881,7 +881,7 @@ fn detach_effect(ctx: &Context, node: &Rc<EffectNode>) {
 ///
 /// 代价：每次摘表都走一遍整棵 effect 树（各层 `retain` + 逐层 clone `Rc`），n 个顶层 effect
 /// 顺序清理是 O(n²) 次扫描。当前规模（单 fiber 数个 effect）无感，所以先不按 `node.parent`
-/// 定位所属层；等 effect 数量上规模再改成按父指针定位（R9）。
+/// 定位所属层；等 effect 数量上规模再改成按父指针定位。
 fn detach_effect_from_cell(cell: &Rc<FiberCell>, node: &Rc<EffectNode>) {
     cell.effects
         .borrow_mut()

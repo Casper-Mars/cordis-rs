@@ -501,7 +501,7 @@
 取数说明：
 - 一条可以同时命中两组（如 K11 同时是 effect 与配置热更新），所以三组相加大于条目数。
 - 基线用例的**移植**清单（逐条 it 到 Rust 测试）在 `docs/test-baseline.md`；本页不重复用例正文，只给集合与来源。
-- 缺口（§7）里的三处没有可移植的 dsh 用例，要在 baseline 卡里新写：Logger 服务（K13）、logger-console（O1）、entry 级 isolate / intercept（L4）。
+- 缺口（§7）里的三处没有可移植的 dsh 用例，要在基线测试里新写：Logger 服务（K13）、logger-console（O1）、entry 级 isolate / intercept（L4）。
 
 ## 5. 本地修改日志（30 条）逐条处置
 
@@ -548,7 +548,7 @@
 
 | 编号 | 问题 | 影响条目 | 缺什么信息 | 谁定 |
 | --- | --- | --- | --- | --- |
-| O5 | Schemastery schema 语义（volatile 之外的默认值 / 惰性 / union / transform）没有对照 | K11、L3 | 缺一份 schema 对照账本；本页只按 P8 的摘要登记了 volatile 相关语义 | 本账本范围外，建议 M2 前另开卡 |
+| O5 | Schemastery schema 语义（volatile 之外的默认值 / 惰性 / union / transform）没有对照 | K11、L3 | 缺一份 schema 对照账本；本页只按 P8 的摘要登记了 volatile 相关语义 | 本账本范围外，建议 M2 前补齐 |
 
 **O1 已决（2026-12-17，人签认）**：不做配置表达式——内核不实现 !!js 或受限 AST，也不提供转换器；dsh 现有 profile 接受重写（wiki/decisions.md D9）。受影响条目已收敛：L9 改「不要」，L8 / L13 / L5 / L1 措辞同步。
 
@@ -563,9 +563,9 @@ wiki/decisions.md 的 D9–D13 已全部由人签认（2026-12-17）：D9 不做
 1. **未通读的包**：cosmokit、schemastery、http、element、fetch-file、im（按 issue 范围只读七个包）。凡涉及它们的条目只引用 `vendor/README.md` 的摘要（P8 的 deepEqual / volatile、P14–P18），没有逐符号登记。
 2. **测试缺口**：K13（Logger）、O1（logger-console）、L4（entry 级 isolate / intercept）在 dsh 的框架 spec 里没有直接用例；K13 与 O1 只有间接断言（exporter 数量）。这三处进基线时要新写用例。
 3. **HMR 的两层**：`vendor/hmr` 是通用监听与重载，配置文件的精确监听（watchConfig / findWatchRoot）在 `packages/boot/hmr/src/watch-config.ts`，不在七个包内；本页把 H1 记为「可改形态」，但精确监听那条链路（别名折叠、串行刷新、释放时等 running）没有逐条登记。
-4. **`docs/test-baseline.md` 未产出**：它是另一张卡（`crs_m0_baseline`），本页只给集合（§4）。
+4. **`docs/test-baseline.md` 的产出不在本账本内**：本页只给集合（§4）。
 5. **未执行任何 JS 测试**：本页是静态源码加文档分析；没有跑 dsh 的 vitest，也没有运行任何插件。
-6. **表达式相关的基线用例作废（D9）**：`docs/test-baseline.md` 里 T-USERP-04..06、T-DIFF-03/08、T-LV-14..16、T-DUMP-01 都是 !!js 行为，不再移植；那份清单是另一张卡的产物，本页不改它，只在这里记账。
+6. **表达式相关的基线用例作废（D9）**：`docs/test-baseline.md` 里 T-USERP-04..06、T-DIFF-03/08、T-LV-14..16、T-DUMP-01 都是 !!js 行为，不再移植；那份清单另行维护，本页不改它，只在这里记账。
 7. **preset / profile 是 dsh 层，不在本账本范围**：它们在 dsh 仓库的 packages/preset 与 packages/bundle 下，不在这七个包里；D10 已定它们留在 loader / profile 层，落地在 M6（见 wiki/modules/agent-preset.md）。
 
 ## 8. 复现与证据

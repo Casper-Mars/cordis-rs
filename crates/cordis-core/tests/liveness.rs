@@ -1,4 +1,4 @@
-//! 驱动不变量（评审 X1 / X2 / X3）：一轮转移必须始终**有且只有一个驱动者**，驱动权交接要带 wake。
+//! 驱动不变量（X1 / X2 / X3）：一轮转移必须始终**有且只有一个驱动者**，驱动权交接要带 wake。
 //!
 //! 这个文件里的等待方一律用 `support::poll_until_woken` 驱动——**只在被 waker 唤醒时才复 poll**。
 //! 无条件复 poll 的 `block_on` / `run_until_stalled` 会把「该 wake 时没 wake」掩盖过去：

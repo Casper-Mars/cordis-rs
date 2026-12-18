@@ -1,5 +1,4 @@
-//! 测试侧的最小单线程驱动：实现 core 的 `LocalSpawner`（m1-tasks §3：卡 1–3 用实现
-//! `LocalSpawner` 的最小驱动来跑，不依赖 `cordis-runtime`）。
+//! 测试侧的最小单线程驱动：实现 core 的 `LocalSpawner`（不依赖 `cordis-runtime`）。
 //!
 //! core 不带执行器、也没有公共的 drive 入口（M3）：这里做两件事——
 //! 1. `TestDriver` 收内核提交的任务，把队列 poll 到停滞（任务用不注册唤醒的 waker，
@@ -8,7 +7,7 @@
 //!    登记过的 waker——`block_on` 每轮都复 poll，`waits_are_woken_by_the_executor` 另外
 //!    单独验「只有被 wake 才复 poll」也能收敛。
 
-// 理由（R13）：驱动是给 7 个测试文件共用的，每个文件只用到其中一部分辅助（`flag_waker` /
+// 理由：驱动是给 7 个测试文件共用的，每个文件只用到其中一部分辅助（`flag_waker` /
 // `Gate` / `PendingOnce` / `RecordingSink` …），按使用情况拆文件反而更难维护。
 #![allow(dead_code)]
 
@@ -51,7 +50,7 @@ pub fn poll_once<F: Future + ?Sized>(fut: &mut Pin<Box<F>>, waker: &Waker) -> Po
     fut.as_mut().poll(&mut cx)
 }
 
-/// **只在被 waker 唤醒时才复 poll** 的驱动（评审 X1/X2 要的回归网）。
+/// **只在被 waker 唤醒时才复 poll** 的驱动（X1/X2 的回归网）。
 ///
 /// 与 `block_on` / `spin_until` 不同：那些是**无条件复 poll**，会把
 /// 「该 wake 时没 wake / 该认领时不认领」的缺陷掩盖过去（一轮跑完时忘记认领新一轮，
@@ -129,7 +128,7 @@ impl TestDriver {
     /// 把队列 poll 到停滞：一轮里没有任务完成、没有新任务入队、也没有任务要求被重新 wake 就停。
     ///
     /// 到迭代上限还没停就 panic（与 `block_on` / `spin_until` 一致）：内核若在自旋，
-    /// 静默返回会被当成「队列已停滞」，测试会在错误的前提下继续往下跑（评审 R16）。
+    /// 静默返回会被当成「队列已停滞」，测试会在错误的前提下继续往下跑。
     pub fn run_until_stalled(&self) {
         let (waker, woken) = flag_waker();
         for _ in 0..100_000 {

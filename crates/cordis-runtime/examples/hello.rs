@@ -1,4 +1,4 @@
-//! # hello plugin 示例（M1 卡 5；AC9「hello plugin 示例」）
+//! # hello plugin 示例（M1；AC9「hello plugin 示例」）
 //!
 //! M1 的退出条件之一是「能写出一个 hello plugin 示例：声明依赖、提供服务、监听事件、卸载时
 //! 清理」。这四件事各落在哪一段代码：

@@ -1,13 +1,13 @@
 # M1 内核技术方案：cordis-core + cordis-runtime（Cordis V4 内核重写）v1.3
 
-- 状态：已与 M1 卡 1–5 实现对齐（v1.3，2026-12-18）
+- 状态：已与 M1 实现对齐（v1.3，2026-12-18）
 - 文件名：沿用 `m1-kernel-design-v1.1.md` 以免断链（内容为 v1.3；wiki 锚点与多处链接指向该路径）
 - 作者：CTO
 - 日期：2026-12-17（v1.2：2026-12-18；v1.3：2026-12-18）
 - 输入：cordis-rs issue #2 工作项 1–9；`docs/roadmap.md` §3 @ `d1a5a3c`；`docs/parity.md` v1.0；`docs/test-baseline.md`；上游 deepseek-harness @ `d87fa15`
 - 版本说明：**v1.0 把 issue #2 的第 10、11 项（Host Ports、引擎协议 facade）一起做进了 M1**，随之带进来 Storage/SQLite、session/turn/approval、PROTO/EVT。那是错的——M1 是重写 Cordis V4 内核，不是重写 dsh；宿主能力与外壳协议属于 embedding 层，内核语义稳了再谈。v1.1 撤出这两项（§1.2），并去掉它们带出来的数据模型、接口与流程。
-- 版本变更：**v1.3（2026-12-18）与 M1 卡 2–5 实现对齐**——§4 / §5.2 / §5.3 / §6.1 / §6.2 / §6.3 / §6.6 / §7.1 / §7.2 / §7.3 / §7.4（续编 D-M1-21–D-M1-50）/ §8.1 / §8.2 / §8.4 / §9.1 / §9.2 / §9.3 / §10.1 / §10.2 / §11.1 / §11.4 按 `task/m1_dev_events`（PR #11）、`task/m1_dev_service`（PR #12）、`task/m1_dev_runtime`（PR #13）与 hello 示例（卡 5，PR #14）的实际实现改准；文末新增附录 A（M1 全量回归计数）；验收定义不变。
-- v1.2（2026-12-18）与 M1 卡 1 实现对齐：§6.2 / §6.3 / §6.4 / §6.5 / §7.1 / §7.3 / §7.4 / §8.1 / §8.4 按 `task/m1_dev_core` 的实际实现改准；§2.1 / §3 的 DI 用例归属按 Leader 裁决改为「卡 3 的 DI 收敛用例归 S-SVC 组」（不再引用 S-STATE-04/05）。
+- 版本变更：**v1.3（2026-12-18）与 M1 实现对齐**——§4 / §5.2 / §5.3 / §6.1 / §6.2 / §6.3 / §6.6 / §7.1 / §7.2 / §7.3 / §7.4（续编 D-M1-21–D-M1-50）/ §8.1 / §8.2 / §8.4 / §9.1 / §9.2 / §9.3 / §10.1 / §10.2 / §11.1 / §11.4 按事件、服务表、执行器与 hello 示例的实际实现改准；文末新增附录 A（M1 全量回归计数）；验收定义不变。
+- v1.2（2026-12-18）与 M1 对象模型实现对齐：§6.2 / §6.3 / §6.4 / §6.5 / §7.1 / §7.3 / §7.4 / §8.1 / §8.4 按实际实现改准；§2.1 / §3 的 DI 用例归属改为「DI 收敛用例归 S-SVC 组」（不再引用 S-STATE-04/05）。
 
 ## 1 结论
 
@@ -81,7 +81,7 @@
 | 2 单线程执行器 | runtime | API-9、API-10 | K4 | S-EXEC-01–03 |
 | 3 Context 树 isolate / intercept | core | API-1 | K1、K2、K12 | S-SCOPE-01–05 |
 | 4 服务生命周期与退役收敛 | core | API-2 | K2 | S-SVC-01–06 |
-| 5 DI 解析与收敛 | core | API-3、API-6 | K3、K7 | T-LIFE-07/08、卡 3 的 DI 收敛用例（归 S-SVC 组） |
+| 5 DI 解析与收敛 | core | API-3、API-6 | K3、K7 | T-LIFE-07/08、DI 收敛用例（归 S-SVC 组） |
 | 6 Fiber 状态机 | core | API-6 | K4 | S-STATE-01–06 |
 | 7 Effect | core | API-4 | K5、K6 | T-LIFE-01–11 |
 | 8 事件 | core | API-5 | K8、K9 | S-EVT-01–08 |
@@ -99,19 +99,19 @@
 | AC2 六态与转移等价 | K4 / roadmap | core | API-6 | §6.4 状态转移表 | S-STATE-01–06 |
 | AC3 effect 归属 / LIFO / 异步等待 / 注册门 / 重入 | K5、K6 / T-LIFE | core | API-4 | §6.5 | T-LIFE-01–11 |
 | AC4 五种派发 + filter + 归属 | K8、K9 | core | API-5 | §6.6 | S-EVT-01–08 |
-| AC5 DI 收敛 | K3 | core | API-3、API-6 | §6.4 inject/epoch | T-LIFE-07/08、卡 3 的 DI 收敛用例（归 S-SVC 组） |
+| AC5 DI 收敛 | K3 | core | API-3、API-6 | §6.4 inject/epoch | T-LIFE-07/08、DI 收敛用例（归 S-SVC 组） |
 | AC6 单线程执行器与优雅关闭 | API-9、API-10 | runtime | API-9、API-10 | §5.3 | S-EXEC-01–03 |
 | AC7 失败隔离与可观察 | K7、K13 | core | API-8、API-17 | §6.4 error | S-FAIL-01–04 |
 | AC8 M1 行为基线全绿 | roadmap 退出条件 | tests | — | — | T-LIFE-01–11 |
 | AC9 hello plugin 示例（声明依赖、提供服务、监听事件、卸载清理） | roadmap 退出条件 | example | API-1–API-6、API-8 | — | 示例测试 |
 | AC10 内核不依赖 tokio 与宿主能力 | 本方案不变式 | core | — | — | `cordis-core` 依赖检查 |
-| AC11 方案不写排期、不写实现代码 | 本卡 | — | — | — | 本文档自查 |
+| AC11 方案不写排期、不写实现代码 | 本方案 | — | — | — | 本文档自查 |
 
 验证方式里的 S-、T- 编号在 §10.1 定义；T- 编号与 `docs/test-baseline.md` 一致。
 
 ## 4 现状与改动点
 
-现状（v1.3）：M1 卡 1–5 已把本章的交付物合入 `feature/cordis-rs-2`（`crates/cordis-core`、`crates/cordis-runtime`、T-LIFE 移植 + S-* 测试、hello 示例与全量回归；文件落点见 §10.1 的归属表）。本章保留方案期的 crate 级切分，不改成文件级改动清单。
+现状（v1.3）：M1 已把本章的交付物落地为 `crates/cordis-core`、`crates/cordis-runtime`、T-LIFE 移植 + S-* 测试、hello 示例与全量回归（文件落点见 §10.1 的归属表）。本章保留方案期的 crate 级切分，不改成文件级改动清单。
 
 | 新增 crate | 内容 | 依赖 | 谁用 |
 | --- | --- | --- | --- |
@@ -201,7 +201,7 @@ EventBus（Rc<RefCell>）
 - 隔离不回退（K2 的测试「does not inherit the injected view across an isolation boundary」）：新 label 没有 provider 时，读这个服务是「没有实现」，不回落到父作用域的已注入视图。
 - intercept 合并优先级（K12）：注入处元数据最低，然后是祖先 intercept（离根近的在前），由服务自己的合并函数合并；合并顺序即优先级，不按名字覆盖。
 - M1 的 Context 不含 `base_url` 等 entry 元数据（§7.4 D-M1-04）。
-- **M1 的 ContextNode 只有 id / parent / fiber / scope / intercept（+ 内核引用）**：表里的 `filter` 字段没建也不建（过滤走派发时的 `EventScope`，§7.2）；`scope` 查不到时回落 `root_labels` 已在卡 3 落地（`context::resolve_label`，§6.3）。
+- **M1 的 ContextNode 只有 id / parent / fiber / scope / intercept（+ 内核引用）**：表里的 `filter` 字段没建也不建（过滤走派发时的 `EventScope`，§7.2）；`scope` 查不到时回落 `root_labels` 已落地（`context::resolve_label`，§6.3）。
 
 ### 6.3 服务注册表（K2、K3；API-2）
 
@@ -209,7 +209,7 @@ EventBus（Rc<RefCell>）
 | --- | --- | --- | --- | --- |
 | by_label | `HashMap<Label, Rc<Impl>>` | — | 空 | 键是隔离标签不是名字（同 label 即同作用域） |
 | root_labels | `HashMap<ServiceName, Label>` | — | 空 | 根作用域表；provide 时缺失就分配默认 label |
-| props | `HashMap<ServiceName, PropertyKind>` | — | 空 | **M1 未建**：只有 service、没有 accessor，建了也没人读（D-M1-36，随 accessor 留给后续卡） |
+| props | `HashMap<ServiceName, PropertyKind>` | — | 空 | **M1 未建**：只有 service、没有 accessor，建了也没人读（D-M1-36，随 accessor 留待后续里程碑） |
 | next_impl_uid（在 `ServiceRegistry`）/ next_label、next_fiber_uid（在 `KernelState`） | u64 | 否 | 1 | 恒等分配；`next_impl_uid` 单调递增不复用（D-M1-39） |
 | runtimes | `HashMap<PluginKey, Rc<PluginRuntime>>` | — | 空 | 插件运行记录（K7）；按插件身份 intern、只增不删（D-M1-39） |
 
@@ -257,7 +257,7 @@ Impl（一次 provide 的产物）：
 | effects | Effect 栈（§6.5） | — | 空 | 注册序 |
 | inertia | `Option<Inertia>` | 是 | 无 | 正在跑的转移；等待者挂在它上面 |
 | hooks | `Map<EventName, Vec<HookHandle>>` | — | 空 | per-fiber 的 `internal/update` 链（K9） |
-| name | `Rc<str>` | 否 | "root" | M1 就是插件名（`ctx.inject` 的匿名插件是 `anonymous`）；根 fiber 是 `root`。K4 的「取自最近的有名祖先」要等 §6.2 的 Context 有 name 字段（M1 没有），留给后续卡 |
+| name | `Rc<str>` | 否 | "root" | M1 就是插件名（`ctx.inject` 的匿名插件是 `anonymous`）；根 fiber 是 `root`。K4 的「取自最近的有名祖先」要等 §6.2 的 Context 有 name 字段（M1 没有），留待后续里程碑 |
 
 **状态判定（顺序不能换，K4）**：1) uid 为 None → `Disposed`；2) error 有值 → `Failed`；3) epoch 非 Inactive → `Active`；4) 否则 → `Pending`。转移中态（`Loading` / `Unloading`）由转移代码显式设置，不由上式推导，且**优先于推导值**（`state()` = 转移中态，否则按上式推导）；只有「Active ↔ 非 Active」的翻转才会 notify 自己提供的服务（K4）。
 
@@ -477,7 +477,7 @@ impl RuntimeConfig { fn new() -> Self; fn with_log_level(self, log_level: LogLev
 形态约定：
 - 事件用类型化描述符寻址：`Event<T>`（名字是 `&'static str`，`Copy` 轻量句柄）。同一名字注册成不同参数类型 → 注册期报 `lifecycle.event_signature_conflict`；这条记账是**永久**的（hook 全部摘掉后同名换参数类型仍算冲突，D-M1-27）。
 - 同一个 hook 列表服务全部派发方式；hook 注册时分三种形态：`plain`（无返回，给 emit/parallel）、`query`（有返回值 `Option<R>`，给 serial/bail）、`waterfall`（收 `next`）。派发时按「名字 + 参数类型 + 返回类型」筛出匹配的 hook；不匹配的跳过并记一次 `lifecycle.event_signature_mismatch` 告警（不阻断本次派发）。
-- 没有 JS 的 `thisArg`：派发带一个显式 `EventScope`，公开只有 `Unfiltered` 与 `Filtered { ctx }` 两形态（按归属 fiber 过滤，`global` 绕过），**没有谓词**——原设计的 `Filtered{ctx, 谓词}` 未实现，Leader 决定记偏离、不补（D-M1-22）；只用于过滤与归属，不作为监听者参数。内核另有一个 `pub(crate)` 的 `DispatchScope`（多一种 `OwnedBy { fiber_uids }`，`internal/service` 专用），不公开。
+- 没有 JS 的 `thisArg`：派发带一个显式 `EventScope`，公开只有 `Unfiltered` 与 `Filtered { ctx }` 两形态（按归属 fiber 过滤，`global` 绕过），**没有谓词**——原设计的 `Filtered{ctx, 谓词}` 未实现，记为偏离、不补（D-M1-22）；只用于过滤与归属，不作为监听者参数。内核另有一个 `pub(crate)` 的 `DispatchScope`（多一种 `OwnedBy { fiber_uids }`，`internal/service` 专用），不公开。
 - M1 的 hook 回调全是同步的：`plain: Fn(&T) -> Result<(), CordisError>`、`query: Fn(&T) -> Result<Option<R>, CordisError>`、`waterfall: Fn(&T, Next<R>) -> Result<R, CordisError>`。`parallel` / `serial` / `waterfall_async` 保留异步入口（await 的是一段立即就绪的工作；将来 hook 支持异步时签名不变，D-M1-23）。
 - `waterfall` 有两个入口：同步 `waterfall` 与 `waterfall_async`，都带调用方给的 `terminal: impl FnOnce() -> R`（链的末端）；语义相同（不调 `next` 即否决，`next` 只能调一次，二次调用回 `internal` 且不重跑下游，D-M1-24）。
 - 瀑布链顺序：注册序在**前**的是**外层**（它的 `next()` 返回后面全部 hook + 终端的结果，D-M1-25）。
@@ -497,7 +497,7 @@ impl RuntimeConfig { fn new() -> Self; fn with_log_level(self, log_level: LogLev
 
 内置事件（K9，全部 M1 提供派发点，且全部是内核自己的）：`internal/plugin`、`internal/status`、`internal/service`、`internal/update`（waterfall，跳过 next 表示保留实例）、`internal/commit`、`internal/config`（waterfall，解析并校验）、`internal/get`、`internal/set`、`internal/listener`（bail，可替换注册）、`internal/dispatch`（只对非 internal 事件触发）。
 
-M1 的触发点与作用域（D-M1-28）：`internal/plugin`（发布与 teardown 两个视图）、`internal/status`、`internal/update`、`internal/commit`、`internal/config`、`internal/dispatch` 已接；`internal/service` 由卡 3 的服务表在 provide / notify 时触发；`internal/get` / `internal/set` / `internal/listener` 仍**只留派发点**（M2 的 loader 才接）。作用域口径：`internal/update` 用 `Filtered { ctx: fiber }`（per-fiber hook 链）；`internal/config` 与 `internal/commit` 用 `Unfiltered`（跨 fiber 生效是期望行为）；`internal/service` 走内部 `DispatchScope::OwnedBy`（按隔离标签在 notify 时算好的归属 fiber 集合）。`internal/service` 的 payload 只有 `name`（上游 JS 还带 `value`；M1 的观察面只用名字）。
+M1 的触发点与作用域（D-M1-28）：`internal/plugin`（发布与 teardown 两个视图）、`internal/status`、`internal/update`、`internal/commit`、`internal/config`、`internal/dispatch` 已接；`internal/service` 由服务表在 provide / notify 时触发；`internal/get` / `internal/set` / `internal/listener` 仍**只留派发点**（M2 的 loader 才接）。作用域口径：`internal/update` 用 `Filtered { ctx: fiber }`（per-fiber hook 链）；`internal/config` 与 `internal/commit` 用 `Unfiltered`（跨 fiber 生效是期望行为）；`internal/service` 走内部 `DispatchScope::OwnedBy`（按隔离标签在 notify 时算好的归属 fiber 集合）。`internal/service` 的 payload 只有 `name`（上游 JS 还带 `value`；M1 的观察面只用名字）。
 
 - `ctx.on('internal/update')` 的 hook 进所属 fiber 的 hook 链（§6.4 的 hooks），派发时由内置监听把链组织成 chain，已移除的 hook 以 `next()` 让过（K9 的 events-removal 用例）。
 - `internal/status` 的新状态由调用点显式传「刚到达的状态」（**不取派生式 `state()`**），只在真实转移点报；终态（`Disposed`）之后不再上报新状态（瞬态照置，保住清理期间 `state()` 读 `Unloading`）；`notify_status` 的 `debug_assert_eq!(state(), new_state)` 只在 debug 生效（D-M1-29）。
@@ -508,7 +508,7 @@ M1 的触发点与作用域（D-M1-28）：`internal/plugin`（发布与 teardow
 
 `CordisError { code, message, details[] }`，`code` 稳定可机读。M1 只有内核侧分类（`lifecycle.*` / `plugin.*` / `config.*` / `internal`）；`port.*` 与 `protocol.*` 随 embedding 层后移。
 
-| code | 触发 | 实现生产点（M1 卡 1–4） |
+| code | 触发 | 实现生产点（M1） |
 | --- | --- | --- |
 | `lifecycle.inactive_effect` | 卸载期或已 dispose 后注册 effect / provide / on | `fiber.rs` 注册门（`error::inactive_effect` 构造，`error.rs:138`） |
 | `lifecycle.inactive_context` | 在已 dispose 的 fiber 上 plugin / update / restart | `fiber.rs:301` / `:1235` / `:1268` |
@@ -523,9 +523,9 @@ M1 的触发点与作用域（D-M1-28）：`internal/plugin`（发布与 teardow
 
 实现里的两处错误码选择（根 fiber 的 `update()` 用 `internal`；执行器拒绝接收任务时上抛执行器给的错误）见 §7.4 的 D-M1-14 / D-M1-15。`lifecycle.wrong_thread` 只在 `cordis-runtime` 生产：`shutdown` 的签名是 `-> impl Future<Output = ()>`、没有错误通道，错线程的 `shutdown` 是静默 no-op（D-M1-44），不产生这个码。
 
-### 7.4 实现层决定（本方案已定，评审可否决）
+### 7.4 实现层决定（本方案已定）
 
-下面 D-M1-01–D-M1-08 是方案期「契约示意签名与本方案形态不一致」的地方（已同步到 `docs/embedding-contract.md` v1.1）；D-M1-09–D-M1-20 是 M1 卡 1（`task/m1_dev_core`）落地时按实际实现续编的实现层决定；**D-M1-21–D-M1-31 是卡 2（`task/m1_dev_events`，PR #11）、D-M1-32–D-M1-40 是卡 3（`task/m1_dev_service`，PR #12）、D-M1-41–D-M1-49 是卡 4（`task/m1_dev_runtime`，PR #13）、D-M1-50 是卡 5（`task/m1_dev_hello`，PR #14）** 落地时按实际实现续编。按「只涉及实现层选择 → 直接进设计、不为走流程补 ADR」的规则，**本方案直接定下**；评审如不同意，改这里和契约的对应行即可，不影响其他章节。
+下面 D-M1-01–D-M1-08 是方案期「契约示意签名与本方案形态不一致」的地方（已同步到 `docs/embedding-contract.md` v1.1）；D-M1-09–D-M1-20 来自对象模型、**D-M1-21–D-M1-31 来自事件、D-M1-32–D-M1-40 来自服务表、D-M1-41–D-M1-49 来自执行器、D-M1-50 来自 hello 示例**，都是落地时按实际实现续编的实现层决定。按「只涉及实现层选择 → 直接进设计、不为走流程补 ADR」的规则，**本方案直接定下**；要改就改这里和契约的对应行，不影响其他章节。
 
 | 编号 | 决定 | 为什么这么定 | 落点 |
 | --- | --- | --- | --- |
@@ -548,43 +548,43 @@ M1 的触发点与作用域（D-M1-28）：`internal/plugin`（发布与 teardow
 | D-M1-17 | 取消语义与三条驱动不变量：一轮有且只有一个驱动者；交接必带 wake（`Signal` 注册 waker）；等待方与执行器队列两支的 Drop 收口对称。无执行器丢等待方 = 中止在飞一轮 + 重排，`apply` 可能重跑一次（半注册 effect 先清）；有执行器时不重跑 | 单线程下「谁在驱动这一轮」必须唯一，否则等待方永久 Pending 或 apply 重跑 | §8.4 / API-6 |
 | D-M1-18 | `Loading` 的起点：`schedule()` 的 `note_loading` 在 `uid` 非空、`error` 为 None 且这一轮 `needs_load`（epoch 或配置轮次变了）时置，不再等 `run_load`；`dispose()` 先清 `uid` 不置，解挂轮次会先置 `Loading` 再由 `run_unload` 改成 `Unloading` | 否则排队期间 `state()` 会由 epoch 推导成 `Active`（还没 apply 过） | §6.4 |
 | D-M1-19 | 额外公开 API 超出契约最小集（诊断 / 测试 / 作者面需要）；完整清单以 rustdoc 为准 | 不改变契约里的最小签名；宿主与插件作者需要诊断（`config_effective` / `effects` / `scope_label` / `intercept_layers` 等） | API-1–API-8 / API-17 |
-| D-M1-20 | 仓库级约定：`#[non_exhaustive]` 只加在 `ErrorCode` / `CordisError`；`#![forbid(unsafe_code)]`、`#![deny(missing_docs)]`、`#![deny(missing_debug_implementations)]`；`rust-toolchain.toml` 1.100.1（clippy + rustfmt）、workspace `rust-version = 1.100`；CI 与 Makefile 门禁（fmt / clippy / doc / build / test / lint-wiki） | 错误码表会扩、外部不该穷尽匹配；工具链与门禁所有卡共用 | §9.1 / 仓库根 |
+| D-M1-20 | 仓库级约定：`#[non_exhaustive]` 只加在 `ErrorCode` / `CordisError`；`#![forbid(unsafe_code)]`、`#![deny(missing_docs)]`、`#![deny(missing_debug_implementations)]`；`rust-toolchain.toml` 1.100.1（clippy + rustfmt）、workspace `rust-version = 1.100`；CI 与 Makefile 门禁（fmt / clippy / doc / build / test / lint-wiki） | 错误码表会扩、外部不该穷尽匹配；工具链与门禁全仓库共用 | §9.1 / 仓库根 |
 | D-M1-21 | EventBus 的 hook 只记归属 fiber 的 `owner_uid: Option<u64>`，不持 `Context` | 过滤只用到「归属哪个 fiber」；存强 `Context` 会把 `fiber → hooks → ctx → fiber` 成环，也让「按监听处 ctx 过滤」变成一个 M1 做不了的口径（同一 fiber 上挂在隔离 ctx 与根 ctx 的监听分不开） | §6.6 / §7.2 / API-5 |
-| D-M1-22 | 公开 `EventScope` 只两形态（`Unfiltered` / `Filtered { ctx }`，**无谓词**）；内核另设 `pub(crate)` 的 `DispatchScope`（`Unfiltered` / `Filtered { ctx }` / `OwnedBy { fiber_uids }`），`internal/service` 用 `OwnedBy` | `internal/service` 要按隔离标签挑监听者，而 hook 只记 uid；把 `OwnedBy` 暴露到公开面等于把内核的 fiber uid 泄给宿主。原设计的 `Filtered{ctx, 谓词}` 未实现，Leader 决定记偏离、不补（谓词 = 归属 fiber 相同） | §7.2 / API-5 |
+| D-M1-22 | 公开 `EventScope` 只两形态（`Unfiltered` / `Filtered { ctx }`，**无谓词**）；内核另设 `pub(crate)` 的 `DispatchScope`（`Unfiltered` / `Filtered { ctx }` / `OwnedBy { fiber_uids }`），`internal/service` 用 `OwnedBy` | `internal/service` 要按隔离标签挑监听者，而 hook 只记 uid；把 `OwnedBy` 暴露到公开面等于把内核的 fiber uid 泄给宿主。原设计的 `Filtered{ctx, 谓词}` 未实现，记为偏离、不补（谓词 = 归属 fiber 相同） | §7.2 / API-5 |
 | D-M1-23 | 事件层在 M1 的 hook 全同步（plain / query / waterfall 回调都是同步 `Fn`）；`parallel` / `serial` / `waterfall_async` 保留异步入口，await 的是一段立即就绪的工作 | 同步 hook 足以覆盖 K8/K9 的全部用例；保留异步入口让将来支持异步 hook 时签名不变。§7.2「监听返回未来被拒绝时走它自己的 logger」这一格在 M1 没有落点 | §7.2 / API-5 |
 | D-M1-24 | bail 判据 = `Option::Some`；`serial` / `bail` 返回 `Option<R>`；`Next<R>` 不得逃出本次派发；`next` 二次调用回 `internal` 且**不重跑下游** | dsh 的 `isBailed()` 由 hook 自己给，`Some` 是最直接的对应；`Next` 是 `Rc` 链，跨派发重跑下游没有语义保证（文档写明） | §7.2 / API-5 |
 | D-M1-25 | waterfall 注册序在**前**的是**外层**；两个入口都带调用方给的 `terminal: impl FnOnce() -> R`；链上任一错误即中止这条链（不聚合） | 与 dsh 的链顺序一致（在前的 hook 拿到 `next` 并包住后面全部）；终端由调用方给，内核不预设默认值 | §7.2 / API-5 |
 | D-M1-26 | `EmitError` → `CordisError` 用 `internal` 码，`details` 每条 `<code>: <message>`（机读码在最前，自身补充细节跟在其后的括号里）；单个监听失败不阻断其它监听 | 聚合错误没有更细的稳定码；把每条错误码放最前，调用方按前缀就能判别 | §7.2 / §7.3 / API-5 |
 | D-M1-27 | 事件签名冲突**永久记账**（事件名 → 参数类型只增不删、无上限无淘汰）；派发时签名不匹配的 hook 跳过并记 `lifecycle.event_signature_mismatch` 告警，不阻断本次派发 | 事件名是插件 ABI 的一部分（K9）：hook 全摘掉之后同名换参数类型仍算冲突；表长最多等于内核里出现过的不同事件名数 | §6.6 / §7.2 / §7.3 |
-| D-M1-28 | internal 事件的作用域与触发口径：`internal/update` 用 `Filtered { ctx: fiber }`；`internal/config` 与 `internal/commit` 用 `Unfiltered`；`internal/service` 走内部 `DispatchScope::OwnedBy`；**`internal/config` 只进 `Fiber::update`、不进激活路径**；`internal/get` / `internal/set` / `internal/listener` 只留派发点（M2 的 loader 才接）；`internal/service` payload 只有 `name` | M1 没有 loader、`Config::to_raw` 默认 `Value::Null`，激活路径再校验会把合法配置打回 `config.invalid`（Leader 已接受，§8.1 第 4 步注记）；`internal/get` / `set` / `listener` 的触发点在 loader；payload 要 `value` 得改卡 2 的事件 payload 契约，本卡没动 | §7.2 / §8.1 |
+| D-M1-28 | internal 事件的作用域与触发口径：`internal/update` 用 `Filtered { ctx: fiber }`；`internal/config` 与 `internal/commit` 用 `Unfiltered`；`internal/service` 走内部 `DispatchScope::OwnedBy`；**`internal/config` 只进 `Fiber::update`、不进激活路径**；`internal/get` / `internal/set` / `internal/listener` 只留派发点（M2 的 loader 才接）；`internal/service` payload 只有 `name` | M1 没有 loader、`Config::to_raw` 默认 `Value::Null`，激活路径再校验会把合法配置打回 `config.invalid`（§8.1 第 4 步注记）；`internal/get` / `set` / `listener` 的触发点在 loader；payload 要 `value` 得改事件 payload 契约，M1 没做 | §7.2 / §8.1 |
 | D-M1-29 | `internal/status` 的新状态由调用点显式传「刚到达的状态」（**不取派生式 `state()`**），只在真实转移点报；终态之后不再上报（瞬态照置）；`notify_status` 的 `debug_assert_eq!(state(), new_state)` 只在 debug 生效 | 派生式 `state()` 会在「已排好转移、还没驱动」的窗口报出错的 `Active`（幻影状态）；瞬态照置是为了保住清理期间 `state()` 读 `Unloading`（S-STATE-01 步骤④）。debug / release 的语义差异（debug 下不变量被破坏会收口成 `plugin.panicked`，release 下静默发出错状态）当前没有路径可达 | §6.4 / §7.2 / §8.4 |
 | D-M1-30 | `Fiber::update` 的失败口径与 `UpdateDecision::Retain`：`internal/config` / `internal/commit` / `internal/update` 三条链任一观察者报错 → 整个更新失败、一个字段都不写；`Retain` = 不重挂、不清 error、不推进 `config_revision`、不写 `config_effective`（`config` / `config_raw` 已按 commit 落过） | 配置更新要么整份生效要么整份不生效，不能留「config 新值、config_effective 旧值」的半截状态；保留实例是 K9 的 veto 语义 | §6.4 / §8.2 / API-6 |
-| D-M1-31 | 监听闭包 / effect 清理闭包强持自己的 `Context` / `Fiber` 会成强环（内核 → 总线 / effect → 闭包 → 内核）；**无环检测**，只在 `Context::on` 与 `Context::effect` 的 rustdoc 写明「存 `Weak` 或短命句柄」 | 与卡 1 的 X6 同一口径；Rust 没有弱回调约定，检测环的代价高于收益 | §6.5 / §6.6 / API-5 |
-| D-M1-32 | `Impl.ctx` 实现为 `provider: Weak<FiberCell>` + `isolate: Label`（不存强 `Context`） | 用到的只有「提供方 fiber 的状态 / 身份 / 作用域标签」；存强 `Context` 会凑成 `fiber.provisions → Impl → ctx → fiber` 的强环（同卡 1 X6） | §6.3 / API-2 |
+| D-M1-31 | 监听闭包 / effect 清理闭包强持自己的 `Context` / `Fiber` 会成强环（内核 → 总线 / effect → 闭包 → 内核）；**无环检测**，只在 `Context::on` 与 `Context::effect` 的 rustdoc 写明「存 `Weak` 或短命句柄」 | 与 `Impl.provider` 存 `Weak` 的口径相同（D-M1-32）；Rust 没有弱回调约定，检测环的代价高于收益 | §6.5 / §6.6 / API-5 |
+| D-M1-32 | `Impl.ctx` 实现为 `provider: Weak<FiberCell>` + `isolate: Label`（不存强 `Context`） | 用到的只有「提供方 fiber 的状态 / 身份 / 作用域标签」；存强 `Context` 会凑成 `fiber.provisions → Impl → ctx → fiber` 的强环（同 D-M1-31 的口径） | §6.3 / API-2 |
 | D-M1-33 | `Impl.release`（退役唤醒信号）不建：等待方直接 join 依赖方的 `settled()` | 依赖方收敛就把它唤醒；**无执行器时这里就是依赖方卸载的驱动点**，省掉一套独立信号与唤醒契约 | §6.3 / API-2 |
 | D-M1-34 | 额外 API `Context::provide_with_check(key, value, check)`（K3 的 `impl.check`）；谓词 panic 收口成「不可用」并记一条 `plugin.panicked` 日志 | 不落它，§6.3 的 `check` 字段就是死字段；谓词是外部代码，panic 不能穿到内核线程 | API-2 / §6.3 |
 | D-M1-35 | `get` / `service` **不看**可用性谓词（只看提供方 fiber 是否 `Active`）；谓词只在依赖就绪判断（`compute_epoch`）里被问 | 对齐 dsh：`_getImpl` 只看提供方状态、`_checkImpl` 才问谓词；提供方自己读自己的服务不该被谓词挡住 | API-2 / §6.3 |
-| D-M1-36 | `props`（名字 → 属性种类）不建 | M1 只有 service、没有 accessor，建了也没人读；随 accessor 一起留给后续卡（`service.rs` 模块注释） | §6.1 / §6.3 |
+| D-M1-36 | `props`（名字 → 属性种类）不建 | M1 只有 service、没有 accessor，建了也没人读；随 accessor 一起留待后续里程碑（`service.rs` 模块注释） | §6.1 / §6.3 |
 | D-M1-37 | `notify` 是**同步级联**（`notify_status → notify_service → refresh → schedule → note_loading → set_transient → notify_status`），调用栈随「原本 Active 的提供方链」线性增长；不改工作队列 | 级联语义要的是同步收敛；现测 5 级依赖链（补了用例）。层数极深的插件树有栈深与时序放大风险，记账不做事 | §6.3 / §8.2 |
 | D-M1-38 | 动态交叉依赖成环（A↔B）**无环检测**，退役会互等 dependents（与 dsh 同口径，设计未定义）；`settle_dependents` 只打断「一轮走完快照没变」的无进展忙等（记一条 warn 放行），「清理永不 settle」的等待不设默认超时 | 环检测要额外记账且 dsh 也没有；无进展守卫只处理「通知漏发」的 bug 路径，不把内核线程挂死在 await 上；超时语义归宿主的 `shutdown_timeout`（§8.4） | §6.3 / §8.4 |
 | D-M1-39 | 销毁后的服务表状态：provide 的 disposer 摘掉 `by_label` 里那份实现并等 dependents 归零；`root_labels`（名字 → 默认标签）、`runtimes` 运行记录与 `next_impl_uid` 都不回收（只增）；同名下一次 provide 复用同一个默认标签 | 标签是名字的身份而不是某次 provide 的产物；回收反而要处理「同名重新分配导致旧 ctx 标签失效」 | §6.3 / §8.3 |
-| D-M1-40 | provide 的默认标签分配放在 effect setup 里（注册门先拒 → 不往 `root_labels` 写一枚指向空实现的标签）；已 dispose 的 fiber 上 provide 被注册门拒绝（`lifecycle.inactive_effect`） | 失败路径不留半截状态（评审 3）；`root_labels` 不在公开 API 上，用 crate 内单测钉住 | §6.3 / §8.2 |
+| D-M1-40 | provide 的默认标签分配放在 effect setup 里（注册门先拒 → 不往 `root_labels` 写一枚指向空实现的标签）；已 dispose 的 fiber 上 provide 被注册门拒绝（`lifecycle.inactive_effect`） | 失败路径不留半截状态；`root_labels` 不在公开 API 上，用 crate 内单测钉住 | §6.3 / §8.2 |
 | D-M1-41 | 执行器落在 `crates/cordis-runtime`：tokio `current_thread` + `LocalSet`，tokio features 只有 `rt` / `sync` / `time`（不装 io 驱动、无多线程）；`cordis-core` 仍不依赖 tokio | `cargo tree -p cordis-core -e normal` 里没有 tokio；tokio 只拉 `pin-project-lite`（本来就在 lock 里） | §5.2 / §9.1 |
 | D-M1-42 | `RuntimeHandle` 是 `Send + Sync + Clone + Copy` 的纯数据句柄（编号 + 内核线程 id）；真实状态在线程本地登记表（`Weak<Core>`）里按编号找，条目由 `Core::drop` 自摘；`Runtime` 丢掉后句柄回 `internal` | `!Send` 的句柄搬不到别的线程，「错线程回 `lifecycle.wrong_thread`」这条 AC 就验不了；用 `Weak` 保证句柄不延长 Runtime 的寿命、也不复活半死的执行器 | §5.3 / API-9 / API-10 |
 | D-M1-43 | 嵌套 `block_on` 的守卫用 tokio 自己的上下文判定 `Handle::try_current()`（不是本 Runtime 的计数器）：同一 Runtime 里再调一次、A 的 `block_on` 里调 B 的、宿主在自己的 tokio 运行时里调，一律回 `internal` 不 panic；`spawn_local` / `run_on_reactor` 是「投出去 ≠ 立刻跑」（`yield_now()` 是最小的一轮） | tokio 的 `block_on` 在异步上下文里会 panic，守卫要挡的是「已有任何 tokio 上下文」；`LocalSet::run_until` 在被包的未来立刻 Ready 时不 tick 本地队列 | §5.3 / API-10 |
-| D-M1-44 | `shutdown` 是手写的 `Future`（不是 async 块），按驱动者分三条路：① `handle.block_on(handle.shutdown())`（推荐）；② 内核线程上别处 poll → `LocalSet::block_on` 自己把环推到清理完成，总超时也在那一轮里生效；③ 别的线程创建 / poll → **静默 no-op**（第一次 poll 就完成、一条 effect 都不清、内核不动、不报错）。与这个 Runtime 无关的 tokio 上下文里 poll **没有兜底**（既不能就地 `block_on`，也没人驱动 `LocalSet`，清理不推进） | 契约 §7.1 的签名 `-> impl Future<Output = ()>` 没有错误通道，错线程只能靠 rustdoc 写清可观察后果（Leader 裁决签名不改，并用用例钉住）；第 ② 条是评审 blocked 项——不然这条路永远 Pending、超时被静默丢掉；第 ③ 条与「无关 tokio 上下文」只写进文档 | §5.3 / §8.4 / API-9 |
+| D-M1-44 | `shutdown` 是手写的 `Future`（不是 async 块），按驱动者分三条路：① `handle.block_on(handle.shutdown())`（推荐）；② 内核线程上别处 poll → `LocalSet::block_on` 自己把环推到清理完成，总超时也在那一轮里生效；③ 别的线程创建 / poll → **静默 no-op**（第一次 poll 就完成、一条 effect 都不清、内核不动、不报错）。与这个 Runtime 无关的 tokio 上下文里 poll **没有兜底**（既不能就地 `block_on`，也没人驱动 `LocalSet`，清理不推进） | 契约 §7.1 的签名 `-> impl Future<Output = ()>` 没有错误通道，错线程只能靠 rustdoc 写清可观察后果（契约签名不改，并用用例钉住）；第 ② 条不能省——不然这条路永远 Pending、超时被静默丢掉；第 ③ 条与「无关 tokio 上下文」只写进文档 | §5.3 / §8.4 / API-9 |
 | D-M1-45 | `shutdown` 语义 = 根 fiber 的 `dispose()`（K4：根 fiber 的 `dispose()` 等于 `restart()`）→ 逆序卸载 effect → 等全部清理完成 → 置「已关闭」；**只有清理真的跑完才置关闭位**；`shutdown_timeout` 到点返回但**不关执行器**（根 fiber 停在 `Unloading`，`spawn_local` 仍可用，可用同一句柄再调 `shutdown` / `shutdown_timeout` 接着等）；关闭之后 `spawn_local` / `run_on_reactor` 与内核提交都回 `internal`、任务被丢掉 | 「超时即终止」会把「宿主还能接着等」的路堵死；关闭位提前置位与 §8.4「清理不返回 → 停在 `Unloading`」矛盾 | §8.4 / §9.3 / API-9 |
 | D-M1-46 | 额外公开 API（D-M1-19 口径）：`RuntimeHandle::shutdown_timeout` / `Runtime::shutdown_timeout`、`cordis_runtime::yield_now`、`cordis_runtime::threshold_sink`、`RuntimeConfig::new` / `with_log_level` / `Default`、`Runtime::config` | §9.3 的「宿主可给总超时」要有入口；crate 文档示例与宿主都不必自己依赖 tokio（`yield_now`）；绕过 Runtime 直接装 sink 时也要能套阈值（`threshold_sink`） | API-9 / API-10 / API-11 |
 | D-M1-47 | 日志阈值只在 `Runtime::install_log_sink` 那一层生效：门面 → `threshold_sink(log_level, sink)` → 宿主 sink；宿主直接 `Context::install_log_sink` 装的 sink 没有阈值；级别序 `error < warn < info < debug`，阈值表示「这条及更重要的都收」（默认 `info` 吞 `debug`） | core 的 `Logger` 门面不按级别过滤（D-M1-08），阈值是宿主配置，接在 Runtime 装 sink 的那一层最自然，也不必改 core | §9.2 / §10.2 / API-8 / API-11 |
 | D-M1-48 | 启动顺序合成一步：root context 由 `RuntimeBuilder::build` 建（带执行器注入点 `Context::root_with_spawner`），宿主用 `runtime.root_context()` 拿；内核只持 `Weak<dyn LocalSpawner>`，强引用在 `Core` 上活到 Runtime 结束 | 注入点要求建上下文时就拿到执行器，「先建 root 再建 Runtime」在本 crate 里做不到；§9.3 的 1)、2) 步因此是同一动作 | §9.3 / §5.1 / API-9 |
 | D-M1-49 | 执行器关闭或拒绝提交时 `spawn_local` 回 `internal`；内核侧把这一轮当场收敛成 `Failed` 并向等待方上抛同一条错误 | 关闭之后不该再有一段半跑的激活；错误码由执行器实现给，Runtime 给 `internal`（沿用 D-M1-15） | §8.4 / §7.3 |
-| D-M1-50 | hello plugin 示例（卡 5，PR #14 已合入）落在 `crates/cordis-runtime/examples/hello.rs`；`crates/cordis-runtime/tests/hello.rs` 用 `#[path]` 收示例进来（示例与测试共用同一份插件定义），四件事各有独立断言（3 条用例：声明依赖 / 提供服务 + 监听事件合在一条但断言分开 / 卸载清理） | 示例本身就是 M1 退出条件的判据；`#[path]` 复用让「示例走不通」与「断言挂红」不会分叉（示例文件名或位置一改，测试的路径要同步改，编译期报错不静默） | §10.1 / 附录 A |
+| D-M1-50 | hello plugin 示例落在 `crates/cordis-runtime/examples/hello.rs`；`crates/cordis-runtime/tests/hello.rs` 用 `#[path]` 收示例进来（示例与测试共用同一份插件定义），四件事各有独立断言（3 条用例：声明依赖 / 提供服务 + 监听事件合在一条但断言分开 / 卸载清理） | 示例本身就是 M1 退出条件的判据；`#[path]` 复用让「示例走不通」与「断言挂红」不会分叉（示例文件名或位置一改，测试的路径要同步改，编译期报错不静默） | §10.1 / 附录 A |
 
-D-M1-19 的完整清单以 rustdoc 为准，不逐一列在表里；卡 1 落地时的快照（PR #9 §4 第 11 条）包括 `Context::id / parent / fiber / scope_label / intercept_layers / install_log_sink / root_with_spawner`、`Fiber::uid / name / revision / config_revision / config_raw / config_effective / effects / ctx`、`Disposer::from_fn / from_future / noop / is_disposed`、`DisposerFuture`、`Label::id`、`Inject::none / of / push / with / names / contains / is_empty`、`EffectId::generation / seq`、`EffectSnapshot::id / parent / label / children`、`LogLevel::as_str`、`LogRecord` 的 6 个 pub 字段、`CordisError` 的 3 个 pub 字段、`ConfigError::new / message`、`EffectScope` / `LogSink` / `LocalSpawner` 类型本身。卡 2–4 的增量额外公开面：`on_with` / `waterfall_async` / `HookOptions` / `HookForm` / `EmitError`（`event` / `errors` 访问器）/ `Context::event_hook_count` / `event_hook_count_of`（卡 2）；`provide_with_check`（卡 3）；`shutdown_timeout` / `yield_now` / `threshold_sink` / `Runtime::config` / `RuntimeConfig::new` / `with_log_level`（卡 4，D-M1-46）；`cordis_core::internal` 的十个事件描述符与 payload。
+D-M1-19 的完整清单以 rustdoc 为准，不逐一列在表里；对象模型落地时的快照包括 `Context::id / parent / fiber / scope_label / intercept_layers / install_log_sink / root_with_spawner`、`Fiber::uid / name / revision / config_revision / config_raw / config_effective / effects / ctx`、`Disposer::from_fn / from_future / noop / is_disposed`、`DisposerFuture`、`Label::id`、`Inject::none / of / push / with / names / contains / is_empty`、`EffectId::generation / seq`、`EffectSnapshot::id / parent / label / children`、`LogLevel::as_str`、`LogRecord` 的 6 个 pub 字段、`CordisError` 的 3 个 pub 字段、`ConfigError::new / message`、`EffectScope` / `LogSink` / `LocalSpawner` 类型本身。事件 / 服务表 / 执行器的增量额外公开面：`on_with` / `waterfall_async` / `HookOptions` / `HookForm` / `EmitError`（`event` / `errors` 访问器）/ `Context::event_hook_count` / `event_hook_count_of`；`provide_with_check`；`shutdown_timeout` / `yield_now` / `threshold_sink` / `Runtime::config` / `RuntimeConfig::new` / `with_log_level`（D-M1-46）；`cordis_core::internal` 的十个事件描述符与 payload。
 
 ## 8 关键流程
 
-> 范围注记（v1.3）：§8 描述的事件发射点、服务表与依赖收敛、执行器都已按 M1 卡 1–4 落地并在本版改准（实现层决定见 §7.4）；卡 5 的 hello 示例把「装载 → 补依赖 → 触发事件 → 卸载 → 关 Runtime」端到端走了一遍（卡 5，PR #14 已合并；§10.1 / 附录 A）。
+> 范围注记（v1.3）：§8 描述的事件发射点、服务表与依赖收敛、执行器都已按 M1 实现落地并在本版改准（实现层决定见 §7.4）；hello 示例把「装载 → 补依赖 → 触发事件 → 卸载 → 关 Runtime」端到端走了一遍（§10.1 / 附录 A）。
 
 ### 8.1 装载与激活（K3、K4、K7）
 
@@ -593,7 +593,7 @@ D-M1-19 的完整清单以 rustdoc 为准，不逐一列在表里；卡 1 落地
 3. 解析 inject（含 `internal/plugin` 期间追加的依赖，T-LIFE-07）；逐个校验依赖；重算 epoch。
 4. epoch 就绪 → `Loading`：记 committed 与 dependents → 校验配置 → 调 `apply`。
 
-   > 注记（卡 2，Leader 已接受，D-M1-28）：`internal/config` 在 M1 **只接进 `Fiber::update`**（配置解析入口），**不进激活路径**——激活用的是已经校验过的配置；本步括号里原写的「`internal/config` waterfall」在 M1 不成立。
+   > 注记（D-M1-28）：`internal/config` 在 M1 **只接进 `Fiber::update`**（配置解析入口），**不进激活路径**——激活用的是已经校验过的配置；本步括号里原写的「`internal/config` waterfall」在 M1 不成立。
 
 5. 成功且 epoch 仍是本轮 → `Active`；失败/panic 且 epoch 仍是本轮 → `Failed` + 记 error。
 6. epoch 在 apply 期间变了 → `Unloading`：清理被取代的激活，但**不覆盖**新目标（K4 边界）。
@@ -699,16 +699,16 @@ M1 只有这一个字段；`data_dir` / `workspace_dir` / `plugin_dirs` 随 port
 | S-REENTRANT-01–02 | K6 | disposer 里注册 effect 被拒；重入卸载 join 正在跑的 setup |
 | S-API-01 | 契约面 | 公开 API 面与契约 API-1–API-11、API-17 的签名一致性（编译期用例） |
 
-**归属与测试落点（卡 1–5，已定；只改归属说明，不改断言目标）**
+**归属与测试落点（只改归属说明，不改断言目标）**
 
-| 用例组 | 归属卡 | 测试落点 |
+| 用例组 | 归属模块 | 测试落点 |
 | --- | --- | --- |
-| T-LIFE-01–06、10；S-STATE-01–06；S-SCOPE-01–05；S-REENTRANT-01–02；S-FAIL-01/04 | 卡 1 对象模型 | `crates/cordis-core/tests/` 的 `effect_lifecycle` / `fiber_state` / `scope` / `reentrant` / `failure_isolation`（另有 `liveness` / `ownership` / `waits` 的驱动不变量与句柄释放用例） |
-| S-EVT-01–08；T-LIFE-07/08/09/11；internal 事件序列（status / config / commit / update / dispatch） | 卡 2 事件 | `crates/cordis-core/tests/` 的 `events` / `plugin_events` / `internal_events` |
-| S-SVC-01–06 + DI 收敛端到端 | 卡 3 服务表 | `crates/cordis-core/tests/services.rs` |
-| S-EXEC-01–03；S-FAIL-02 | 卡 4 执行器 | `crates/cordis-runtime/tests/` 的 `exec` / `logging` |
-| API 签名用例（API-1–API-11、API-17 各自的项） | 每卡自测 | `crates/cordis-core/tests/api_signatures.rs`（5 条）+ `crates/cordis-runtime/tests/api_signatures.rs`（3 条） |
-| hello plugin 示例（AC9，四件事各有独立断言，3 条用例） | 卡 5 | `crates/cordis-runtime/tests/hello.rs`（3 条；`#[path]` 复用 `crates/cordis-runtime/examples/hello.rs`） |
+| T-LIFE-01–06、10；S-STATE-01–06；S-SCOPE-01–05；S-REENTRANT-01–02；S-FAIL-01/04 | 对象模型 | `crates/cordis-core/tests/` 的 `effect_lifecycle` / `fiber_state` / `scope` / `reentrant` / `failure_isolation`（另有 `liveness` / `ownership` / `waits` 的驱动不变量与句柄释放用例） |
+| S-EVT-01–08；T-LIFE-07/08/09/11；internal 事件序列（status / config / commit / update / dispatch） | 事件 | `crates/cordis-core/tests/` 的 `events` / `plugin_events` / `internal_events` |
+| S-SVC-01–06 + DI 收敛端到端 | 服务表 | `crates/cordis-core/tests/services.rs` |
+| S-EXEC-01–03；S-FAIL-02 | 执行器 | `crates/cordis-runtime/tests/` 的 `exec` / `logging` |
+| API 签名用例（API-1–API-11、API-17 各自的项） | 各模块自测 | `crates/cordis-core/tests/api_signatures.rs`（5 条）+ `crates/cordis-runtime/tests/api_signatures.rs`（3 条） |
+| hello plugin 示例（AC9，四件事各有独立断言，3 条用例） | hello 示例 | `crates/cordis-runtime/tests/hello.rs`（3 条；`#[path]` 复用 `crates/cordis-runtime/examples/hello.rs`） |
 
 **M1 全量回归计数**：见文末附录 A（`#[test]` 与 doctest 的逐二进制计数）。
 
@@ -719,7 +719,7 @@ M1 只有这一个字段；`data_dir` / `workspace_dir` / `plugin_dirs` 随 port
 M1 的观察面只有三样（宿主可读，不引入端口或协议）：
 - Logger 门面（API-8，单个 sink，四级）：core 的 `Logger` 只造记录交给已装 sink，**不按级别过滤**；阈值由 `cordis-runtime` 在装 sink 那一层接——`Runtime::install_log_sink` 装的是 `threshold_sink(RuntimeConfig.log_level, sink)`（默认 `info`；`error < warn < info < debug`，收「阈值及更重要的」）。宿主绕过 Runtime 直接 `Context::install_log_sink` 时没有阈值过滤；`threshold_sink` 也公开，可单独套（D-M1-47）。
 - `internal/*` 事件（`internal/status` 带 fiber 与旧状态、只在真实转移点报；`internal/plugin`；`internal/service` 的 payload 只有 `name`）。
-- `Fiber::state()` / `Fiber::error()` 的直接查询；`Context::event_hook_count()` / `event_hook_count_of(uid)` 是监听泄漏判据的直接 API 落点（卡 2）。
+- `Fiber::state()` / `Fiber::error()` 的直接查询；`Context::event_hook_count()` / `event_hook_count_of(uid)` 是监听泄漏判据的直接 API 落点。
 
 判据（内核是库，没有心跳告警；下面给测试断言与宿主可接的诊断）：
 - M1 验收：除失败路径用例以外，不得出现 `Failed` fiber。
@@ -756,9 +756,7 @@ M1 的观察面只有三样（宿主可读，不引入端口或协议）：
 
 ### 11.4 未决项
 
-**无。** 需要外部拍板的那一条（撤出的 Host Ports 与协议 facade 的里程碑归属与文档同步）已随 D14 结案（2026-12-17）；其余 50 条是实现层选择，已在 §7.4 由本方案直接定下（D-M1-01 – D-M1-50；卡 2–5 的 D-M1-21–D-M1-50 见 v1.3），评审可否决，不是未决项。
-
-另有一条**不是设计问题**、只是平台侧的遗留：平台项目上下文（`cordis-rs-2` 的 context_md）还写着旧的 11 项映射，本会话没有编辑入口，需要人工在平台上改。它不影响本方案的范围与验收。
+**无。** 需要外部拍板的那一条（撤出的 Host Ports 与协议 facade 的里程碑归属与文档同步）已随 D14 结案（2026-12-17）；其余 50 条是实现层选择，已在 §7.4 由本方案直接定下（D-M1-01 – D-M1-50；D-M1-21–D-M1-50 见 v1.3），可以再议，不是未决项。
 
 **不属 M1、也不挡 M1 验收的项目级未决项**（记在 `wiki/decisions.md` 的 Open 区，别挂在 M1 名下）：上游基线跟随策略、Schemastery / cosmokit 的 schema 对照账本（M2 的地基）、撤出项的去向、内核的消费者（M3 之后）、可选 A / B 的触发条件。
 
@@ -767,11 +765,11 @@ M1 的观察面只有三样（宿主可读，不引入端口或协议）：
 - 若单线程 LocalSet 无法承载关键异步场景 → 引入 `spawn_blocking`，不改多线程内核（roadmap 原 kill criteria）。
 - 若 T-LIFE-01–11 在本方案的状态模型下有 2 条以上无法等价表达 → 停下回到 K4/K5 的语义本身，不靠「改验收」过去。
 - 若新工作项里再次出现 Port / 协议 / session 这类 embedding 层概念 → 按 D14 / roadmap §8 判断，不往 M1 里塞。
-- 本方案不含排期与人日；顺序与前置条件见 §9.3，任务拆分见后续 breakdown 卡（方案确认后才拆）。
+- 本方案不含排期与人日；顺序与前置条件见 §9.3。
 
 ## 附录 A M1 全量回归计数（合并后仓库实际）
 
-计数口径：源码里的 `#[test]`（`grep -rn '#\[test\]' crates | wc -l` = 116）+ 两个 crate 的 doctest；与本仓库 `cargo test --workspace` 的 test result 逐项对得上（core 14 个测试目标 / runtime 5 个 / 2 个 doctest 目标）。当前仓库 = `feature/cordis-rs-2` 合入 M1 卡 1–5 之后（含 PR #14 的 hello 示例，`7456a01`）：
+计数口径：源码里的 `#[test]`（`grep -rn '#\[test\]' crates | wc -l` = 116）+ 两个 crate 的 doctest；与本仓库 `cargo test --workspace` 的 test result 逐项对得上（core 14 个测试目标 / runtime 5 个 / 2 个 doctest 目标）。当前仓库 = M1 全部落地之后（含 hello 示例，提交 `7456a01`）：
 
 | 测试目标 | `#[test]` |
 | --- | --- |
@@ -794,10 +792,10 @@ M1 的观察面只有三样（宿主可读，不引入端口或协议）：
 | runtime `api_signatures` | 3 |
 | runtime `exec` | 11 |
 | runtime `logging` | 5 |
-| runtime `hello`（卡 5，PR #14） | 3 |
+| runtime `hello` | 3 |
 | **runtime 小计** | **22** |
 | **`#[test]` 合计** | **116** |
 | doctest（`cordis_core` 4 / `cordis_runtime` 5） | 9 |
 | **总数** | **125** |
 
-卡 5（`task/m1_dev_hello` / PR #14，已合入）新增 `crates/cordis-runtime/tests/hello.rs` 的 3 条 `#[test]`（示例与测试共用同一份插件定义）：core 94 + runtime 22 = `#[test]` 116，加 doctest 9 共 125。平台 breakdown 卡的卡片说明（不在本仓库内）写「111 条」，与合入卡 5 之前的实测基线 113 差 2；以实测为准（未删任何既有用例）。
+hello 示例带来 `crates/cordis-runtime/tests/hello.rs` 的 3 条 `#[test]`（示例与测试共用同一份插件定义）：core 94 + runtime 22 = `#[test]` 116，加 doctest 9 共 125。早期估计里的「111 条」与实测对不上，以实测为准（未删任何既有用例）。

@@ -24,7 +24,7 @@
 | T-LIFE-10 | LOADING 父 fiber join 在 unload 快照前启动的子清理 | M1 |
 | T-LIFE-11 | `internal/plugin` 期间父 dispose 等待未发布子 fiber 到达静默 | M1 |
 
-**状态（2026-12-18）**：T-LIFE-01–11 已全部移植并通过（M1 卡 1–2）：T-LIFE-01–06、10 在 `crates/cordis-core/tests/effect_lifecycle.rs`，T-LIFE-07/08/09/11 在 `crates/cordis-core/tests/plugin_events.rs`；实现与断言对照见 `docs/tech/m1-kernel-design-v1.1.md` §10.1 与附录 A。
+**状态（2026-12-18）**：T-LIFE-01–11 已全部移植并通过（M1）：T-LIFE-01–06、10 在 `crates/cordis-core/tests/effect_lifecycle.rs`，T-LIFE-07/08/09/11 在 `crates/cordis-core/tests/plugin_events.rs`；实现与断言对照见 `docs/tech/m1-kernel-design-v1.1.md` §10.1 与附录 A。
 
 补充：`cordis/src/fiber.ts` 的 `FiberState` 迁移、`internal/status`、`await/restart/update/dispose`、`_getState`、失败记录（`_error`）；没有独立单测文件，要求由 M1 翻译上述用例 + 新增状态机矩阵测试覆盖。
 

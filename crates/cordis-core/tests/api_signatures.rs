@@ -1,7 +1,7 @@
 //! 签名用例：API-1 / API-2 / API-3 / API-4 / API-5 / API-6 / API-7 / API-8 / API-17。
 //!
 //! 形态对得上 docs/tech/m1-kernel-design-v1.1.md §7.1 的签名与 §7.4 的改名：
-//! - D-M1-01：`ctx.get` 返回 `Rc<T>`（服务卡落地：API-2 的签名在本文件末尾钉住）；
+//! - D-M1-01：`ctx.get` 返回 `Rc<T>`（服务表落地：API-2 的签名在本文件末尾钉住）；
 //! - API-6：`await()` 改名 `await_settled()`；
 //! - D-M1-05：`effect_async` 与显式 `EffectScope`；
 //! - API-8：`ctx.logger(name) -> Logger`；

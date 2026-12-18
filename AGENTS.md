@@ -82,7 +82,7 @@ clippy / doc / `make lint-wiki`；`test` job：build / test），在 push 到 ma
 - 未决问题见 `wiki/decisions.md`（Open 区）；未确认前不要按猜测写实现。
 - 改设计/路线图/分发方案时：同步改 `docs/*.md`，再改 `wiki/` 对应页；新 wiki 页必须登记到 `wiki/index.md`。
 - 决策确认后从 Open 移到 Decisions（写日期 + 出处）。
-- 本仓库 wiki 规则参考 `echuan` 项目：`wiki/` 小写、`wiki/index.md` 双向索引、锚点用符号不用行号、`make lint-wiki` 门禁。
+- 本仓库 wiki 规则：`wiki/` 小写、`wiki/index.md` 双向索引、锚点用符号不用行号、`make lint-wiki` 门禁。
 
 ## 6. 提交
 
