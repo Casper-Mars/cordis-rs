@@ -68,6 +68,12 @@
 - 影响落点：roadmap v0.3（§0 / §8 / §12）；`docs/embedding-contract.md` v1.1（只留内核库 API）；`docs/embedding-compatibility.md` 标后置；`docs/technical-design.md` v0.2；M1 方案 v1.1；issue #2–#7 重审。
 - 可逆度：中 —— 若日后要接 dsh 产品层，按 roadmap §8 另立项目，内核不动。
 
+## D15 M1 内核落地（2026-12-18）
+
+- M1 五张卡全部实现、验收通过并合入 `feature/cordis-rs-2`（卡 1 对象模型 / 卡 2 事件 / 卡 3 服务表 / 卡 4 执行器 / 卡 5 hello 示例与全量回归）；设计升到 v1.3（`docs/tech/m1-kernel-design-v1.1.md`），契约 v1.3。
+- M1 的实现层选择共 50 条（D-M1-01–D-M1-50）直接记在设计 §7.4，不另立 ADR；评审可否决，改动只影响对应的实现层落点。卡 2–5 的续编是 D-M1-21–D-M1-50。
+- 可逆度：高（实现层；语义边界仍由 D14 / roadmap §8 与 parity 条目约束）；涉及 crate 切分的两条（runtime 独立 crate、core 不依赖 tokio，D-M1-41）与 D2 单线程模型绑定，退路是设计 §9.4 的一档。
+
 ## 未决问题（Open）
 
 > 2026-12-17 收口（D14）：宿主语言 / 表达式 / preset 归属 / 协议兼容均已结或移出目标；下面只留「现在真的没答案」的几条，每条写清缺什么、谁定、默认怎么走。
