@@ -138,7 +138,7 @@ fn a_waiter_after_an_aborted_round_is_woken_and_converges() {
         &waker,
         &woken,
         32,
-        "abort 之后新的等待方必须被 wake 到收敛（X1 abort 支）",
+        "abort 之后新的等待方必须被 wake 到收敛",
     );
     assert!(outcome.is_ok(), "重排的那一轮应当成功: {outcome:?}");
     assert_eq!(fiber.state(), FiberState::Active);
@@ -170,7 +170,7 @@ fn a_waiter_after_a_transition_panic_is_woken_and_converges() {
         &waker,
         &woken,
         32,
-        "转移级 panic 之后等待方必须被 wake 到收敛（X1 panic 支）",
+        "转移级 panic 之后等待方必须被 wake 到收敛",
     );
     let error = outcome.expect_err("转移级 panic 要变成 fiber 的错误");
     assert_eq!(error.code, ErrorCode::PluginPanicked);
@@ -221,7 +221,7 @@ fn dropping_the_executor_mid_round_does_not_strand_the_waiter() {
         &waker,
         &woken,
         32,
-        "执行器被丢之后等待方必须仍被 wake 到收敛（X2）",
+        "执行器被丢之后等待方必须仍被 wake 到收敛",
     );
     assert!(outcome.is_ok(), "重排的那一轮应当成功: {outcome:?}");
     assert_eq!(fiber.state(), FiberState::Active);
@@ -304,7 +304,7 @@ fn a_waiter_survives_an_executor_that_drops_the_task_before_polling_it() {
         &waker,
         &woken,
         32,
-        "执行器在首 poll 之前丢掉任务时，等待方仍要被 wake 到收敛（Y1）",
+        "执行器在首 poll 之前丢掉任务时，等待方仍要被 wake 到收敛",
     );
     assert!(outcome.is_ok(), "重排的那一轮应当成功: {outcome:?}");
     assert_eq!(fiber.state(), FiberState::Active, "不会停在 Loading");
@@ -318,7 +318,7 @@ fn a_waiter_survives_an_executor_that_drops_the_task_before_polling_it() {
         &waker,
         &woken,
         32,
-        "执行器在首 poll 之前丢掉任务时，dispose 也要收敛（Y1）",
+        "执行器在首 poll 之前丢掉任务时，dispose 也要收敛",
     );
     assert_eq!(fiber.state(), FiberState::Disposed);
     assert_eq!(cleaned.get(), 1, "卸载把 effect 清掉了");
@@ -354,11 +354,7 @@ fn a_rejected_spawn_is_reported_as_failed_and_handed_to_the_waiter() {
             Value::Null,
         )
         .unwrap();
-    assert_eq!(
-        fiber.state(),
-        FiberState::Failed,
-        "拒绝之后当场就是 Failed（Z-b）"
-    );
+    assert_eq!(fiber.state(), FiberState::Failed, "拒绝之后当场就是 Failed");
     let recorded = fiber.error().expect("拒绝的错误要记在 fiber 上");
     assert_eq!(recorded.code, ErrorCode::Internal);
 
@@ -371,7 +367,7 @@ fn a_rejected_spawn_is_reported_as_failed_and_handed_to_the_waiter() {
         &waker,
         &woken,
         32,
-        "执行器拒绝任务时，等待方也要被 wake 到并把错误上抛（Z-b）",
+        "执行器拒绝任务时，等待方也要被 wake 到并把错误上抛",
     );
     assert_eq!(
         outcome.expect_err("拒绝要上抛给等待方").code,

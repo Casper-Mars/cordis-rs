@@ -101,7 +101,7 @@ fn s_state_01_six_state_transition_matrix() {
     assert_eq!(
         fiber.config_effective(),
         Some(json!({ "tag": "activation" })),
-        "激活时也写 config_effective（§6.4，m5）"
+        "激活时也写 config_effective（§6.4）"
     );
 
     // ③ Active → Unloading → Active（restart）：清理期间是 Unloading
