@@ -2,12 +2,13 @@
 //!
 //! 这些是**编译期**用例：类型不对就编译不过；末尾再用一次真实流程把签名走一遍。
 
+use std::cell::Cell;
 use std::future::Future;
 use std::rc::Rc;
 use std::time::Duration;
 
 use cordis_core::{Context, CordisError, FiberState, LocalBoxFuture, LogLevel, LogSink};
-use cordis_runtime::{Runtime, RuntimeBuilder, RuntimeConfig, RuntimeHandle};
+use cordis_runtime::{yield_now, Runtime, RuntimeBuilder, RuntimeConfig, RuntimeHandle};
 use serde_json::Value;
 
 // ---------- API-9：Runtime 的签名 ----------
@@ -157,6 +158,30 @@ fn api_9_flow_builds_sets_up_and_shuts_down() {
 
     handle.block_on(handle.shutdown()).expect("驱动关闭");
     assert_eq!(fiber.state(), FiberState::Disposed);
+}
+
+/// 额外公开的驱动辅助（D-M1-19 口径）：`yield_now()` 让出一次逻辑环——宿主没有 tokio 依赖时
+/// 用它把投在环上的活跑一轮。
+fn assert_yield_now_shape() -> impl Future<Output = ()> + 'static {
+    yield_now()
+}
+
+/// `yield_now()` 真的驱动一轮：投在环上的闭包在 `block_on(yield_now())` 之后跑掉。
+#[test]
+fn yield_now_drives_one_round_of_the_reactor() {
+    let runtime = Runtime::builder(RuntimeConfig::default())
+        .build()
+        .expect("建 Runtime");
+    let handle = runtime.handle();
+    let ran = Rc::new(Cell::new(false));
+    let ran_in = ran.clone();
+    handle
+        .run_on_reactor(move || ran_in.set(true))
+        .expect("投闭包");
+    assert!(!ran.get(), "投出去不等于立刻跑（环还没被驱动）");
+    handle.block_on(yield_now()).expect("驱动一轮");
+    assert!(ran.get(), "yield_now 驱动了一轮，闭包跑了");
+    drop(assert_yield_now_shape());
 }
 
 mod support;

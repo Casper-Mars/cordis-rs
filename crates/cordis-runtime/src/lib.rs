@@ -22,8 +22,10 @@
 //! 启动：建 Runtime（内部同时建带执行器的 root context，§9.3 的第 1、2 步合成一步）→ 装满
 //! sink（`Runtime::install_log_sink`）→ 宿主用 `root_context()` 装自己的插件。
 //!
-//! 关闭：`handle.shutdown()` → 根 fiber 的 effect 逆序卸载（子插件 → 各自 effect）→ 等清理全部
-//! 完成 → 释放执行器。宿主可以给总超时（`shutdown_timeout`）。
+//! 关闭：`handle.block_on(handle.shutdown())` → 根 fiber 的 effect 逆序卸载（子插件 → 各自
+//! effect）→ 等清理全部完成 → 释放执行器。宿主可以给总超时（`shutdown_timeout`）。
+//! 关闭的未来要在内核线程上驱动：在别的线程上创建 / poll 它什么都不做就完成（见
+//! `RuntimeHandle::shutdown` 的说明）。
 //!
 //! ## 例子：建 Runtime、装插件、驱动、关掉
 //!
@@ -62,8 +64,9 @@
 //! let ran = Rc::new(Cell::new(false));
 //! let ran_in = ran.clone();
 //! handle.run_on_reactor(move || ran_in.set(true)).expect("投闭包");
-//! // 环只在 `block_on` 驱动时跑本地任务：被包的未来让出一次，排队的活就在这一轮里跑完
-//! handle.block_on(tokio::task::yield_now()).expect("驱动");
+//! // 环只在 `block_on` 驱动时跑本地任务：被包的未来让出一次，排队的活就在这一轮里跑完。
+//! // `yield_now` 是这个 crate 自带的最小让出（宿主不必自己依赖 tokio）
+//! handle.block_on(cordis_runtime::yield_now()).expect("驱动");
 //! assert!(ran.get());
 //!
 //! // 关闭：根 fiber 的 effect 逆序卸载，等清理完成
@@ -83,4 +86,4 @@ mod runtime;
 
 pub use config::RuntimeConfig;
 pub use log::threshold_sink;
-pub use runtime::{Runtime, RuntimeBuilder, RuntimeHandle};
+pub use runtime::{yield_now, Runtime, RuntimeBuilder, RuntimeHandle};
