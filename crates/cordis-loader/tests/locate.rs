@@ -176,11 +176,11 @@ fn collection_positions_follow_the_dsh_seek_rule() {
     assert_eq!(locate(&[at(3)]), (6, 9)); // 带 tag 的标量：值 16 的起点，不是 !!int 的起点
 }
 
-// 位置口径对齐 dsh 的 seek 的三条（规则正本在设计 §8.7 的「位置口径」条；实现见 yaml.rs 的
-// `Builder::alias` 与 `Builder::push_value`）：
-// - 别名当映射值：dsh 收尾 `isScalar(node) ? node.range : anchor`（index.ts:235），别名指向集合时
-//   不是 scalar ⇒ 取「持有它的键」；指向标量时取锚点定义里那个标量；
-// - 路径穿过别名：dsh 循环头 `node = node.resolve(document)`（index.ts:220）⇒ 落到锚点定义里的节点；
+// 位置口径对齐 dsh 的 seek（规则正本在设计 §8.7 的「位置口径」条；实现见 yaml.rs 的
+// `Builder::alias`、`Builder::push_value` 与 `Document::locate`）：
+// - 路径**停在**别名上：`node` 还是 Alias 节点，`isScalar(node)` 为假 ⇒ 取 `anchor`
+//   （index.ts:235）——映射值取持有它的键（:225），序列项 / 根取别名自己（:230）；
+// - 路径**穿过**别名：循环头 `node = node.resolve(document)`（index.ts:220）⇒ 落到锚点定义里的节点；
 // - 根块映射：dsh 根节点的 range 起于首个键。
 #[test]
 fn aliases_follow_the_dsh_seek_rules() {
@@ -207,8 +207,83 @@ fn aliases_follow_the_dsh_seek_rules() {
         locate(&[at(0), key("config"), key("scoped"), key("value")]),
         (4, 14)
     );
-    // 别名指向标量：位置是定义里那个标量（第 6 行第 17 列），不是 *text 也不是 label 键。
-    assert_eq!(locate(&[at(0), key("config"), key("label")]), (6, 17));
+    // 别名指向标量、**路径停在别名上**：位置是持有它的键 label（第 7 行第 5 列），不是定义里的
+    // `hello`——dsh 的收尾只看 `isScalar(Alias)`（假），不会替你把别名解掉。
+    assert_eq!(locate(&[at(0), key("config"), key("label")]), (7, 5));
+    // 路径**穿过**指向标量的别名：循环头解别名后落到定义里的 `hello`（第 6 行第 17 列）。
+    assert_eq!(
+        locate(&[at(0), key("config"), key("label"), key("deeper")]),
+        (6, 17)
+    );
+}
+
+// 序列项上的别名：取别名自己（索引路径的那一项，dsh 的 `anchor = item.range`）。
+#[test]
+fn aliases_in_sequence_items_point_at_the_alias() {
+    let source = "- &s hello\n- *s\n- &row {value: 1}\n- *row\n";
+    let document = parse_entry_yaml("rows.yml", source).unwrap().unwrap();
+    let locate = |path: &[PathSeg]| {
+        let located = document.locate(path).expect("位置");
+        (located.line, located.column)
+    };
+    // 标量别名与集合别名都落在 `*s` / `*row` 那一列（第 2 / 4 行第 3 列）。
+    assert_eq!(locate(&[at(1)]), (2, 3));
+    assert_eq!(locate(&[at(3)]), (4, 3));
+    // 穿过别名的路径落到锚点定义里（`- &row {value: 1}` 里 1 在第 3 行第 16 列）。
+    assert_eq!(locate(&[at(3), key("value")]), (3, 16));
+}
+
+// 跨行锚点：锚点在键上、定义体在下一行；别名指向它时路径停在别名取键、穿过去才到定义。
+#[test]
+fn cross_line_anchors_resolve_through_the_alias() {
+    let source = "a: &A\n  x: 1\nb: *A\n";
+    let document = parse_entry_yaml("rows.yml", source).unwrap().unwrap();
+    let locate = |path: &[PathSeg]| {
+        let located = document.locate(path).expect("位置");
+        (located.line, located.column)
+    };
+    assert_eq!(locate(&[key("b")]), (3, 1)); // 停在别名：持有它的键 b
+    assert_eq!(locate(&[key("b"), key("x")]), (2, 6)); // 穿过去：定义里的 x 的值
+}
+
+// 链式别名（锚点定义里还嵌着别名）：一路穿过去落到最终的定义节点。
+#[test]
+fn chained_aliases_resolve_to_the_final_definition() {
+    let source = "base: &A\n  x: 1\nmid: &B\n  inner: *A\ntop: *B\n";
+    let document = parse_entry_yaml("rows.yml", source).unwrap().unwrap();
+    let locate = |path: &[PathSeg]| {
+        let located = document.locate(path).expect("位置");
+        (located.line, located.column)
+    };
+    assert_eq!(locate(&[key("top")]), (5, 1)); // 停在别名：键 top
+    assert_eq!(locate(&[key("top"), key("inner")]), (4, 3)); // 停在第二层别名：键 inner
+    assert_eq!(locate(&[key("top"), key("inner"), key("x")]), (2, 6)); // 穿两层：定义里的 x
+}
+
+// 别名炸弹：链式锚点（每层 2 个别名指向上一层，75 层）不放大 `nodes`——定位是惰性的
+// （别名路径 → 定义路径边走边跳），解析完成、定位结果正确、内存不爆。
+#[test]
+fn alias_bombs_do_not_expand_nodes() {
+    let depth = 75usize;
+    let mut source = String::from("a1: &A1 {x: 1}\n");
+    for level in 2..=depth {
+        source.push_str(&format!(
+            "a{level}: &A{level} {{p: *A{}, q: *A{}}}\n",
+            level - 1,
+            level - 1
+        ));
+    }
+    let document = parse_entry_yaml("bomb.yml", &source).unwrap().unwrap();
+    let top = document.locate(&[key(&format!("a{depth}"))]).unwrap();
+    assert_eq!((top.line, top.column), (depth as u32, 1));
+    // 沿 74 层 p/q 穿过去，落到 a1.x（`a1: &A1 {x: 1}` 里 x 的值在第 1 行第 13 列）。
+    let mut path = vec![key(&format!("a{depth}"))];
+    for step in 0..depth - 1 {
+        path.push(key(if step % 2 == 0 { "p" } else { "q" }));
+    }
+    path.push(key("x"));
+    let value = document.locate(&path).unwrap();
+    assert_eq!((value.line, value.column), (1, 13));
 }
 
 // 根块映射的根节点位置起于首个键（dsh 的根 range 同口径）。

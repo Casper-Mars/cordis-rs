@@ -35,6 +35,9 @@ const CORE_PREFIX: &str = "tag:yaml.org,2002:";
 /// Loader 的表达式 tag：`!!js` 的规范形态（认识的 tag，但 M2 不求值）。
 const JS_TAG: &str = "tag:yaml.org,2002:js";
 
+/// 定位时最多跳多少次别名（环保护；正常文档用不到，别名链的深度就是跳数）。设计 §8.7 的位置口径。
+const MAX_ALIAS_HOPS: usize = 256;
+
 /// 值路径的一段：把「配置值路径」映射到源码位置时用（[`Document::locate`]）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PathSeg {
@@ -200,6 +203,8 @@ pub struct Document {
     filename: String,
     value: ConfigValue,
     nodes: Vec<NodeSpan>,
+    /// 别名路径 → 它指向的锚点定义（惰性改写用：不复制定义子树，别名炸弹不会放大 `nodes`）。
+    alias_sites: Vec<(Vec<PathSeg>, AnchorDefinition)>,
     lines: LineMap,
 }
 
@@ -233,20 +238,57 @@ impl Document {
 
     /// 路径 → 源码位置（dsh 的 `seek` 口径）：返回**最深的已存在祖先**的起始位置；
     /// 路径为空返回根节点的位置。空文档不会产出 `Document`，所以这里总是有根。
+    ///
+    /// 别名照 dsh 的方式走，不复制子树（成本 O(路径长)）：
+    ///
+    /// - 路径**穿过**别名（还有下一段要走）时改在锚点定义里继续走——dsh 循环头
+    ///   `node = node.resolve(document)`；
+    /// - 路径**停在**别名上时不解析——dsh 收尾 `isScalar(node) ? node.range : anchor` 里
+    ///   `node` 还是 Alias，`isScalar` 为假 ⇒ 取别名节点记下的位置（映射值 = 持有它的键、
+    ///   序列项 / 根 = 别名自己）。
+    ///
+    /// 位置口径的规则正本见设计 §8.7 的「位置口径」条。
     pub fn locate(&self, path: &[PathSeg]) -> Option<SourceLocation> {
-        let mut best: Option<&NodeSpan> = None;
-        for node in &self.nodes {
-            let is_prefix = node.path.len() <= path.len()
-                && node
-                    .path
-                    .iter()
-                    .zip(path)
-                    .all(|(left, right)| left == right);
-            if is_prefix && best.is_none_or(|current| node.path.len() > current.path.len()) {
-                best = Some(node);
+        let mut base: Vec<PathSeg> = Vec::new();
+        let mut remaining = path;
+        let mut hops = 0usize;
+        loop {
+            if remaining.is_empty() {
+                break;
             }
+            // 还要往下走：当前节点若是别名，跳到锚点定义（环保护：超过跳数就停在这一层）。
+            if let Some(target) = self.alias_target(&base) {
+                let Some(definition) = target.path.clone() else {
+                    // 键上的锚点在模型里没有节点路径：dsh 那边解析成标量后返回它自己的 range。
+                    return Some(self.location_at(target.offset));
+                };
+                hops += 1;
+                if hops > MAX_ALIAS_HOPS {
+                    break;
+                }
+                base = definition;
+                continue;
+            }
+            let mut next = base.clone();
+            next.push(remaining[0].clone());
+            // 这一段不存在 ⇒ 停在这一层（最深的已存在祖先）。
+            if !self.nodes.iter().any(|node| node.path == next) {
+                break;
+            }
+            base = next;
+            remaining = &remaining[1..];
         }
-        best.map(|node| self.location_at(node.offset))
+        self.nodes
+            .iter()
+            .find(|node| node.path == base)
+            .map(|node| self.location_at(node.offset))
+    }
+
+    fn alias_target(&self, path: &[PathSeg]) -> Option<&AnchorDefinition> {
+        self.alias_sites
+            .iter()
+            .find(|(alias_path, _)| alias_path.as_slice() == path)
+            .map(|(_, target)| target)
     }
 
     fn location_at(&self, offset: usize) -> SourceLocation {
@@ -302,6 +344,7 @@ pub fn parse_entry_yaml(filename: &str, source: &str) -> Result<Option<Document>
     let Builder {
         root,
         nodes,
+        alias_sites,
         empty_document,
         ..
     } = builder;
@@ -310,6 +353,7 @@ pub fn parse_entry_yaml(filename: &str, source: &str) -> Result<Option<Document>
             filename: filename.to_owned(),
             value,
             nodes,
+            alias_sites,
             lines,
         })),
         // 空文档：没有文档（空串 / 只有注释）或裸 ---（根节点是空 plain 标量，对齐 dsh 的
@@ -377,8 +421,10 @@ struct Builder<'a> {
     nodes: Vec<NodeSpan>,
     /// 锚点编号 → 已成形节点（`Rc` 共享：alias 复用同一节点，写回层才看得出共享身份）。
     anchors: HashMap<usize, ConfigValue>,
-    /// 锚点编号 → 定义位置（「路径穿过别名」与「别名指向标量」的位置口径用，见设计 §8.7）。
+    /// 锚点编号 → 定义位置（「路径穿过别名」要跳到它，见设计 §8.7）。
     anchor_definitions: HashMap<usize, AnchorDefinition>,
+    /// 别名路径 → 它指向的锚点定义（交给 `Document` 做惰性改写，不复制子树）。
+    alias_sites: Vec<(Vec<PathSeg>, AnchorDefinition)>,
     /// 第一条形状错（未知 tag / `!!js` / 重复键 / 非标量键 / 多文档 / 循环 alias）。
     error: Option<YamlError>,
     documents: usize,
@@ -389,10 +435,10 @@ struct Builder<'a> {
 /// 锚点定义，所以别名那条路径要能定位到定义里的节点）。
 #[derive(Clone, Debug)]
 struct AnchorDefinition {
-    /// 集合锚点：定义节点在文档里的路径（它那棵子树的 `NodeSpan` 按这个前缀复制到别名路径下）；
-    /// 标量锚点 / 键上的锚点：`None`（没有子树可复制）。
+    /// 定义节点在文档里的路径（值上的锚点：标量 / 集合都有）。键上的锚点没有节点路径（`None`）——
+    /// 键在模型里不是节点。
     path: Option<Vec<PathSeg>>,
-    /// 定义节点自己的起点（标量锚点就是那个标量的起点）。
+    /// 定义节点自己的起点（键上的锚点就是那个键的起点）。
     offset: usize,
 }
 
@@ -430,6 +476,7 @@ impl<'a> Builder<'a> {
             nodes: Vec::new(),
             anchors: HashMap::new(),
             anchor_definitions: HashMap::new(),
+            alias_sites: Vec::new(),
             error: None,
             documents: 0,
             empty_document: false,
@@ -741,52 +788,26 @@ impl<'a> Builder<'a> {
             );
             return;
         };
-        // 位置口径见设计 §8.7：dsh 的 `seek` 在循环头把别名下潜到锚点定义
-        // （`vendor/include/src/index.ts:220`），收尾 `isScalar(node) ? node.range : anchor`
-        // （`:235`）——别名指向标量时位置是定义里那个标量，指向集合时位置是**持有它的键**。
-        let definition = self.anchor_definitions.get(&id).cloned();
-        let scalar = !matches!(value, ConfigValue::Array(_) | ConfigValue::Object(_));
-        let start = if scalar {
-            definition
-                .as_ref()
-                .map_or(offset, |definition| definition.offset)
-        } else {
-            offset
-        };
-        // 路径穿过别名（`config: *ref1` 再问 `config.value`）落到锚点定义里的那个节点：
-        // 把定义那棵的 NodeSpan 按别名路径复制一份。
-        if !scalar {
-            if let (Some(alias_path), Some(definition)) = (self.value_path(), definition.as_ref()) {
-                if let Some(definition_path) = &definition.path {
-                    let copied: Vec<(Vec<PathSeg>, usize)> = self
-                        .nodes
-                        .iter()
-                        .filter(|node| {
-                            node.path.len() > definition_path.len()
-                                && node.path.starts_with(definition_path)
-                        })
-                        .map(|node| (node.path[definition_path.len()..].to_vec(), node.offset))
-                        .collect();
-                    for (relative, relative_offset) in copied {
-                        let mut path = alias_path.clone();
-                        path.extend(relative);
-                        self.nodes.push(NodeSpan {
-                            path,
-                            offset: relative_offset,
-                        });
-                    }
-                }
+        // 位置口径见设计 §8.7：dsh 的 `seek` 只在循环头解析别名（`vendor/include/src/index.ts:220`），
+        // 收尾 `isScalar(node) ? node.range : anchor`（`:235`）面对的 `node` 还是 Alias 节点本身
+        // ⇒ **路径停在别名上一律取「持有它的位置」**（映射值 = 持有它的键、序列项 / 根 = 别名自己）。
+        // `is_scalar = false` 一次覆盖这三种落点；路径**穿过**别名时由 `Document::locate` 按
+        // `alias_sites` 跳到定义里继续走（惰性，不复制子树）。
+        if let Some(alias_path) = self.value_path() {
+            if let Some(definition) = self.anchor_definitions.get(&id).cloned() {
+                self.alias_sites.push((alias_path, definition));
             }
         }
         // 共享节点：克隆 ConfigValue 只动 Rc，alias 与锚点上的节点身份相同（S21）。
-        self.push_value(value, start, 0, scalar);
+        self.push_value(value, offset, 0, false);
     }
 
     /// 把一个已成形节点挂到父容器上，并记下它的起始位置。
     ///
     /// 位置规则只有一份，正本在设计 §8.7 的「位置口径」条（对齐 dsh 的 `seek`：标量取自己的 range，
-    /// 非标量取「持有它的键」）；这里只落实现：`is_scalar` 为真走「自己的起点」，为假且被映射键持有
-    /// 就走那个键的起点。别名由 [`Builder::alias`] 传 `is_scalar`（指向标量 / 集合两档）。
+    /// 非标量取「持有它的位置」）；这里只落实现：`is_scalar` 为真走「自己的起点」，为假且被映射键
+    /// 持有就走那个键的起点（序列项 / 根走 `start`）。别名一律 `is_scalar = false`（dsh 的收尾
+    /// `isScalar(node)` 对 Alias 节点为假）。
     fn push_value(&mut self, value: ConfigValue, start: usize, anchor: usize, is_scalar: bool) {
         enum Target {
             Root,
@@ -876,12 +897,11 @@ impl<'a> Builder<'a> {
             offset: node_position,
         });
         if anchor != 0 {
-            // 记下定义位置：「路径穿过别名」要把定义那棵的节点复制到别名路径下，别名的标量档还要用
-            // 定义节点自己的起点（设计 §8.7）。
+            // 记下定义：路径穿过别名时改到这里继续走（定义节点的路径 + 它自己的起点），见设计 §8.7。
             self.anchor_definitions.insert(
                 anchor,
                 AnchorDefinition {
-                    path: if is_scalar { None } else { Some(node_path) },
+                    path: Some(node_path),
                     offset: node_position,
                 },
             );
@@ -935,6 +955,9 @@ fn key_text(value: &ConfigValue) -> Option<String> {
             "Infinity".to_owned()
         } else if *number == f64::NEG_INFINITY {
             "-Infinity".to_owned()
+        } else if *number == 0.0 {
+            // JS 的 `String(-0)` 是 "0"（Rust 的 Display 给 "-0"）。
+            "0".to_owned()
         } else {
             format!("{number}")
         }),
