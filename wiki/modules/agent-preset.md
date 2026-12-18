@@ -1,5 +1,7 @@
 # 模块页：preset 与 profile（dsh 层）
 
+> **后置（不在本项目目标内）**：2026-12-17 边界收口后，preset / profile 属 dsh 产品层，不属「重写 cordis-v4」（`wiki/decisions.md#D14 项目边界`）。本页保留为将来接 dsh 时的事实依据。
+>
 > 结论先看：**preset 不在内核**。它是 profile 里的一条普通 Loader 行 + 一个注册服务 + 会话侧记录；2026-12-17 人签认 D10，留在 loader / profile 层，落地在 M6（`wiki/decisions.md#D10 preset 归属`）。
 > 来源：deepseek-harness 的 `packages/preset/agent-preset`、`packages/preset/agent-preset-registry`、`packages/bundle/*/presets`（基线 commit `d87fa15`）。
 
@@ -17,5 +19,5 @@
 ## 对 cordis-rs 的含义（D10 之后）
 
 - 内核只提供底座：scope、service 查询、`inject` / `intercept`。preset 的定义、revision、会话记录都不进内核。
-- 要复现「旧会话保留旧 revision」，必须先有 scope 与 session 层；没有这一层，preset 只能降级成一次性配置组合（`docs/roadmap.md#M6`）。
-- 契约侧：preset 的管理命令后置到 M6（`docs/embedding-contract.md#后置清单`）；能力账本不覆盖 dsh 层的 preset（`docs/parity.md#缺口与未覆盖范围`）。
+- 要复现「旧会话保留旧 revision」，必须先有 scope 与 session 层；没有这一层，preset 只能降级成一次性配置组合（本页属后置，见 `docs/roadmap.md#8 不在本项目范围（dsh 产品层）`）。
+- 契约侧：preset 已随 D14 移出目标、不进任何里程碑（`docs/embedding-contract.md#后置清单`）；能力账本不覆盖 dsh 层的 preset（`docs/parity.md#缺口与未覆盖范围`）。

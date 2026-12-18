@@ -5,12 +5,12 @@
 
 ## 1. 这是什么
 
-用 Rust 重写 **deepseek-harness 所用 Cordis V4 + loader** 的全部核心能力的可嵌入 agent 内核（harness SDK）。
+用 Rust 重写 **deepseek-harness 所用 Cordis V4**（`vendor/cordis` + `vendor/loader` + 自带插件 include / group / timer / hmr / logger-console）的全部核心能力。**不是重写 dsh**（D14）。
 
 - 不是逐行翻译 JS Cordis，不兼容现有 JS 插件。
 - 单线程逻辑内核（tokio current_thread + LocalSet）+ 两级插件模型（Tier 1 原生 Rust / Tier 2 可选 Wasm Component）。
-- 外壳 - 协议 - 内核三层；宿主能力走 Host Ports（Web/服务/桌面/移动/CLI 均可套壳）。
-- 插件分发（候选主路径）：WIT → `wasm32-wasip2` `.wasm` → OCI（`wkg`）→ 宿主 CLI `plugin add`。
+- 交付形态是一个可嵌入的 Rust 内核库；**不含** dsh 产品层（agent / session / preset / Host Ports / 引擎协议 facade / 外壳）——那些不在本项目范围（见 `docs/roadmap.md` §8）。
+- 动态插件运行时与插件分发是**可选扩展**，不是里程碑（见 `docs/roadmap.md` §6 / §7）。
 
 ## 2. 目录结构
 
@@ -18,8 +18,9 @@
 |---|---|
 | `docs/technical-design.md` | 技术方案（17 章） |
 | `docs/plugin-distribution.md` | 插件构建-发布-安装（Wasm Component） |
-| `docs/embedding-compatibility.md` | 外壳-协议-内核三层兼容性 + Host Ports |
-| `docs/roadmap.md` | 路线图 v0.2：M0–M6 |
+| `docs/embedding-contract.md` | 内核库 API 最小契约（v1.1，只含 cordis-v4） |
+| `docs/embedding-compatibility.md` | 后置背景：外壳-协议-内核 + Host Ports（不在目标） |
+| `docs/roadmap.md` | 路线图 v0.3：M0–M3 + 可选扩展（目标 = cordis-v4） |
 | `wiki/` | 知识层：改哪儿 / 别碰哪儿 / 为什么。入口 `wiki/index.md`；锚点 `路径#符号`，`make lint-wiki` 校验 |
 | `scripts/lint-wiki.sh` | wiki 自检脚本 |
 | `AGENTS.md` | 本文件：Agent/贡献者导航与规则 |
@@ -40,11 +41,12 @@ git log --oneline -10
 3. **配置两段式**：惰性求值（inject 就绪后）+ volatile 不 remount。
 4. **动态后端隔离**：内核只依赖 `PluginLoader`；移除 Tier 2 仍可编译运行。
 5. **不逐行翻译 JS**：不实现 Proxy/GC/`this`/模块缓存；不让 JSON/.so 做主干。
-6. **Host Ports**：LLM/Storage/Workspace/ToolExecutor/ApprovalPolicy/Secrets/Telemetry/Clock 全部接口注入。
+6. **内核不认宿主能力**：LLM / Storage / Workspace / ToolExecutor / ApprovalPolicy / Secrets / Telemetry / Clock 都不进内核（Host Ports 属 dsh 产品层，已后置）；内核与内核插件不得直接调 `std::fs` / `std::process` / HTTP。
 
 ## 5. 当前阶段与工作方式
 
 - M0 已完成（2026-12-17）：产出 `docs/parity.md`、`docs/test-baseline.md`、`docs/embedding-contract.md`；下一步 M1（issue #2）。
+- 2026-12-17 边界收口（D14）：目标收回到 cordis-v4，里程碑与 issue 已重审（`docs/roadmap.md` §12）。
 - 未决问题见 `wiki/decisions.md`（Open 区）；未确认前不要按猜测写实现。
 - 改设计/路线图/分发方案时：同步改 `docs/*.md`，再改 `wiki/` 对应页；新 wiki 页必须登记到 `wiki/index.md`。
 - 决策确认后从 Open 移到 Decisions（写日期 + 出处）。

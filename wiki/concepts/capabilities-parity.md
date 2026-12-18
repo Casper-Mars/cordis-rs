@@ -2,7 +2,9 @@
 
 ## 必须保留的 11 类能力
 
-Context 树（isolate / intercept）· 依赖注入与收敛 · Fiber 生命周期 · 可逆 Effect · 五种事件派发 + filter · 配置 schema/惰性/volatile（不做表达式，D9）· Loader（entry 树/group/include/patch）· 核心插件（timer/logger/include/group/hmr）· HMR · 可观测性 · preset 与 profile 分层（`docs/technical-design.md#必须保留的核心能力`）。
+Context 树（isolate / intercept）· 依赖注入与收敛 · Fiber 生命周期 · 可逆 Effect · 五种事件派发 + filter · 配置 schema/惰性/volatile（不做表达式，D9）· Loader（entry 树/group/include/patch）· 核心插件（timer/logger/include/group/hmr）· HMR · 可观测性（`docs/technical-design.md#必须保留的核心能力`）。
+
+> **preset 与 profile 分层不属本项目目标**（dsh 产品层，2026-12-17 随 D14 移出）。
 
 ## dsh 本地补丁的红线项
 
@@ -17,7 +19,7 @@ Context 树（isolate / intercept）· 依赖注入与收敛 · Fiber 生命周�
 
 - `docs/parity.md`（已产出）：能力/补丁 → 行为描述 → 来源与测试 → Rust 处置（必须/可改形态/不适用/不要）→ 里程碑；41 条能力、四类处置口径与基线标记见 `docs/parity.md#处置四类`。
 - `docs/test-baseline.md`：待移植的 dsh 行为用例清单（取数范围是 `docs/parity.md#行为基线` 的三组）。
-- 确认：表达式（D9：不做）、preset 归属（D10：loader / profile 层）、动态插件/市场（按 M4/M5 门槛，D11）、宿主语言/插件格式（Rust，D12）（`docs/roadmap.md#M0`）。
+- 确认：表达式（D9：不做）、动态插件/市场（按门槛，D11）、宿主语言/插件格式（Rust，D12）；preset 归属（D10）随 D14 移出目标（`docs/roadmap.md#M0`）。
 
 ## 表达式（已定：不做）
 

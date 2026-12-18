@@ -18,7 +18,7 @@
 
 ## 4. 移动端硬约束
 
-- iOS 不能起子进程、不能 JIT → Wasm 必须解释执行（Pulley/wasmi 待验）；原生 `.so`/动态代码加载不允许（`docs/embedding-compatibility.md#不能 JIT`）。
+- iOS 不能起子进程、不能 JIT → Wasm 必须解释执行（Pulley/wasmi 待验）；原生 `.so`/动态代码加载不允许（`docs/embedding-compatibility.md#不同外壳形态（后置矩阵）`）。
 - iOS 背景挂起/生命周期由原生宿主管理，tokio 后台线程需配合。
 
 ## 5. 工具执行不能硬编码本机

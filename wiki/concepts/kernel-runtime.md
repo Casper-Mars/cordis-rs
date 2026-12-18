@@ -23,6 +23,11 @@
 4. **动态后端隔离**：内核零特化；移除 Tier 2 仍可编译运行。
 5. **不逐行翻译 JS**：不实现 Proxy/GC/`this`/模块缓存（`docs/technical-design.md#不逐行复刻 JS 实现细节`）。
 
+## M1 设计落地
+
+- 模块、状态字段、接口与流程：`docs/tech/m1-kernel-design-v1.1.md#Fiber`；状态判定顺序见 `docs/tech/m1-kernel-design-v1.1.md#状态判定`。
+- 边界（M1 只做内核，Host Ports 与协议 facade 不在 M1）：`docs/tech/m1-kernel-design-v1.1.md#范围修正`；回滚见 `docs/tech/m1-kernel-design-v1.1.md#回滚路径`。
+
 ## 规划 crate
 
 `cordis-core` · `cordis-loader` · `cordis-runtime` · `cordis-sdk` · `cordis-wasm`（可选） · `cordis-cdylib`（可选） · `plugins/`。

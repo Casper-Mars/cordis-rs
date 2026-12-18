@@ -1,7 +1,8 @@
 # Rust 重写 Cordis V4 技术方案
 
-> 状态：草案 v0.1 · 2026-12-17
-> 目标：用 Rust 重写 deepseek-harness 所用 Cordis V4 的全部核心能力，不追求逐行一比一翻译。
+> 状态：草案 v0.2 · 2026-12-17（**目标收回到 cordis-v4**）
+> 目标：用 Rust 重写 deepseek-harness 所用的 **Cordis V4**（`vendor/cordis` + `vendor/loader` + 自带插件 include / group / timer / hmr / logger-console）的全部核心能力，不追求逐行一比一翻译。
+> v0.2 变更：删去 dsh 产品层的目标与落地项（agent / session / preset / Host Ports / 引擎协议 facade / dsh 集成），见 [roadmap.md](roadmap.md) v0.3 §0 / §8 与 D14。
 
 ## 1. 背景与问题
 
@@ -34,6 +35,7 @@ deepseek-harness 的框架层是 vendored 的 Cordis V4（TypeScript / Node）�
 - 不复用/兼容现有 JS 插件代码。
 - 第一版不做原生 Rust 代码的热重载（HMR 仅覆盖配置与动态插件产物）。
 - 不把 JSON 或 `.so` C ABI 作为主干对象模型。
+- **不做 dsh 产品层**：agent 循环 / session / prompt / turn / approval / tool、preset / profile、Host Ports（LLM / Storage / Workspace / ToolExecutor / ApprovalPolicy / Secrets / Telemetry / Clock）、引擎协议 facade 与事件投影（PROTO / EVT）、CLI / Web / 桌面 / 移动外壳、dsh Web UI 兼容层、插件市场与分发治理。这些是「重写 dsh」才需要的东西，不是本项目的目标（roadmap §8）。
 
 ## 3. 必须保留的核心能力
 
@@ -49,7 +51,7 @@ deepseek-harness 的框架层是 vendored 的 Cordis V4（TypeScript / Node）�
 8. **核心插件**：timer、logger-console、include、group、hmr
 9. **HMR**：文件监听 → 依赖分类 → 受影响 fiber 重载 / 失败回滚
 10. **可观测性**：logger / exporter、fiber 与 registry 状态观察
-11. **dsh 层以上**：preset 组合、profile 分层（bundle patch + user patch）
+11. ~~**dsh 层以上**：preset 组合、profile 分层~~ —— **不属本项目**（dsh 产品层，见 roadmap §8 与 D14）
 
 特别说明：第 4 条与第 6 条是 dsh 踩坑后补齐的（dsh 本地补丁 #6、#15、#22），重写时必须从第一天就是设计前提，不能等出 bug 再补。
 
@@ -161,8 +163,8 @@ plugins/        group, include, timer, logger-console, hmr
 | Phase 1 | 内核：Context / Service / Event / Fiber / Effect + 单线程 runtime | 移植 dsh 生命周期与 effect 测试，全绿 |
 | Phase 2 | 配置 + Loader：schema、惰性求值、volatile、entry 树 / patch / include（无表达式） | loader 行为测试与 dsh 关键用例一致 |
 | Phase 3 | 核心插件 + HMR + CLI（含 `--dump-config` 等价物） | 一份真实 profile 可启动、可热重读 |
-| Phase 4 | 动态后端：先 WIT/wasm spike，验证真实插件；cdylib 按需 | 动态插件加载、卸载、配置更新通过 |
-| Phase 5 | dsh 集成 spike：preset / agent 模型接入 | 端到端派单链路可跑 |
+| Phase 4（可选） | 动态后端：先 WIT/wasm spike，验证真实插件；cdylib 按需 | 动态插件加载、卸载、配置更新通过（触发条件见 roadmap §6） |
+| ~~Phase 5~~ | ~~dsh 集成 spike：preset / agent 模型接入~~ | **移出目标**（dsh 产品层） |
 
 **Kill criteria**：Phase 4 之前不为动态加载写任何内核代码；若始终没有第三方插件需求，保持纯静态版，总成本最低。
 
@@ -172,7 +174,7 @@ plugins/        group, include, timer, logger-console, hmr
 2. **配置 schema 语义**：Schemastery 的 volatile、默认值推断、引用语义需要逐项对齐，避免出现「配置改了但没生效」或「不必要的重挂载」。
 3. **生命周期重入**：dsh 补丁 #6 的三类清理加固要转成 Rust 测试用例；单线程简化了并发，但重入（disposer 里再注册 effect 等）仍需显式拒绝。
 4. **动态插件的字段演进**：WIT / ABI 必须有版本策略与兼容测试；cdylib 要强制「字段只追加在末尾」。
-5. **preset 层归属（已决，D10）**：留在 loader / profile 层，内核不感知 agent / preset；preset 的定义、revision 与会话记录都在 dsh 层，内核只提供 scope。
+5. **preset 层归属（已决，D10）**：随项目边界收口**移出目标**（dsh 产品层，见 roadmap §8）；内核不感知 agent / preset。
 6. **与 dsh 并行期**：在 dsh 仍跑 TS 版的阶段，两套语义需要用 parity 测试共同约束，避免长期漂移。
 
 ## 10. 结论
@@ -195,13 +197,11 @@ plugins/        group, include, timer, logger-console, hmr
 - 安装：宿主 CLI 拉取 → 校验（digest/签名/接口/API 版本）→ 落盘 → lockfile → 权限授权
 - 路线图已相应调整（v0.2）：原 M4 拆分为「M4 插件运行时」与「M5 插件分发与市场链路」，原 M5 顺延为 M6，见 [roadmap.md](roadmap.md)
 
-## 12. 嵌入与兼容性（v0.1 补充）
+## 12. 嵌入方式（v0.2 修正）
 
-`cordis-rs` 定位为可嵌入的 agent 内核（harness SDK），不是自带 UI 的应用。兼容性采用「外壳 - 协议 - 内核」三层架构：
+`cordis-rs` 交付的是一个**可嵌入的 Rust 内核库**：同进程链接，宿主（CLI / 服务 / 桌面外壳）自己决定怎么用它。
 
-- **外壳层**：Web / 服务 / 桌面 / 移动 / CLI / IM Bot，可替换。
-- **契约层**：Rust 库 API、引擎协议（HTTP+WS/JSON-RPC）、C ABI（可选），同一内核多形态暴露。
-- **内核层**：headless；所有环境相关能力通过 Host Ports 注入（LLM、Storage、Workspace、ToolExecutor/Sandbox、ApprovalPolicy、Secrets、Telemetry）。
-- 事件是结构化投影，不是 UI 状态；复用现有 dsh Web UI / dsh-go 客户端需协议兼容 facade，不绑进内核。
-
-完整内容见：[embedding-compatibility.md](embedding-compatibility.md)。
+- **只交付内核层**：Context / Service / Event / Fiber / Effect / Plugin + loader。内核 headless、不含 UI、不含协议、不含数据库。
+- **日志走门面**（`ctx.logger`），宿主自己装输出；内核不依赖具体日志后端。
+- 原 v0.1 的「外壳 - 协议 - 内核」三层与 Host Ports（LLM / Storage / Workspace / ToolExecutor / ApprovalPolicy / Secrets / Telemetry）、引擎协议、C ABI 属**产品层设想，已后置**（不属本项目目标，见 [roadmap.md](roadmap.md) §8 与 D14）；背景留在 [embedding-compatibility.md](embedding-compatibility.md)（标注后置）。
+- 内核库对外的最小接口见 [embedding-contract.md](embedding-contract.md) v1.1（只含内核库 API）。
