@@ -10,6 +10,8 @@
 //! | `a_waiter_after_a_transition_panic_is_woken_and_converges` | 转移级 panic → `retrigger_for_cleanup` 再排一轮 → 等待方必须接着认领（X1 panic 支） |
 //! | `dropping_the_executor_mid_round_does_not_strand_the_waiter` | 执行器中途被丢 → 在飞那一轮收口 + 重排 → 等待方仍能被 wake（X2） |
 //! | `dropping_a_waiter_with_an_executor_does_not_replay_apply` | 有执行器时丢弃等待方不中止那一轮、apply 不重跑（X3 的另一半） |
+//! | `a_waiter_survives_an_executor_that_drops_the_task_before_polling_it` | 执行器在任务**首 poll 之前**就丢掉它（接收即丢型 spawner）时，等待方仍能收敛（Y1） |
+//! | `a_rejected_spawn_is_reported_as_failed_and_handed_to_the_waiter` | 执行器拒绝任务时 `state()` 当场就是 `Failed`、等待方拿到同一条错误（Z-b） |
 
 mod support;
 
@@ -320,4 +322,62 @@ fn a_waiter_survives_an_executor_that_drops_the_task_before_polling_it() {
     );
     assert_eq!(fiber.state(), FiberState::Disposed);
     assert_eq!(cleaned.get(), 1, "卸载把 effect 清掉了");
+}
+
+/// 拒绝型执行器：任务被丢掉并回 `Err`（例如执行器已关闭）。
+struct RejectingSpawner;
+
+impl LocalSpawner for RejectingSpawner {
+    fn spawn_local(&self, task: LocalBoxFuture<'static, ()>) -> Result<(), CordisError> {
+        drop(task);
+        Err(CordisError::new(ErrorCode::Internal, "executor is closed"))
+    }
+}
+
+/// Z-b：执行器拒绝任务时，`state()` 当场就是 `Failed`（`6.4` 判定顺序第 2 条：error 有值），
+/// 不能留着 abort 那一步写回的 `Loading`；等待方也要被 wake 到并拿到同一条错误。
+#[test]
+fn a_rejected_spawn_is_reported_as_failed_and_handed_to_the_waiter() {
+    // 宿主留着执行器（内核只持 Weak）
+    let spawner: Rc<dyn LocalSpawner> = Rc::new(RejectingSpawner);
+    let root = Context::root_with_spawner(spawner.clone());
+    let applies = Rc::new(Cell::new(0u32));
+    let cleaned = Rc::new(Cell::new(0u32));
+    let gate = Gate::new();
+    let fiber = root
+        .plugin(
+            GatedCountingPlugin {
+                applies: applies.clone(),
+                cleaned: cleaned.clone(),
+                gate: gate.clone(),
+            },
+            Value::Null,
+        )
+        .unwrap();
+    assert_eq!(
+        fiber.state(),
+        FiberState::Failed,
+        "拒绝之后当场就是 Failed（Z-b）"
+    );
+    let recorded = fiber.error().expect("拒绝的错误要记在 fiber 上");
+    assert_eq!(recorded.code, ErrorCode::Internal);
+
+    // 等待方也要拿到同一条错误（不能永久 Pending）。
+    gate.open();
+    let (waker, woken) = flag_waker();
+    let mut waiting = Box::pin(fiber.await_settled());
+    let outcome = poll_until_woken(
+        &mut waiting,
+        &waker,
+        &woken,
+        32,
+        "执行器拒绝任务时，等待方也要被 wake 到并把错误上抛（Z-b）",
+    );
+    assert_eq!(
+        outcome.expect_err("拒绝要上抛给等待方").code,
+        ErrorCode::Internal
+    );
+    assert_eq!(fiber.state(), FiberState::Failed);
+    assert_eq!(applies.get(), 0, "被拒绝的那一轮没有 apply 过");
+    assert_eq!(cleaned.get(), 0, "没有 effect 注册过，也就没有清理");
 }

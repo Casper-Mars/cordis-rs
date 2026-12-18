@@ -23,7 +23,7 @@ use crate::context::{Context, ContextNode, InterceptOverlay, ScopeOverlay};
 use crate::effect::{snapshot, Disposer, EffectCleanupWait, EffectNode, EffectSnapshot};
 use crate::error::{inactive_context, inactive_effect, CordisError, ErrorCode};
 use crate::inject::Inject;
-use crate::kernel::{guard_result, guard_unit, KernelState, PluginKey, Signal, SpawnOutcome};
+use crate::kernel::{guard_result, guard_unit, KernelState, PluginKey, Signal};
 use crate::logger::{LogLevel, Logger};
 
 /// Fiber 的六态（K4 / §6.4）。
@@ -357,36 +357,33 @@ impl FiberCell {
         self.note_loading();
         // 这一轮转移的 future **不存进任何长期对象**：有执行器就交给执行器队列（任务归它所有），
         // 没有执行器就由等待点在 `settled()` 里自己起一轮（归等待方所有）。见 PR §4 的所有权模型。
-        // 交给执行器的任务把 `InertiaDriver` 包在 `async` 块里：只有**第一次被 poll**
-        // 才建 driver（= 这一轮真的被接手了）。
-        // - 没被 poll 就被丢（执行器还没跑就关了）：什么都没开始，不必收口（否则会在
-        //   `Parked` 那条路上自递归）；
-        // - poll 过之后被丢（执行器中途被关）：driver 的 `Drop` 走与等待方那一支对称的收口（X2）。
         // 有执行器就把它**直接交出去**（driver 本身就是被 spawn 的 future，不包 async 块）：
         // 任务在**首 poll 之前**被丢掉时（执行器还没跑到它就被关了 / 「接收即丢」型 spawner）
-        // 也走 `InertiaDriver::drop` 的收口（Y1）；没有执行器就只留给等待点（不建 driver）。
-        if self.kernel.has_spawner() {
+        // 也走 `InertiaDriver::drop` 的收口（Y1）；poll 过之后被丢走同一条收口（X2）；
+        // 没有执行器就只留给等待点（不造 driver）。
+        if let Some(spawner) = self.kernel.spawner() {
             // 先记「这一轮交给执行器」：执行器若马上把任务丢掉（首 poll 之前 / 中途），
             // Drop 里的 abort_inertia → schedule_inline 会把它改回 true，这里不能覆盖回去（Y1）。
             self.inertia_inline.set(false);
             let driver = InertiaDriver::new(Rc::downgrade(self), sig.clone());
-            match self.kernel.spawn(Box::pin(driver)) {
-                SpawnOutcome::Spawned => {}
-                // 检查之后执行器就没了：退回的任务没被 poll，丢它时 Drop 已经收口（清 inertia +
-                // 重排 inline 的一轮），这里不用再做什么。
-                SpawnOutcome::Parked(_) => {}
-                // 执行器拒绝：任务被丢掉时 Drop 已经重排了一轮（归等待点）；这里把拒绝的错误记上，
-                // 重排的那一轮会按 Failed 收敛（`next_step` 的 FailedCleanup 分支）。
-                SpawnOutcome::Rejected(error) => {
-                    fiber_logger(self).log_error_code(
-                        LogLevel::Error,
-                        error.code,
-                        error.message.clone(),
-                    );
-                    if self.error.borrow().is_none() {
-                        *self.error.borrow_mut() = Some(error);
-                    }
+            // 这里只会「交出去」或「被拒绝」两种情况：执行器是从上面那份 `Rc` 直接用的（Z-c），
+            // 不存在「检查之后执行器又没了」的第三种。
+            if let Err(error) = self.kernel.spawn_on(&spawner, Box::pin(driver)) {
+                // 执行器拒绝：任务在 `spawn_local` 里就被丢掉 → Drop 已经收口（清 inertia +
+                // 重排 inline 的一轮）。这里把拒绝的错误记上，重排的那一轮会按 Failed 收敛
+                // （`next_step` 的 FailedCleanup 分支）。
+                fiber_logger(self).log_error_code(
+                    LogLevel::Error,
+                    error.code,
+                    error.message.clone(),
+                );
+                if self.error.borrow().is_none() {
+                    *self.error.borrow_mut() = Some(error);
                 }
+                // error 一写就不该被旧的 transient 盖住（§6.4 判定顺序第 2 条：error 有值 → Failed）：
+                // abort 那一步刚把 `Loading` 写回来，这里必须清掉，否则 state() 会从 Failed 变
+                // Loading（Z-b；`Fiber::dispose` 里同一个理由）。
+                self.clear_transient();
             }
         } else {
             // 没有执行器：这一轮在等待点来驱动之前不需要存在 future。

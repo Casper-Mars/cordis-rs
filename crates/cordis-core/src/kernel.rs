@@ -92,12 +92,36 @@ impl KernelState {
         Logger::new(Rc::from(name), None, self.clone())
     }
 
-    /// 有没有可用的执行器（注入过、而且宿主还持有它）。
+    /// 取执行器（注入过、而且宿主还持有它）。
     ///
     /// 转移的调度要先用它决定「交给执行器」还是「留给等待点」：没有执行器时不该造出一个
     /// 无人接手的任务（否则它被丢掉时会走 `InertiaDriver` 的 Drop 收口，凭空多记一条 warn）。
-    pub(crate) fn has_spawner(&self) -> bool {
-        self.spawner.as_ref().and_then(Weak::upgrade).is_some()
+    /// 拿到的那份直接交给 `spawn_on`，别让 `spawn` 再 upgrade 一次——两次 upgrade 之间
+    /// 没有可重入点，第二份一定与第一份相同（Z-c）。
+    pub(crate) fn spawner(&self) -> Option<Rc<dyn LocalSpawner>> {
+        self.spawner.as_ref().and_then(Weak::upgrade)
+    }
+
+    /// 用给定的执行器提交任务：被拒绝就记日志并回错误（`cordis.kernel` 的 Error 一条）。
+    pub(crate) fn spawn_on(
+        self: &Rc<Self>,
+        spawner: &Rc<dyn LocalSpawner>,
+        task: LocalBoxFuture<'static, ()>,
+    ) -> Result<(), CordisError> {
+        match spawner.spawn_local(task) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                self.logger("cordis.kernel").log_error_code(
+                    LogLevel::Error,
+                    error.code,
+                    format!(
+                        "spawner rejected a task: {message}",
+                        message = error.message
+                    ),
+                );
+                Err(error)
+            }
+        }
     }
 
     /// 提交任务：没有执行器（或执行器已经没人持有了）就退回调用方，执行器拒绝就记日志并回 `Rejected`。
@@ -105,8 +129,7 @@ impl KernelState {
     /// `SpawnOutcome::Parked(task)` 意味着「这一轮没有被执行器接手」——调用方自己决定怎么收：
     /// 转移任务由等待点驱动（见 `FiberCell::settled`），异步 setup 停在节点上由等待点推进。
     pub(crate) fn spawn(self: &Rc<Self>, task: LocalBoxFuture<'static, ()>) -> SpawnOutcome {
-        let spawner = self.spawner.as_ref().and_then(Weak::upgrade);
-        match spawner {
+        match self.spawner() {
             None => {
                 // 有注入过执行器但现在 upgrade 不到 = 宿主把 `Rc<dyn LocalSpawner>` 丢了（X4）。
                 // 内核退回「没有执行器」的路径（调用方自己决定怎么收），但要留一条日志：
@@ -120,19 +143,9 @@ impl KernelState {
                 }
                 SpawnOutcome::Parked(task)
             }
-            Some(spawner) => match spawner.spawn_local(task) {
+            Some(spawner) => match self.spawn_on(&spawner, task) {
                 Ok(()) => SpawnOutcome::Spawned,
-                Err(error) => {
-                    self.logger("cordis.kernel").log_error_code(
-                        LogLevel::Error,
-                        error.code,
-                        format!(
-                            "spawner rejected a task: {message}",
-                            message = error.message
-                        ),
-                    );
-                    SpawnOutcome::Rejected(error)
-                }
+                Err(error) => SpawnOutcome::Rejected(error),
             },
         }
     }
