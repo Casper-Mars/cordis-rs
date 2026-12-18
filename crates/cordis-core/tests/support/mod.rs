@@ -8,6 +8,8 @@
 //!    登记过的 waker——`block_on` 每轮都复 poll，`waits_are_woken_by_the_executor` 另外
 //!    单独验「只有被 wake 才复 poll」也能收敛。
 
+// 理由（R13）：驱动是给 7 个测试文件共用的，每个文件只用到其中一部分辅助（`flag_waker` /
+// `Gate` / `PendingOnce` / `RecordingSink` …），按使用情况拆文件反而更难维护。
 #![allow(dead_code)]
 
 use std::cell::{Cell, RefCell};
@@ -87,6 +89,9 @@ impl TestDriver {
     }
 
     /// 把队列 poll 到停滞：一轮里没有任务完成、没有新任务入队、也没有任务要求被重新 wake 就停。
+    ///
+    /// 到迭代上限还没停就 panic（与 `block_on` / `spin_until` 一致）：内核若在自旋，
+    /// 静默返回会被当成「队列已停滞」，测试会在错误的前提下继续往下跑（评审 R16）。
     pub fn run_until_stalled(&self) {
         let (waker, woken) = flag_waker();
         for _ in 0..100_000 {
@@ -113,6 +118,7 @@ impl TestDriver {
                 return;
             }
         }
+        panic!("run_until_stalled: 队列在 100000 轮里没有停滞（内核自旋？）");
     }
 
     /// 驱动队列 + 把等待方 poll 到完成（有迭代上限，卡住时明确失败）。

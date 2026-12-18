@@ -85,6 +85,7 @@ impl CordisError {
     }
 
     /// 追加一条细节。
+    #[must_use]
     pub fn with_detail(mut self, detail: impl Into<String>) -> Self {
         self.details.push(detail.into());
         self
@@ -95,7 +96,7 @@ impl fmt::Display for CordisError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}: {}", self.code, self.message)?;
         for detail in &self.details {
-            write!(f, " ({})", detail)?;
+            write!(f, " ({detail})")?;
         }
         Ok(())
     }

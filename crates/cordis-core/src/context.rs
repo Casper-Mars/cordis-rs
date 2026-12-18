@@ -15,9 +15,10 @@ use crate::effect::{register_effect_async, register_effect_sync, Disposer, Effec
 use crate::error::CordisError;
 use crate::fiber::{spawn_plugin, Fiber, FiberCell};
 use crate::inject::Inject;
-use crate::kernel::{KernelState, LocalSpawner};
+use crate::kernel::{parked_for, KernelState, LocalSpawner, Parked};
 use crate::logger::{LogSink, Logger};
 use crate::plugin::{InjectPlugin, Plugin};
+use crate::LocalBoxFuture;
 
 /// 服务名：作用域覆盖与服务注册表的键。
 pub type ServiceName = Rc<str>;
@@ -62,6 +63,9 @@ pub(crate) struct ContextNode {
     pub(crate) scope: Option<Rc<ScopeOverlay>>,
     pub(crate) intercept: Option<Rc<InterceptOverlay>>,
     pub(crate) kernel: Rc<KernelState>,
+    /// 停放表（转移 / 异步 setup 的 future）。**强引用在 Context 树上、内核只持 Weak**：
+    /// 否则「停放任务持有 fiber」就变成 `fiber → 停放表 → 任务 → fiber` 的强环（M1）。
+    pub(crate) parked: Rc<Parked>,
 }
 
 /// Context 句柄（`Clone`、`!Send`）：事件与 effect 的归属等价于「归它的 fiber」。
@@ -89,7 +93,7 @@ impl Context {
     /// 不依赖执行器，照常可用；异步 effect 的 setup 要有人等（或装上执行器）才会跑。
     /// 宿主／测试要自动推进，就用 `root_with_spawner` 装上执行器。
     pub fn root() -> Context {
-        Self::build_root(KernelState::new(None))
+        Self::build_root(None)
     }
 
     /// 用 `LocalSpawner` 建根上下文（执行器注入点）。
@@ -97,10 +101,13 @@ impl Context {
     /// `cordis-runtime` 会用 `tokio current_thread + LocalSet` 实现这个 trait 并从这里接上
     /// （宿主面的入口是 API-9 的 `Runtime::root_context()`）；测试用实现同一 trait 的最小驱动。
     pub fn root_with_spawner(spawner: Rc<dyn LocalSpawner>) -> Context {
-        Self::build_root(KernelState::new(Some(spawner)))
+        Self::build_root(Some(spawner))
     }
 
-    fn build_root(kernel: Rc<KernelState>) -> Context {
+    fn build_root(spawner: Option<Rc<dyn LocalSpawner>>) -> Context {
+        // 停放表先建，内核只拿弱引用（强引用挂在 Context 树上）。
+        let parked = Parked::new();
+        let kernel = KernelState::new(spawner, Rc::downgrade(&parked));
         let root_ctx_id = kernel.next_ctx_id();
         let root_fiber_ctx_id = kernel.next_ctx_id();
         let node: Rc<ContextNode> = Rc::new_cyclic(|weak| {
@@ -112,6 +119,7 @@ impl Context {
                 scope: None,
                 intercept: None,
                 kernel: kernel.clone(),
+                parked: parked.clone(),
             }
         });
         Context { node }
@@ -126,6 +134,7 @@ impl Context {
         intercept: Option<Rc<InterceptOverlay>>,
         kernel: Rc<KernelState>,
     ) -> Context {
+        let parked = parked_for(&kernel);
         Context {
             node: Rc::new(ContextNode {
                 id,
@@ -134,6 +143,7 @@ impl Context {
                 scope,
                 intercept,
                 kernel,
+                parked,
             }),
         }
     }
@@ -145,14 +155,17 @@ impl Context {
     ) -> Context {
         let scope = scope.or_else(|| self.node.scope.clone());
         let intercept = intercept.or_else(|| self.node.intercept.clone());
-        Context::from_parts(
-            self.node.kernel.next_ctx_id(),
-            Some(self.node.clone()),
-            self.node.fiber.clone(),
-            scope,
-            intercept,
-            self.node.kernel.clone(),
-        )
+        Context {
+            node: Rc::new(ContextNode {
+                id: self.node.kernel.next_ctx_id(),
+                parent: Some(self.node.clone()),
+                fiber: self.node.fiber.clone(),
+                scope,
+                intercept,
+                kernel: self.node.kernel.clone(),
+                parked: self.node.parked.clone(),
+            }),
+        }
     }
 
     /// 子上下文：同一 fiber、同一作用域覆盖链，不改父（K1）。
@@ -255,6 +268,12 @@ impl Context {
     }
 
     /// 注册一个同步 effect（API-4；K5、K6）。失败时逆序回滚已收集的清理并把错误上抛。
+    ///
+    /// # Errors
+    ///
+    /// - `lifecycle.inactive_effect`：注册门关闭（fiber 正在卸载或已 dispose）。
+    /// - `plugin.panicked`：`init` 里 panic（已回滚）。
+    /// - 其余错误原样上抛 `init` 返回的错误。
     pub fn effect<F>(&self, label: &str, init: F) -> Result<Disposer, CordisError>
     where
         F: FnOnce(&EffectScope) -> Result<Disposer, CordisError>,
@@ -266,6 +285,11 @@ impl Context {
     ///
     /// 注册门失败（卸载期 / 已 dispose）返回 `lifecycle.inactive_effect`——拒绝必须可观察
     /// （M1；与 §7.1 示意的 `-> Disposer` 不同，见 PR §4）。
+    ///
+    /// # Errors
+    ///
+    /// - `lifecycle.inactive_effect`：注册门关闭（fiber 正在卸载或已 dispose）。
+    /// - 执行器拒绝接收 setup 任务时原样上抛它的错误（节点已收敛成 setup 失败）。
     pub fn effect_async<F>(&self, label: &str, init: F) -> Result<Disposer, CordisError>
     where
         F: Future<Output = Result<Disposer, CordisError>> + 'static,
@@ -274,15 +298,24 @@ impl Context {
     }
 
     /// 装载插件（API-3）：校验调用方 fiber → 复用运行记录 → 建子 fiber → 父 fiber 的 effect 拥有它。
+    ///
+    /// # Errors
+    ///
+    /// - `lifecycle.inactive_context`：调用方 fiber 已 dispose。
+    /// - `lifecycle.inactive_effect`：调用方正在卸载，挂不了「拥有子 fiber」的 effect。
     pub fn plugin<P: Plugin>(&self, plugin: P, config: P::Config) -> Result<Fiber, CordisError> {
         spawn_plugin(self, plugin, config)
     }
 
     /// 装载一个匿名插件（`{inject, apply}` 的简写，K7）。
+    ///
+    /// # Errors
+    ///
+    /// 与 `plugin` 一样：`lifecycle.inactive_context`（调用方已 dispose）/
+    /// `lifecycle.inactive_effect`（调用方正在卸载）。
     pub fn inject<F>(&self, deps: Inject, apply: F) -> Result<Fiber, CordisError>
     where
-        F: Fn(Context) -> futures_util::future::LocalBoxFuture<'static, Result<(), CordisError>>
-            + 'static,
+        F: Fn(Context) -> LocalBoxFuture<'static, Result<(), CordisError>> + 'static,
     {
         let plugin = InjectPlugin::new(Rc::from("anonymous"), deps, apply);
         spawn_plugin(self, plugin, Value::Null)

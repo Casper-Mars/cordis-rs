@@ -42,8 +42,9 @@ pub struct LogRecord {
     pub ts_millis: u64,
     /// 级别。
     pub level: LogLevel,
-    /// 门面名（`ctx.logger(name)` 的 name）。
-    pub name: Rc<str>,
+    /// 门面名（`ctx.logger(name)` 的 name）。用 `String`：`LogRecord` 是交给 sink 的数据，
+    /// 不该让消费方为了读个名字搬 `Rc`。
+    pub name: String,
     /// 消息。
     pub message: String,
     /// 归属 fiber 的身份（门面所在 fiber；没有则空）。
@@ -132,7 +133,7 @@ impl Logger {
                 .map(|d| d.as_millis() as u64)
                 .unwrap_or_default(),
             level,
-            name: self.name.clone(),
+            name: self.name.to_string(),
             message,
             fiber_uid: self.fiber_uid,
             error_code,

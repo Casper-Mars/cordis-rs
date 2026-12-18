@@ -6,4 +6,7 @@ members = ["crates/cordis-core"]
 version = "0.1.0"
 edition = "2021"
 # 最低支持的 Rust 版本（MSRV）：与 rust-toolchain.toml 的 channel 同一档。
+# 注意：这是**记录用途、当前没有门禁**——CI 只跑 rust-toolchain.toml 钉的 1.100.1，
+# 不会拿 1.100 去 check（容器里也没有那个 toolchain）。要守 MSRV 就先补一条
+# `cargo +1.100 check` 的 CI 门（R19）。
 rust-version = "1.100"

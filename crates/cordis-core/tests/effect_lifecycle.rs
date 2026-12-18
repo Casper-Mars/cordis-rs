@@ -2,7 +2,14 @@
 //! 判据来源：docs/test-baseline.md §1 的用例表（每条保留行为描述），
 //! 设计 docs/tech/m1-kernel-design-v1.1.md §6.5 / §8.3。
 //!
-//! 另含两条返工加的用例：effect setup 内 panic 的收口（B1）与清理次序的口径（m4）。
+//! 另含三条不在 T-LIFE 表里的用例（来源是评审意见，编号留在 PR 描述里）：
+//!
+//! | 用例 | 钉的东西 |
+//! | --- | --- |
+//! | `sync_effect_setup_panic_converges_and_rolls_back` | setup 内 panic 收口成 setup 失败并回滚（评审 B1） |
+//! | `cleanup_order_runs_child_effects_in_reverse_then_own_disposer` | 清理次序口径：子 effect 逆序 → own disposer（评审 m4） |
+//! | `is_disposed_reports_cleanup_done_by_the_owner_fiber` | `is_disposed()` 按「已触发或已完成」语义 |
+//! | `no_executor_effect_async_converges_when_awaited` | 没有执行器时异步 effect 的 setup 由等待点推进，不挂死 |
 
 mod support;
 
@@ -125,11 +132,16 @@ fn t_life_03_reentrant_restart_waits_for_async_rollback() {
     let gates_in = gates.clone();
     let log_in = log.clone();
 
+    // 观察值带出来在测试主体断言：apply 里的 assert 会被内核的 panic 收口转成 plugin.panicked
+    // （stderr 有 panic、test result 仍然 ok），属假绿（R15）。
+    let setup_failed = Rc::new(Cell::new(false));
+    let setup_failed_in = setup_failed.clone();
     let fiber = root
         .plugin(
             TestPlugin::new("async-rollback", move |ctx| {
                 let gates = gates_in.clone();
                 let log = log_in.clone();
+                let setup_failed = setup_failed_in.clone();
                 Box::pin(async move {
                     let gate = Gate::new();
                     gates.borrow_mut().push(gate.clone());
@@ -145,7 +157,7 @@ fn t_life_03_reentrant_restart_waits_for_async_rollback() {
                         })?;
                         Err(CordisError::new(ErrorCode::Internal, "setup boom"))
                     });
-                    assert!(outcome.is_err());
+                    setup_failed.set(outcome.is_err());
                     Ok(())
                 })
             }),
@@ -154,6 +166,7 @@ fn t_life_03_reentrant_restart_waits_for_async_rollback() {
         .unwrap();
 
     driver.run_until_stalled();
+    assert!(setup_failed.get(), "同步 setup 失败把错误上抛给调用方");
     assert_eq!(fiber.state(), FiberState::Active);
     assert!(log.borrow().is_empty(), "异步回滚卡在闸上");
 
@@ -289,13 +302,16 @@ fn t_life_06_registration_allowed_while_pending_or_loading() {
     // LOADING：apply 期间注册
     let registered = Rc::new(Cell::new(false));
     let registered_in = registered.clone();
+    // 观察到的状态带出来断言（R15：apply 里的 assert 会被 panic 收口吃掉）。
+    let observed = Rc::new(RefCell::new(None));
+    let observed_in = observed.clone();
     let loading = root
         .plugin(
             TestPlugin::new("loading-child", move |ctx| {
                 let registered = registered_in.clone();
+                let observed = observed_in.clone();
                 Box::pin(async move {
-                    let state_while_applying = ctx.fiber().state();
-                    assert_eq!(state_while_applying, FiberState::Loading);
+                    *observed.borrow_mut() = Some(ctx.fiber().state());
                     let outcome = ctx.effect("during-loading", |_scope| Ok(Disposer::noop()));
                     registered.set(outcome.is_ok());
                     Ok(())
@@ -305,6 +321,11 @@ fn t_life_06_registration_allowed_while_pending_or_loading() {
         )
         .unwrap();
     assert!(driver.block_on(loading.await_settled()).is_ok());
+    assert_eq!(
+        *observed.borrow(),
+        Some(FiberState::Loading),
+        "apply 期间是 Loading"
+    );
     assert!(registered.get(), "Loading 期间注册合法");
     assert_eq!(loading.state(), FiberState::Active);
     assert_eq!(loading.effects().len(), 1);
@@ -363,10 +384,10 @@ fn t_life_10_loading_parent_joins_child_cleanup_started_before_snapshot() {
     assert_eq!(fiber.state(), FiberState::Disposed);
 }
 
-/// B1（返工）：同步 effect setup 里的 panic 要被收口成「setup 失败」并回滚，
+/// 同步 effect setup 里的 panic 要被收口成「setup 失败」并回滚（评审 B1），
 /// 不能留下 setup 永不完成的节点（否则 owner 的卸载会永久 join 在 setup 屏障上）。
 #[test]
-fn b1_sync_effect_setup_panic_converges_and_rolls_back() {
+fn sync_effect_setup_panic_converges_and_rolls_back() {
     let driver = TestDriver::new();
     let root = driver.context();
     let log = Rc::new(RefCell::new(Vec::<&'static str>::new()));

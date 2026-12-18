@@ -2,8 +2,13 @@
 //! 判据来源：docs/tech/m1-kernel-design-v1.1.md §10.1 的 S-FAIL 组，按顺序编号。
 //! S-FAIL-02（internal/status 事件）与 S-FAIL-03（T-LIFE-09 的通知隔离）不在本卡。
 //!
-//! 返工补的：apply 里先注册 effect 再 panic 的时序（M4）、清理 panic 与异步 setup panic
-//! 的收口与日志（M2 ① / ②）、转移任务 panic 的收口（M2 ③）。
+//! 不在 S-FAIL 表里的三条（来源是评审意见，编号留在 PR 描述里）：
+//!
+//! | 用例 | 钉的东西 |
+//! | --- | --- |
+//! | `sync_cleanup_panic_is_isolated_and_logged` | 同步清理 panic 被收口 + 记 `plugin.panicked`，其它清理照常（评审 M2 ①） |
+//! | `async_setup_and_async_cleanup_panics_are_isolated_and_logged` | 异步 setup / 异步清理的 panic 也收口并记日志（评审 M2 ②） |
+//! | `transition_task_panic_is_contained` | 转移任务 panic 收口：记日志、记 Failed、清 inertia 并回滚本轮 effect（评审 M2 ③） |
 
 mod support;
 
@@ -166,9 +171,9 @@ fn s_fail_04_apply_panic_becomes_failed_and_kernel_keeps_working() {
     );
 }
 
-/// M2 ①（返工）：同步清理里的 panic 被收口、记 `plugin.panicked`，其它清理照常跑。
+/// 同步清理里的 panic 被收口、记 `plugin.panicked`，其它清理照常跑（评审 M2 ①）。
 #[test]
-fn m2_sync_cleanup_panic_is_isolated_and_logged() {
+fn sync_cleanup_panic_is_isolated_and_logged() {
     let driver = TestDriver::new();
     let root = driver.context();
     let sink = RecordingSink::new();
@@ -212,9 +217,9 @@ fn m2_sync_cleanup_panic_is_isolated_and_logged() {
     );
 }
 
-/// M2 ②（返工）：异步清理 future 与异步 setup 任务里的 panic 也要被收口并记日志。
+/// 异步清理 future 与异步 setup 任务里的 panic 也要被收口并记日志（评审 M2 ②）。
 #[test]
-fn m2_async_setup_and_async_cleanup_panics_are_isolated_and_logged() {
+fn async_setup_and_async_cleanup_panics_are_isolated_and_logged() {
     let driver = TestDriver::new();
     let root = driver.context();
     let sink = RecordingSink::new();
@@ -301,13 +306,13 @@ fn m2_async_setup_and_async_cleanup_panics_are_isolated_and_logged() {
     );
 }
 
-/// M2 ③（返工）：转移任务里的一次 unwind 也要收口——记日志、把 fiber 记成 Failed，
+/// 转移任务里的一次 unwind 也要收口——记日志、把 fiber 记成 Failed（评审 M2 ③），
 /// 并且不能把 inertia 永久留成 Some（否则后续 `await_settled` 全挂）。
 ///
 /// 触发的入口是真实的公共 API：`Config::to_raw` 在激活收尾时被调用，它一 panic 就落在
 /// 转移任务里。
 #[test]
-fn m2_transition_task_panic_is_contained() {
+fn transition_task_panic_is_contained() {
     #[derive(Clone)]
     struct ExplodingConfig;
 

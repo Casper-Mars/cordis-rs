@@ -8,7 +8,12 @@ use crate::error::ConfigError;
 ///
 /// 需要 `Clone`：同一 fiber 每次激活都要把配置交给 `Plugin::apply`（`restart()` / 依赖收敛会重跑）。
 pub trait Config: Sized + Clone + 'static {
-    /// 校验并归一化原始配置文本。失败返回 `ConfigError`（外层转 `config.invalid`）。
+    /// 校验并归一化原始配置文本。
+    ///
+    /// # Errors
+    ///
+    /// 配置不合法时返回 `ConfigError`；调用方（`Fiber::update` / 激活）把它转成
+    /// `config.invalid`。
     fn validate(raw: &Value) -> Result<Self, ConfigError>;
 
     /// 把有效配置导出成配置原文（写 `Fiber::config_effective`，§6.4）。

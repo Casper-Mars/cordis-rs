@@ -1,7 +1,8 @@
 # AGENTS.md — cordis-rs
 
 > 面向在本仓库工作的 AI 编码代理与开发者。**先读这一份**，再翻设计文档与 wiki。
-> 当前无代码，事实源是 `docs/`；代码落地后事实源切到代码。
+> 事实源：内核语义以 `docs/` 为准，已落地的接口与行为以 `crates/cordis-core` 的代码 + 测试为准
+> （M1 第 1 张卡：对象模型已落地，服务表 / 事件 / 执行器是后续卡）。
 
 ## 1. 这是什么
 
@@ -23,6 +24,8 @@
 | `docs/roadmap.md` | 路线图 v0.3：M0–M3 + 可选扩展（目标 = cordis-v4） |
 | `wiki/` | 知识层：改哪儿 / 别碰哪儿 / 为什么。入口 `wiki/index.md`；锚点 `路径#符号`，`make lint-wiki` 校验 |
 | `scripts/lint-wiki.sh` | wiki 自检脚本 |
+| `crates/cordis-core/` | 内核对象模型 crate：`src/` 10 个模块 + `tests/` 8 个用例文件（行为基线 T-LIFE-* / S-*、签名用例、句柄释放）（M1 第 1 张卡） |
+| `Makefile` / `rust-toolchain.toml` / `.github/workflows/ci.yml` | 人用的 make 入口、工具链 pin、CI（lint / test 两个 job） |
 | `AGENTS.md` | 本文件：Agent/贡献者导航与规则 |
 
 ## 3. 常用命令
@@ -37,7 +40,7 @@ docker exec -e CARGO_TARGET_DIR=/target -w /work/<worktree 相对 repos 的路�
 cargo fmt --all -- --check                              # 风格门：rustfmt 默认风格（仓库不放 rustfmt.toml）
 cargo clippy --workspace --all-targets -- -D warnings   # lint 门：warning 也当红
 cargo doc --workspace --no-deps                         # 文档门：rustdoc 断链会红
-cargo build -p cordis-core                              # 构建内核 crate（见下面的拒绝项）
+cargo build -p cordis-core                              # 构建内核 crate（拒绝项：`missing_docs` / `missing_debug_implementations` / `forbid(unsafe_code)`，见本文件 §3 末尾）
 cargo test -p cordis-core                               # 行为基线用例（T-LIFE-* / S-*）与签名用例（API-*）
 cargo tree -p cordis-core -e normal                     # 依赖边界：只有 std + futures trait + serde_json，无 tokio / 异步运行时 / HTTP
 make lint-wiki                                          # docs/wiki/*.md 与 wiki/index.md 锚点存活（agent 容器里直接跑，不需要 toolchain）
@@ -73,7 +76,8 @@ clippy / doc / `make lint-wiki`；`test` job：build / test），在 push 到 ma
 
 ## 5. 当前阶段与工作方式
 
-- M0 已完成（2026-12-17）：产出 `docs/parity.md`、`docs/test-baseline.md`、`docs/embedding-contract.md`；下一步 M1（issue #2）。
+- M0 已完成（2026-12-17）：产出 `docs/parity.md`、`docs/test-baseline.md`、`docs/embedding-contract.md`。
+- M1 进行中：`crates/cordis-core` 的对象模型（Context 树 / Fiber 六态 / Effect / inject / Plugin / Config / Logger / `LocalSpawner`）已落地在 `task/m1_dev_core`（PR #9，base `feature/cordis-rs-2`）；服务注册表、`internal/*` 事件、执行器（`cordis-runtime`）与 hello plugin 是后续卡。
 - 2026-12-17 边界收口（D14）：目标收回到 cordis-v4，里程碑与 issue 已重审（`docs/roadmap.md` §12）。
 - 未决问题见 `wiki/decisions.md`（Open 区）；未确认前不要按猜测写实现。
 - 改设计/路线图/分发方案时：同步改 `docs/*.md`，再改 `wiki/` 对应页；新 wiki 页必须登记到 `wiki/index.md`。

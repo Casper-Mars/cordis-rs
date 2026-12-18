@@ -73,9 +73,11 @@
 //!     let waker: Waker = Arc::new(Noop).into();
 //!     let mut cx = TaskContext::from_waker(&waker);
 //!     let mut fut = Box::pin(fut);
-//!     loop {
+//!     // 上限 + panic：语义一变要报错，而不是把 doctest 挂死（评审 R17）。
+//!     for _ in 0..10_000 {
 //!         if let Poll::Ready(value) = fut.as_mut().poll(&mut cx) { return value; }
 //!     }
+//!     panic!("block_on: 未来在 10000 次轮询内没有完成");
 //! }
 //!
 //! let root = Context::root();

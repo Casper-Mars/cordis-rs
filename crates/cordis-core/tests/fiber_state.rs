@@ -1,5 +1,15 @@
 //! S-STATE-01–06：Fiber 六态与转移（K4、K3）。
 //! 判据来源：docs/tech/m1-kernel-design-v1.1.md §10.1 的 S-STATE 组，按顺序编号。
+//!
+//! | 用例 | 钉的东西 |
+//! | --- | --- |
+//! | `s_state_01_six_state_transition_matrix` | 六态转移矩阵（可达转移逐条断言） |
+//! | `s_state_02_superseded_activation_does_not_overwrite_new_target` | 被取代的激活不覆盖新目标 |
+//! | `s_state_03_failed_recovers_only_through_update` | Failed 只能 update() 恢复 |
+//! | `s_state_04_restart_and_dispose_semantics` | restart / dispose 语义与 dispose 之后的拒绝 |
+//! | `s_state_05_root_fiber_dispose_equals_restart` | 根 fiber 的 dispose == restart |
+//! | `s_state_06_await_settled_rethrows_startup_error` | await_settled 重抛启动错误 |
+//! | `dispose_reports_disposed_before_the_transition_task_runs` | dispose 清 uid 后、转移没跑完时 state() 就给 Disposed |
 
 mod support;
 
@@ -117,13 +127,17 @@ fn s_state_01_six_state_transition_matrix() {
     // ⑤ Loading → Failed，然后 Failed → Loading → Active（只有 update 能恢复）
     let calls = Rc::new(Cell::new(0u32));
     let calls_in = calls.clone();
+    // 观察到的状态带出来断言（R15：apply 里的 assert 会被 panic 收口吃掉）。
+    let observed = Rc::new(RefCell::new(Vec::<FiberState>::new()));
+    let observed_in = observed.clone();
     let failing = root
         .plugin(
             TestPlugin::new("fails-once", move |ctx| {
                 let calls = calls_in.clone();
+                let observed = observed_in.clone();
                 let state = ctx.fiber().state();
                 Box::pin(async move {
-                    assert_eq!(state, FiberState::Loading);
+                    observed.borrow_mut().push(state);
                     let n = calls.get() + 1;
                     calls.set(n);
                     if n == 1 {
@@ -140,6 +154,11 @@ fn s_state_01_six_state_transition_matrix() {
         )
         .unwrap();
     assert!(driver.block_on(failing.await_settled()).is_err());
+    assert_eq!(
+        observed.borrow().as_slice(),
+        &[FiberState::Loading],
+        "apply 期间是 Loading"
+    );
     assert_eq!(failing.state(), FiberState::Failed, "apply 失败 → Failed");
     assert!(driver.block_on(failing.update(json!({ "v": 1 }))).is_ok());
     assert_eq!(

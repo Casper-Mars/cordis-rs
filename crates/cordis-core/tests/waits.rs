@@ -1,8 +1,14 @@
-//! M3（返工）：core 的等待原语必须能被真实执行器唤醒。
+//! core 的等待原语必须能被真实执行器唤醒（评审 M3）。
 //!
 //! 这里用一个「只在被 wake 时才复 poll」的迷你执行器：第一次 poll 等不到，只有当 core 在信号
 //! 触发时真的 wake 了登记过的 waker，这个测试才会走到 Ready。若 `Signal` 不注册 waker，
 //! 这条测试会一直停在那次 poll 上（迭代上限里 panic）。
+//!
+//! | 用例 | 钉的东西 |
+//! | --- | --- |
+//! | `waits_are_woken_when_the_inertia_signal_fires` | await_settled 挂在 inertia 信号上，转移完成时被 wake（含没有执行器时等待点自己推进） |
+//! | `dispose_waits_are_woken_by_the_executor` | dispose 的等待方同样被 wake |
+//! | `update_schedules_a_single_transition_round` | 一次 update 只排一轮转移 |
 
 mod support;
 

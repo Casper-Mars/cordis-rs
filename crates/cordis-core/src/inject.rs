@@ -33,14 +33,17 @@ impl Inject {
     }
 
     /// 链表式追加，便于一处写完。
+    #[must_use]
     pub fn with(mut self, name: &str) -> Self {
         self.push(name);
         self
     }
 
     /// 声明的服务名（声明序）。
-    pub fn names(&self) -> &[Rc<str>] {
-        &self.names
+    ///
+    /// 给的是 `&str` 迭代器而不是 `&[Rc<str>]`：调用方只想读名字，不该为了读一个名字去搬 `Rc`。
+    pub fn names(&self) -> impl Iterator<Item = &str> + '_ {
+        self.names.iter().map(|name| &**name)
     }
 
     /// 是否声明了某个服务。
@@ -62,7 +65,6 @@ impl From<&[&str]> for Inject {
 
 impl From<Vec<&str>> for Inject {
     fn from(names: Vec<&str>) -> Self {
-        let refs: Vec<&str> = names;
-        Inject::of(&refs)
+        Inject::of(&names)
     }
 }

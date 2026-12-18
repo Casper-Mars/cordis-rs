@@ -42,7 +42,7 @@ struct DisposerInner {
     cleanup: RefCell<Option<Cleanup>>,
     running: RefCell<Option<LocalBoxFuture<'static, ()>>>,
     /// panic 收口时的日志钩子（内核归属的清理都带；用户自己造的 Disposer 可以不带）。
-    panic_hook: RefCell<Option<Rc<dyn Fn()>>>,
+    panic_hook: RefCell<Option<PanicHook>>,
     /// 内核归属的 effect 节点：`is_disposed` 要连它的清理状态一起看
     /// （owner fiber 卸载也会跑这条清理，没人再调这个 Disposer）。
     effect: RefCell<Option<Weak<EffectNode>>>,
@@ -88,7 +88,7 @@ impl Disposer {
     }
 
     /// 挂一个 panic 收口时的日志钩子（内核归属的清理用；只装第一个）。
-    pub(crate) fn with_panic_hook(self, hook: Rc<dyn Fn()>) -> Self {
+    pub(crate) fn with_panic_hook(self, hook: PanicHook) -> Self {
         let mut slot = self.inner.panic_hook.borrow_mut();
         if slot.is_none() {
             *slot = Some(hook);
@@ -129,10 +129,10 @@ impl Disposer {
     }
 
     /// effect 节点的清理句柄：dispose 这个 Disposer 等于清掉该 effect 的整棵子树。
-    pub(crate) fn for_effect(node: Rc<EffectNode>, hook: Rc<dyn Fn()>) -> Self {
+    pub(crate) fn for_effect(node: &Rc<EffectNode>, hook: PanicHook) -> Self {
         let handle =
             Self::from_future(EffectCleanupWait { node: node.clone() }).with_panic_hook(hook);
-        *handle.inner.effect.borrow_mut() = Some(Rc::downgrade(&node));
+        *handle.inner.effect.borrow_mut() = Some(Rc::downgrade(node));
         handle
     }
 }
@@ -157,10 +157,10 @@ impl std::fmt::Debug for Disposer {
 }
 
 impl DisposerInner {
-    fn log_panic(&self) {
+    fn log_panic(&self, payload: &str) {
         let hook = self.panic_hook.borrow().clone();
         if let Some(hook) = hook {
-            hook();
+            hook(payload);
         }
     }
 
@@ -182,9 +182,11 @@ impl DisposerInner {
                 true
             }
             Some(Cleanup::Sync(run)) => {
-                // 清理 panic 被收口并记日志（§7.3：apply / 清理 panic 都算 plugin.panicked）。
-                if catch_unwind(AssertUnwindSafe(run)).is_err() {
-                    self.log_panic();
+                // 为什么 `AssertUnwindSafe` 可靠（R5）：清理闭包只在这一次调用里被 consume，
+                // unwind 之后它已经没了；下面照样 `finish()` 把状态收成 Done 并发信号，
+                // 等待方看到的是「清理结束」，不会读到半写的 Disposer 状态。
+                if let Err(payload) = catch_unwind(AssertUnwindSafe(run)) {
+                    self.log_panic(&crate::kernel::panic_message(&*payload));
                 }
                 self.finish();
                 true
@@ -214,6 +216,10 @@ impl DisposerInner {
 }
 
 /// `Disposer::dispose` 返回的等待句柄。
+///
+/// `#[must_use]`：`d.dispose();`（不 await、不 drop）会静默丢掉这次等待（R3）——
+/// `impl Future` 有 trait 级 must_use，具体结构体没有，所以这里显式标上。
+#[must_use = "dispose() 返回的等待句柄要 await 或显式 drop，否则这次等待会被静默丢掉"]
 pub struct DisposerFuture {
     inner: Rc<DisposerInner>,
 }
@@ -261,15 +267,21 @@ impl Future for DisposerFuture {
                 *self.inner.running.borrow_mut() = running;
                 Poll::Pending
             }
-            Some(Err(_)) => {
+            Some(Err(payload)) => {
                 // 异步清理 panic：收口 + 记日志，状态照常收尾（M2 ②）。
-                self.inner.log_panic();
+                // 为什么 `AssertUnwindSafe` 可靠（R5）：被 poll 的清理 future 一旦 unwind 就被丢掉
+                // （`running` 不再放回），紧接着 `finish()` 把状态收成 Done 并唤醒等待方。
+                self.inner
+                    .log_panic(&crate::kernel::panic_message(&*payload));
                 self.inner.finish();
                 Poll::Ready(())
             }
         }
     }
 }
+
+/// panic 收口时的日志钩子：参数是 panic 载荷里取出来的一句话（`panic_message`）。
+pub(crate) type PanicHook = Rc<dyn Fn(&str)>;
 
 /// effect setup 的状态（§6.5 的 setup 屏障）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -358,12 +370,16 @@ impl EffectNode {
     }
 
     /// 记一条 `plugin.panicked` 日志（panic 收口用）。
-    fn log_panic(&self, what: &str) {
+    /// 记一条 `plugin.panicked` 日志（带上 panic 载荷里的人话）。
+    fn log_panic(&self, what: &str, payload: &str) {
         if let Some(cell) = self.owner.upgrade() {
             Logger::new(Rc::from("cordis.effect"), cell.uid(), cell.kernel.clone()).log_error_code(
                 LogLevel::Error,
                 ErrorCode::PluginPanicked,
-                format!("{what} of effect {} panicked", self.label),
+                format!(
+                    "{what} of effect {label} panicked: {payload}",
+                    label = self.label
+                ),
             );
         }
     }
@@ -393,6 +409,12 @@ impl EffectScope {
     }
 
     /// 在本 effect 下注册一个同步子 effect。失败时逆序回滚已收集的清理并上抛错误（T-LIFE-02）。
+    ///
+    /// # Errors
+    ///
+    /// - `lifecycle.inactive_effect`：注册门关闭（fiber 正在卸载或已 dispose）。
+    /// - `plugin.panicked`：`init` 里 panic（已回滚）。
+    /// - 其余错误原样上抛 `init` 返回的错误。
     pub fn effect<F>(&self, label: &str, init: F) -> Result<Disposer, CordisError>
     where
         F: FnOnce(&EffectScope) -> Result<Disposer, CordisError>,
@@ -402,7 +424,10 @@ impl EffectScope {
 
     /// 在本 effect 下注册一个异步子 effect（注册先于 setup）。
     ///
-    /// 注册门失败返回 `lifecycle.inactive_effect`（M1：拒绝必须可观察）。
+    /// # Errors
+    ///
+    /// - `lifecycle.inactive_effect`：注册门关闭（fiber 正在卸载或已 dispose；M1：拒绝必须可观察）。
+    /// - 执行器拒绝接收 setup 任务时原样上抛它的错误（节点已收敛成 setup 失败）。
     pub fn effect_async<F>(&self, label: &str, init: F) -> Result<Disposer, CordisError>
     where
         F: Future<Output = Result<Disposer, CordisError>> + 'static,
@@ -521,9 +546,11 @@ impl Future for EffectCleanupWait {
                 *node.cleanup_future.borrow_mut() = fut;
                 Poll::Pending
             }
-            Some(Err(_)) => {
+            Some(Err(payload)) => {
                 // 清理里的 unwind：记日志 + 收口，不穿透等待方，其它清理照常进行（K6 失败隔离）。
-                node.log_panic("cleanup");
+                // 为什么 `AssertUnwindSafe` 可靠（R5）：这个 future 随后就被丢掉，`finish_effect_cleanup`
+                // 把节点状态收成 Done 并唤醒等待方，没人再 poll 它。
+                node.log_panic("cleanup", &crate::kernel::panic_message(&*payload));
                 finish_effect_cleanup(node);
                 Poll::Ready(())
             }
@@ -533,18 +560,16 @@ impl Future for EffectCleanupWait {
 
 /// 触发一个 effect 节点的清理（幂等），返回它的完成信号。
 pub(crate) fn trigger_effect_cleanup(node: &Rc<EffectNode>) -> Rc<Signal<()>> {
-    {
+    let sig = {
         let mut state = node.cleanup.borrow_mut();
         match &*state {
-            EffectCleanupState::Done(sig) => return sig.clone(),
-            EffectCleanupState::Running(sig) => return sig.clone(),
+            // 已经触发过（在跑 / 已完成）：join 同一次清理。
+            EffectCleanupState::Done(sig) | EffectCleanupState::Running(sig) => return sig.clone(),
             EffectCleanupState::Live => {}
         }
-        *state = EffectCleanupState::Running(Signal::new());
-    }
-    let sig = match &*node.cleanup.borrow() {
-        EffectCleanupState::Running(sig) => sig.clone(),
-        _ => unreachable!("cleanup state 刚被设为 Running"),
+        let sig = Signal::new();
+        *state = EffectCleanupState::Running(sig.clone());
+        sig
     };
     // 清理顺序：等 setup 屏障 → 子清理逆序串行 → 自己的 disposer（§6.5 + PR §4 的 m4 口径）。
     let node_for_future = node.clone();
@@ -570,14 +595,16 @@ fn poll_effect_cleanup_once(node: &Rc<EffectNode>) {
     if let Some(inner) = fut.as_mut() {
         let waker = noop_waker();
         let mut cx = TaskContext::from_waker(&waker);
+        // 为什么 `AssertUnwindSafe` 可靠（R5）：这里的 poll 只是把「同步清理」就地跑完，
+        // 一旦 unwind 就丢弃这个 future 并把节点收成 Done，不会在 unwind 之后再用它。
         match catch_unwind(AssertUnwindSafe(|| inner.as_mut().poll(&mut cx))) {
             Ok(Poll::Ready(())) => {
                 finish_effect_cleanup(node);
                 return;
             }
             Ok(Poll::Pending) => {}
-            Err(_) => {
-                node.log_panic("cleanup");
+            Err(payload) => {
+                node.log_panic("cleanup", &crate::kernel::panic_message(&*payload));
                 finish_effect_cleanup(node);
                 return;
             }
@@ -604,16 +631,24 @@ fn finish_effect_cleanup(node: &Rc<EffectNode>) {
 }
 
 /// 清理 panic 时的日志钩子（绑定 fiber 与 effect label）。
-fn panic_hook(cell: &Rc<FiberCell>, label: &str) -> Rc<dyn Fn()> {
-    let kernel = cell.kernel.clone();
+/// 清理 panic 时的日志钩子。
+///
+/// **只持 `Weak`**：钩子挂在 `Disposer` 上、`Disposer` 挂在 effect 节点上，如果钩子持强
+/// `Rc<KernelState>`，就凑成 `node → own → disposer → hook → kernel → spawner → 队列 → node`
+/// 的强环（M1）。升级拿不到就说明内核已经没人持有，这时也没有 sink 可写，直接跳过。
+fn panic_hook(cell: &Rc<FiberCell>, label: &str) -> PanicHook {
+    let kernel = Rc::downgrade(&cell.kernel);
     let owner = Rc::downgrade(cell);
     let label: Rc<str> = Rc::from(label);
-    Rc::new(move || {
+    Rc::new(move |payload: &str| {
+        let Some(kernel) = kernel.upgrade() else {
+            return;
+        };
         let uid = owner.upgrade().and_then(|cell| cell.uid());
-        Logger::new(Rc::from("cordis.effect"), uid, kernel.clone()).log_error_code(
+        Logger::new(Rc::from("cordis.effect"), uid, kernel).log_error_code(
             LogLevel::Error,
             ErrorCode::PluginPanicked,
-            format!("cleanup of effect {label} panicked"),
+            format!("cleanup of effect {label} panicked: {payload}"),
         );
     })
 }
@@ -645,10 +680,15 @@ where
     };
     // B1：setup 内的 panic 也要收敛成「setup 失败」，不能让节点停在 setup=Pending
     //（否则 run_unload 会永久 join 在 setup 屏障上）。
-    let outcome = catch_unwind(AssertUnwindSafe(|| init(&scope))).unwrap_or_else(|_| {
+    // 为什么 `AssertUnwindSafe` 可靠（R5）：`init` 是 `FnOnce`，这一次调用里就 consume 掉了；
+    // unwind 之后我们立刻把节点收敛成 setup 失败并摘表回滚，不会再碰 `scope` 或节点半写状态。
+    let outcome = catch_unwind(AssertUnwindSafe(|| init(&scope))).unwrap_or_else(|payload| {
         Err(CordisError::new(
             ErrorCode::PluginPanicked,
-            format!("effect {label} setup panicked"),
+            format!(
+                "effect {label} setup panicked: {}",
+                crate::kernel::panic_message(&*payload)
+            ),
         ))
     });
 
@@ -658,13 +698,13 @@ where
             let own = own.with_panic_hook(hook.clone());
             *node.own.borrow_mut() = Some(own);
             node.finish_setup(SetupState::Done);
-            Ok(Disposer::for_effect(node, hook))
+            Ok(Disposer::for_effect(&node, hook))
         }
         Err(error) => {
             node.finish_setup(SetupState::Failed);
             // 回滚：从归属列表移除条目 + 逆序清已收集的清理（T-LIFE-02）。
             detach_effect(ctx, &node);
-            rollback_effect(node, &cell);
+            rollback_effect(&node, &cell);
             Err(error)
         }
     }
@@ -689,36 +729,40 @@ where
     let node = EffectNode::new(label, &cell, cell.effect_generation(), parent_id);
     attach_effect(ctx, owner, node.clone());
 
-    let setup_node = node.clone();
-    let setup_cell = cell.clone();
     let hook = panic_hook(&cell, label);
+    // 停放 / 排队的 setup 任务**只持 Weak**：节点保住任务、任务不能再保住节点（M1）。
+    let setup_node = Rc::downgrade(&node);
+    let setup_cell = Rc::downgrade(&cell);
     let setup_task: LocalBoxFuture<'static, ()> = Box::pin({
         let hook = hook.clone();
         async move {
             // 异步 setup 的 panic 也收口成「setup 失败」（M2 ②），不穿透任务队列。
             let outcome = guard_result(init).await;
+            // setup 跑完之后再升级：fiber 已经没人持有时，这次 setup 没有落点，直接结束。
+            let (Some(node), Some(cell)) = (setup_node.upgrade(), setup_cell.upgrade()) else {
+                return;
+            };
             match outcome {
                 Ok(own) => {
                     let own = own.with_panic_hook(hook);
-                    *setup_node.own.borrow_mut() = Some(own);
-                    setup_node.finish_setup(SetupState::Done);
+                    *node.own.borrow_mut() = Some(own);
+                    node.finish_setup(SetupState::Done);
                 }
                 Err(error) => {
-                    setup_node.finish_setup(SetupState::Failed);
+                    node.finish_setup(SetupState::Failed);
                     // setup 是未来且失败 → 回滚 + logger.error，不改 fiber 状态（§6.5）。
-                    if let Some(cell) = setup_node.owner.upgrade() {
-                        Logger::new(Rc::from("cordis.effect"), cell.uid(), cell.kernel.clone())
-                            .log_error_code(
-                                LogLevel::Error,
-                                error.code,
-                                format!(
-                                    "effect {} setup failed: {}",
-                                    setup_node.label, error.message
-                                ),
-                            );
-                    }
-                    detach_effect_from_cell(&setup_cell, &setup_node);
-                    rollback_effect(setup_node, &setup_cell);
+                    Logger::new(Rc::from("cordis.effect"), cell.uid(), cell.kernel.clone())
+                        .log_error_code(
+                            LogLevel::Error,
+                            error.code,
+                            format!(
+                                "effect {label} setup failed: {message}",
+                                label = node.label,
+                                message = error.message
+                            ),
+                        );
+                    detach_effect_from_cell(&cell, &node);
+                    rollback_effect(&node, &cell);
                 }
             }
         }
@@ -729,17 +773,17 @@ where
         Err(error) => {
             node.finish_setup(SetupState::Failed);
             detach_effect_from_cell(&cell, &node);
-            rollback_effect(node, &cell);
+            rollback_effect(&node, &cell);
             return Err(error);
         }
     }
-    Ok(Disposer::for_effect(node, hook))
+    Ok(Disposer::for_effect(&node, hook))
 }
 
 /// 回滚一个 setup 失败的节点：就地跑同步清理，剩下的（异步清理）交给 owner 的卸载 join。
-fn rollback_effect(node: Rc<EffectNode>, cell: &Rc<FiberCell>) {
-    let sig = trigger_effect_cleanup(&node);
-    poll_effect_cleanup_once(&node);
+fn rollback_effect(node: &Rc<EffectNode>, cell: &Rc<FiberCell>) {
+    let sig = trigger_effect_cleanup(node);
+    poll_effect_cleanup_once(node);
     if sig.is_fired() {
         return;
     }
@@ -771,17 +815,17 @@ fn hand_off(
 
 /// 给执行器一个驱动这次清理的机会（没有执行器时不排任务：清理 future 就在节点上，
 /// 由等待点或 owner 的卸载 join 推进——与 setup 的「停放」是同一条口径）。
-fn drive_with_executor(kernel: &Rc<KernelState>, node: Rc<EffectNode>) {
+fn drive_with_executor(kernel: &Rc<KernelState>, node: &Rc<EffectNode>) {
     match kernel.spawn(Box::pin(EffectCleanupWait { node: node.clone() })) {
-        SpawnOutcome::Spawned => {}
-        SpawnOutcome::Parked(_) => {}
+        // 交给执行器，或没有执行器（等待点 / owner 的卸载会推进）——两种都不用这里再做什么。
+        SpawnOutcome::Spawned | SpawnOutcome::Parked(_) => {}
         SpawnOutcome::Rejected(error) => {
             kernel.logger("cordis.effect").log_error_code(
                 LogLevel::Error,
                 error.code,
                 format!(
-                    "spawner rejected the cleanup driver of effect {}",
-                    node.label
+                    "spawner rejected the cleanup driver of effect {label}",
+                    label = node.label
                 ),
             );
         }
@@ -801,6 +845,10 @@ fn detach_effect(ctx: &Context, node: &Rc<EffectNode>) {
 }
 
 /// 从 fiber 顶层列表与父 effect 的子列表里都摘掉（两处都查，避免记错归属）。
+///
+/// 代价：每次摘表都走一遍整棵 effect 树（各层 `retain` + 逐层 clone `Rc`），n 个顶层 effect
+/// 顺序清理是 O(n²) 次扫描。当前规模（单 fiber 数个 effect）无感，所以先不按 `node.parent`
+/// 定位所属层；等 effect 数量上规模再改成按父指针定位（R9）。
 fn detach_effect_from_cell(cell: &Rc<FiberCell>, node: &Rc<EffectNode>) {
     cell.effects
         .borrow_mut()
