@@ -44,7 +44,9 @@ cargo test -p cordis-core                               # 行为基线（T-LIFE-
 cargo test -p cordis-runtime                            # 执行器（S-EXEC / S-FAIL-02）、签名用例与 hello plugin 示例测试
 cargo test --workspace                                  # 全量回归：core + runtime 的用例与 doctest
 cargo run -p cordis-runtime --example hello             # hello plugin 示例：装载 → 触发事件 → 卸载 → 打印清理观察面
-cargo tree -p cordis-core -e normal                     # 依赖边界：只有 std + futures trait + serde_json，无 tokio / 异步运行时 / HTTP
+cargo tree -p cordis-core -e normal                     # 依赖边界：std + futures trait + serde / serde_json + cordis-core-macros；无 tokio / 异步运行时 / HTTP / fs
+cargo tree -p cordis-loader -e normal                   # 依赖边界：无 tokio、无 fs crate（文件读写走注入接口）
+cargo test -p cordis-loader                             # loader：entry 树 / patch / include / YAML / 解析 / 观察
 make lint-wiki                                          # 仓库根 wiki/ 与 wiki/index.md 锚点存活（不需要 toolchain）
 git log --oneline -10
 ```
@@ -58,8 +60,7 @@ clippy / doc / `make lint-wiki`；`test` job：build / test），在 push 到 ma
 `lint` / `ci` / `lint-wiki`；`lint` = wiki + fmt-check + clippy + doc，`ci` 再串 build + test），
 需要一个有 cargo 的环境；agent 不用它。
 
-工作区：仓库根 `Cargo.toml` 是 workspace，成员为 `crates/cordis-core` 与 `crates/cordis-runtime`
-（依赖方向单向：runtime → core）。crate 根开
+工作区：仓库根 `Cargo.toml` 是 workspace，成员为 `crates/cordis-core`、`crates/cordis-core-macros`、`crates/cordis-loader` 与 `crates/cordis-runtime`（方向单向：`runtime → loader → core`，`core → core-macros`；`cordis-core-macros` 不依赖任何运行时 crate）。crate 根开
 `#![deny(missing_docs)]`、`#![deny(missing_debug_implementations)]` 与 `#![forbid(unsafe_code)]`；
 公开的错误类型（`ErrorCode` / `CordisError`）带 `#[non_exhaustive]`，外部按 `_` 分支匹配、
 用 `CordisError::new` 构造。
@@ -75,7 +76,7 @@ clippy / doc / `make lint-wiki`；`test` job：build / test），在 push 到 ma
 3. **配置两段式**：惰性求值（inject 就绪后）+ volatile 不 remount。
 4. **动态后端隔离**：内核只依赖 `PluginLoader`；移除 Tier 2 仍可编译运行。
 5. **不逐行翻译 JS**：不实现 Proxy/GC/`this`/模块缓存；不让 JSON/.so 做主干。
-6. **内核不认宿主能力**：LLM / Storage / Workspace / ToolExecutor / ApprovalPolicy / Secrets / Telemetry / Clock 都不进内核（Host Ports 属 dsh 产品层，已后置）；内核与内核插件不得直接调 `std::fs` / `std::process` / HTTP。
+6. **内核不认宿主能力**：LLM / Storage / Workspace / ToolExecutor / ApprovalPolicy / Secrets / Telemetry / Clock 都不进内核（Host Ports 属 dsh 产品层，已后置）；内核与内核插件不得直接调 `std::fs` / `std::process` / HTTP。loader 取文件走**注入的 `FileStore` 接口**（默认实现 `cordis-runtime::StdFileStore`，测试用内存实现），`cordis-loader` 里不出现 `std::fs`；本不变式不为 loader 新增例外。
 
 ## 5. 工作方式与约定
 
