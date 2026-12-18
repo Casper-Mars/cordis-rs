@@ -7,7 +7,7 @@
 | 里程碑 | 内容 | Issue |
 |---|---|---|
 | M0 | Parity Ledger 能力账本 | #1（已关闭） |
-| M1 | 内核：Context / Service / Event / Fiber / Effect + 单线程 runtime | #2 |
+| M1 | 内核：Context / Service / Event / Fiber / Effect + 单线程 runtime（**已完成**，五张卡验收通过） | #2 |
 | M2 | 配置系统 + Loader | #3 |
 | M3 | 核心插件（group / include / timer / logger-console）+ HMR | #4 |
 | 可选 A | Wasm Component 动态插件运行时（非目标，触发条件见 roadmap §6） | #5 |
@@ -31,4 +31,4 @@ M0 语义不可等价 → 暂停重评；M1 LocalSet 扛不住 → `spawn_blocki
 
 ## 当前状态
 
-M0 已完成（2026-12-17，issue #1 关闭）。M1 方案 v1.2 已与卡 1 实现对齐（`docs/tech/m1-kernel-design-v1.1.md`）；拆解见 `docs/plans/m1-tasks.md` v2；卡 1（`cordis-core` 对象模型）已实现、任务 PR 待合并，卡 2–5 未开始。范围修正与文档同步见 `docs/roadmap.md#12 本次重审记录（2026-12-17）`。
+M0 已完成（2026-12-17，issue #1 关闭）。M1 已完成验收（2026-12-18）：五张卡（对象模型 / 事件 / 服务表 / 执行器 / hello 示例与全量回归）全部实现并验收通过，退出条件（全量回归全绿 + hello plugin 示例）达成；技术方案 v1.3 已与 M1 卡 2–5 实现对齐（`docs/tech/m1-kernel-design-v1.1.md`）；卡 1–4 的任务 PR（9 / 11 / 12 / 13）已合入 `feature/cordis-rs-2`，卡 5 的任务 PR 14 待合并。拆解见 `docs/plans/m1-tasks.md` v2。范围修正与文档同步见 `docs/roadmap.md#12 本次重审记录（2026-12-17）`。

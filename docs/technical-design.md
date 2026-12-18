@@ -1,6 +1,6 @@
 # Rust 重写 Cordis V4 技术方案
 
-> 状态：草案 v0.2 · 2026-12-17（**目标收回到 cordis-v4**）
+> 状态：草案 v0.3 · 2026-12-18（**目标收回到 cordis-v4**；§4 / §4.1 / §6 / §12 按 M1 落地的 crate 切分改准——执行器在 `cordis-runtime`，`cordis-core` 不依赖 tokio）
 > 目标：用 Rust 重写 deepseek-harness 所用的 **Cordis V4**（`vendor/cordis` + `vendor/loader` + 自带插件 include / group / timer / hmr / logger-console）的全部核心能力，不追求逐行一比一翻译。
 > v0.2 变更：删去 dsh 产品层的目标与落地项（agent / session / preset / Host Ports / 引擎协议 facade / dsh 集成），见 [roadmap.md](roadmap.md) v0.3 §0 / §8 与 D14。
 
@@ -69,8 +69,10 @@ deepseek-harness 的框架层是 vendored 的 Cordis V4（TypeScript / Node）�
 ├──────────────────────────────────────────────────────┤
 │                    cordis-core                       │
 │  Context · ServiceRegistry · EventBus · Fiber ·      │
-│  Effect · Schema · Expr                              │
-│  （单线程逻辑运行时：tokio current_thread + LocalSet）  │
+│  Effect · Config · Logger 门面（不依赖 tokio）          │
+├──────────────────────────────────────────────────────┤
+│                    cordis-runtime                    │
+│      单线程执行器：tokio current_thread + LocalSet      │
 ├───────────────────────┬──────────────────────────────┤
 │  Tier 1 原生插件       │  Tier 2 动态插件（可选）       │
 │  进程内 Rust crate     │  wasm component / cdylib      │
@@ -80,7 +82,7 @@ deepseek-harness 的框架层是 vendored 的 Cordis V4（TypeScript / Node）�
 
 ### 4.1 内核：单线程逻辑运行时（关键决策）
 
-采用 `tokio` 当前线程运行时 + `LocalSet`，所有 Context / Fiber / Registry 状态为 `!Send`（`Rc` + `RefCell`）；只有 I/O 是异步。
+采用 `tokio` 当前线程运行时 + `LocalSet`，所有 Context / Fiber / Registry 状态为 `!Send`（`Rc` + `RefCell`）；只有 I/O 是异步。执行器落在独立的 `cordis-runtime` crate，**`cordis-core` 只声明 `LocalSpawner` 单方法 trait、不依赖 tokio**；tokio features 只有 `rt` / `sync` / `time`（不装 io 驱动、无多线程，设计 D-M1-15 / D-M1-41）。
 
 理由：
 
@@ -137,9 +139,9 @@ deepseek-harness 的框架层是 vendored 的 Cordis V4（TypeScript / Node）�
 ## 6. 建议的 crate 划分
 
 ```
-cordis-core     Context / ServiceRegistry / EventBus / Fiber / Effect / Schema / Expr
+cordis-core     Context / ServiceRegistry / EventBus / Fiber / Effect / Config / Logger 门面（不依赖 tokio）
 cordis-loader   Plan、Entry 树、Group/Include、Patch、Resolver、热重读
-cordis-runtime  单线程执行器、调度、观察/日志导出
+cordis-runtime  单线程执行器（tokio current_thread + LocalSet）、Runtime/RuntimeHandle、Logger sink 接线与阈值
 cordis-sdk      插件作者 API、derive 宏（Config、Plugin）
 cordis-wasm     可选：WIT 接口 + wasmtime 宿主 + guest SDK
 cordis-cdylib   可选：受信任动态库（句柄 ABI）
@@ -204,4 +206,4 @@ plugins/        group, include, timer, logger-console, hmr
 - **只交付内核层**：Context / Service / Event / Fiber / Effect / Plugin + loader。内核 headless、不含 UI、不含协议、不含数据库。
 - **日志走门面**（`ctx.logger`），宿主自己装输出；内核不依赖具体日志后端。
 - 原 v0.1 的「外壳 - 协议 - 内核」三层与 Host Ports（LLM / Storage / Workspace / ToolExecutor / ApprovalPolicy / Secrets / Telemetry）、引擎协议、C ABI 属**产品层设想，已后置**（不属本项目目标，见 [roadmap.md](roadmap.md) §8 与 D14）；背景留在 [embedding-compatibility.md](embedding-compatibility.md)（标注后置）。
-- 内核库对外的最小接口见 [embedding-contract.md](embedding-contract.md) v1.1（只含内核库 API）。
+- 内核库对外的最小接口见 [embedding-contract.md](embedding-contract.md) v1.3（只含内核库 API；M1 卡 1–5 的实现形态已对齐）。

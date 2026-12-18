@@ -1,6 +1,6 @@
-# 内核库 API 最小契约（cordis-v4）v1.2
+# 内核库 API 最小契约（cordis-v4）v1.3
 
-> 状态：v1.2 · 2026-12-18（**与 M1 卡 1 实现对齐**：`docs/tech/m1-kernel-design-v1.1.md` v1.2 §7.4 的 D-M1-09–D-M1-20；v1.1 的「只给内核库 API，协议与 Host Ports 移出」不变）
+> 状态：v1.3 · 2026-12-18（**与 M1 卡 1–5 实现对齐**：`docs/tech/m1-kernel-design-v1.1.md` v1.3 §7.4 的 D-M1-21–D-M1-50（卡 2–5）+ v1.2 的 D-M1-09–D-M1-20（卡 1）；v1.1 的「只给内核库 API，协议与 Host Ports 移出」不变）
 > 关联：[roadmap.md](roadmap.md)（目标与里程碑）· [parity.md](parity.md)（语义来源）· [technical-design.md](technical-design.md) · [test-baseline.md](test-baseline.md) · [wiki/decisions.md](../wiki/decisions.md)（D14）
 > 定位：本文件是「内核对外接口最小集合」的唯一出处。**只覆盖 cordis-v4（core + loader + 自带插件）**。
 
@@ -29,7 +29,7 @@
 | API-2 | `ServiceKey<T>`、`ctx.provide(key, impl) -> Disposer`、`ctx.get(key) -> Option<Rc<T>>`、`ctx.service(name)` | 服务注册、类型化查询与字符串动态查询 | K2 | M1 |
 | API-3 | `trait Plugin { type Config; fn inject(&self) -> Inject; fn apply(self: Rc<Self>, ctx, config) -> LocalBoxFuture<'static, Result<(), CordisError>>; }`、`ctx.plugin(plugin, config) -> Fiber`、`ctx.inject(deps, apply)` | 插件声明与装载；缺依赖保持 Pending；单插件失败不影响他人 | K3、K7 | M1 |
 | API-4 | `ctx.effect(label, init) -> Result<Disposer, CordisError>`、`ctx.effect_async(label, init) -> Result<Disposer, CordisError>`（M1：注册门被拒可观察）、`Disposer`（可异步清理） | 可逆 effect：注册即副作用、LIFO 清理、卸载期拒绝注册 | K5、K6 | M1 |
-| API-5 | `ctx.on / once / emit / parallel / serial / bail / waterfall`、`Event<T>`、`EventScope` | 五种派发、context 过滤、监听归属 fiber | K8、K9 | M1 |
+| API-5 | `ctx.on / once / emit / parallel / serial / bail / waterfall`（+ 额外入口 `on_with` / `waterfall_async`）、`Event<T>`、`EventScope`（`Unfiltered` / `Filtered{ctx}` 两形态，没有谓词）、`Hook`（`plain` / `query` / `waterfall`）、`EmitError` | 五种派发、context 过滤、监听归属 fiber；**M1 的 hook 全同步**（`parallel` / `serial` / `waterfall_async` 保留异步入口，await 立即就绪的工作）；`serial` / `bail` 返回 `Option<R>`（`Some` 即 bail 值）；`emit` / `parallel` 的错误聚成 `EmitError`，转 `CordisError` 用 `internal` 码、`details` 每条 `<code>: <message>` | K8、K9 | M1 |
 | API-6 | `Fiber::state() / error() -> Option<CordisError>`（克隆值）、`await_settled() / restart() / update(config) / dispose()` | 六态与转移；配置更新入口；失败原因可查询 | K3、K4、K10 | M1 |
 | API-7 | `trait Config: Sized + Clone + 'static { fn validate(raw: &Value) -> Result<Self, ConfigError>; fn to_raw(&self) -> Value; }` | 配置校验与默认值（volatile 标记与 schema = M2）；`Clone` 供重挂时重新交给 `apply`，`to_raw` 写 `config_effective` | K10 | M1（最小校验） |
 | API-8 | `ctx.logger(name) -> Logger`（error / warn / info / debug） | 日志门面（失败可观察） | K13 | M1（门面）；exporter 与级别过滤 = M3 |
@@ -38,9 +38,9 @@
 
 | 编号 | 接口（最小签名，示意） | 语义 | 语义来源 | 最小里程碑 |
 | --- | --- | --- | --- | --- |
-| API-9 | `Runtime::builder(RuntimeConfig).build()`、`runtime.handle()`、`runtime.root_context()`、`handle.shutdown()`；执行器经 `Context::root_with_spawner(spawner)` 注入 | Runtime 生命周期与优雅关闭；执行器接缝（内核只持 `Weak<dyn LocalSpawner>`，`Rc` 归宿主，宿主丢了执行器就退回等待点驱动） | K4、K5 | M1 |
-| API-10 | `handle.spawn_local(fut)`、`handle.run_on_reactor(closure)`、`handle.block_on(fut)` | 宿主把 !Send 的工作投到逻辑环上 | K4 | M1 |
-| API-11 | `RuntimeConfig { log_level }` | 宿主配置（M1 只有一个字段；其余随 loader / 产品层后移） | — | M1 |
+| API-9 | `Runtime::builder(RuntimeConfig).build()`、`runtime.handle()`、`runtime.root_context()`、`handle.shutdown()`；执行器经 `Context::root_with_spawner(spawner)` 注入；**额外 API**：`Runtime::shutdown` / `shutdown_timeout(Duration)` / `install_log_sink(Rc<dyn LogSink>)` / `config()`、`RuntimeHandle::shutdown_timeout(Duration)` | Runtime 生命周期与优雅关闭；执行器接缝（内核只持 `Weak<dyn LocalSpawner>`，`Rc` 归宿主，宿主丢了执行器就退回等待点驱动）；`RuntimeHandle` 是 `Send + Sync + Clone + Copy` 的纯数据句柄（编号 + 内核线程 id），`Runtime` 丢掉后回 `internal`；`shutdown` 返回手写 Future：`block_on` 驱动、或内核线程上别处 poll 时自驱动，**别的线程创建 / poll 是静默 no-op**（签名 `-> impl Future<Output = ()>` 没有错误码）；`shutdown_timeout` 到点返回但**不关执行器**（根 fiber 停在 `Unloading`，可再调 `shutdown` 接着等） | K4、K5 | M1 |
+| API-10 | `handle.spawn_local(fut)`、`handle.run_on_reactor(closure)`、`handle.block_on(fut)`；**额外 API**：`cordis_runtime::yield_now()`（驱动一轮逻辑环） | 宿主把 !Send 的工作投到逻辑环上；三个入口要求在建 `Runtime` 的那个线程（内核线程）上调用：错线程回 `lifecycle.wrong_thread`、`Runtime` 丢掉后回 `internal`、嵌套 `block_on`（任何已有 tokio 上下文）回 `internal` 不 panic；`spawn_local` / `run_on_reactor` 是「投出去 ≠ 立刻跑」 | K4 | M1 |
+| API-11 | `RuntimeConfig { log_level }`（`Default = info`；`new` / `with_log_level` 为额外入口）；**额外 API**：`cordis_runtime::threshold_sink(threshold, sink)` | 宿主配置（M1 只有一个字段；其余随 loader / 产品层后移）；阈值只在 `Runtime::install_log_sink` 那一层生效（门面 → `threshold_sink` → 宿主 sink；级别序 `error < warn < info < debug`，收「阈值及更重要的」）；宿主直接 `Context::install_log_sink` 时没有阈值过滤 | — | M1 |
 | API-17 | `CordisError`、`ErrorCode`（lifecycle / plugin / config / internal 分类，`code` 稳定可机读） | 统一错误类型 | K4 | M1 |
 
 ### 2.3 Loader 面（M2）
@@ -90,6 +90,7 @@
 
 ## 6 变更记录
 
+- **v1.3（2026-12-18）**：与 M1 卡 2–5 实现对齐。API-5 补全事件面实际形态（`EventScope` 两形态无谓词、M1 同步 hook、`serial` / `bail` 返回 `Option<R>`、`EmitError` 聚合口径、`on_with` / `waterfall_async` 额外入口）；API-9 / API-10 / API-11 按 `cordis-runtime` 的实际形态改写（`RuntimeHandle` 纯数据句柄、`shutdown` 的三条驱动路径与错线程静默 no-op、`shutdown_timeout` / `yield_now` / `threshold_sink` 额外 API 备注、阈值落点）。语义见 `docs/tech/m1-kernel-design-v1.1.md` §7.4 的 D-M1-21–D-M1-50。
 - **v1.2（2026-12-18）**：与 M1 卡 1 实现对齐。API-4 `effect_async` 返回 `Result<Disposer, CordisError>`（注册门被拒可观察）；API-6 补 `error()` 返回克隆值 `Option<CordisError>`；API-7 `Config` 加 `Clone + to_raw`；API-9 补 `Context::root_with_spawner` 注入点与「内核只持 `Weak` 执行器」。语义见 `docs/tech/m1-kernel-design-v1.1.md` §7.4 的 D-M1-09–D-M1-20。
 - **v1.1（2026-12-17）**：目标收回到 cordis-v4 后重写。删掉协议（PROTO / EVT）、Host Ports（PORT）、session / turn / approval、事件投影与 preset / profile；只留内核库 API（API-1–11、API-15 / API-16、API-17）。新增 §3 说明移出项与理由；API-2 的 `get` 签名按 M1 方案 D-M1-01 写成 `Option<Rc<T>>`。
 - **v1.0（2026-12-17）**：M0 交付；当时按「可嵌入 agent 内核（harness SDK）」的口径写了库 API + 协议 + Host Ports 三类清单（此口径已作废，见 D14）。
