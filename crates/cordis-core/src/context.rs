@@ -7,7 +7,7 @@
 
 use std::any::Any;
 use std::future::Future;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use serde_json::Value;
 
@@ -15,7 +15,7 @@ use crate::effect::{register_effect_async, register_effect_sync, Disposer, Effec
 use crate::error::CordisError;
 use crate::fiber::{spawn_plugin, Fiber, FiberCell};
 use crate::inject::Inject;
-use crate::kernel::{parked_for, KernelState, LocalSpawner, Parked};
+use crate::kernel::{KernelState, LocalSpawner};
 use crate::logger::{LogSink, Logger};
 use crate::plugin::{InjectPlugin, Plugin};
 use crate::LocalBoxFuture;
@@ -63,9 +63,6 @@ pub(crate) struct ContextNode {
     pub(crate) scope: Option<Rc<ScopeOverlay>>,
     pub(crate) intercept: Option<Rc<InterceptOverlay>>,
     pub(crate) kernel: Rc<KernelState>,
-    /// 停放表（转移 / 异步 setup 的 future）。**强引用在 Context 树上、内核只持 Weak**：
-    /// 否则「停放任务持有 fiber」就变成 `fiber → 停放表 → 任务 → fiber` 的强环（M1）。
-    pub(crate) parked: Rc<Parked>,
 }
 
 /// Context 句柄（`Clone`、`!Send`）：事件与 effect 的归属等价于「归它的 fiber」。
@@ -87,11 +84,13 @@ impl Context {
     /// 根上下文（API-1），**不带执行器**。
     ///
     /// 内核只声明 `LocalSpawner`，任务由注入的执行器驱动（设计 §5.1：执行器属 `cordis-runtime`）。
-    /// 不装执行器时，排出来的任务（fiber 的转移、异步 effect 的 setup）都**停放在它所属的对象上**，
-    /// 只在被等待点（`await_settled` / `restart` / `update` / `dispose` / `Disposer::dispose`）
-    /// poll 时才推进——不会出现「已入表、永不被推进」的东西。作用域树、同步 effect、日志门面
-    /// 不依赖执行器，照常可用；异步 effect 的 setup 要有人等（或装上执行器）才会跑。
-    /// 宿主／测试要自动推进，就用 `root_with_spawner` 装上执行器。
+    ///
+    /// 没有执行器时，fiber 的转移**由等待点驱动**：`await_settled` / `restart` / `update` /
+    /// `dispose` 会在自己 poll 的时候把这一轮转移的 future 起出来跑（future 归等待方所有，不落进
+    /// fiber 或内核）；异步 effect 的 setup 停在节点上，由 `Disposer::dispose` 或 owner 的卸载推进。
+    /// 所以没有任何「已入表、永不被推进」的东西：要么有人等，要么装执行器。
+    /// 作用域树、同步 effect、日志门面不依赖执行器，照常可用。
+    /// 宿主／测试要自动推进，就用 `root_with_spawner` 装上执行器（内核只持 `Weak`，`Rc` 归宿主）。
     pub fn root() -> Context {
         Self::build_root(None)
     }
@@ -100,14 +99,17 @@ impl Context {
     ///
     /// `cordis-runtime` 会用 `tokio current_thread + LocalSet` 实现这个 trait 并从这里接上
     /// （宿主面的入口是 API-9 的 `Runtime::root_context()`）；测试用实现同一 trait 的最小驱动。
+    ///
+    /// **内核只持 `Weak`**：宿主必须自己留着这个 `Rc`（执行器一被丢，内核就退回「没有执行器」，
+    /// 转移交给等待点推进）。这样 `ctx → ContextNode → kernel → spawner → 队列 → 任务 → ctx`
+    /// 的强环断在 `kernel → spawner` 这一条上（见 PR §4 的所有权模型）。
     pub fn root_with_spawner(spawner: Rc<dyn LocalSpawner>) -> Context {
-        Self::build_root(Some(spawner))
+        // 内核只持 `Weak`：宿主 / 测试要自己留着这个 `Rc`，执行器在就等于执行器被丢了。
+        Self::build_root(Some(Rc::downgrade(&spawner)))
     }
 
-    fn build_root(spawner: Option<Rc<dyn LocalSpawner>>) -> Context {
-        // 停放表先建，内核只拿弱引用（强引用挂在 Context 树上）。
-        let parked = Parked::new();
-        let kernel = KernelState::new(spawner, Rc::downgrade(&parked));
+    fn build_root(spawner: Option<Weak<dyn LocalSpawner>>) -> Context {
+        let kernel = KernelState::new(spawner);
         let root_ctx_id = kernel.next_ctx_id();
         let root_fiber_ctx_id = kernel.next_ctx_id();
         let node: Rc<ContextNode> = Rc::new_cyclic(|weak| {
@@ -119,7 +121,6 @@ impl Context {
                 scope: None,
                 intercept: None,
                 kernel: kernel.clone(),
-                parked: parked.clone(),
             }
         });
         Context { node }
@@ -134,7 +135,6 @@ impl Context {
         intercept: Option<Rc<InterceptOverlay>>,
         kernel: Rc<KernelState>,
     ) -> Context {
-        let parked = parked_for(&kernel);
         Context {
             node: Rc::new(ContextNode {
                 id,
@@ -143,7 +143,6 @@ impl Context {
                 scope,
                 intercept,
                 kernel,
-                parked,
             }),
         }
     }
@@ -163,7 +162,6 @@ impl Context {
                 scope,
                 intercept,
                 kernel: self.node.kernel.clone(),
-                parked: self.node.parked.clone(),
             }),
         }
     }

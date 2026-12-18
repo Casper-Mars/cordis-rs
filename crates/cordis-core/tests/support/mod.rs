@@ -57,25 +57,29 @@ struct DriverInner {
 }
 
 /// 实现 `LocalSpawner` 的最小单线程驱动。
+///
+/// 内核只持 `Weak<dyn LocalSpawner>`（否则 `ctx → ContextNode → kernel → spawner → 队列 →
+/// 任务 → ctx` 成环），所以驱动自己留着 `spawner: Rc<dyn LocalSpawner>`——它跟驱动同寿命。
 #[derive(Clone)]
 pub struct TestDriver {
     inner: Rc<DriverInner>,
+    spawner: Rc<dyn LocalSpawner>,
 }
 
 impl TestDriver {
     /// 造一个驱动。
     pub fn new() -> Self {
-        Self {
-            inner: Rc::new(DriverInner {
-                queue: RefCell::new(Vec::new()),
-                spawns: Cell::new(0),
-            }),
-        }
+        let inner = Rc::new(DriverInner {
+            queue: RefCell::new(Vec::new()),
+            spawns: Cell::new(0),
+        });
+        let spawner: Rc<dyn LocalSpawner> = inner.clone();
+        Self { inner, spawner }
     }
 
     /// 用这个驱动的根上下文（`Context::root_with_spawner`）。
     pub fn context(&self) -> Context {
-        Context::root_with_spawner(Rc::new(self.clone()))
+        Context::root_with_spawner(self.spawner.clone())
     }
 
     /// 内核提交过多少个任务（诊断用）。
@@ -144,10 +148,10 @@ impl TestDriver {
     }
 }
 
-impl LocalSpawner for TestDriver {
+impl LocalSpawner for DriverInner {
     fn spawn_local(&self, task: LocalBoxFuture<'static, ()>) -> Result<(), CordisError> {
-        self.inner.spawns.set(self.inner.spawns.get() + 1);
-        self.inner.queue.borrow_mut().push(task);
+        self.spawns.set(self.spawns.get() + 1);
+        self.queue.borrow_mut().push(task);
         Ok(())
     }
 }

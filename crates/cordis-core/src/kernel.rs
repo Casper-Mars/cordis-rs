@@ -5,7 +5,11 @@
 //! （`cordis-runtime` 卡接上 tokio current_thread + LocalSet；测试用实现同一 trait 的最小驱动）。
 //!
 //! 等待原语能被真实执行器唤醒：`Signal` 在 `wait` 时登记 waker，`fire` 时逐个唤醒
-//! （M3）。没有执行器注入时，转移任务被「停放」在 fiber 上，由等待点自己 poll（不注册公共驱动入口）。
+//! （M3）。内核**不持有**这一轮转移的 future：有执行器时它在执行器队列里，没有执行器时它在
+//! 等待方手里（见 PR §4 的所有权模型）；内核只在 `spawn` 时把任务交出去。
+//!
+//! 执行器在内核里只持 `Weak`：`ctx → ContextNode → kernel → spawner → 队列 → 任务 → ctx`
+//! 这条链断在 `kernel → spawner` 上（N1）。
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -44,94 +48,10 @@ pub trait LocalSpawner {
 pub(crate) enum SpawnOutcome {
     /// 交给执行器了。
     Spawned,
-    /// 没有执行器：任务退回调用方（由等待点自己 poll，见 `FiberCell::settled`）。
+    /// 没有执行器（执行器没人持有也算）：任务退回调用方，由等待点自己推进。
     Parked(LocalBoxFuture<'static, ()>),
     /// 执行器拒绝了：错误已经记过日志。
     Rejected(CordisError),
-}
-
-/// 停放任务的标签：一条被停放的任务属于谁。
-///
-/// 目前只有 fiber 的转移走停放表；异步 effect 的 setup 停在它自己的节点上（`EffectNode::setup_driver`），
-/// 同样只持 `Weak`，不构成强环。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum ParkTag {
-    /// 某个 fiber 的转移（用 fiber 的 `ctx_id` 做稳定身份：`uid` 在 dispose 后会清空）。
-    Transition(u64),
-}
-
-/// `Parked::poll` 的结果。
-pub(crate) enum ParkPoll {
-    /// 还没跑完，仍然停着。
-    Pending,
-    /// 跑完了，条目已移除。
-    Done,
-    /// 没有这个标签的停放项（已经跑完或被取消）。
-    Absent,
-}
-
-/// 停放表：没有执行器（或等待点驱动）时，转移 / 异步 setup 的 future 停在这里。
-///
-/// **所有者是 Context 树**（`ContextNode.parked`），内核只持 `Weak<Parked>`。
-/// 这条所有权方向是刻意的：停放着的 future 会持有它驱动的 fiber（以及 apply 拿到的
-/// `Context`），如果停放表挂在 fiber 或内核下面，就成了 `cell → 停放表 → future → cell`
-/// 的强引用环，句柄丢光也不释放；挂在 Context 树下则只有 `cell → kernel → Weak<Parked>`，
-/// 环断掉了（见 PR §0.5 / M1）。
-pub(crate) struct Parked {
-    entries: RefCell<Vec<(ParkTag, LocalBoxFuture<'static, ()>)>>,
-}
-
-impl Parked {
-    pub(crate) fn new() -> Rc<Self> {
-        Rc::new(Self {
-            entries: RefCell::new(Vec::new()),
-        })
-    }
-
-    /// 停放一条任务（同一 tag 只应停一条；重复停放会替换掉旧的）。
-    pub(crate) fn park(&self, tag: ParkTag, task: LocalBoxFuture<'static, ()>) {
-        let mut entries = self.entries.borrow_mut();
-        if let Some(slot) = entries.iter_mut().find(|(item, _)| *item == tag) {
-            slot.1 = task;
-            return;
-        }
-        entries.push((tag, task));
-    }
-
-    /// 推进一条停放的任务：取出来 poll 一次，`Pending` 就放回去。
-    pub(crate) fn poll(&self, tag: &ParkTag, cx: &mut TaskContext<'_>) -> ParkPoll {
-        let Some(index) = self
-            .entries
-            .borrow()
-            .iter()
-            .position(|(item, _)| item == tag)
-        else {
-            return ParkPoll::Absent;
-        };
-        // 取出来再 poll：被 poll 的 future 可能重入同一个停放表（不能持有借用）。
-        let task = self.entries.borrow_mut().swap_remove(index);
-        let mut task = task.1;
-        match task.as_mut().poll(cx) {
-            Poll::Ready(()) => ParkPoll::Done,
-            Poll::Pending => {
-                self.entries.borrow_mut().push((*tag, task));
-                ParkPoll::Pending
-            }
-        }
-    }
-}
-
-/// 取（必要时补一张）停放表。
-///
-/// 正常路径下停放表由 Context 树持有；只有「所有 Context 都已丢弃、还留着 fiber 句柄」这种
-/// 退化情形才会补一张新的，并登记回内核，让等待点仍然能找到它。
-pub(crate) fn parked_for(kernel: &Rc<KernelState>) -> Rc<Parked> {
-    if let Some(parked) = kernel.parked() {
-        return parked;
-    }
-    let parked = Parked::new();
-    kernel.register_parked(&parked);
-    parked
 }
 
 /// 内核共享状态（root 唯一，`Rc`）。
@@ -142,15 +62,19 @@ pub(crate) struct KernelState {
     pub(crate) next_effect_generation: Cell<u64>,
     pub(crate) next_effect_seq: Cell<u64>,
     /// 执行器（`None` = 没注入：fiber 的转移靠等待点推进）。
-    pub(crate) spawner: Option<Rc<dyn LocalSpawner>>,
-    /// 停放表（**弱引用**：强引用在 Context 树上，见 `Parked` 的说明）。
-    parked: RefCell<Weak<Parked>>,
+    ///
+    /// **只持 `Weak`**：强引用归宿主 / 测试驱动所有。这一条是刻意的——`apply` 拿到的
+    /// `Context` 持有 `ContextNode`、`ContextNode` 持有内核，如果内核又强持执行器、
+    /// 执行器队列里正好排着这条转移任务，就凑成
+    /// `ctx → ContextNode → kernel → spawner → 队列 → 任务 → ctx` 的强环（N1）。
+    /// 内核只持 `Weak` 之后这条链就断在 `kernel → spawner` 上。
+    pub(crate) spawner: Option<Weak<dyn LocalSpawner>>,
     pub(crate) log_sink: RefCell<Option<Rc<dyn LogSink>>>,
     pub(crate) runtimes: RefCell<HashMap<PluginKey, Rc<PluginRuntime>>>,
 }
 
 impl KernelState {
-    pub(crate) fn new(spawner: Option<Rc<dyn LocalSpawner>>, parked: Weak<Parked>) -> Rc<Self> {
+    pub(crate) fn new(spawner: Option<Weak<dyn LocalSpawner>>) -> Rc<Self> {
         Rc::new(Self {
             next_ctx_id: Cell::new(1),
             next_label: Cell::new(1),
@@ -158,61 +82,9 @@ impl KernelState {
             next_effect_generation: Cell::new(1),
             next_effect_seq: Cell::new(1),
             spawner,
-            parked: RefCell::new(parked),
             log_sink: RefCell::new(None),
             runtimes: RefCell::new(HashMap::new()),
         })
-    }
-
-    /// 停放表（所有 Context 都丢了之后是 `None`；`parked_for` 会补一张新的并登记回来）。
-    pub(crate) fn parked(&self) -> Option<Rc<Parked>> {
-        self.parked.borrow().upgrade()
-    }
-
-    fn register_parked(&self, parked: &Rc<Parked>) {
-        *self.parked.borrow_mut() = Rc::downgrade(parked);
-    }
-
-    /// 停放一条任务；没有停放表时返回 `false`（调用方按「这一轮无法驱动」收口）。
-    pub(crate) fn park(&self, tag: ParkTag, task: LocalBoxFuture<'static, ()>) -> bool {
-        match self.parked() {
-            Some(parked) => {
-                parked.park(tag, task);
-                true
-            }
-            None => false,
-        }
-    }
-
-    /// 推进一条停放的任务。
-    pub(crate) fn poll_parked(&self, tag: &ParkTag, cx: &mut TaskContext<'_>) -> ParkPoll {
-        match self.parked() {
-            Some(parked) => parked.poll(tag, cx),
-            None => ParkPoll::Absent,
-        }
-    }
-
-    /// 起一个**只持 `Weak`** 的驱动任务交给执行器：它只是把 poll 转发给停放表，
-    /// 不持任何强引用，所以执行器队列不会把 fiber 钉住（M1）。
-    ///
-    /// 返回是否真的交给了执行器：没交出去（没执行器 / 执行器拒绝）时，等待点
-    /// （`FiberCell::settled`）接手推进停放表里的那一份。
-    pub(crate) fn spawn_parked_driver(self: &Rc<Self>, tag: ParkTag) -> bool {
-        let Some(parked) = self.parked() else {
-            return false;
-        };
-        let weak = Rc::downgrade(&parked);
-        let task: LocalBoxFuture<'static, ()> = Box::pin(std::future::poll_fn(move |cx| {
-            let Some(parked) = weak.upgrade() else {
-                return Poll::Ready(());
-            };
-            match parked.poll(&tag, cx) {
-                ParkPoll::Pending => Poll::Pending,
-                ParkPoll::Done | ParkPoll::Absent => Poll::Ready(()),
-            }
-        }));
-        // 没有执行器（`Parked`）或执行器拒绝：任务不需要了，等待点会推进停放表里的那一份。
-        matches!(self.spawn(task), SpawnOutcome::Spawned)
     }
 
     /// 内核自己的日志门面（不带 fiber 身份）。
@@ -220,9 +92,13 @@ impl KernelState {
         Logger::new(Rc::from(name), None, self.clone())
     }
 
-    /// 提交任务：没有执行器就退回调用方，执行器拒绝就记日志并回 `Rejected`。
+    /// 提交任务：没有执行器（或执行器已经没人持有了）就退回调用方，执行器拒绝就记日志并回 `Rejected`。
+    ///
+    /// `SpawnOutcome::Parked(task)` 意味着「这一轮没有被执行器接手」——调用方自己决定怎么收：
+    /// 转移任务由等待点驱动（见 `FiberCell::settled`），异步 setup 停在节点上由等待点推进。
     pub(crate) fn spawn(self: &Rc<Self>, task: LocalBoxFuture<'static, ()>) -> SpawnOutcome {
-        match &self.spawner {
+        let spawner = self.spawner.as_ref().and_then(Weak::upgrade);
+        match spawner {
             None => SpawnOutcome::Parked(task),
             Some(spawner) => match spawner.spawn_local(task) {
                 Ok(()) => SpawnOutcome::Spawned,

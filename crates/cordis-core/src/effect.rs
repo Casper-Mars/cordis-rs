@@ -572,15 +572,32 @@ pub(crate) fn trigger_effect_cleanup(node: &Rc<EffectNode>) -> Rc<Signal<()>> {
         sig
     };
     // 清理顺序：等 setup 屏障 → 子清理逆序串行 → 自己的 disposer（§6.5 + PR §4 的 m4 口径）。
-    let node_for_future = node.clone();
+    //
+    // **只持 `Weak<EffectNode>`**：这个 future 就存在节点自己身上（`node.cleanup_future`），
+    // 如果它持强 `Rc<EffectNode>`，清理停在 Pending 时就是 `node → future → node` 的自环（N3）。
+    // 每一段要做的事都先把信号 / 子节点 / own disposer 取出来再 await，不把节点带过 await 点。
+    let node_weak = Rc::downgrade(node);
     let future: LocalBoxFuture<'static, ()> = Box::pin(async move {
-        let node = node_for_future;
-        node.setup_signal.wait().await;
-        let children: Vec<Rc<EffectNode>> = std::mem::take(&mut *node.children.borrow_mut());
+        // 1) 等 setup 屏障：只把信号克隆出来等。
+        let setup_signal = match node_weak.upgrade() {
+            Some(node) => node.setup_signal.clone(),
+            None => return,
+        };
+        setup_signal.wait().await;
+        drop(setup_signal);
+        // 2) 逆序清子 effect（子节点不回指父节点，也不指 fiber：`owner` 是 `Weak`）。
+        let children: Vec<Rc<EffectNode>> = match node_weak.upgrade() {
+            Some(node) => std::mem::take(&mut *node.children.borrow_mut()),
+            None => return,
+        };
         for child in children.into_iter().rev() {
             EffectCleanupWait { node: child }.await;
         }
-        let own = node.own.borrow_mut().take();
+        // 3) 自己的 disposer（`Disposer` 对节点只有 `Weak`，panic 钩子对内核也是 `Weak`）。
+        let own = match node_weak.upgrade() {
+            Some(node) => node.own.borrow_mut().take(),
+            None => return,
+        };
         if let Some(disposer) = own {
             disposer.dispose().await;
         }
