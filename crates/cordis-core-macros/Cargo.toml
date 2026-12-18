@@ -1,0 +1,15 @@
+[package]
+name = "cordis-core-macros"
+description = "Cordis 配置派生宏：#[derive(Config)] 生成 Schema 与 Config 实现（编译期；不依赖任何运行时 crate）"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+proc-macro = true
+
+[dependencies]
+# proc-macro 只需要语法解析与代码生成三件；不依赖 cordis-core（生成代码写 ::cordis_core:: 路径）。
+proc-macro2 = "1"
+quote = "1"
+syn = { version = "3", features = ["full", "extra-traits"] }

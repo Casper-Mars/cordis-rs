@@ -7,14 +7,34 @@
 //!
 //! | 能力 | 入口 | 语义 |
 //! |---|---|---|
+//! | 描述 | `Schema` trait + `#[derive(Config)]`（本模块 re-export） | 每个配置类型给出自己的 `SchemaNode`；手写 `impl Schema` 是一等公民 |
 //! | 解析 | `resolve`（+`resolve_detailed`） | S1–S12 的判定顺序；失败给 `ValidationError` |
 //! | 回写 | `simplify` | 等于默认不落盘（`None`）、volatile 取快照值、递归口径见 S10 |
 //! | 比较 | `equal_except_volatile` | 两份原始配置「只差 volatile」；不执行回调、不校验、不改输入 |
 //! | 引用 | `Volatile<T>` / `VolatileHandle` / `ResolvedConfig` | 固定对象路径上的稳定引用与类型擦除句柄 |
 //!
-//! 元数据 `pattern` 只保留不执行（`cordis-core` 的依赖边界里没有正则引擎）；
+//! 元数据 `pattern` 只保留不执行（`cordis-core` 的依赖边界里没有正则引擎，账本 S23）；
 //! 内建类型集按 S14 取舍，不做 `date / regExp / buffer / bitset / natural / percent /
 //! function / is`，也不支持 `Schema.extend`（S15：自定义类型走 `impl Schema` 编译期实现）。
+//!
+//! # 例子：`#[derive(Config)]`（派生宏在本模块与 crate 根都有 re-export）
+//!
+//! ```
+//! use cordis_core::schema::Config;
+//! use serde_json::json;
+//!
+//! #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize, Config)]
+//! struct Greeting {
+//!     #[config(default = json!("hello"))]
+//!     text: String,
+//!     #[config(default = json!(1), min = 0.0)]
+//!     times: u32,
+//! }
+//!
+//! let config = Greeting::validate(&json!({})).expect("默认值填上");
+//! assert_eq!(config, Greeting { text: "hello".into(), times: 1 });
+//! assert_eq!(config.to_raw(), json!({"text": "hello", "times": 1}));
+//! ```
 //!
 //! # 例子：默认值、unknown 字段与回写形状
 //!
@@ -66,13 +86,58 @@ mod error;
 mod node;
 mod resolve;
 mod resolved;
+mod schema_trait;
 mod simplify;
 mod volatile;
+
+#[doc(hidden)]
+pub mod __private;
 
 pub use diff::equal_except_volatile;
 pub use error::{ConfigPath, Issue, PathSeg, ValidationError};
 pub use node::{LazyBuilder, SchemaKind, SchemaMeta, SchemaNode, TransformCallback};
 pub use resolve::{resolve, resolve_detailed, ResolveOptions, Resolved};
 pub use resolved::ResolvedConfig;
+pub use schema_trait::Schema;
 pub use simplify::simplify;
 pub use volatile::{Volatile, VolatileHandle};
+
+/// `Config` trait 的再导出：`use cordis_core::schema::Config;` 同时拿到 trait 与派生宏。
+pub use crate::config::Config;
+
+/// `#[derive(Config)]`：生成 `impl Schema` 与 `impl Config`（API-18）。
+///
+/// 与 crate 根的 `cordis_core::Config`（trait）同名的宏 re-export；在
+/// `cordis_core::schema::Config` 与 `cordis_core::Config` 两个路径都能用（两处都同时导出
+/// trait 与宏，所以一条 `use` 就够）。
+///
+/// 形状、字段属性（`#[config(default = …)]` / `required` / `loose` / `volatile` / `min` /
+/// `max` / `step` / `pattern` / `lazy` 等）与生成内容见 `cordis_core_macros` 的 crate 文档；
+/// 用法见本模块顶部的例子。
+///
+/// # 不支持的形状在编译期报错（不是运行期 panic）
+///
+/// 枚举、元组结构体、union、带泛型参数的结构体，以及把 `#[config(volatile)]` 写在非
+/// `Volatile<T>` 字段上，都在编译期报错：
+///
+/// ```compile_fail
+/// use cordis_core::Config;
+///
+/// // 枚举不是配置结构体：derive 在编译期报错
+/// #[derive(Clone, Config)]
+/// enum Shape {
+///     A,
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use cordis_core::Config;
+///
+/// #[derive(Clone, Config)]
+/// struct Bad {
+///     // #[config(volatile)] 只能落在 Volatile<T> 字段上：这个字段是 String，编译期报错
+///     #[config(volatile)]
+///     live: String,
+/// }
+/// ```
+pub use cordis_core_macros::Config;

@@ -146,6 +146,8 @@ pub mod internal;
 
 pub use config::Config;
 pub use context::{Context, InterceptValue, Label, ServiceName};
+/// `#[derive(Config)]` 的 re-export：`use cordis_core::Config;` 同时拿到 trait 与派生宏。
+pub use cordis_core_macros::Config;
 pub use effect::{Disposer, DisposerFuture, EffectId, EffectScope, EffectSnapshot};
 pub use error::{ConfigError, CordisError, ErrorCode};
 pub use event::{EmitError, Event, EventScope, Hook, HookForm, HookOptions, Next};
@@ -154,7 +156,7 @@ pub use inject::Inject;
 pub use kernel::LocalSpawner;
 pub use logger::{LogLevel, LogRecord, LogSink, Logger};
 pub use plugin::Plugin;
-pub use schema::{ConfigPath, Issue, ValidationError};
+pub use schema::{ConfigPath, Issue, Schema, ValidationError};
 pub use service::ServiceKey;
 
 /// `!Send` 的未来类型别名（插件 `apply` 的返回类型）：只要 trait，不带执行器。

@@ -4,9 +4,9 @@
 //! 不用 null 哨兵）；volatile 节点取快照值（Rust 侧传入的 `value` 已经是可序列化内容，
 //! 引用在类型层）；object / dict / array / tuple / intersect / union 的递归口径照搬 dsh。
 //!
-//! **与 dsh 的口径差**（记在账本 S10 的 Rust 落法里）：dsh 在 `dict` 节点上把
-//! `deepEqual(value, default, strict = true)` 当严格比较用；本实现按账本「dict 的默认比较
-//! 用『缺键等价于 null』（non-strict）」统一走 `缺键 ≡ null` 的比较。
+//! **dict 的默认比较用 strict**（按 dsh 源码 `deepEqual(value, default, type === 'dict')`）：
+//! 缺键 ≠ null（`{"a":"x"}` 与 `{"a":"x","b":null}` 不相等）；其它节点按非 strict 口径
+//! （缺键 ≡ null）。账本 S10 已同步改准（2026-12-18）。
 //!
 //! **不落盘的两层含义**：
 //! - 顶层（`Option<Value>::None`）＝该节点等于默认值，写回层据此删键（S22）；
@@ -27,7 +27,9 @@ pub fn simplify(schema: &SchemaNode, value: &Value) -> Option<Value> {
 
 fn simplify_node(schema: &SchemaNode, value: &Value) -> Option<Value> {
     let default = schema.meta.default.clone().unwrap_or(Value::Null);
-    if json_eq_nullish(value, &default) {
+    // dsh：deepEqual(value, default, type === 'dict') —— 只有 dict 节点用 strict。
+    let strict = matches!(schema.kind, SchemaKind::Dict { .. });
+    if json_eq(value, &default, strict) {
         return None;
     }
     if value.is_null() {
@@ -53,7 +55,7 @@ fn simplify_node(schema: &SchemaNode, value: &Value) -> Option<Value> {
                 }
             }
             let result = Value::Object(result);
-            if json_eq_nullish(&result, &default) {
+            if json_eq(&result, &default, false) {
                 return None;
             }
             Some(result)
@@ -69,7 +71,7 @@ fn simplify_node(schema: &SchemaNode, value: &Value) -> Option<Value> {
                 result.insert(key.clone(), simplified);
             }
             let result = Value::Object(result);
-            if json_eq_nullish(&result, &default) {
+            if json_eq(&result, &default, true) {
                 return None;
             }
             Some(result)
@@ -130,28 +132,40 @@ fn simplify_node(schema: &SchemaNode, value: &Value) -> Option<Value> {
     }
 }
 
-/// 非严格深比较（dsh `deepEqual(a, b, false)` 的口径）：
-/// 缺键等价于 null；对象键序无关；数组有序；数字 / 布尔 / 字符串按值相等。
-fn json_eq_nullish(left: &Value, right: &Value) -> bool {
+/// 深比较（dsh `deepEqual(a, b, strict)` 的口径）：对象键序无关、数组有序、标量按值相等。
+///
+/// `strict = false`：缺键等价于 null；`strict = true`：缺键 ≠ null（键集合必须一致）。
+fn json_eq(left: &Value, right: &Value, strict: bool) -> bool {
     if left == right {
         return true;
     }
     match (left, right) {
-        (Value::Null, Value::Null) => true,
-        (Value::Object(left_map), Value::Object(right_map)) => left_map
-            .keys()
-            .chain(right_map.keys().filter(|key| !left_map.contains_key(*key)))
-            .all(|key| {
-                let left_item = left_map.get(key).cloned().unwrap_or(Value::Null);
-                let right_item = right_map.get(key).cloned().unwrap_or(Value::Null);
-                json_eq_nullish(&left_item, &right_item)
-            }),
+        (Value::Object(left_map), Value::Object(right_map)) => {
+            if strict {
+                if left_map.len() != right_map.len() {
+                    return false;
+                }
+                return left_map.iter().all(|(key, left_item)| {
+                    right_map
+                        .get(key)
+                        .is_some_and(|right_item| json_eq(left_item, right_item, true))
+                });
+            }
+            left_map
+                .keys()
+                .chain(right_map.keys().filter(|key| !left_map.contains_key(*key)))
+                .all(|key| {
+                    let left_item = left_map.get(key).cloned().unwrap_or(Value::Null);
+                    let right_item = right_map.get(key).cloned().unwrap_or(Value::Null);
+                    json_eq(&left_item, &right_item, false)
+                })
+        }
         (Value::Array(left_list), Value::Array(right_list)) => {
             left_list.len() == right_list.len()
                 && left_list
                     .iter()
                     .zip(right_list.iter())
-                    .all(|(left_item, right_item)| json_eq_nullish(left_item, right_item))
+                    .all(|(left_item, right_item)| json_eq(left_item, right_item, strict))
         }
         _ => false,
     }

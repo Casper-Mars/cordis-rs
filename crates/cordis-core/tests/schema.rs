@@ -463,14 +463,14 @@ fn s_sch_05_simplify_returns_write_back_shape() {
         simplify(&dict, &json!({"a": 1, "b": 2})),
         Some(json!({"a": null, "b": 2}))
     );
-    // dict 的默认比较口径：缺键等价于 null（S10 的 Rust 落法）
+    // dict 的默认比较口径：strict（dsh 的 deepEqual(value, default, type === 'dict')：缺键 ≠ null）
     let dict_with_default = SchemaNode::dict(SchemaNode::string(), SchemaNode::string())
         .default_value(json!({"a": "x"}));
     assert_eq!(simplify(&dict_with_default, &json!({"a": "x"})), None);
     assert_eq!(
         simplify(&dict_with_default, &json!({"a": "x", "b": null})),
-        None,
-        "缺键等价于 null：b 为 null 与默认里没有 b 等价"
+        Some(json!({"a": "x", "b": null})),
+        "dict 用 strict 比较：默认里没有 b、值为 null ≠ 等于默认，所以不落盘判定不成立"
     );
     assert_eq!(
         simplify(&dict_with_default, &json!({"a": "x", "b": "z"})),
