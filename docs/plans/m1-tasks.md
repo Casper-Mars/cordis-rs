@@ -36,11 +36,11 @@
 5. **Logger 放错卡**：fiber 失败要 `logger.error`，门面却在执行器卡。改：Logger 门面进对象模型卡；执行器卡只接 sink 与 `log_level`。
 6. **漏项**：`getEffects()` 诊断树、fiber 的 name 推导、在已 dispose 的 fiber 上 plugin 报错、激活时 Config 校验（`config.invalid`）、「`ctx.get` 不走 `internal/get`（M2 loader 才接）」这条口径，上一版都没写。补进对应卡。
 7. **Context 与 Fiber 合卡的理由**：context 节点持有 fiber、fiber 持有 effect 栈，拆开必须给对方留桩，属技术分层。按合并测试（能否一次验收）合并成一张「对象模型」卡。
-8. **S-STATE 归属（已按 Leader 裁决改准）**：§2.1 曾把 DI 的验证用例写成 S-STATE-04/05，而 §10.1 的 S-STATE 内容是六态矩阵 / 被取代的激活 / Failed 只能 update 恢复 / restart-dispose / 根 fiber 的 dispose==restart / await 重抛，没有 DI 收敛用例。**裁决**：S-STATE-01–06 全部归卡 1（内容按设计 §10.1 该组条目按序编号）；卡 3 的 DI 收敛用例归 S-SVC 组，不用 S-STATE-04/05。§1 卡 1 行保持 S-STATE-01–06，卡 3 行的用例归属同步改准；设计文档 §2.1 / §3 的 DI 验证列也不再引用 S-STATE-04/05。
+8. **S-STATE 归属（已按 Leader 裁决改准）**：设计 §2.1 曾把 DI 的验证用例写成 S-STATE-04/05，而设计 §10.1 的 S-STATE 内容是六态矩阵 / 被取代的激活 / Failed 只能 update 恢复 / restart-dispose / 根 fiber 的 dispose==restart / await 重抛，没有 DI 收敛用例。**裁决**：S-STATE-01–06 全部归卡 1（内容按设计 §10.1 该组条目按序编号）；卡 3 的 DI 收敛用例归 S-SVC 组，不用 S-STATE-04/05。§1 卡 1 行保持 S-STATE-01–06，卡 3 行的用例归属同步改准；设计文档 §2.1 / §3 的 DI 验证列也不再引用 S-STATE-04/05。
 
 ## 3 集成点
 
-- 每张卡带自己那张 API 的签名编译用例，合起来就是契约 v1.1 的 M1 面（API-1–API-11、API-17）；对象模型卡把 `missing_docs` 门禁立起来，后续卡必须合规。
+- 每张卡带自己那张 API 的签名编译用例，合起来就是契约 v1.2 的 M1 面（API-1–API-11、API-17）；对象模型卡把 `missing_docs` 门禁立起来，后续卡必须合规。
 - 测试驱动：卡 1–3 用实现 `LocalSpawner` 的最小驱动（`LocalPool`）跑，不依赖卡 4；卡 4 起才切到 tokio current_thread + LocalSet。
 - 退出条件（roadmap §3）：T-LIFE-01–11 全绿；hello plugin 能声明依赖、提供服务、监听事件、卸载清理。
 

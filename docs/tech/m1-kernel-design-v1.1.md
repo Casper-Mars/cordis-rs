@@ -1,6 +1,7 @@
 # M1 内核技术方案：cordis-core + cordis-runtime（Cordis V4 内核重写）v1.2
 
-- 状态：v1.2（与 M1 卡 1 实现对齐，2026-12-18）
+- 状态：已与 M1 卡 1 实现对齐（v1.2，2026-12-18）
+- 文件名：沿用 `m1-kernel-design-v1.1.md` 以免断链（内容为 v1.2；wiki 锚点与多处链接指向该路径）
 - 作者：CTO
 - 日期：2026-12-17（v1.2：2026-12-18）
 - 输入：cordis-rs issue #2 工作项 1–9；`docs/roadmap.md` §3 @ `d1a5a3c`；`docs/parity.md` v1.0；`docs/test-baseline.md`；上游 deepseek-harness @ `d87fa15`
@@ -266,7 +267,7 @@ Impl（一次 provide 的产物）：
 
 约束：
 - `inertia` 串行化：同一时刻只有一条转移在跑；新 epoch 先记下，等当前转移结束再决定下一步（K4）。
-- 转移中态优先于推导值；`Loading` 的起点在 `schedule()`（判断这一轮是激活时就置，不等 `run_load`），卸载 / dispose 轮次不置 `Loading`（§7.4 D-M1-18）。
+- 转移中态优先于推导值；`Loading` 的起点在 `schedule()` 的 `note_loading`：`uid` 非空、`error` 为 None 且这一轮 `needs_load`（epoch 或配置轮次变了）时置，不等 `run_load`。所以解挂轮次（epoch 从 Active 翻成 Inactive）也会先置 `Loading`，有清理要跑时再由 `run_unload` 改成 `Unloading`（没清理则在收尾时清掉）；`dispose()` 先清 `uid`，不置 `Loading`（§7.4 D-M1-18）。
 - `await()` 等当前 inertia 链结束并把 error 重抛；`restart()` = revision+1 → 重算 epoch → await；根 fiber 的 `dispose()` 等于 `restart()`（K4）。
 - apply 里的 panic 在 fiber 边界被捕获，转 `Failed` + `plugin.panicked`，不能把 panic 传到内核线程。
 - 子 fiber 的 disposer 由父 fiber 的 effect 拥有；`internal/plugin` 发布后才解析 inject（K7、K4）。
@@ -459,9 +460,7 @@ impl RuntimeHandle {
 | `config.invalid` | Config 校验失败 |
 | `internal` | 未分类内部错误 |
 
-实现里的两处选择（M1 卡 1）：
-- 根 fiber 的 `update()` 用 `internal`：它没有插件体也没有可校验的配置，不是 `plugin.invalid`（D-M1-14）。
-- 执行器拒绝接收任务（`LocalSpawner::spawn_local` 回 `Err`）时，内核把这一轮当场收敛成 `Failed` 并上抛执行器给的错误（等待方 `await_settled` 拿到同一条）；错误码由执行器实现给，测试用的拒绝型实现返回 `internal`（D-M1-15）。
+实现里的两处错误码选择（根 fiber 的 `update()` 用 `internal`；执行器拒绝接收任务时上抛执行器给的错误）见 §7.4 的 D-M1-14 / D-M1-15。
 
 ### 7.4 实现层决定（本方案已定，评审可否决）
 
@@ -483,16 +482,18 @@ impl RuntimeHandle {
 | D-M1-12 | `epoch` 与 `config_revision` 分开：`epoch = Active{revision, 依赖 impl uid}`，`config_revision` 独立并配 `applied_config_revision`；`update()` 清 error 后显式排一轮；被取代判定看 `(epoch, config_revision)` 两者 | 配置更新不是依赖变化；混在一条里，Failed 上 epoch 不变就不会重挂 | §6.4 / API-6 |
 | D-M1-13 | `Config: Sized + Clone + 'static`，并加 `fn to_raw(&self) -> Value`（默认 `Value::Null`） | `Clone` 让重挂时把配置重新交给 `apply`；`to_raw` 是 `Fiber::config_effective` 的写入点 | API-7 |
 | D-M1-14 | 根 fiber 的 `update()` 用 `ErrorCode::Internal` | 根 fiber 没有插件体也没有可校验配置；`plugin.invalid` 是「插件形态非法」，语义不对 | §7.3 |
-| D-M1-15 | 执行器接缝：core 只声明 `LocalSpawner` + 注入点 `Context::root_with_spawner`；内核只持 `Weak<dyn LocalSpawner>`；没装执行器时转移由等待点驱动（「谁驱动谁持有」） | 断掉 `ctx → ContextNode → kernel → spawner → 队列 → 任务 → ctx` 强环；没有执行器时等待点就是唯一驱动者 | API-1 / API-9 / §7.1 |
+| D-M1-15 | 执行器接缝：core 只声明 `LocalSpawner` + 注入点 `Context::root_with_spawner`；内核只持 `Weak<dyn LocalSpawner>`；没装执行器时转移由等待点驱动（「谁驱动谁持有」）。执行器拒绝（`spawn_local` 回 `Err`）时把这一轮当场收敛成 `Failed` 并上抛执行器给的错误（等待方 `await_settled` 拿到同一条）；错误码由执行器实现给，测试用的拒绝型实现返回 `internal` | 断掉 `ctx → ContextNode → kernel → spawner → 队列 → 任务 → ctx` 强环；没有执行器时等待点就是唯一驱动者 | API-1 / API-9 / §7.1 / §7.3 |
 | D-M1-16 | panic 收口三处：apply / 异步 effect setup 用 `guard_result` → `Err(plugin.panicked)`；同步 / 异步清理与 effect 清理 future 用 `catch_unwind` + panic hook（记 `plugin.panicked` 后照常收尾）；转移任务用 `guard_unit`（记日志 + 记 Failed + 清 inertia 与转移中态）。apply 失败 / panic 先卸载本轮注册的 effect 再置 `Failed` | unwind 不穿到内核线程或等待方，也不能把状态留在半成品 | §5.1 / §8.4 |
 | D-M1-17 | 取消语义与三条驱动不变量：一轮有且只有一个驱动者；交接必带 wake（`Signal` 注册 waker）；等待方与执行器队列两支的 Drop 收口对称。无执行器丢等待方 = 中止在飞一轮 + 重排，`apply` 可能重跑一次（半注册 effect 先清）；有执行器时不重跑 | 单线程下「谁在驱动这一轮」必须唯一，否则等待方永久 Pending 或 apply 重跑 | §8.4 / API-6 |
-| D-M1-18 | `Loading` 的起点：`schedule()` 判断这一轮是激活时就置，不再等 `run_load`；卸载 / dispose 轮次不置 | 否则排队期间 `state()` 会由 epoch 推导成 `Active`（还没 apply 过） | §6.4 |
+| D-M1-18 | `Loading` 的起点：`schedule()` 的 `note_loading` 在 `uid` 非空、`error` 为 None 且这一轮 `needs_load`（epoch 或配置轮次变了）时置，不再等 `run_load`；`dispose()` 先清 `uid` 不置，解挂轮次会先置 `Loading` 再由 `run_unload` 改成 `Unloading` | 否则排队期间 `state()` 会由 epoch 推导成 `Active`（还没 apply 过） | §6.4 |
 | D-M1-19 | 额外公开 API 超出契约最小集（诊断 / 测试 / 作者面需要）；完整清单以 rustdoc 为准 | 不改变契约里的最小签名；宿主与插件作者需要诊断（`config_effective` / `effects` / `scope_label` / `intercept_layers` 等） | API-1–API-8 / API-17 |
 | D-M1-20 | 仓库级约定：`#[non_exhaustive]` 只加在 `ErrorCode` / `CordisError`；`#![forbid(unsafe_code)]`、`#![deny(missing_docs)]`、`#![deny(missing_debug_implementations)]`；`rust-toolchain.toml` 1.100.1（clippy + rustfmt）、workspace `rust-version = 1.100`；CI 与 Makefile 门禁（fmt / clippy / doc / build / test / lint-wiki） | 错误码表会扩、外部不该穷尽匹配；工具链与门禁所有卡共用 | §9.1 / 仓库根 |
 
 D-M1-19 的完整清单以 rustdoc 为准，不逐一列在表里；卡 1 落地时的快照（PR #9 §4 第 11 条）包括 `Context::id / parent / fiber / scope_label / intercept_layers / install_log_sink / root_with_spawner`、`Fiber::uid / name / revision / config_revision / config_raw / config_effective / effects / ctx`、`Disposer::from_fn / from_future / noop / is_disposed`、`DisposerFuture`、`Label::id`、`Inject::none / of / push / with / names / contains / is_empty`、`EffectId::generation / seq`、`EffectSnapshot::id / parent / label / children`、`LogLevel::as_str`、`LogRecord` 的 6 个 pub 字段、`CordisError` 的 3 个 pub 字段、`ConfigError::new / message`、`EffectScope` / `LogSink` / `LocalSpawner` 类型本身。
 
 ## 8 关键流程
+
+> 范围注记：§8 里的 `internal/plugin` / `internal/service` / `internal/status`、`provide` / `notify` 与服务依赖收敛、`internal/config` 校验是事件卡（卡 2）与服务卡（卡 3）的设计态；M1 卡 1 只落地了 Context / Fiber / Effect 与本地 `ctx.plugin` 装载（`internal/*` 发射点与服务表尚未建；runtime 执行器在卡 4，core 只有 `LocalSpawner` 接缝；`find_dependency` 恒 `None`，有依赖的 fiber 一律停在 `Pending`）。阅读下文时按「流程口径」看，勿当成已落地事实。
 
 ### 8.1 装载与激活（K3、K4、K7）
 

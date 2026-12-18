@@ -27,7 +27,7 @@
 | --- | --- | --- | --- | --- |
 | API-1 | `Context::root()`、`ctx.extend()`、`ctx.isolate(name, label)`、`ctx.intercept(name, cfg)` | 作用域树：子上下文、隔离作用域、按服务的配置层 | K1、K2、K12 | M1 |
 | API-2 | `ServiceKey<T>`、`ctx.provide(key, impl) -> Disposer`、`ctx.get(key) -> Option<Rc<T>>`、`ctx.service(name)` | 服务注册、类型化查询与字符串动态查询 | K2 | M1 |
-| API-3 | `trait Plugin { type Config; fn inject(&self) -> Inject; fn apply(self: Rc<Self>, ctx, config) -> Result<(), CordisError>; }`、`ctx.plugin(plugin, config) -> Fiber`、`ctx.inject(deps, apply)` | 插件声明与装载；缺依赖保持 Pending；单插件失败不影响他人 | K3、K7 | M1 |
+| API-3 | `trait Plugin { type Config; fn inject(&self) -> Inject; fn apply(self: Rc<Self>, ctx, config) -> LocalBoxFuture<'static, Result<(), CordisError>>; }`、`ctx.plugin(plugin, config) -> Fiber`、`ctx.inject(deps, apply)` | 插件声明与装载；缺依赖保持 Pending；单插件失败不影响他人 | K3、K7 | M1 |
 | API-4 | `ctx.effect(label, init) -> Result<Disposer, CordisError>`、`ctx.effect_async(label, init) -> Result<Disposer, CordisError>`（M1：注册门被拒可观察）、`Disposer`（可异步清理） | 可逆 effect：注册即副作用、LIFO 清理、卸载期拒绝注册 | K5、K6 | M1 |
 | API-5 | `ctx.on / once / emit / parallel / serial / bail / waterfall`、`Event<T>`、`EventScope` | 五种派发、context 过滤、监听归属 fiber | K8、K9 | M1 |
 | API-6 | `Fiber::state() / error() -> Option<CordisError>`（克隆值）、`await_settled() / restart() / update(config) / dispose()` | 六态与转移；配置更新入口；失败原因可查询 | K3、K4、K10 | M1 |
