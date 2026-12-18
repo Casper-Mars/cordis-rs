@@ -139,6 +139,7 @@ mod inject;
 mod kernel;
 mod logger;
 mod plugin;
+pub mod schema;
 mod service;
 
 pub mod internal;
@@ -153,6 +154,7 @@ pub use inject::Inject;
 pub use kernel::LocalSpawner;
 pub use logger::{LogLevel, LogRecord, LogSink, Logger};
 pub use plugin::Plugin;
+pub use schema::{ConfigPath, Issue, ValidationError};
 pub use service::ServiceKey;
 
 /// `!Send` 的未来类型别名（插件 `apply` 的返回类型）：只要 trait，不带执行器。

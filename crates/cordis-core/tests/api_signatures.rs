@@ -18,9 +18,9 @@ use std::any::Any;
 
 use cordis_core::internal;
 use cordis_core::{
-    Config, ConfigError, Context, CordisError, Disposer, EffectScope, EmitError, ErrorCode, Event,
-    EventScope, Fiber, FiberState, Hook, HookOptions, Inject, InterceptValue, Label,
-    LocalBoxFuture, LocalSpawner, LogLevel, Logger, Next, ServiceKey, ServiceName,
+    Config, Context, CordisError, Disposer, EffectScope, EmitError, ErrorCode, Event, EventScope,
+    Fiber, FiberState, Hook, HookOptions, Inject, InterceptValue, Label, LocalBoxFuture,
+    LocalSpawner, LogLevel, Logger, Next, ServiceKey, ServiceName, ValidationError,
 };
 use serde_json::Value;
 
@@ -32,10 +32,10 @@ struct DemoConfig {
 }
 
 impl Config for DemoConfig {
-    fn validate(raw: &Value) -> Result<Self, ConfigError> {
+    fn validate(raw: &Value) -> Result<Self, ValidationError> {
         match raw.get("enabled") {
             Some(Value::Bool(enabled)) => Ok(Self { enabled: *enabled }),
-            Some(_) => Err(ConfigError::new("enabled 必须是布尔")),
+            Some(_) => Err(ValidationError::new("enabled 必须是布尔")),
             None => Ok(Self { enabled: true }),
         }
     }
@@ -57,8 +57,8 @@ type PluginApply =
     fn(Rc<SignaturePlugin>, Context, Value) -> LocalBoxFuture<'static, Result<(), CordisError>>;
 
 fn assert_config_shape<C: Config>() {
-    // fn validate(raw: &Value) -> Result<Self, ConfigError>
-    let _: fn(&Value) -> Result<C, ConfigError> = C::validate;
+    // API-7（v1.4）：fn validate(raw: &Value) -> Result<Self, ValidationError>
+    let _: fn(&Value) -> Result<C, ValidationError> = C::validate;
 }
 
 // ---------- API-3：Plugin trait 的签名 ----------
