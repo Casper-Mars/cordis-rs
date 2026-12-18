@@ -11,10 +11,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cordis-loader"
+version = "0.1.0"
+
+[[package]]
 name = "cordis-runtime"
 version = "0.1.0"
 dependencies = [
  "cordis-core",
+ "cordis-loader",
  "serde_json",
  "tokio",
 ]
