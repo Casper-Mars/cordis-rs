@@ -291,6 +291,7 @@ fn s_evt_04_once_runs_exactly_once() {
 fn s_evt_05_next_called_twice_is_an_error() {
     let root = Context::root();
     let seen: Rc<RefCell<Vec<Option<ErrorCode>>>> = Rc::new(RefCell::new(Vec::new()));
+    let inner_calls = Rc::new(Cell::new(0));
     {
         let seen = seen.clone();
         root.on(
@@ -305,6 +306,19 @@ fn s_evt_05_next_called_twice_is_an_error() {
         )
         .unwrap();
     }
+    {
+        // 链上更里层的 hook：数它被调了几次。二次 next 只该报错，**不该把下游再跑一遍**
+        // （错误码与终端 take-once 是同一个 `internal`，所以只看错误码分辨不出这件事）。
+        let inner_calls = inner_calls.clone();
+        root.on(
+            pipe(),
+            Hook::waterfall::<i32, _>(move |_payload: &Ping, next: Next<i32>| {
+                inner_calls.set(inner_calls.get() + 1);
+                next.call()
+            }),
+        )
+        .unwrap();
+    }
     let out = root
         .waterfall(&pipe(), Ping { n: 0 }, EventScope::Unfiltered, || 41)
         .unwrap();
@@ -313,6 +327,11 @@ fn s_evt_05_next_called_twice_is_an_error() {
         seen.borrow().as_slice(),
         [Some(ErrorCode::Internal)],
         "next 二次调用返回 internal 错误"
+    );
+    assert_eq!(
+        inner_calls.get(),
+        1,
+        "二次 next 只报错：下游 hook 没有因为这次调用再跑一遍"
     );
 }
 
@@ -460,6 +479,10 @@ fn s_evt_07_signature_mismatch_is_skipped_and_logged() {
 }
 
 /// S-EVT-08 · K8：filter 与 global——Filtered 作用域只投给所属 fiber 的 hook，global 绕过。
+///
+/// 判别点：**global hook 挂在另一条 fiber（root）上**。要是它跟被过滤的那条 fiber 同属一个
+/// 归属，「global 绕过过滤」与「同 fiber 命中」就分不开——把 `select()` 里 global 的豁免去掉
+/// 也照样绿。
 #[test]
 fn s_evt_08_filter_and_global() {
     let driver = TestDriver::new();
@@ -469,11 +492,10 @@ fn s_evt_08_filter_and_global() {
     let outside = Rc::new(Cell::new(0));
     let plugin = {
         let inside = inside.clone();
-        let global = global.clone();
         TestPlugin::new("scoped", move |ctx: Context| {
             let inside = inside.clone();
-            let global = global.clone();
             Box::pin(async move {
+                // 作用域内的听众：与被过滤的 ctx 同属这条 fiber
                 ctx.on(
                     ping(),
                     Hook::plain(move |_: &Ping| {
@@ -481,21 +503,28 @@ fn s_evt_08_filter_and_global() {
                         Ok(())
                     }),
                 )?;
-                ctx.on_with(
-                    ping(),
-                    Hook::plain(move |_: &Ping| {
-                        global.set(global.get() + 1);
-                        Ok(())
-                    }),
-                    HookOptions::new().global(),
-                )?;
                 Ok(())
             })
         })
     };
     let fiber = root.plugin(plugin, Value::Null).unwrap();
     driver.block_on(fiber.await_settled()).unwrap();
+    let scoped_uid = fiber.uid().expect("还在");
     {
+        // 作用域外的 global 听众：挂在 root 的 fiber 上（不是被过滤的那条）
+        let global = global.clone();
+        root.on_with(
+            ping(),
+            Hook::plain(move |_: &Ping| {
+                global.set(global.get() + 1);
+                Ok(())
+            }),
+            HookOptions::new().global(),
+        )
+        .unwrap();
+    }
+    {
+        // 作用域外的普通听众：同样挂在 root 上，但没有 global——它不该被 Filtered 叫到
         let outside = outside.clone();
         root.on(
             ping(),
@@ -506,8 +535,12 @@ fn s_evt_08_filter_and_global() {
         )
         .unwrap();
     }
+    assert_ne!(
+        scoped_uid, 0,
+        "root 的 fiber uid 是 0：global 听众确实挂在另一条 fiber 上"
+    );
 
-    // Filtered：只投给这个 fiber 的 hook；global 的绕过过滤
+    // Filtered：只投给这个 fiber 的 hook；挂在别的 fiber 上的 global 绕过过滤
     root.emit(
         &ping(),
         Ping { n: 0 },
@@ -515,8 +548,12 @@ fn s_evt_08_filter_and_global() {
     )
     .unwrap();
     assert_eq!(inside.get(), 1, "作用域内（同 fiber）的 hook 跑");
-    assert_eq!(global.get(), 1, "global 的 hook 绕过作用域过滤");
-    assert_eq!(outside.get(), 0, "作用域外（别的 fiber）的 hook 不跑");
+    assert_eq!(
+        global.get(),
+        1,
+        "global 的 hook 绕过作用域过滤：它挂在另一条 fiber 上，不是靠「同 fiber 命中」"
+    );
+    assert_eq!(outside.get(), 0, "作用域外（别的 fiber）的普通 hook 不跑");
 
     // Unfiltered：全都跑
     root.emit(&ping(), Ping { n: 0 }, EventScope::Unfiltered)

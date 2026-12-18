@@ -532,6 +532,81 @@ fn a_failing_update_hook_leaves_every_field_untouched() {
     assert_eq!(fiber.config_revision(), revision_before + 1);
 }
 
+/// PR §4 第 14 条（测试强度补）：`internal/commit` 的观察者失败 → 这次更新整体中止，
+/// `config` / `config_raw` / `config_effective` / `config_revision` **一个字段都不写**。
+#[test]
+fn a_failing_commit_observer_aborts_the_update_without_touching_any_field() {
+    let driver = TestDriver::new();
+    let root = driver.context();
+    let reject = Rc::new(Cell::new(false));
+    {
+        let reject = reject.clone();
+        root.on(
+            internal::commit(),
+            Hook::plain(move |_event: &CommitEvent| {
+                if reject.get() {
+                    return Err(CordisError::new(
+                        ErrorCode::PluginInvalid,
+                        "commit observer rejected the config",
+                    ));
+                }
+                Ok(())
+            }),
+        )
+        .unwrap();
+    }
+    let fiber = root
+        .plugin(
+            TestPlugin::new("commit-gate", |_: Context| Box::pin(async { Ok(()) })),
+            Value::Null,
+        )
+        .unwrap();
+    driver.block_on(fiber.await_settled()).unwrap();
+
+    // 先成功更新一次，拿到非空基线
+    driver.block_on(fiber.update(json!({ "v": 1 }))).unwrap();
+    let raw_before = fiber.config_raw();
+    let effective_before = fiber.config_effective();
+    let revision_before = fiber.config_revision();
+    assert_eq!(raw_before, json!({ "v": 1 }));
+    assert_eq!(effective_before, Some(json!({ "v": 1 })));
+    assert_eq!(revision_before, 1);
+
+    // 拒绝接下来的两次提交：整次更新中止，四个字段都不动（连续失败也不漂）
+    reject.set(true);
+    for payload in [json!({ "v": 2 }), json!({ "v": 3 })] {
+        let error = driver
+            .block_on(fiber.update(payload))
+            .expect_err("commit 观察者拒绝这次更新");
+        assert_eq!(error.code, ErrorCode::Internal, "聚合后的错误码");
+        assert!(
+            error
+                .details
+                .iter()
+                .any(|detail| detail.starts_with("plugin.invalid: ")),
+            "观察者的错误按 <code>: <message> 进 details：{error}"
+        );
+        assert_eq!(fiber.config_raw(), raw_before, "config_raw 不动");
+        assert_eq!(
+            fiber.config_effective(),
+            effective_before,
+            "config_effective 不动"
+        );
+        assert_eq!(
+            fiber.config_revision(),
+            revision_before,
+            "config_revision 不动（没重挂）"
+        );
+        assert_eq!(fiber.state(), FiberState::Active, "fiber 还是 Active");
+    }
+
+    // 失败没有污染：放开之后合法更新照常生效，轮次只涨一次
+    reject.set(false);
+    driver.block_on(fiber.update(json!({ "v": 4 }))).unwrap();
+    assert_eq!(fiber.config_effective(), Some(json!({ "v": 4 })));
+    assert_eq!(fiber.config_revision(), revision_before + 1);
+}
+
 /// 作用域口径（Minor 4 的断言 · 决定 9）：`internal/update` 只投给被更新 fiber 自己的 hook 链；
 /// `internal/config` 与 `internal/commit` 是全局的（loader 级的解析 / 提交观察者）。
 #[test]
