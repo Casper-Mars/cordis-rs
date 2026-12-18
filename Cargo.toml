@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/cordis-core"]
+members = ["crates/cordis-core", "crates/cordis-runtime"]
 
 [workspace.package]
 version = "0.1.0"
