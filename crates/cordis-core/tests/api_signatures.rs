@@ -1,10 +1,12 @@
-//! 签名用例：API-1 / API-3 / API-4 / API-6 / API-7 / API-8 / API-17。
+//! 签名用例：API-1 / API-3 / API-4 / API-5 / API-6 / API-7 / API-8 / API-17。
 //!
 //! 形态对得上 docs/tech/m1-kernel-design-v1.1.md §7.1 的签名与 §7.4 的改名：
 //! - D-M1-01：`ctx.get` 返回 `Rc<T>`（`get` 属服务卡，这里只钉 `Context` 的树入口）；
 //! - API-6：`await()` 改名 `await_settled()`；
 //! - D-M1-05：`effect_async` 与显式 `EffectScope`；
-//! - API-8：`ctx.logger(name) -> Logger`。
+//! - API-8：`ctx.logger(name) -> Logger`；
+//! - API-5 / D-M1-06 / D-M1-07：事件用类型化描述符 `Event<T>`、hook 分 plain / query /
+//!   waterfall 三形态、派发带显式 `EventScope`（没有 thisArg）。
 //!
 //! 这些是**编译期**用例：类型不对就编译不过。
 
@@ -12,9 +14,11 @@ mod support;
 
 use std::rc::Rc;
 
+use cordis_core::internal;
 use cordis_core::{
-    Config, ConfigError, Context, CordisError, Disposer, EffectScope, ErrorCode, Fiber, FiberState,
-    Inject, InterceptValue, Label, LocalBoxFuture, LocalSpawner, LogLevel, Logger, ServiceName,
+    Config, ConfigError, Context, CordisError, Disposer, EffectScope, EmitError, ErrorCode, Event,
+    EventScope, Fiber, FiberState, Hook, HookOptions, Inject, InterceptValue, Label,
+    LocalBoxFuture, LocalSpawner, LogLevel, Logger, Next, ServiceName,
 };
 use serde_json::Value;
 
@@ -206,6 +210,173 @@ fn api_signatures_match_design_v1_1() {
 
     // LocalSpawner 必须是对象安全的（`Rc<dyn LocalSpawner>`）
     let _: Rc<dyn LocalSpawner> = Rc::new(NullSpawner);
+}
+
+// ---------- API-5：事件与派发（K8、K9；D-M1-06 三形态、D-M1-07 显式 EventScope） ----------
+
+/// 本文件用的事件参数类型。
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Ping {
+    n: i32,
+}
+
+/// plain hook 的形状：`Fn(&T) -> Result<(), CordisError>`。
+type PlainFn = fn(&Ping) -> Result<(), CordisError>;
+/// query hook 的形状：`Fn(&T) -> Result<Option<R>, CordisError>`（`Some` 即 bail 值）。
+type QueryFn = fn(&Ping) -> Result<Option<i32>, CordisError>;
+/// waterfall hook 的形状：`Fn(&T, Next<R>) -> Result<R, CordisError>`。
+type WaterfallFn = fn(&Ping, Next<i32>) -> Result<i32, CordisError>;
+
+#[test]
+fn api5_event_signatures_match_the_contract() {
+    // 事件描述符（D-M1-06）：名字是 `&'static str`，句柄是 `Copy` 的轻量值
+    let event: Event<Ping> = Event::new("api-signature/ping");
+    let _: &'static str = event.name();
+    fn assert_event_shape<T: Copy + Clone + std::fmt::Debug>() {}
+    assert_event_shape::<Event<Ping>>();
+
+    // 三形态（D-M1-06）：一份 hook 列表服务全部派发方式
+    let _: fn(PlainFn) -> Hook<Ping> = Hook::plain::<PlainFn>;
+    let _: fn(QueryFn) -> Hook<Ping> = Hook::query::<i32, QueryFn>;
+    let _: fn(WaterfallFn) -> Hook<Ping> = Hook::waterfall::<i32, WaterfallFn>;
+    fn assert_clone_debug<T: Clone + std::fmt::Debug>() {}
+    assert_clone_debug::<cordis_core::HookForm>();
+    fn assert_hook_shape<T: std::fmt::Debug>() {}
+    assert_hook_shape::<Hook<Ping>>();
+    let _: fn(&Next<i32>) -> Result<i32, CordisError> = Next::call;
+
+    // 注册（API-5：on / once，外加带 prepend / global 的 on_with）
+    type RegisterFn = fn(&Context, Event<Ping>, Hook<Ping>) -> Result<Disposer, CordisError>;
+    type RegisterWithFn =
+        fn(&Context, Event<Ping>, Hook<Ping>, HookOptions) -> Result<Disposer, CordisError>;
+    let _: RegisterFn = Context::on::<Ping>;
+    let _: RegisterFn = Context::once::<Ping>;
+    let _: RegisterWithFn = Context::on_with::<Ping>;
+    let _: fn() -> HookOptions = HookOptions::new;
+    let _: fn(HookOptions) -> HookOptions = HookOptions::prepend;
+    let _: fn(HookOptions) -> HookOptions = HookOptions::global;
+
+    // 派发（API-5：emit / bail 是可取函数指针的同步入口）
+    type EmitFn = fn(&Context, &Event<Ping>, Ping, EventScope) -> Result<(), EmitError>;
+    type BailFn = fn(&Context, &Event<Ping>, Ping, EventScope) -> Result<Option<i32>, EmitError>;
+    let _: EmitFn = Context::emit::<Ping>;
+    let _: BailFn = Context::bail::<Ping, i32>;
+    // parallel / serial / waterfall / waterfall_async 返回 impl Future：按形状钉一遍
+    fn assert_parallel(
+        ctx: &Context,
+        event: &Event<Ping>,
+        payload: Ping,
+        scope: EventScope,
+    ) -> impl std::future::Future<Output = Result<(), EmitError>> + 'static {
+        ctx.parallel(event, payload, scope)
+    }
+    fn assert_serial(
+        ctx: &Context,
+        event: &Event<Ping>,
+        payload: Ping,
+        scope: EventScope,
+    ) -> impl std::future::Future<Output = Result<Option<i32>, EmitError>> + 'static {
+        ctx.serial::<Ping, i32>(event, payload, scope)
+    }
+    fn assert_waterfall(
+        ctx: &Context,
+        event: &Event<Ping>,
+        payload: Ping,
+        scope: EventScope,
+    ) -> Result<i32, CordisError> {
+        ctx.waterfall(event, payload, scope, || 0)
+    }
+    fn assert_waterfall_async(
+        ctx: &Context,
+        event: &Event<Ping>,
+        payload: Ping,
+        scope: EventScope,
+    ) -> impl std::future::Future<Output = Result<i32, CordisError>> + 'static {
+        ctx.waterfall_async(event, payload, scope, || 0)
+    }
+    let _ = (
+        assert_parallel,
+        assert_serial,
+        assert_waterfall,
+        assert_waterfall_async,
+    );
+
+    // EventScope（D-M1-07）：显式作用域，没有 thisArg
+    let _: EventScope = EventScope::Unfiltered;
+    let filtered = EventScope::Filtered {
+        ctx: Context::root(),
+    };
+    fn assert_scope_shape<T: Clone + std::fmt::Debug>() {}
+    assert_scope_shape::<EventScope>();
+    let _ = filtered;
+
+    // 错误聚合（§7.2 的「聚成一个 EmitError」）与诊断面
+    let _: fn(&EmitError) -> &'static str = EmitError::event;
+    let _: fn(&EmitError) -> &[CordisError] = EmitError::errors;
+    let _: fn(EmitError) -> CordisError = CordisError::from;
+    let _: fn(&Context) -> usize = Context::event_hook_count;
+    let _: fn(&Context, u64) -> usize = Context::event_hook_count_of;
+
+    // K9：内置事件的描述符也是同一种类型化句柄，名字是 ABI
+    assert_eq!(internal::plugin().name(), "internal/plugin");
+    assert_eq!(internal::status().name(), "internal/status");
+    assert_eq!(internal::service().name(), "internal/service");
+    assert_eq!(internal::update().name(), "internal/update");
+    assert_eq!(internal::commit().name(), "internal/commit");
+    assert_eq!(internal::config().name(), "internal/config");
+    assert_eq!(internal::get().name(), "internal/get");
+    assert_eq!(internal::set().name(), "internal/set");
+    assert_eq!(internal::listener().name(), "internal/listener");
+    assert_eq!(internal::dispatch().name(), "internal/dispatch");
+}
+
+/// 签名不是死代码：API-5 的注册与派发按上面的形状真跑一遍。
+#[test]
+fn api5_event_surface_is_usable_end_to_end() {
+    let root = Context::root();
+    let event = Event::new("api-signature/round-trip");
+    let seen = Rc::new(std::cell::Cell::new(0));
+    let calls = seen.clone();
+    root.on(
+        event,
+        Hook::plain(move |_: &Ping| {
+            calls.set(calls.get() + 1);
+            Ok(())
+        }),
+    )
+    .expect("注册监听");
+    root.emit(&event, Ping { n: 1 }, EventScope::Unfiltered)
+        .expect("同步派发");
+    assert_eq!(seen.get(), 1);
+
+    // query 形态：bail 拿得到首个 bail 值
+    let ask = Event::new("api-signature/ask");
+    root.on(
+        ask,
+        Hook::query::<i32, _>(|payload: &Ping| Ok(Some(payload.n))),
+    )
+    .expect("注册 query 监听");
+    let bailed: Option<i32> = root
+        .bail(&ask, Ping { n: 5 }, EventScope::Unfiltered)
+        .expect("bail 形态可用");
+    assert_eq!(bailed, Some(5));
+
+    // waterfall 形态：终端 value 由 next 一路带回
+    let pipe = Event::new("api-signature/pipe");
+    root.on(
+        pipe,
+        Hook::waterfall::<i32, _>(|_payload: &Ping, next: Next<i32>| Ok(next.call()? + 1)),
+    )
+    .expect("注册 waterfall 监听");
+    let out = root
+        .waterfall(&pipe, Ping { n: 0 }, EventScope::Unfiltered, || 41)
+        .expect("waterfall 形态可用");
+    assert_eq!(out, 42);
+    assert_eq!(
+        root.event_hook_count_of(0),
+        3,
+        "三条监听都挂在 root fiber 名下"
+    );
 }
 
 /// 签名不是死代码：按上面的形状真的跑一遍（§7.4 的四条改名各走一次）。
