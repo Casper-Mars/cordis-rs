@@ -289,6 +289,14 @@ pub enum EventScope {
         /// 过滤用的上下文：取它所属的 fiber 作为「谁可以听」。
         ctx: Context,
     },
+    /// 只让「归属 fiber 在这个集合里」的 hook 参与；`global` 的 hook 绕过过滤。
+    ///
+    /// 给「按作用域过滤的内部事件」用（K2 的 `internal/service`）：要按隔离标签挑监听者，而
+    /// hook 只记归属 fiber 的 uid（§6.6），所以集合由服务注册表在 notify 时算好传进来。
+    OwnedBy {
+        /// 可以收到这次派发的归属 fiber uid（`uid` 为 `None` 的 hook 不在其中）。
+        fiber_uids: Vec<u64>,
+    },
 }
 
 /// 一次派发里所有失败的聚合（K8：`emit` / `parallel` 把同步错误聚成一个错误上抛）。
@@ -512,17 +520,32 @@ fn select<T: 'static>(
     form: HookForm,
     ret: TypeId,
 ) -> Vec<Rc<HookEntry>> {
-    // `Filtered` 的作用域按归属 fiber 比：取一次目标 uid（`Some(None)` = 目标 fiber 已 dispose，
-    // 这时除 `global` 之外谁都匹配不上）。
-    let filter: Option<Option<u64>> = match scope {
-        EventScope::Unfiltered => None,
-        EventScope::Filtered { ctx } => Some(ctx.fiber().uid()),
+    // 作用域过滤：`Filtered` 按归属 fiber 比（取一次目标 uid，`None` = 目标 fiber 已 dispose，
+    // 这时除 `global` 之外谁都匹配不上）；`OwnedBy` 按给定的 uid 集合比。
+    enum ScopeFilter {
+        None,
+        Owner(Option<u64>),
+        Owners(Vec<u64>),
+    }
+    let filter = match scope {
+        EventScope::Unfiltered => ScopeFilter::None,
+        EventScope::Filtered { ctx } => ScopeFilter::Owner(ctx.fiber().uid()),
+        EventScope::OwnedBy { fiber_uids } => ScopeFilter::Owners(fiber_uids.clone()),
     };
     let mut selected = Vec::new();
     for entry in kernel.events.snapshot(event.name()) {
-        if let Some(owner) = filter {
-            if !entry.global && (owner.is_none() || entry.owner_uid != owner) {
-                continue;
+        match &filter {
+            ScopeFilter::None => {}
+            ScopeFilter::Owner(owner) => {
+                if !entry.global && (owner.is_none() || entry.owner_uid != *owner) {
+                    continue;
+                }
+            }
+            ScopeFilter::Owners(owners) => {
+                let allowed = entry.owner_uid.is_some_and(|uid| owners.contains(&uid));
+                if !entry.global && !allowed {
+                    continue;
+                }
             }
         }
         if entry.arg != event.arg_type() || entry.form != form || entry.ret != ret {

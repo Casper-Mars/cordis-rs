@@ -1,7 +1,8 @@
 //! # cordis-core
 //!
-//! Cordis V4 内核的对象模型（M1 第 1 张卡）：Context 作用域树、Fiber 六态与转移、Effect /
-//! Disposer、inject 解析、`Plugin` trait 与插件身份、`Config` trait、`CordisError` /
+//! Cordis V4 内核（M1 卡 1–3）：Context 作用域树、服务注册表与依赖收敛（`provide` / `get` /
+//! `service`、隔离作用域、`ServiceKey<T>`）、Fiber 六态与转移、Effect / Disposer、inject 解析、
+//! `Plugin` trait 与插件身份、`Config` trait、事件总线与 `internal/*` 事件、`CordisError` /
 //! `ErrorCode`、`LocalSpawner` trait、`Logger` 门面。
 //!
 //! ## 定位与边界
@@ -13,8 +14,8 @@
 //!   HTTP / 文件 / 进程（设计 §5.2 第 1 条）。等待原语挂在带 waker 注册的 `Signal` 上，
 //!   能被真实执行器唤醒。
 //! - **不认 agent 概念、不认宿主能力**：内核只有 Cordis 的那几类对象（§5.2 第 3 条）。
-//! - **本卡不做**：服务注册表与 provide / get / service、`internal/*` 事件的发射与派发、
-//!   Runtime / 执行器 / RuntimeHandle、hello plugin。
+//! - **本 crate 暂不做**：Runtime / 执行器 / RuntimeHandle（`cordis-runtime`）、hello plugin、
+//!   `internal/get` 与 `internal/set` 的接入（M2 loader 才接：M1 的 `get` / `provide` 走服务表）。
 //!
 //! ## 语义来源
 //!
@@ -138,6 +139,7 @@ mod inject;
 mod kernel;
 mod logger;
 mod plugin;
+mod service;
 
 pub mod internal;
 
@@ -151,6 +153,7 @@ pub use inject::Inject;
 pub use kernel::LocalSpawner;
 pub use logger::{LogLevel, LogRecord, LogSink, Logger};
 pub use plugin::Plugin;
+pub use service::ServiceKey;
 
 /// `!Send` 的未来类型别名（插件 `apply` 的返回类型）：只要 trait，不带执行器。
 pub use futures_util::future::LocalBoxFuture;

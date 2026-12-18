@@ -3,7 +3,7 @@
 //! 三个构造入口都只造子节点，**绝不改父**（K1 边界）：
 //! `extend()` 同 fiber 同覆盖链；`isolate(name, label)` 只加一个名字的标签覆盖；
 //! `intercept(name, cfg)` 只加一个名字的配置层。查询时沿覆盖链向上找：最近的一层赢，
-//! 查不到再回落根作用域表（服务表在下一张卡，M1 里恒为空）。
+//! 查不到再回落根作用域表（服务表：见 `service` 模块）。
 
 use std::any::Any;
 use std::future::Future;
@@ -18,6 +18,7 @@ use crate::inject::Inject;
 use crate::kernel::{KernelState, LocalSpawner};
 use crate::logger::{LogSink, Logger};
 use crate::plugin::{InjectPlugin, Plugin};
+use crate::service::{self, CheckFn, ServiceKey};
 use crate::LocalBoxFuture;
 
 /// 服务名：作用域覆盖与服务注册表的键。
@@ -46,6 +47,16 @@ pub(crate) struct ScopeOverlay {
     name: ServiceName,
     label: Label,
     parent: Option<Rc<ScopeOverlay>>,
+}
+
+impl ScopeOverlay {
+    /// 沿覆盖链找某个名字的标签（最近的一层赢）。查不到 = 这个名字在本层没有覆盖。
+    pub(crate) fn lookup(&self, name: &str) -> Option<Label> {
+        if &*self.name == name {
+            return Some(self.label);
+        }
+        self.parent.as_ref().and_then(|parent| parent.lookup(name))
+    }
 }
 
 /// intercept 覆盖链的一层：名字 → 配置值。
@@ -216,16 +227,23 @@ impl Context {
         self.node.fiber.clone()
     }
 
-    /// 某服务名在本上下文上的隔离标签（查不到就是 `None`：不回落到父作用域的已注入视图，K2）。
+    /// 某服务名在本上下文上的隔离标签（只看覆盖链；查不到就是 `None`，K2）。
+    ///
+    /// 要「查不到就回落根作用域表」的那个解析值用 `label_for`（服务查询与依赖解析用它）。
     pub fn scope_label(&self, name: &str) -> Option<Label> {
-        let mut cursor = self.node.scope.clone();
-        while let Some(overlay) = cursor {
-            if &*overlay.name == name {
-                return Some(overlay.label);
-            }
-            cursor = overlay.parent.clone();
-        }
-        None
+        self.node
+            .scope
+            .as_ref()
+            .and_then(|overlay| overlay.lookup(name))
+    }
+
+    /// 某服务名在本上下文上解析到的标签：先看覆盖链，再回落根作用域表（§6.2 / §6.3）。
+    ///
+    /// 回落**只落在标签表上**：隔离边界换了个新标签、那个标签上没有提供方时，读这个服务就是
+    /// 「没有实现」，不会回落到父作用域的已注入视图（K2）。
+    pub(crate) fn label_for(&self, name: &str) -> Option<Label> {
+        self.scope_label(name)
+            .or_else(|| self.node.kernel.services.root_label(name))
     }
 
     /// 某服务的 intercept 层，按合并顺序给出（K12）：注入处元数据最低，随后祖先层（离根近的在前）。
@@ -249,6 +267,66 @@ impl Context {
             layers.insert(0, value);
         }
         layers
+    }
+
+    /// 提供一个服务（API-2；K2）：注册成 effect，返回的 `Disposer` 就是它的退役句柄。
+    ///
+    /// 作用域标签取本上下文的覆盖链，没有就取/分配根作用域表的默认标签（同 label 即同作用域）。
+    /// 提供方 fiber 已经 `Active` 时立刻唤醒依赖方；否则等它翻到 `Active` 时再通知（K4）。
+    /// **走 store，不经 `internal/get` / `internal/set`**（那两个派发点留给 M2 的 loader）。
+    ///
+    /// 返回的 `Disposer` 跑起来是异步清理：先摘 store 并 notify → 等依赖方清完（依赖方 teardown
+    /// 期间仍能读服务）→ 再从提供方的 provisions 移除（§6.3、§8.2）。
+    ///
+    /// # Errors
+    ///
+    /// - `lifecycle.inactive_effect`：fiber 正在卸载或已 dispose（注册门拒绝）。
+    /// - `lifecycle.service_conflict`：同一个隔离标签上已经有人提供（**不改表**）。
+    pub fn provide<T: 'static>(
+        &self,
+        key: ServiceKey<T>,
+        value: Rc<T>,
+    ) -> Result<Disposer, CordisError> {
+        service::provide(self, &Rc::from(key.name()), value, None)
+    }
+
+    /// 带可用性谓词的 provide（K3 的 `impl.check`，超出契约最小集，见 D-M1-19）。
+    ///
+    /// 谓词返回 `false` 时，依赖方把它当成「这个服务还没有」：epoch 停在 `Inactive`（`Pending`），
+    /// 等下一次 notify 再校验。谓词 panic 收口成「不可用」并记一条 `plugin.panicked` 日志。
+    ///
+    /// # Errors
+    ///
+    /// 同 [`Context::provide`]。
+    pub fn provide_with_check<T: 'static>(
+        &self,
+        key: ServiceKey<T>,
+        value: Rc<T>,
+        check: impl Fn(&T) -> bool + 'static,
+    ) -> Result<Disposer, CordisError> {
+        let predicate: CheckFn =
+            Rc::new(move |value: &dyn Any| value.downcast_ref::<T>().is_some_and(&check));
+        service::provide(self, &Rc::from(key.name()), value, Some(predicate))
+    }
+
+    /// 类型化查询（API-2；D-M1-01：返回 `Rc<T>` 而不是 `&T`）。
+    ///
+    /// **严格查询**：只有提供方 fiber 是 `Active` 时才返回（K2）；`None` 表示「没有实现」
+    /// （没提供 / 提供方还没激活 / 提供方在卸载 / 隔离作用域里没有提供方）。`get` 不要求
+    /// `inject`，也不经 `internal/get`（M1 口径）。
+    ///
+    /// 本 fiber 本轮激活 `committed` 的那份实现是兜底：依赖方 teardown 期间仍能读服务（K6），
+    /// 但只在这个标签上退（隔离不回退，K2）。
+    pub fn get<T: 'static>(&self, key: &ServiceKey<T>) -> Option<Rc<T>> {
+        let impl_ = service::resolve(self, key.name())?;
+        impl_.value().clone().downcast::<T>().ok()
+    }
+
+    /// 动态字符串查询（API-2）：与 `get` 读同一个实现，只是不带类型（K2）。
+    ///
+    /// 严格与否同 [`Context::get`]；取回 `Rc<dyn Any>` 由调用方自己 downcast。
+    pub fn service(&self, name: &str) -> Option<Rc<dyn Any>> {
+        service::resolve(self, name).map(|impl_| impl_.value().clone())
     }
 
     /// 日志门面（API-8）：四级 + 单个 sink（D-M1-08）。
