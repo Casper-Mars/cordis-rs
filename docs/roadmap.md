@@ -1,7 +1,8 @@
 # cordis-rs Roadmap
 
-> 状态：v0.3 · 2026-12-17（**目标收回到 cordis-v4，重审里程碑与 issue**）
+> 状态：v0.4 · 2026-12-18（M1 完成状态同步；目标边界与里程碑仍按 v0.3）
 > 配套文档：[technical-design.md](technical-design.md) · [parity.md](parity.md) · [test-baseline.md](test-baseline.md)
+> v0.4 修订：§3 工作项与退出条件、§11 当前状态按 2026-12-18 的 M1 实际改写（五张卡验收通过）；里程碑表与 §0 / §8 边界不变。
 > v0.3 修订：项目目标是**用 Rust 重写 dsh 所用的 Cordis V4**（`vendor/cordis` + `vendor/loader` + 自带插件 include / group / timer / hmr / logger-console），**不是重写 dsh**。v0.2 把 dsh 产品层（Host Ports、引擎协议 facade、session/turn、preset/profile、dsh 集成）混进了里程碑，本次全部移出。变更清单见 §12。
 
 ## 0 目标与边界
@@ -52,17 +53,17 @@
 
 **目标**：一个可独立运行、语义正确的 Cordis V4 内核，不包含 loader 与业务插件。
 
-**工作项**
-- [ ] `cordis-core` 骨架：`Context`、`ServiceRegistry`、`EventBus`、`Fiber`、`Effect`、`ServiceKey`、`Plugin` trait。
-- [ ] 单线程执行器：tokio current_thread + LocalSet；内部状态 `!Send`（`Rc` + `RefCell`）。
-- [ ] Context 树：isolate（名字→label）与 intercept（按服务的配置层）语义。
-- [ ] 服务生命周期：provide / get / 类型化查询 / 动态字符串查询；服务退役触发依赖方收敛。
-- [ ] DI：`inject` 解析，缺失依赖时 Fiber 保持 Pending；依赖就绪后自动 apply；更新后重算。
-- [ ] Fiber 状态机：Pending / Loading / Active / Unloading / Failed / Disposed；restart / update / dispose。
-- [ ] Effect：generation 归属、LIFO 清理、异步清理等待、卸载期拒绝注册、重入语义（对齐 dsh P2）。
-- [ ] 事件：emit / parallel / serial / bail / waterfall 五种派发 + context filter + 监听归属 fiber。
-- [ ] 失败隔离：单插件失败不影响其他 Fiber；失败信息可观察。
-- [ ] 公开 API 的 rustdoc 门禁（K16）。
+**工作项**（2026-12-18：全部已实现并验收通过，逐卡 PR 见 §11）
+- [x] `cordis-core` 骨架：`Context`、`ServiceRegistry`、`EventBus`、`Fiber`、`Effect`、`ServiceKey`、`Plugin` trait。
+- [x] 单线程执行器：tokio current_thread + LocalSet；内部状态 `!Send`（`Rc` + `RefCell`）。
+- [x] Context 树：isolate（名字→label）与 intercept（按服务的配置层）语义。
+- [x] 服务生命周期：provide / get / 类型化查询 / 动态字符串查询；服务退役触发依赖方收敛。
+- [x] DI：`inject` 解析，缺失依赖时 Fiber 保持 Pending；依赖就绪后自动 apply；更新后重算。
+- [x] Fiber 状态机：Pending / Loading / Active / Unloading / Failed / Disposed；restart / update / dispose。
+- [x] Effect：generation 归属、LIFO 清理、异步清理等待、卸载期拒绝注册、重入语义（对齐 dsh P2）。
+- [x] 事件：emit / parallel / serial / bail / waterfall 五种派发 + context filter + 监听归属 fiber。
+- [x] 失败隔离：单插件失败不影响其他 Fiber；失败信息可观察。
+- [x] 公开 API 的 rustdoc 门禁（K16）。
 
 **已撤出 M1**（v0.2 误列，属 dsh 产品层）：Host Ports 与默认本机实现、引擎协议 facade（session / prompt / cancel / approval / 事件流）。对应 issue #2 的第 10、11 项已删。
 
@@ -72,9 +73,9 @@
 - 内核行为测试套件（移植自 dsh 生命周期 / effect 用例）
 - 技术方案：`docs/tech/m1-kernel-design-v1.1.md`
 
-**退出条件**
-- 行为基线中 M1 范围内用例全部通过。
-- 能写出一个 `hello plugin` 示例：声明依赖、提供服务、监听事件、卸载时清理。
+**退出条件**（2026-12-18：五张卡验收通过，PR #14 已合入）
+- 行为基线中 M1 范围内用例全部通过（T-LIFE-01–11 + S-* + 各卡签名用例；`cargo test --workspace` 全绿，计数见设计文档附录 A）。
+- 能写出一个 `hello plugin` 示例：声明依赖、提供服务、监听事件、卸载时清理（卡 5 已交付并合入 `feature/cordis-rs-2`）。
 
 **Kill criteria**
 - 若单线程 LocalSet 无法承载关键异步场景（如服务内需要并行阻塞调用），评估后引入显式 `spawn_blocking`，而不是把内核改成多线程。
@@ -200,7 +201,8 @@
 - [x] 技术方案 v0.1 完成（`docs/technical-design.md`）；v0.2 已按本次边界收口调整。
 - [x] M0 完成（2026-12-17，issue #1 关闭）：`docs/parity.md`、`docs/test-baseline.md`。
 - [x] 路线图 v0.3（本文件）：目标收回到 cordis-v4，里程碑与 issue 重审（§12）。
-- [ ] M1（issue #2）：技术方案 v1.1 已交，等评审；拆解卡 `m1_breakdown` 等方案确认。
+- [x] 路线图 v0.4（本文件，2026-12-18）：M1 完成状态同步（§3 / §11）；里程碑与边界不变。
+- [x] M1（issue #2）：五张卡（卡 1 对象模型、卡 2 事件、卡 3 服务表、卡 4 执行器、卡 5 hello 示例与全量回归）全部实现并验收通过；技术方案 v1.3 已与卡 2–5 实现对齐（`docs/tech/m1-kernel-design-v1.1.md`）；卡 1–5 的任务 PR（#9 / #11 / #12 / #13 / #14）都已合入 `feature/cordis-rs-2`。拆解见 `docs/plans/m1-tasks.md` v2。下一个里程碑 M2 未开始。
 
 ## 12 本次重审记录（2026-12-17）
 

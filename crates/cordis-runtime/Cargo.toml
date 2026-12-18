@@ -1,0 +1,15 @@
+[package]
+name = "cordis-runtime"
+description = "Cordis V4 的单线程执行器：tokio current_thread + LocalSet 的 Runtime / RuntimeHandle 与 Logger sink 接线"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+# 内核对象模型（API-1 / API-8 的 Logger 门面与 LocalSpawner 接缝；core 不依赖 tokio）。
+cordis-core = { path = "../cordis-core" }
+# 只在这里（设计 §9.1）：current_thread + LocalSet + time + sync，无 io / 无多线程。
+tokio = { version = "1", default-features = false, features = ["rt", "sync", "time"] }
+[dev-dependencies]
+# 测试里的插件配置是 Value（与 cordis-core 的用法一致）。
+serde_json = "1"

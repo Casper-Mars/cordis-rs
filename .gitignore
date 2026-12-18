@@ -1,0 +1,2 @@
+# cargo 构建产物（容器里用 CARGO_TARGET_DIR=/target 重定向，这里是兜底）
+/target

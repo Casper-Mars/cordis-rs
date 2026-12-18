@@ -2,7 +2,7 @@
 
 > M0 交付物 · 2026-12-17
 > 范围：deepseek-harness 中覆盖 Cordis 生命周期、effect、配置解析/热更新、loader/patch/include、HMR 的测试用例。
-> 状态图例：`待移植`（Rust 侧尚未实现）。移植目标为「同行为断言」，不要求同代码结构。
+> 状态图例：`待移植`（Rust 侧尚未实现）、`已移植`。移植目标为「同行为断言」，不要求同代码结构。
 > **范围说明（2026-12-17 收口）**：本项目目标 = 重写 dsh 的 Cordis V4，M1 只做 §1（T-LIFE-01–11）。§3.2 的 profile / bootstrap 用例与 `packages/boot/*` 来源（user patches、config-dump、profile reconciliation）属 dsh 产品层，**不属本项目目标**（见 roadmap §8）；§2 的表达式相关用例已随 D9 作废（见 parity §7 第 6 条）。
 > 来源路径均在 `deepseek-harness/`（vendor 基线 commit 见 `vendor/README.md`）。
 
@@ -23,6 +23,8 @@
 | T-LIFE-09 | teardown 通知失败被隔离，不阻断所有权清理与其它观察者 | M1 |
 | T-LIFE-10 | LOADING 父 fiber join 在 unload 快照前启动的子清理 | M1 |
 | T-LIFE-11 | `internal/plugin` 期间父 dispose 等待未发布子 fiber 到达静默 | M1 |
+
+**状态（2026-12-18）**：T-LIFE-01–11 已全部移植并通过（M1 卡 1–2）：T-LIFE-01–06、10 在 `crates/cordis-core/tests/effect_lifecycle.rs`，T-LIFE-07/08/09/11 在 `crates/cordis-core/tests/plugin_events.rs`；实现与断言对照见 `docs/tech/m1-kernel-design-v1.1.md` §10.1 与附录 A。
 
 补充：`cordis/src/fiber.ts` 的 `FiberState` 迁移、`internal/status`、`await/restart/update/dispose`、`_getState`、失败记录（`_error`）；没有独立单测文件，要求由 M1 翻译上述用例 + 新增状态机矩阵测试覆盖。
 
