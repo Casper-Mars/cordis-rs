@@ -1,6 +1,6 @@
-# 内核库 API 最小契约（cordis-v4）v1.3
+# 内核库 API 最小契约（cordis-v4）v1.4
 
-> 状态：v1.3 · 2026-12-18（**与 M1 实现对齐**：`docs/tech/m1-kernel-design-v1.1.md` v1.3 §7.4 的 D-M1-21–D-M1-50 + v1.2 的 D-M1-09–D-M1-20；v1.1 的「只给内核库 API，协议与 Host Ports 移出」不变）
+> 状态：v1.4 · 2026-12-18（**M2 面已定稿**：API-7 扩成五方法、API-15 / API-16 改准为 entry 树面与观察面、新增 API-18–API-24；语义见 `docs/tech/m2-config-loader-design-v1.0.md` §7.1。v1.3 的「与 M1 实现对齐」不变：`docs/tech/m1-kernel-design-v1.1.md` v1.3 §7.4 的 D-M1-21–D-M1-50 + v1.2 的 D-M1-09–D-M1-20；v1.1 的「只给内核库 API，协议与 Host Ports 移出」不变）
 > 关联：[roadmap.md](roadmap.md)（目标与里程碑）· [parity.md](parity.md)（语义来源）· [technical-design.md](technical-design.md) · [test-baseline.md](test-baseline.md) · [wiki/decisions.md](../wiki/decisions.md)（D14）
 > 定位：本文件是「内核对外接口最小集合」的唯一出处。**只覆盖 cordis-v4（core + loader + 自带插件）**。
 
@@ -8,7 +8,7 @@
 
 - 项目目标是重写 dsh 所用的 Cordis V4，**不是重写 dsh**。因此对外契约只保留一类：**Rust 内核库 API**（插件作者面 + 宿主面 + loader 面）。
 - v1.0 里的三类东西 —— 引擎协议（PROTO / EVT）、Host Ports（LLM / Storage / …）、会话 / 回合 / 审批 —— 属 dsh 产品层，**已移出**（§3），不再标任何里程碑。
-- 内核库 API 的最小集是 API-1–API-11 与 API-17（M1）+ API-15 / API-16（M2，loader 面）；每条都标最小里程碑与 parity 来源。
+- 内核库 API 的最小集是 API-1–API-11 与 API-17（M1）+ API-15 / API-16 与 API-18–API-24（M2：schema 面 / loader 面 / 注入接缝）；每条都标最小里程碑与 parity 来源。
 
 ## 1 范围与不变式
 
@@ -31,7 +31,7 @@
 | API-4 | `ctx.effect(label, init) -> Result<Disposer, CordisError>`、`ctx.effect_async(label, init) -> Result<Disposer, CordisError>`（M1：注册门被拒可观察）、`Disposer`（可异步清理） | 可逆 effect：注册即副作用、LIFO 清理、卸载期拒绝注册 | K5、K6 | M1 |
 | API-5 | `ctx.on / once / emit / parallel / serial / bail / waterfall`（+ 额外入口 `on_with` / `waterfall_async`）、`Event<T>`、`EventScope`（`Unfiltered` / `Filtered{ctx}` 两形态，没有谓词）、`Hook`（`plain` / `query` / `waterfall`）、`EmitError` | 五种派发、context 过滤、监听归属 fiber；**M1 的 hook 全同步**（`parallel` / `serial` / `waterfall_async` 保留异步入口，await 立即就绪的工作）；`serial` / `bail` 返回 `Option<R>`（`Some` 即 bail 值）；`emit` / `parallel` 的错误聚成 `EmitError`，转 `CordisError` 用 `internal` 码、`details` 每条 `<code>: <message>` | K8、K9 | M1 |
 | API-6 | `Fiber::state() / error() -> Option<CordisError>`（克隆值）、`await_settled() / restart() / update(config) / dispose()` | 六态与转移；配置更新入口；失败原因可查询 | K3、K4、K10 | M1 |
-| API-7 | `trait Config: Sized + Clone + 'static { fn validate(raw: &Value) -> Result<Self, ConfigError>; fn to_raw(&self) -> Value; }` | 配置校验与默认值（volatile 标记与 schema = M2）；`Clone` 供重挂时重新交给 `apply`，`to_raw` 写 `config_effective` | K10 | M1（最小校验） |
+| API-7 | `trait Config: Sized + Clone + 'static { fn schema() -> SchemaNode; fn validate(raw: &Value) -> Result<Self, ValidationError>; fn to_raw(&self) -> Value; fn simplify(&self) -> Value; fn volatile_refs(&self) -> Vec<(ConfigPath, VolatileHandle)> }`（五个方法都有默认实现：M1 的 `validate / to_raw` 手写 impl 不改也能编） | 配置的 schema、校验、序列化往返、回写形状与 volatile 引用枚举（两段式解析见 API-19）；`Clone` 供重挂时重新交给 `apply`，`to_raw` 写 `config_effective` | K10、K11、L12 | M1（最小校验）/ M2（schema） |
 | API-8 | `ctx.logger(name) -> Logger`（error / warn / info / debug） | 日志门面（失败可观察） | K13 | M1（门面）；exporter 与级别过滤 = M3 |
 
 ### 2.2 宿主面
@@ -47,8 +47,20 @@
 
 | 编号 | 接口（最小签名，示意） | 语义 | 语义来源 | 最小里程碑 |
 | --- | --- | --- | --- | --- |
-| API-15 | `handle.load_plugin(PluginSource, Value) -> PluginId`、`unload_plugin(PluginId)`、`list_entries()` | Loader entry 面的宿主入口 | K7、L1、L2 | M2 |
-| API-16 | `handle.reload_config()`、`handle.subscribe_entry_changes()` | 配置热重读与 entry 变更观察 | L3、L6、L11 | M2 |
+| API-15 | `Loader`（`loader` 服务）+ entry 树操作：`EntryTree::{create, update, remove, resolve, resolve_group, ensure_id, entries}`、`EntryGroup::{create, remove, update, stop}`、`Include::{refresh, flush, stop}` | Loader entry 面的宿主入口（**按 entry 的 id / 选项 / 位置操作**；v1.3 的 `handle.load_plugin(PluginSource, Value)` 与 entry 树模型不符，已改准） | K7、L1、L2、L5、L6 | M2 |
+| API-16 | `Loader::{snapshot, entry, locate, tasks, await_ready}`；变更观察走 `loader/*` 六个事件（`ctx.on`）；热重读的唯一触发点是 `Include::refresh()` | entry 的初始化 / 状态 / 错误可查询；配置热重读（拉取式，不做文件监听） | L3、L6、L11 | M2 |
+
+### 2.4 M2 新增：schema 面与注入接缝
+
+| 编号 | 接口（最小签名，示意） | 语义 | 语义来源 | 最小里程碑 |
+| --- | --- | --- | --- | --- |
+| API-18 | `schema::{SchemaNode, SchemaMeta, ResolveOptions, resolve, simplify, ValidationError, Issue, Volatile<T>, VolatileHandle, ConfigPath, ResolvedConfig}`；`#[derive(Config)]`（core re-export） | schema 的数据模型、解析、简化、错误与 volatile 引用类型 | K10、K11、L1、L3、L12 | M2 |
+| API-19 | `Fiber::resolve_config(&Value) -> Result<ResolvedConfig, ValidationError>`（纯函数）；`Fiber::config_raw()`、`Fiber::effective_config()`、`Fiber::update(config)` 的两段式语义 | 配置两段式：raw 保留 / 候选解析纯 / 发布点唯一 / 惰性解析 | K10 | M1（面）/ M2（两段式） |
+| API-20 | `ContextKey<T>`、`ctx.annotate / annotation`、`ScopeCell`（`replace_isolate / replace_intercept / replace_parent`）、`ctx.with_scope_cell`、`Context::mint_label()` | entry 标记与 base 地址的承载（注解）；entry 节点上唯一可变的覆盖板（祖先覆盖链仍不可变） | K1、K2、K12、L4 | M2 |
+| API-21 | `fs::FileStore`（读整文件 / 写整文件并支持按预期内容的原子比较并写）、`fs::WriteOutcome`、`fs::FileError`、`fs::MemoryFileStore` | 文件访问注入；loader 唯一碰文件的方式（不变式 6 不开口子） | L6、L8、L12 | M2 |
+| API-22 | `resolve::{PluginResolver, ScopeKey, PluginFactory, PluginId, ResolveError}`、`Loader::builtins()`（预置 `cordis:group` / `cordis:include`） | 静态模块解析、项目 scope 缓存与内置名（数据契约） | L10（静态） | M2 |
+| API-23 | `patch::{PatchOptions, PatchResult, PatchIndex, EntryOwner, apply_patches, route_journal, ensure_ids, ensure_insert_ids}` + `apply_entry_patches`（`apply_patches` 的再导出） | patch 组合算法唯一一份实现 | L7、L13（算法部分） | M2 |
+| API-24 | `cordis_runtime::StdFileStore`（`impl FileStore`，feature `std-fs` 默认开） | 默认文件实现（临时文件 + 替换 + 有限重试 + 原子比较并写）；本仓库唯一直接调 `std::fs` 的库位置 | 不变式 6 | M2 |
 
 ## 3 v1.0 移出的条目（dsh 产品层，不在目标）
 
@@ -89,6 +101,8 @@
 | 配置表达式 | 不做（D9） | 配置只放静态值 |
 
 ## 6 变更记录
+
+- **v1.4（2026-12-18）**：M2 面定稿。API-7 扩成五方法（schema / validate / to_raw / simplify / volatile_refs，均有默认实现）；API-15 / API-16 从「按插件对象装一个」改准为 entry 树面与观察面（签名级改动）；新增 §2.4 的 API-18–API-24（schema、两段式、Context 接缝、FileStore、PluginResolver、patch 导出、StdFileStore）。语义见 `docs/tech/m2-config-loader-design-v1.0.md` §7.1。
 
 - **v1.3（2026-12-18）**：与 M1 实现对齐。API-5 补全事件面实际形态（`EventScope` 两形态无谓词、M1 同步 hook、`serial` / `bail` 返回 `Option<R>`、`EmitError` 聚合口径、`on_with` / `waterfall_async` 额外入口）；API-9 / API-10 / API-11 按 `cordis-runtime` 的实际形态改写（`RuntimeHandle` 纯数据句柄、`shutdown` 的三条驱动路径与错线程静默 no-op、`shutdown_timeout` / `yield_now` / `threshold_sink` 额外 API 备注、阈值落点）。语义见 `docs/tech/m1-kernel-design-v1.1.md` §7.4 的 D-M1-21–D-M1-50。
 - **v1.2（2026-12-18）**：与 M1 实现对齐。API-4 `effect_async` 返回 `Result<Disposer, CordisError>`（注册门被拒可观察）；API-6 补 `error()` 返回克隆值 `Option<CordisError>`；API-7 `Config` 加 `Clone + to_raw`；API-9 补 `Context::root_with_spawner` 注入点与「内核只持 `Weak` 执行器」。语义见 `docs/tech/m1-kernel-design-v1.1.md` §7.4 的 D-M1-09–D-M1-20。

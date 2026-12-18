@@ -140,9 +140,10 @@ deepseek-harness 的框架层是 vendored 的 Cordis V4（TypeScript / Node）�
 
 ```
 cordis-core     Context / ServiceRegistry / EventBus / Fiber / Effect / Config / Logger 门面（不依赖 tokio）
-cordis-loader   Plan、Entry 树、Group/Include、Patch、Resolver、热重读
-cordis-runtime  单线程执行器（tokio current_thread + LocalSet）、Runtime/RuntimeHandle、Logger sink 接线与阈值
-cordis-sdk      插件作者 API、derive 宏（Config、Plugin）
+cordis-core-macros  `Config` derive（M2 只此一个宏），由 cordis-core 的 schema 模块 re-export；进程内 proc-macro，不依赖任何运行时 crate
+cordis-loader   Plan、Entry 树、Group/Include、Patch、Resolver、热重读；YAML 方言与源码位置、patch 组合导出、注入的 FileStore / PluginResolver
+cordis-runtime  单线程执行器（tokio current_thread + LocalSet）、Runtime/RuntimeHandle、Logger sink 接线与阈值、StdFileStore（唯一碰 std::fs 的库位置）
+cordis-sdk      插件作者 API 包（**M3**；M2 的 Config derive 暂落 cordis-core-macros，插件作者 API 到 M3 才出现）
 cordis-wasm     可选：WIT 接口 + wasmtime 宿主 + guest SDK
 cordis-cdylib   可选：受信任动态库（句柄 ABI）
 plugins/        group, include, timer, logger-console, hmr
