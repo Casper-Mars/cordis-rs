@@ -2,12 +2,12 @@
 //! 判据来源：docs/test-baseline.md §1 的用例表（每条保留行为描述），
 //! 设计 docs/tech/m1-kernel-design-v1.1.md §6.5 / §8.3。
 //!
-//! 另含三条不在 T-LIFE 表里的用例（来源是评审意见，编号留在 PR 描述里）：
+//! 另含几条不在 T-LIFE 表里的用例：
 //!
 //! | 用例 | 钉的东西 |
 //! | --- | --- |
-//! | `sync_effect_setup_panic_converges_and_rolls_back` | setup 内 panic 收口成 setup 失败并回滚（评审 B1） |
-//! | `cleanup_order_runs_child_effects_in_reverse_then_own_disposer` | 清理次序口径：子 effect 逆序 → own disposer（评审 m4） |
+//! | `sync_effect_setup_panic_converges_and_rolls_back` | setup 内 panic 收口成 setup 失败并回滚 |
+//! | `cleanup_order_runs_child_effects_in_reverse_then_own_disposer` | 清理次序口径：子 effect 逆序 → own disposer |
 //! | `is_disposed_reports_cleanup_done_by_the_owner_fiber` | `is_disposed()` 按「已触发或已完成」语义 |
 //! | `no_executor_effect_async_converges_when_awaited` | 没有执行器时异步 effect 的 setup 由等待点推进，不挂死 |
 
@@ -81,7 +81,7 @@ fn t_life_01_effect_is_visible_to_reentrant_owner_restart_and_awaited() {
 
 /// T-LIFE-02 · 同步 setup 抛出时回滚已收集 cleanup 与 owner-list 条目。
 ///
-/// m7：回滚必须是**同步**的——`ctx.effect` 返回之前就完成，断言在返回后立刻检查，
+/// 回滚必须是**同步**的——`ctx.effect` 返回之前就完成，断言在返回后立刻检查，
 /// 不驱动任何队列、不 push 任务。
 #[test]
 fn t_life_02_sync_setup_error_rolls_back_collected_cleanups_and_owner_list() {
@@ -133,7 +133,7 @@ fn t_life_03_reentrant_restart_waits_for_async_rollback() {
     let log_in = log.clone();
 
     // 观察值带出来在测试主体断言：apply 里的 assert 会被内核的 panic 收口转成 plugin.panicked
-    // （stderr 有 panic、test result 仍然 ok），属假绿（R15）。
+    // （stderr 有 panic、test result 仍然 ok），属假绿。
     let setup_failed = Rc::new(Cell::new(false));
     let setup_failed_in = setup_failed.clone();
     let fiber = root
@@ -302,7 +302,7 @@ fn t_life_06_registration_allowed_while_pending_or_loading() {
     // LOADING：apply 期间注册
     let registered = Rc::new(Cell::new(false));
     let registered_in = registered.clone();
-    // 观察到的状态带出来断言（R15：apply 里的 assert 会被 panic 收口吃掉）。
+    // 观察到的状态带出来断言（apply 里的 assert 会被 panic 收口吃掉）。
     let observed = Rc::new(RefCell::new(None));
     let observed_in = observed.clone();
     let loading = root
@@ -384,7 +384,7 @@ fn t_life_10_loading_parent_joins_child_cleanup_started_before_snapshot() {
     assert_eq!(fiber.state(), FiberState::Disposed);
 }
 
-/// 同步 effect setup 里的 panic 要被收口成「setup 失败」并回滚（评审 B1），
+/// 同步 effect setup 里的 panic 要被收口成「setup 失败」并回滚，
 /// 不能留下 setup 永不完成的节点（否则 owner 的卸载会永久 join 在 setup 屏障上）。
 #[test]
 fn sync_effect_setup_panic_converges_and_rolls_back() {
@@ -429,7 +429,7 @@ fn sync_effect_setup_panic_converges_and_rolls_back() {
     assert_eq!(root.fiber().state(), FiberState::Active);
 }
 
-/// 返工 4（验收 minor）：`Disposer::is_disposed()` 的文档是「是否已经触发或完成清理」——
+/// `Disposer::is_disposed()` 的文档是「是否已经触发或完成清理」——
 /// owner fiber 的卸载把这条 effect 清理跑完并摘表之后，即使没人再调这个 Disposer，也要报 `true`。
 #[test]
 fn is_disposed_reports_cleanup_done_by_the_owner_fiber() {
@@ -478,7 +478,7 @@ fn is_disposed_reports_cleanup_done_by_the_owner_fiber() {
     assert_eq!(cleaned.get(), 1, "不重跑");
 }
 
-/// 返工 3（major）：没有执行器（`Context::root()`）时，`effect_async` 的 setup 必须能被等待点
+/// 没有执行器（`Context::root()`）时，`effect_async` 的 setup 必须能被等待点
 /// 推进并收敛——不能出现「节点已入表、setup 永不开始、清理永久等 setup 屏障」的挂死。
 #[test]
 fn no_executor_effect_async_converges_when_awaited() {
@@ -549,8 +549,8 @@ fn no_executor_effect_async_converges_when_awaited() {
     );
 }
 
-/// m4（返工）：清理次序的口径——同一个 effect 内逆注册序：先按逆序清子 effect，
-/// 最后跑自己的 disposer（设计没定义，本卡定下并在这里钉住，见 PR §4）。
+/// 清理次序的口径——同一个 effect 内逆注册序：先按逆序清子 effect，
+/// 最后跑自己的 disposer（设计没定义，本实现定下并在这里钉住，见 §7.4 D-M1-11）。
 #[test]
 fn cleanup_order_runs_child_effects_in_reverse_then_own_disposer() {
     let driver = TestDriver::new();
@@ -573,7 +573,7 @@ fn cleanup_order_runs_child_effects_in_reverse_then_own_disposer() {
         })
         .expect("注册带两个子 effect 的 effect");
 
-    // m3：诊断树要能表达父子关系（§6.5 的 parent）
+    // 诊断树要能表达父子关系（§6.5 的 parent）
     let snapshot = root.fiber().effects();
     assert_eq!(snapshot.len(), 1, "一个顶层 effect");
     let parent = &snapshot[0];

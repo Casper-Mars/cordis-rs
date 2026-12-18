@@ -297,7 +297,7 @@ fn s_svc_06_an_isolated_scope_does_not_fall_back_to_the_parent_view() {
     assert!(isolated.get(&key).is_none(), "隔离作用域那份也撤掉了");
     assert_eq!(root.get(&key).map(|value| *value), Some(1));
 
-    // committed 兜底也守着隔离边界（评审 6a）：依赖方已经 commit 了根标签那一份，
+    // committed 兜底也守着隔离边界：依赖方已经 commit 了根标签那一份，
     // 从它的 ctx 上再 isolate 一层读，一样读不到——兜底只退同标签。
     let dependent = root
         .inject(Inject::of(&["view"]), |_ctx| {
@@ -334,7 +334,7 @@ fn di_end_to_end_pending_activate_unload_and_remount() {
     let driver = TestDriver::new();
     let root = driver.context();
 
-    // internal/service（触发点在本卡接上）：挂在根上下文上的监听收得到
+    // internal/service（已接上触发点）：挂在根上下文上的监听收得到
     let events = Rc::new(RefCell::new(Vec::new()));
     let sink = events.clone();
     root.on(
@@ -591,7 +591,7 @@ fn availability_check_keeps_dependents_pending_until_it_passes() {
     driver.block_on(provider.dispose());
     assert_eq!(dependent.state(), FiberState::Pending);
 }
-/// 没有执行器（`Context::root()`）时，等待方就是依赖方卸载的驱动点（评审 6b；D-M1-17）。
+/// 没有执行器（`Context::root()`）时，等待方就是依赖方卸载的驱动点（D-M1-17）。
 ///
 /// 提供方是根 fiber（它不会卸载）：provide 的 disposer 直接跑 —— 摘 store、notify，然后等
 /// 依赖方清完。没有执行器，依赖方的卸载只能由**这个等待方**驱动；它驱动不起来就会永远
@@ -627,7 +627,7 @@ fn a_waiter_drives_dependent_unloads_without_an_executor() {
     assert!(root.get(&key).is_none());
 }
 
-/// 可用性谓词 panic 收口成「不可用」并记一条 `plugin.panicked` 日志（评审 6c）。
+/// 可用性谓词 panic 收口成「不可用」并记一条 `plugin.panicked` 日志。
 #[test]
 fn a_panicking_availability_check_is_contained_and_logged() {
     let driver = TestDriver::new();
@@ -677,7 +677,7 @@ fn a_panicking_availability_check_is_contained_and_logged() {
     );
 }
 
-/// `internal/service` 的观察者失败只记日志，不阻断 ensure 与收敛（评审 6c；§8.4 的失败隔离）。
+/// `internal/service` 的观察者失败只记日志，不阻断 ensure 与收敛（§8.4 的失败隔离）。
 #[test]
 fn a_failing_internal_service_observer_does_not_break_provide() {
     let driver = TestDriver::new();
@@ -715,7 +715,7 @@ fn a_failing_internal_service_observer_does_not_break_provide() {
     driver.block_on(disposer.dispose());
 }
 
-/// 5 级依赖链：`notify` 的同步级联要能穿过整条链（评审 7）。
+/// 5 级依赖链：`notify` 的同步级联要能穿过整条链。
 ///
 /// 每多一层「原本 Active 的提供方」，`notify_status → notify_service → refresh → schedule →
 /// note_loading → set_transient → notify_status` 就多一层同步栈。这里钉住五层能收敛，
@@ -779,7 +779,7 @@ fn notify_cascades_through_a_five_level_dependency_chain() {
     }
 }
 
-/// 在已 dispose 的 fiber 上 provide 被注册门拒绝（评审 3 的集成面）。
+/// 在已 dispose 的 fiber 上 provide 被注册门拒绝。
 #[test]
 fn provide_on_a_disposed_fiber_is_rejected() {
     let driver = TestDriver::new();

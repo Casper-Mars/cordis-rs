@@ -92,7 +92,7 @@ fn t_life_07_inject_added_during_internal_plugin_is_resolved() {
         fiber.inject().contains("db"),
         "监听者追加的依赖进了子 fiber 的 inject 声明"
     );
-    // 依赖在 M1 没有实现（服务表在下一张卡）：fiber 停在 Pending，apply 一次都没跑
+    // 依赖没有提供方：fiber 停在 Pending，apply 一次都没跑
     driver.block_on(fiber.await_settled()).unwrap();
     assert_eq!(fiber.state(), FiberState::Pending);
     assert!(!activated.get(), "依赖没就绪：apply 不该跑");

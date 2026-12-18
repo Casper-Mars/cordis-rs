@@ -1,14 +1,14 @@
 //! S-FAIL-01、S-FAIL-04：失败隔离与可观察（K7、K13 门面部分）。
 //! 判据来源：docs/tech/m1-kernel-design-v1.1.md §10.1 的 S-FAIL 组，按顺序编号。
-//! S-FAIL-02（internal/status 事件）与 S-FAIL-03（T-LIFE-09 的通知隔离）不在本卡。
+//! S-FAIL-02（internal/status 事件）与 S-FAIL-03（T-LIFE-09 的通知隔离）不在本文件。
 //!
-//! 不在 S-FAIL 表里的三条（来源是评审意见，编号留在 PR 描述里）：
+//! 不在 S-FAIL 表里的三条：
 //!
 //! | 用例 | 钉的东西 |
 //! | --- | --- |
-//! | `sync_cleanup_panic_is_isolated_and_logged` | 同步清理 panic 被收口 + 记 `plugin.panicked`，其它清理照常（评审 M2 ①） |
-//! | `async_setup_and_async_cleanup_panics_are_isolated_and_logged` | 异步 setup / 异步清理的 panic 也收口并记日志（评审 M2 ②） |
-//! | `transition_task_panic_is_contained` | 转移任务 panic 收口：记日志、记 Failed、清 inertia 并回滚本轮 effect（评审 M2 ③） |
+//! | `sync_cleanup_panic_is_isolated_and_logged` | 同步清理 panic 被收口 + 记 `plugin.panicked`，其它清理照常 |
+//! | `async_setup_and_async_cleanup_panics_are_isolated_and_logged` | 异步 setup / 异步清理的 panic 也收口并记日志 |
+//! | `transition_task_panic_is_contained` | 转移任务 panic 收口：记日志、记 Failed、清 inertia 并回滚本轮 effect |
 
 mod support;
 
@@ -73,7 +73,7 @@ fn s_fail_01_single_plugin_failure_does_not_affect_other_fibers() {
         "根 fiber 不受影响"
     );
 
-    // 失败可观察：logger 记了一条带错误码的 error（internal/status 已在事件层卡接上：
+    // 失败可观察：logger 记了一条带错误码的 error（internal/status 已由事件层接上：
     // apply 失败与 panic 收口都会发一条带旧状态的 internal/status，见 tests/internal_events.rs 的
     // internal_status_reports_a_failed_activation_* 两条用例）
     let records = sink.records();
@@ -97,7 +97,7 @@ fn s_fail_01_single_plugin_failure_does_not_affect_other_fibers() {
 
 /// S-FAIL-04 · K7：apply 里的 panic 在 fiber 边界被捕获，转 Failed，内核继续工作。
 ///
-/// M4：两种时序都验——(a) apply 直接 panic；(b) apply 先注册 effect 再 panic（B1 / M2 的缺口）。
+/// 两种时序都验——(a) apply 直接 panic；(b) apply 先注册 effect 再 panic。
 /// 两种都必须收敛到 Failed（不是挂住）、清理跑过、并且下一个插件照常装载。
 #[test]
 fn s_fail_04_apply_panic_becomes_failed_and_kernel_keeps_working() {
@@ -173,7 +173,7 @@ fn s_fail_04_apply_panic_becomes_failed_and_kernel_keeps_working() {
     );
 }
 
-/// 同步清理里的 panic 被收口、记 `plugin.panicked`，其它清理照常跑（评审 M2 ①）。
+/// 同步清理里的 panic 被收口、记 `plugin.panicked`，其它清理照常跑。
 #[test]
 fn sync_cleanup_panic_is_isolated_and_logged() {
     let driver = TestDriver::new();
@@ -219,7 +219,7 @@ fn sync_cleanup_panic_is_isolated_and_logged() {
     );
 }
 
-/// 异步清理 future 与异步 setup 任务里的 panic 也要被收口并记日志（评审 M2 ②）。
+/// 异步清理 future 与异步 setup 任务里的 panic 也要被收口并记日志。
 #[test]
 fn async_setup_and_async_cleanup_panics_are_isolated_and_logged() {
     let driver = TestDriver::new();
@@ -228,7 +228,7 @@ fn async_setup_and_async_cleanup_panics_are_isolated_and_logged() {
     root.install_log_sink(Rc::new(sink.clone()));
 
     // 异步 setup panic：收敛成「setup 失败」+ 回滚 + 日志，不改 fiber 状态，
-    // 而且同作用域的兄弟 effect 不受影响（返工 3 minor：原来那条 `<= 1` 断言恒真）。
+    // 而且同作用域的兄弟 effect 不受影响（原来那条 `<= 1` 断言恒真）。
     let sibling_cleaned = Rc::new(Cell::new(0u32));
     let sibling_in = sibling_cleaned.clone();
     let with_bad_setup = root
@@ -308,7 +308,7 @@ fn async_setup_and_async_cleanup_panics_are_isolated_and_logged() {
     );
 }
 
-/// 转移任务里的一次 unwind 也要收口——记日志、把 fiber 记成 Failed（评审 M2 ③），
+/// 转移任务里的一次 unwind 也要收口——记日志、把 fiber 记成 Failed，
 /// 并且不能把 inertia 永久留成 Some（否则后续 `await_settled` 全挂）。
 ///
 /// 触发的入口是真实的公共 API：`Config::to_raw` 在激活收尾时被调用，它一 panic 就落在
@@ -329,7 +329,7 @@ fn transition_task_panic_is_contained() {
     }
 
     /// apply 先注册一条 effect，再让导出（`to_raw`）在转移任务里 panic：
-    /// 这条 effect 必须被回滚（PR §4 第 10 条：失败先卸本轮 effect 再置 Failed）。
+    /// 这条 effect 必须被回滚（D-M1-16：失败先卸本轮 effect 再置 Failed）。
     struct ExplodingPlugin {
         cleaned: Rc<Cell<u32>>,
     }

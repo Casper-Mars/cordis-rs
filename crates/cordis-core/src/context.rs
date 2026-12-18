@@ -62,7 +62,7 @@ impl ScopeOverlay {
 /// 解析一个服务名的隔离标签：先沿覆盖链（最近的一层赢），查不到回落根作用域表（§6.2 / §6.3）。
 ///
 /// `Context::label_for` 与 `FiberCell::label_for` **共用这一份**——「provide 落在哪个标签上」与
-/// 「依赖方解析到哪个标签」不能分叉（评审 2）。
+/// 「依赖方解析到哪个标签」不能分叉。
 pub(crate) fn resolve_label(
     scope: Option<&Rc<ScopeOverlay>>,
     services: &ServiceRegistry,
@@ -127,7 +127,7 @@ impl Context {
     ///
     /// **内核只持 `Weak`**：宿主必须自己留着这个 `Rc`（执行器一被丢，内核就退回「没有执行器」，
     /// 转移交给等待点推进）。这样 `ctx → ContextNode → kernel → spawner → 队列 → 任务 → ctx`
-    /// 的强环断在 `kernel → spawner` 这一条上（见 PR §4 的所有权模型）。
+    /// 的强环断在 `kernel → spawner` 这一条上（见 D-M1-15 的所有权模型）。
     pub fn root_with_spawner(spawner: Rc<dyn LocalSpawner>) -> Context {
         // 内核只持 `Weak`：宿主 / 测试要自己留着这个 `Rc`，执行器在就等于执行器被丢了。
         Self::build_root(Some(Rc::downgrade(&spawner)))
@@ -359,7 +359,7 @@ impl Context {
         )
     }
 
-    /// 装日志 sink（M1 只有一个；宿主面在 `cordis-runtime` 卡接上）。
+    /// 装日志 sink（M1 只有一个；宿主面在 `cordis-runtime` 接上）。
     pub fn install_log_sink(&self, sink: Rc<dyn LogSink>) {
         *self.node.kernel.log_sink.borrow_mut() = Some(sink);
     }
@@ -367,7 +367,7 @@ impl Context {
     /// 注册一个同步 effect（API-4；K5、K6）。失败时逆序回滚已收集的清理并把错误上抛。
     ///
     /// **清理闭包不要强持自己的 `Context` / `Fiber`**（克隆的 `Context` 或 `Fiber` 句柄）：清理归 fiber 的 effect 树拥有，闭包再强持回来就是
-    /// `fiber → effect → disposer → 闭包 → fiber` 的强环，句柄丢光也不释放（评审 X6，本卡只写在文档里、
+    /// `fiber → effect → disposer → 闭包 → fiber` 的强环，句柄丢光也不释放（D-M1-31：只写在文档里、
     /// 不做环检测）。需要引用 fiber 时用 `Weak` 或短命的临时句柄。
     ///
     /// # Errors
@@ -385,7 +385,7 @@ impl Context {
     /// 注册一个异步 effect（API-4）：注册先于 setup，返回的 Disposer 可以 join 正在跑的 setup。
     ///
     /// 注册门失败（卸载期 / 已 dispose）返回 `lifecycle.inactive_effect`——拒绝必须可观察
-    /// （M1；与 §7.1 示意的 `-> Disposer` 不同，见 PR §4）。
+    /// （M1；与 §7.1 示意的 `-> Disposer` 不同，见 §7.4 D-M1-10）。
     ///
     /// # Errors
     ///

@@ -306,7 +306,7 @@ fn internal_status_reports_a_failed_activation_without_a_phantom_active() {
     );
 }
 
-/// 失败路径（返工 2 的回归网）· §8.4：apply 失败且**没有任何清理工作**时，最终 Failed 照样上报一次。
+/// 失败路径的回归网 · §8.4：apply 失败且**没有任何清理工作**时，最终 Failed 照样上报一次。
 ///
 /// 这条是上一版漏掉的那支：`run_unload` 在没有清理工作时早退、不清转移中态，于是
 /// 「报 Failed」那一刻观察者读到的还是 `Unloading`（自转），而收口处的去重会把真正的 Failed
@@ -532,7 +532,7 @@ fn a_failing_update_hook_leaves_every_field_untouched() {
     assert_eq!(fiber.config_revision(), revision_before + 1);
 }
 
-/// PR §4 第 14 条（测试强度补）：`internal/commit` 的观察者失败 → 这次更新整体中止，
+/// D-M1-30：`internal/commit` 的观察者失败 → 这次更新整体中止，
 /// `config` / `config_raw` / `config_effective` / `config_revision` **一个字段都不写**。
 #[test]
 fn a_failing_commit_observer_aborts_the_update_without_touching_any_field() {

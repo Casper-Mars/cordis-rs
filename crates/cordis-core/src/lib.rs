@@ -1,6 +1,6 @@
 //! # cordis-core
 //!
-//! Cordis V4 内核（M1 卡 1–3）：Context 作用域树、服务注册表与依赖收敛（`provide` / `get` /
+//! Cordis V4 内核（M1）：Context 作用域树、服务注册表与依赖收敛（`provide` / `get` /
 //! `service`、隔离作用域、`ServiceKey<T>`）、Fiber 六态与转移、Effect / Disposer、inject 解析、
 //! `Plugin` trait 与插件身份、`Config` trait、事件总线与 `internal/*` 事件、`CordisError` /
 //! `ErrorCode`、`LocalSpawner` trait、`Logger` 门面。
@@ -109,7 +109,7 @@
 //!     let waker: Waker = Arc::new(Noop).into();
 //!     let mut cx = TaskContext::from_waker(&waker);
 //!     let mut fut = Box::pin(fut);
-//!     // 上限 + panic：语义一变要报错，而不是把 doctest 挂死（评审 R17）。
+//!     // 上限 + panic：语义一变要报错，而不是把 doctest 挂死。
 //!     for _ in 0..10_000 {
 //!         if let Poll::Ready(value) = fut.as_mut().poll(&mut cx) { return value; }
 //!     }

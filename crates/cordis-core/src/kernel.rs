@@ -2,14 +2,14 @@
 //!
 //! 内核状态是 `Rc` / `RefCell`（`!Send`，设计 §5.2 第 2 条）。**内核不带执行器**：
 //! 它只声明 `LocalSpawner` 这一个单方法 trait，任务由宿主／测试注入的执行器来驱动
-//! （`cordis-runtime` 卡接上 tokio current_thread + LocalSet；测试用实现同一 trait 的最小驱动）。
+//! （`cordis-runtime` 接上 tokio current_thread + LocalSet；测试用实现同一 trait 的最小驱动）。
 //!
-//! 等待原语能被真实执行器唤醒：`Signal` 在 `wait` 时登记 waker，`fire` 时逐个唤醒
-//! （M3）。内核**不持有**这一轮转移的 future：有执行器时它在执行器队列里，没有执行器时它在
-//! 等待方手里（见 PR §4 的所有权模型）；内核只在 `spawn` 时把任务交出去。
+//! 等待原语能被真实执行器唤醒：`Signal` 在 `wait` 时登记 waker，`fire` 时逐个唤醒。
+//! 内核**不持有**这一轮转移的 future：有执行器时它在执行器队列里，没有执行器时它在
+//! 等待方手里（见 D-M1-15 的所有权模型）；内核只在 `spawn` 时把任务交出去。
 //!
 //! 执行器在内核里只持 `Weak`：`ctx → ContextNode → kernel → spawner → 队列 → 任务 → ctx`
-//! 这条链断在 `kernel → spawner` 上（N1）。
+//! 这条链断在 `kernel → spawner` 上。
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -71,7 +71,7 @@ pub(crate) struct KernelState {
     /// **只持 `Weak`**：强引用归宿主 / 测试驱动所有。这一条是刻意的——`apply` 拿到的
     /// `Context` 持有 `ContextNode`、`ContextNode` 持有内核，如果内核又强持执行器、
     /// 执行器队列里正好排着这条转移任务，就凑成
-    /// `ctx → ContextNode → kernel → spawner → 队列 → 任务 → ctx` 的强环（N1）。
+    /// `ctx → ContextNode → kernel → spawner → 队列 → 任务 → ctx` 的强环。
     /// 内核只持 `Weak` 之后这条链就断在 `kernel → spawner` 上。
     pub(crate) spawner: Option<Weak<dyn LocalSpawner>>,
     pub(crate) log_sink: RefCell<Option<Rc<dyn LogSink>>>,
@@ -108,7 +108,7 @@ impl KernelState {
     /// 转移的调度要先用它决定「交给执行器」还是「留给等待点」：没有执行器时不该造出一个
     /// 无人接手的任务（否则它被丢掉时会走 `InertiaDriver` 的 Drop 收口，凭空多记一条 warn）。
     /// 拿到的那份直接交给 `spawn_on`，别让 `spawn` 再 upgrade 一次——两次 upgrade 之间
-    /// 没有可重入点，第二份一定与第一份相同（Z-c）。
+    /// 没有可重入点，第二份一定与第一份相同。
     pub(crate) fn spawner(&self) -> Option<Rc<dyn LocalSpawner>> {
         self.spawner.as_ref().and_then(Weak::upgrade)
     }
@@ -142,7 +142,7 @@ impl KernelState {
     pub(crate) fn spawn(self: &Rc<Self>, task: LocalBoxFuture<'static, ()>) -> SpawnOutcome {
         match self.spawner() {
             None => {
-                // 有注入过执行器但现在 upgrade 不到 = 宿主把 `Rc<dyn LocalSpawner>` 丢了（X4）。
+                // 有注入过执行器但现在 upgrade 不到 = 宿主把 `Rc<dyn LocalSpawner>` 丢了。
                 // 内核退回「没有执行器」的路径（调用方自己决定怎么收），但要留一条日志：
                 // 否则「装了执行器却没人驱动」会静默变成「等待点驱动」。
                 if self.spawner.is_some() {
@@ -341,7 +341,7 @@ impl<T: Clone> Future for SignalWait<T> {
 
 /// 从 `catch_unwind` 的载荷里取一句人话（`&str` / `String`，其它类型给个占位）。
 ///
-/// 收口 panic 时把它写进错误 `message` 与日志，别只留固定话术（R5）。
+/// 收口 panic 时把它写进错误 `message` 与日志，别只留固定话术。
 pub(crate) fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
     if let Some(text) = payload.downcast_ref::<&'static str>() {
         return (*text).to_string();
@@ -362,7 +362,7 @@ pub(crate) async fn guard_unit<F: Future<Output = ()>>(fut: F, on_panic: impl Fn
     let mut fut = Box::pin(fut);
     let mut on_panic = Some(on_panic);
     std::future::poll_fn(move |cx: &mut TaskContext<'_>| {
-        // 为什么 `AssertUnwindSafe` 可靠（R5）：这里只 poll 被包的那段任务一次；
+        // 为什么 `AssertUnwindSafe` 可靠：这里只 poll 被包的那段任务一次；
         // 一旦 unwind 就把它整个丢掉、永不再 poll，而调用方的 `on_panic` 会把 fiber 记成
         // `Failed` 并清掉 inertia，所以外部看不到半写的状态。
         match catch_unwind(AssertUnwindSafe(|| fut.as_mut().poll(cx))) {
@@ -387,7 +387,7 @@ where
 {
     let mut fut = Box::pin(fut);
     std::future::poll_fn(move |cx: &mut TaskContext<'_>| {
-        // 为什么 `AssertUnwindSafe` 可靠（R5）：被包的未来在 panic 之后立刻被整个丢掉，
+        // 为什么 `AssertUnwindSafe` 可靠：被包的未来在 panic 之后立刻被整个丢掉，
         // 调用方（apply / 异步 setup / 过渡任务）拿到的是 `Err(plugin.panicked)` 并走失败收尾，
         // 不会在 unwind 之后继续使用这个未来。
         match catch_unwind(AssertUnwindSafe(|| fut.as_mut().poll(cx))) {

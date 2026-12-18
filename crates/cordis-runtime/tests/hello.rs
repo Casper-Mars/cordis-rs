@@ -1,4 +1,4 @@
-//! AC9「hello plugin 示例」的示例测试（M1 卡 5）：`cargo test -p cordis-runtime --test hello`。
+//! AC9「hello plugin 示例」的示例测试（M1）：`cargo test -p cordis-runtime --test hello`。
 //!
 //! 示例本体在 `crates/cordis-runtime/examples/hello.rs`（插件 + 一次装载 / 触发 / 卸载 / 关闭），
 //! 这里用 `#[path]` 把它当模块收进来 —— 示例与它的测试共用同一份 hello plugin 定义，不各写一遍；

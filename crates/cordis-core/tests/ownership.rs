@@ -267,7 +267,7 @@ impl Plugin for PendingCleanupPlugin {
     }
 }
 
-/// ⑤ 在飞行的 apply 经 `Context` 强持 fiber / `ContextNode`（N1）：等待方一被丢掉，
+/// ⑤ 在飞行的 apply 经 `Context` 强持 fiber / `ContextNode`：等待方一被丢掉，
 /// 这一条链（apply → ctx → ContextNode → fiber → 插件体）就该整体释放。
 #[test]
 fn dropping_handles_releases_an_apply_that_holds_its_context() {
@@ -305,7 +305,7 @@ fn dropping_handles_releases_an_apply_that_holds_its_context() {
     );
 }
 
-/// ⑥ 丢 Context 只留 Fiber（N2）：那一轮转移不该跟着 Context 一起没了——
+/// ⑥ 丢 Context 只留 Fiber：那一轮转移不该跟着 Context 一起没了——
 /// `await_settled` 与 `dispose` 都要能收敛，状态给 `Disposed` 而不是卡在 `Loading`。
 #[test]
 fn a_fiber_alone_still_converges_after_the_context_is_dropped() {
@@ -343,7 +343,7 @@ fn a_fiber_alone_still_converges_after_the_context_is_dropped() {
     );
 }
 
-/// ⑦ 清理停在 Pending 的异步闭包（N3）：`EffectNode.cleanup_future` 里的 future 只持 `Weak`，
+/// ⑦ 清理停在 Pending 的异步闭包：`EffectNode.cleanup_future` 里的 future 只持 `Weak`，
 /// 所以「清理挂着没跑完」时节点不会自环，句柄丢光就整体释放。
 #[test]
 fn dropping_handles_releases_a_pending_cleanup_future() {

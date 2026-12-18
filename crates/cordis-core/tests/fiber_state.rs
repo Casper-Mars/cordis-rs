@@ -54,10 +54,9 @@ fn probe_plugin(
     })
 }
 
-/// S-STATE-01 · K4：六态转移矩阵（卡 1 走得到的转移逐条断言）。
+/// S-STATE-01 · K4：六态转移矩阵（本文件走得到的转移逐条断言）。
 ///
-/// 卡 1 没有服务表，所以「依赖就绪」这条路径走不到：`Pending → Loading`（以及反向的
-/// `Unloading → Pending`）要等下一张卡的服务注册表。这里断言的是其余的转移。
+/// 依赖就绪 / 失去依赖后的结果态由 `tests/services.rs` 断言；这里断言的是其余的转移。
 #[test]
 fn s_state_01_six_state_transition_matrix() {
     let driver = TestDriver::new();
@@ -102,7 +101,7 @@ fn s_state_01_six_state_transition_matrix() {
     assert_eq!(
         fiber.config_effective(),
         Some(json!({ "tag": "activation" })),
-        "激活时也写 config_effective（§6.4，m5）"
+        "激活时也写 config_effective（§6.4）"
     );
 
     // ③ Active → Unloading → Active（restart）：清理期间是 Unloading
@@ -127,7 +126,7 @@ fn s_state_01_six_state_transition_matrix() {
     // ⑤ Loading → Failed，然后 Failed → Loading → Active（只有 update 能恢复）
     let calls = Rc::new(Cell::new(0u32));
     let calls_in = calls.clone();
-    // 观察到的状态带出来断言（R15：apply 里的 assert 会被 panic 收口吃掉）。
+    // 观察到的状态带出来断言（apply 里的 assert 会被 panic 收口吃掉）。
     let observed = Rc::new(RefCell::new(Vec::<FiberState>::new()));
     let observed_in = observed.clone();
     let failing = root
@@ -220,7 +219,7 @@ fn s_state_02_superseded_activation_does_not_overwrite_new_target() {
         "第一次激活先用原配置"
     );
 
-    // 更新：换配置 → 配置轮次变 → 正在跑的那次激活被取代（m2：epoch 不含 config_revision）
+    // 更新：换配置 → 配置轮次变 → 正在跑的那次激活被取代（epoch 不含 config_revision）
     let mut update = driver.spin(fiber.update(json!({ "v": 2 })));
     update.step();
     assert_eq!(fiber.config_revision(), 1);
@@ -278,7 +277,7 @@ fn s_state_03_failed_recovers_only_through_update() {
     assert_eq!(calls.get(), 1);
 
     // restart() 不清 error：Failed 的 fiber 不会重试。
-    // 而且 restart 途中状态也要是 Failed（返工 4 minor）：§6.4 的转移表里
+    // 而且 restart 途中状态也要是 Failed：§6.4 的转移表里
     // Failed → Loading 只有「update() 清 error 后重算」一条。
     let mut restarting = Box::pin(fiber.restart());
     let (waker, _) = support::flag_waker();
@@ -304,7 +303,7 @@ fn s_state_03_failed_recovers_only_through_update() {
     let _ = driver.block_on(fiber.restart());
     assert_eq!(fiber.revision(), before + 1, "每次 restart 恰好 +1");
 
-    // update() 是唯一清 error 的入口：清完必须真的重新走一次激活（m2：epoch 没变也要重挂）
+    // update() 是唯一清 error 的入口：清完必须真的重新走一次激活（epoch 没变也要重挂）
     let outcome = driver.block_on(fiber.update(json!({ "v": 1 })));
     assert!(outcome.is_ok());
     assert_eq!(fiber.state(), FiberState::Active);
@@ -372,7 +371,7 @@ fn s_state_04_restart_and_dispose_semantics() {
     assert_eq!(error.code, ErrorCode::LifecycleInactiveEffect);
 }
 
-/// 返工 3（minor）：dispose 把 `uid` 置 `None` 之后、转移任务还没跑完时，`state()` 要按 §6.4 的
+/// dispose 把 `uid` 置 `None` 之后、转移任务还没跑完时，`state()` 要按 §6.4 的
 /// 判定顺序第一条给出 `Disposed` —— 不能被一个过期的 `Pending`（`transient` 的初值）盖住。
 ///
 /// 做法：poll 一次 `dispose()` 但不推进执行器——此刻 uid 已经清了，转移任务还在队列里。
