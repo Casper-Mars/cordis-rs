@@ -175,3 +175,50 @@ fn collection_positions_follow_the_dsh_seek_rule() {
     assert_eq!(locate(&[at(2)]), (5, 3)); // 序列项里的块映射：首个键 k
     assert_eq!(locate(&[at(3)]), (6, 9)); // 带 tag 的标量：值 16 的起点，不是 !!int 的起点
 }
+
+// 位置口径对齐 dsh 的 seek 的三条（规则正本在设计 §8.7 的「位置口径」条；实现见 yaml.rs 的
+// `Builder::alias` 与 `Builder::push_value`）：
+// - 别名当映射值：dsh 收尾 `isScalar(node) ? node.range : anchor`（index.ts:235），别名指向集合时
+//   不是 scalar ⇒ 取「持有它的键」；指向标量时取锚点定义里那个标量；
+// - 路径穿过别名：dsh 循环头 `node = node.resolve(document)`（index.ts:220）⇒ 落到锚点定义里的节点；
+// - 根块映射：dsh 根节点的 range 起于首个键。
+#[test]
+fn aliases_follow_the_dsh_seek_rules() {
+    let source = "\
+- id: rows
+  config:
+    defaults: &shared
+      value: 1
+    scoped: *shared
+    text: &text hello
+    label: *text
+";
+    let document = parse_entry_yaml("rows.yml", source).unwrap().unwrap();
+    let locate = |path: &[PathSeg]| {
+        let located = document.locate(path).expect("位置");
+        (located.line, located.column)
+    };
+    // 锚点定义里的集合：被键 defaults 持有 ⇒ 键的位置。
+    assert_eq!(locate(&[at(0), key("config"), key("defaults")]), (3, 5));
+    // 别名当映射值（指向集合）：持有它的键 scoped（不是 *shared 那一列）。
+    assert_eq!(locate(&[at(0), key("config"), key("scoped")]), (5, 5));
+    // 路径穿过别名：定位到锚点定义里的 value 标量（第 4 行第 14 列）。
+    assert_eq!(
+        locate(&[at(0), key("config"), key("scoped"), key("value")]),
+        (4, 14)
+    );
+    // 别名指向标量：位置是定义里那个标量（第 6 行第 17 列），不是 *text 也不是 label 键。
+    assert_eq!(locate(&[at(0), key("config"), key("label")]), (6, 17));
+}
+
+// 根块映射的根节点位置起于首个键（dsh 的根 range 同口径）。
+#[test]
+fn root_block_mapping_starts_at_its_first_key() {
+    let document = parse_entry_yaml("rows.yml", "a: 1\nb: 2\n")
+        .unwrap()
+        .unwrap();
+    let root = document.locate(&[]).expect("根的位置");
+    assert_eq!((root.line, root.column), (1, 1));
+    let value = document.locate(&[key("b")]).expect("b 的位置");
+    assert_eq!((value.line, value.column), (2, 4));
+}

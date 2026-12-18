@@ -14,18 +14,12 @@
 //! `base` / `parent_base` 都是「这份文档里那段路径」：entry 卡握着 entry 自己的位置前缀，
 //! 拼一次交给这里；三支最终都落到 [`Document::locate`] 的同一次 `seek` 上（口径只有一套）。
 //!
-//! **位置口径**（对齐 dsh 的 `seek`，见设计 §8.7 的实现口径段）：
-//!
-//! - **被键持有的集合**取「**持有它的键**」的起点——dsh 的 `seek` 对集合节点的注释是
-//!   「A collection is represented by the key that holds it」：`config:\n  value: 1` 里
-//!   `config` 这个集合的位置是 `config` 那一列（第 2 行），不是集合体首行（第 3 行）；
-//! - 序列项里的块映射取它自己**首个键**的起点（yaml-rust2 的 `MappingStart` marker 落在首个键
-//!   之后的冒号上，所以这里改用它自己记下的首个键位置）；块序列取首个 `-`；flow 集合取 `[` / `{`；
-//! - **标量**取它自己的起点；**带 tag 的标量**取「值」的起点（`!!int 16` 落到 `16` 那一列，
-//!   不是 `!!int` 那一列）；**别名**取 `*alias` 自己的起点。
-//!
-//! 也就是说行号与列号都与 dsh 同口径；唯一还带着 yaml-rust2 痕迹的是「序列项里的块序列 / flow
-//! 集合」那两档（见上），它们与 dsh 的节点起点一致（首个 `-` / `[` / `{`）。
+//! **位置口径不在本文件**：规则正文只有一份，在设计 `docs/tech/m2-config-loader-design-v1.0.md`
+//! §8.7 的「位置口径」条（对齐 dsh 的 `seek`：标量取自己的起点、非标量取「持有它的位置」、
+//! 别名先下潜到锚点定义）。这里只说实现分工：每个 `NodeSpan` 的 offset 由 `yaml.rs` 的
+//! `Builder` 在 `push_value` / `start_key` / `alias` 里算好，[`Locator`] 只负责把三支的前缀拼上
+//! 再调 [`Document::locate`] 的同一次 `seek`（取最深的已存在祖先）。要改口径只改 §8.7 那一处，
+//! 对照用例在 `tests/locate.rs`。
 
 use std::rc::Rc;
 

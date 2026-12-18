@@ -374,6 +374,14 @@ fn anchors_and_aliases_work_on_keys() {
         Some(&ConfigValue::str("key"))
     );
 
+    // 键上的锚点登记的是 **core 解出来的值**（不是键的文本）：`&a 1: v` 之后 `other: *a` 是数字 1，
+    // 与 dsh 一致（值位不丢类型）；键名仍是原文 "1"。
+    let typed = parse_entry_yaml("rows.yml", "&a 1: v\nother: *a\n")
+        .unwrap()
+        .unwrap();
+    assert_eq!(typed.value().get("1"), Some(&ConfigValue::str("v")));
+    assert_eq!(typed.value().get("other"), Some(&ConfigValue::Int(1)));
+
     // 别名作键：显式键写法（`? *a` + `: v`）可用，指向标量的别名拿它的文本当键名。
     // （隐式写法 `*a: v` 被 yaml-rust2 的 scanner 当语法错先拦下，走不到这里——见设计 §8.7 注记。）
     let alias_key = parse_entry_yaml("rows.yml", "first: &a str\n? *a\n: v\n")
@@ -403,4 +411,35 @@ fn core_tags_on_mismatched_collections_are_value_errors() {
     );
     let str_tag = parse_entry_yaml("rows.yml", "- !!str [1]\n").unwrap_err();
     assert_eq!(str_tag.kind(), YamlErrorKind::InvalidTagValue);
+}
+
+// 别名指向的标量当键名时按 JS 的 `String()` 口径取文本（1.0 → "1"、NaN → "NaN"）。
+#[test]
+fn alias_key_text_follows_js_string_rules() {
+    let float = parse_entry_yaml("rows.yml", "first: &n 1.0\n? *n\n: v\n")
+        .unwrap()
+        .unwrap();
+    assert_eq!(float.value().get("first"), Some(&ConfigValue::Float(1.0)));
+    assert_eq!(float.value().get("1"), Some(&ConfigValue::str("v")));
+}
+
+// 隐式别名键 `*a: v`：yaml-rust2 的 scanner 不认这种写法（上游 YAML 库接受）——钉住真实的 kind 与文案，
+// 免得方言差异只写在注记里、实现一变就没人发现（设计 §8.7 的实现口径段有这条）。
+#[test]
+fn implicit_alias_keys_are_a_parser_limitation() {
+    let unresolved = parse_entry_yaml("rows.yml", "*a: v\n").unwrap_err();
+    assert_eq!(unresolved.kind(), YamlErrorKind::UnresolvedAlias);
+    assert_eq!(unresolved.message(), "Unresolved alias: *a:");
+    assert_eq!(
+        (unresolved.location().line, unresolved.location().column),
+        (1, 1)
+    );
+
+    // 前面定义过锚点时，scanner 直接把 `*a:` 当简单键读：报语法错（simple key expect ':'）。
+    let syntax = parse_entry_yaml("rows.yml", "first: &a str\n*a: v\n").unwrap_err();
+    assert_eq!(syntax.kind(), YamlErrorKind::Syntax);
+    assert!(
+        syntax.message().contains("simple key expect ':'"),
+        "unexpected message: {syntax}"
+    );
 }

@@ -577,14 +577,18 @@ ConfigValue = Null | Bool | Int | Float | Str(Rc<str>) | Array(Rc<Vec<ConfigValu
 
 **实现口径与差异（m2_dev_yaml 实测，2026-12-18；落点 `crates/cordis-loader/src/yaml.rs` / `emit.rs` / `locate.rs`）**：
 
-- **位置口径对齐 dsh 的 `seek`**（`vendor/include/src/index.ts:216` 的注释「A collection is represented by the key that holds it」）：**被键持有的集合**取「持有它的键」的起点——`config:\n  value: 1` 里 `config` 这个集合的位置是 `config` 那一列（第 2 行），不是集合体首行（第 3 行）；序列项里的块映射取它自己**首个键**的起点（yaml-rust2 的 `MappingStart` marker 落在首个键之后的冒号上，所以 `Builder` 自己记下首个键位置，不直接用 marker）；块序列取首个 `-`；flow 集合取 `[` / `{`；**标量**取自己的起点。行号与列号都与 dsh 同口径（实现见 `yaml.rs` 的 `Builder::push_value` / `start_key`，用例见 `tests/locate.rs::collection_positions_follow_the_dsh_seek_rule`）。
-- **带 tag 的节点取「值」的起点**：`!!int 16` 落到 `16` 那一列、`!!js foo: bar` 也落到 `foo` 那一列（dsh 的 tag 起点与这里差几列，报错读起来仍指到那个值上）。**键位与值位走同一份 tag 校验**：`!!js foo: bar`、`!custom key: v` 都报错带位置，不会因为「它是个键」漏过去；键名取原文（`!!int 0x10: v` 的键是 `"0x10"`），键上的锚点也登记（`&a key: 1` 之后 `other: *a` 的值就是那个键字符串）。
-- **别名作键**：显式键写法（`? *a` + `: v`）可用，指向标量的别名拿它的文本当键名；指向集合的别名当键报 `NonScalarKey`（模型里键只有字符串）。隐式写法 `*a: v` 被 yaml-rust2 的 scanner 当语法错先拦下（上游 YAML 库接受这一写法，这是与上游的**方言差异**，不另报 `NonScalarKey`）。
+- **位置口径（唯一正文；其余各处只指到这里）**：对齐 dsh 的 `seek`——`vendor/include/src/index.ts:216` 的注释「A collection is represented by the key that holds it」、`:220` 循环头 `if (isAlias(node)) node = node.resolve(document)`、`:235` 收尾 `isScalar(node) ? node.range : anchor`。给一条选项路径，返回的位置按下面四条算：
+  1. **标量**取它自己的起点（带 tag 的标量取「值」的起点：`!!int 16` 落到 `16` 那一列）。
+  2. **非标量**（集合，或指向集合的别名）不取自己的起点，取**持有它的位置**：被映射键持有 ⇒ 那个键的起点（`config:\n  value: 1` 的 `config` 集合是 `config` 那一列，不是集合体首行）；序列项 ⇒ 该项的起点；根 ⇒ 文档起点。
+  3. **别名**先下潜到锚点定义：路径穿过别名（`config: *ref1` 再问 `config.value`）定位到**锚点定义里**那个节点；别名指向标量时位置是定义里那个标量，指向集合时按第 2 条取「持有它的键」。
+  4. 集合节点自己的起点：块映射按**首个键**（yaml-rust2 的 `MappingStart` marker 落在首个键之后的冒号上，所以 `Builder` 记首个键位置、不直接用 marker）、块序列取首个 `-`、flow 集合取 `[` / `{`；根块映射因此起于首个键。
+  三支位置映射（文件 / patch 覆盖 / patch 内嵌）只是前缀不同，都落到 `Document::locate` 的同一个 `seek`；`Locator::runtime`（运行时改过、还没落盘）恒 `None`。实现：`yaml.rs` 的 `Builder::push_value` / `start_key` / `alias` + `locate.rs` 的 `Locator`；对照用例：`tests/locate.rs` 的 `collection_positions_follow_the_dsh_seek_rule` / `aliases_follow_the_dsh_seek_rules` / `root_block_mapping_starts_at_its_first_key`。**还没对照上的一处**：序列项里的别名取 `*alias` 自己的起点——`seek` 的 `anchor` 变量在序列项上怎么取，vendor 源码里看不出来，等拿到 vendor 基线再核。
+- **带 tag 的节点取「值」的起点**：`!!int 16` 落到 `16` 那一列、`!!js foo: bar` 也落到 `foo` 那一列（dsh 的 tag 起点与这里差几列，报错读起来仍指到那个值上）。**键位与值位走同一份 tag 校验**：`!!js foo: bar`、`!custom key: v` 都报错带位置，不会因为「它是个键」漏过去；键名取原文（`!!int 0x10: v` 的键是 `"0x10"`）。**键上的锚点登记的是 core 解出来的值**（`&a 1: v` 之后 `other: *a` 是数字 `1`，值位不丢类型，与 dsh 一致；`&a key: 1` 之后是字符串 `"key"`）。
+- **别名作键**：显式键写法（`? *a` + `: v`）可用，指向标量的别名拿它的文本当键名——文本按 **JS 的 `String()`** 口径（`1.0` → `"1"`、`NaN` → `"NaN"`、`Infinity` → `"Infinity"`；≥1e21 的有限值这里给十进制全写、JS 给指数写法，这一档是残余差异），指向集合的别名当键报 `NonScalarKey`（模型里键只有字符串）。**隐式写法 `*a: v` 被 yaml-rust2 的 scanner 拦下**（上游 YAML 库接受这一写法）：前面没有同名锚点时报 `Unresolved alias: *a:`（注意扫出来的名字带冒号）、定义过锚点时报 `Syntax`（`simple key expect ':'`）——用例 `tests/yaml.rs::implicit_alias_keys_are_a_parser_limitation` 钉住这两种真实结果。
 - **core tag 打在不相搭的集合上**（`!!seq {…}` / `!!str [...]`）报 `InvalidTagValue`（「Cannot resolve a collection with tag …」），不是 `UnknownTag`——tag 是认识的，只是解不出值。
 - **超大整数**：十进制溢出 `i64` 落成 `Float`（JS 只有一个 number），连 `i128` 都放不下的整数由 `core_plain` 落到 `core_float`（纯数字串是合法浮点字法），同样是 `Float`。
 - **形状错各报一条（带位置、取第一条）**：重复键（`Map keys must be unique: <key>`）、非标量键（`Map keys must be scalars`）、多文档（`Source contains multiple documents`）、自引用 / 循环 alias（`Alias refers to an anchor that has not finished parsing`）——上游 YAML 库同样拒这几类。
 - **写回形状**：字符串一律单引号（键也是），含控制字符（换行 / 制表符）的走双引号加转义；dsh 的 js-yaml 只在必要时加引号 ⇒ 写回字节不保证与 dsh 一致，读回语义一致（L8 的处置是「可改形态」）。浮点写成能往返的最短形态（`1.0` 不写 `1`，否则读回会变 `Int`）。
-- **三支位置映射**：数据层是 `crates/cordis-loader/src/locate.rs` 的 `Locator`（`file` / `patch_override` / `patch_embedded` / `runtime`），三支最终都落到 `Document::locate` 的同一次 `seek`；`runtime`（运行时改过、还没落盘）恒为 `None`。
 
 ### 8.8 模块解析与项目 scope（L10 静态）
 

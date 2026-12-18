@@ -377,10 +377,23 @@ struct Builder<'a> {
     nodes: Vec<NodeSpan>,
     /// 锚点编号 → 已成形节点（`Rc` 共享：alias 复用同一节点，写回层才看得出共享身份）。
     anchors: HashMap<usize, ConfigValue>,
+    /// 锚点编号 → 定义位置（「路径穿过别名」与「别名指向标量」的位置口径用，见设计 §8.7）。
+    anchor_definitions: HashMap<usize, AnchorDefinition>,
     /// 第一条形状错（未知 tag / `!!js` / 重复键 / 非标量键 / 多文档 / 循环 alias）。
     error: Option<YamlError>,
     documents: usize,
     empty_document: bool,
+}
+
+/// 一个锚点的定义位置（设计 §8.7 的位置口径：dsh 的 `seek` 会 `node = node.resolve(document)` 下潜到
+/// 锚点定义，所以别名那条路径要能定位到定义里的节点）。
+#[derive(Clone, Debug)]
+struct AnchorDefinition {
+    /// 集合锚点：定义节点在文档里的路径（它那棵子树的 `NodeSpan` 按这个前缀复制到别名路径下）；
+    /// 标量锚点 / 键上的锚点：`None`（没有子树可复制）。
+    path: Option<Vec<PathSeg>>,
+    /// 定义节点自己的起点（标量锚点就是那个标量的起点）。
+    offset: usize,
 }
 
 /// 建树用的栈帧。
@@ -416,6 +429,7 @@ impl<'a> Builder<'a> {
             root: None,
             nodes: Vec::new(),
             anchors: HashMap::new(),
+            anchor_definitions: HashMap::new(),
             error: None,
             documents: 0,
             empty_document: false,
@@ -542,8 +556,8 @@ impl<'a> Builder<'a> {
         if self.expecting_key() {
             // 键位与值位走**同一份** tag 校验：`!!js` 是认识的 tag（D9 → 报错带位置），未知 tag 与
             // 解不出的 core tag 同样不能因为「它是个键」就漏过去。
-            match resolve_scalar(text, style, tag) {
-                Ok(_) => {}
+            let resolved = match resolve_scalar(text, style, tag) {
+                Ok(value) => value,
                 Err(ScalarError::Expression(expression)) => {
                     self.fail(
                         YamlErrorKind::ExpressionUnsupported,
@@ -568,11 +582,14 @@ impl<'a> Builder<'a> {
                     );
                     return;
                 }
-            }
-            // 键名取原文（`123: v` 的键就是 "123"，与 core 解出的值无关）；键上的锚点要登记——
-            // `&a key: 1` 之后 `other: *a` 的值就是那个键字符串。
+            };
+            // 键名取原文（`123: v` 的键就是 "123"，与 core 解出的值无关）；键上的锚点登记的是
+            // **core 解出来的值**（`&a 1: v` 之后 `other: *a` 是数字 `1`，与 dsh 一致——值位不丢类型），
+            // 定义位置就是这个键的起点。
             if anchor != 0 {
-                self.anchors.insert(anchor, ConfigValue::str(text));
+                self.anchor_definitions
+                    .insert(anchor, AnchorDefinition { path: None, offset });
+                self.anchors.insert(anchor, resolved);
             }
             self.start_key(Rc::from(text), offset);
             return;
@@ -584,7 +601,7 @@ impl<'a> Builder<'a> {
                     self.empty_document = true;
                     return;
                 }
-                self.push_value(value, offset, anchor, false);
+                self.push_value(value, offset, anchor, true);
             }
             Err(ScalarError::Expression(expression)) => self.fail(
                 YamlErrorKind::ExpressionUnsupported,
@@ -679,7 +696,7 @@ impl<'a> Builder<'a> {
                 anchor,
                 start,
                 ..
-            } => self.push_value(ConfigValue::array(items), start, anchor, true),
+            } => self.push_value(ConfigValue::array(items), start, anchor, false),
             Frame::Mapping {
                 object,
                 anchor,
@@ -690,7 +707,7 @@ impl<'a> Builder<'a> {
                 // 序列项里的块映射取它自己首个键的位置（yaml-rust2 的 `MappingStart` marker 落在
                 // 首个键之后的冒号上）；被键持有的映射另算——见 [`Builder::push_value`]。
                 let position = first_key_offset.unwrap_or(start);
-                self.push_value(ConfigValue::object(object), position, anchor, true)
+                self.push_value(ConfigValue::object(object), position, anchor, false)
             }
         }
     }
@@ -716,29 +733,61 @@ impl<'a> Builder<'a> {
             }
             return;
         }
-        match self.anchors.get(&id) {
-            // 共享节点：克隆 ConfigValue 只动 Rc，alias 与锚点上的节点身份相同（S21）。
-            // 位置取 `*alias` 自己的起点（`collection = false`）。
-            Some(value) => {
-                let value = value.clone();
-                self.push_value(value, offset, 0, false);
-            }
-            None => self.fail(
+        let Some(value) = self.anchors.get(&id).cloned() else {
+            self.fail(
                 YamlErrorKind::RecursiveAlias,
                 "Alias refers to an anchor that has not finished parsing".into(),
                 offset,
-            ),
+            );
+            return;
+        };
+        // 位置口径见设计 §8.7：dsh 的 `seek` 在循环头把别名下潜到锚点定义
+        // （`vendor/include/src/index.ts:220`），收尾 `isScalar(node) ? node.range : anchor`
+        // （`:235`）——别名指向标量时位置是定义里那个标量，指向集合时位置是**持有它的键**。
+        let definition = self.anchor_definitions.get(&id).cloned();
+        let scalar = !matches!(value, ConfigValue::Array(_) | ConfigValue::Object(_));
+        let start = if scalar {
+            definition
+                .as_ref()
+                .map_or(offset, |definition| definition.offset)
+        } else {
+            offset
+        };
+        // 路径穿过别名（`config: *ref1` 再问 `config.value`）落到锚点定义里的那个节点：
+        // 把定义那棵的 NodeSpan 按别名路径复制一份。
+        if !scalar {
+            if let (Some(alias_path), Some(definition)) = (self.value_path(), definition.as_ref()) {
+                if let Some(definition_path) = &definition.path {
+                    let copied: Vec<(Vec<PathSeg>, usize)> = self
+                        .nodes
+                        .iter()
+                        .filter(|node| {
+                            node.path.len() > definition_path.len()
+                                && node.path.starts_with(definition_path)
+                        })
+                        .map(|node| (node.path[definition_path.len()..].to_vec(), node.offset))
+                        .collect();
+                    for (relative, relative_offset) in copied {
+                        let mut path = alias_path.clone();
+                        path.extend(relative);
+                        self.nodes.push(NodeSpan {
+                            path,
+                            offset: relative_offset,
+                        });
+                    }
+                }
+            }
         }
+        // 共享节点：克隆 ConfigValue 只动 Rc，alias 与锚点上的节点身份相同（S21）。
+        self.push_value(value, start, 0, scalar);
     }
 
-    /// 把一个已成形节点挂到父容器上，并记下它（或它的 alias）的起始位置。
-    /// 位置口径（对齐 dsh 的 `seek`，「A collection is represented by the key that holds it」）：
+    /// 把一个已成形节点挂到父容器上，并记下它的起始位置。
     ///
-    /// - **被键持有的集合**取「持有它的键」的起点（`config:\n  value: 1` 的位置是 `config` 那一列）；
-    /// - 标量取它自己的起点（带 tag 的标量取「值」的起点）；别名取 `*alias` 的起点。
-    ///
-    /// `collection` 为真表示传进来的是集合节点（数组 / 对象），走第一条口径。
-    fn push_value(&mut self, value: ConfigValue, start: usize, anchor: usize, collection: bool) {
+    /// 位置规则只有一份，正本在设计 §8.7 的「位置口径」条（对齐 dsh 的 `seek`：标量取自己的 range，
+    /// 非标量取「持有它的键」）；这里只落实现：`is_scalar` 为真走「自己的起点」，为假且被映射键持有
+    /// 就走那个键的起点。别名由 [`Builder::alias`] 传 `is_scalar`（指向标量 / 集合两档）。
+    fn push_value(&mut self, value: ConfigValue, start: usize, anchor: usize, is_scalar: bool) {
         enum Target {
             Root,
             Sequence {
@@ -775,22 +824,16 @@ impl<'a> Builder<'a> {
                 },
             },
         };
-        match target {
+        let (node_path, node_position) = match target {
             Target::Root => {
                 self.root = Some(value.clone());
-                self.nodes.push(NodeSpan {
-                    path: Vec::new(),
-                    offset: start,
-                });
+                (Vec::new(), start)
             }
             Target::Sequence { path, index } => {
                 if let Some(Frame::Sequence { items, .. }) = self.stack.last_mut() {
                     items.push(value.clone());
                 }
-                self.nodes.push(NodeSpan {
-                    path: extend_path(path, PathSeg::Index(index)),
-                    offset: start,
-                });
+                (extend_path(path, PathSeg::Index(index)), start)
             }
             Target::Mapping {
                 path,
@@ -804,30 +847,44 @@ impl<'a> Builder<'a> {
                     *slot = None;
                     object.insert(key.clone(), value.clone());
                 }
-                let position = if collection {
-                    key_offset.unwrap_or(start)
-                } else {
+                let position = if is_scalar {
                     start
+                } else {
+                    key_offset.unwrap_or(start)
                 };
-                self.nodes.push(NodeSpan {
-                    path: extend_path(path, PathSeg::Key(key)),
-                    offset: position,
-                });
+                (extend_path(path, PathSeg::Key(key)), position)
             }
-            Target::MissingKey => self.fail(
-                YamlErrorKind::NonScalarKey,
-                "Map keys must be scalars".into(),
-                start,
-            ),
+            Target::MissingKey => {
+                self.fail(
+                    YamlErrorKind::NonScalarKey,
+                    "Map keys must be scalars".into(),
+                    start,
+                );
+                return;
+            }
             Target::DuplicateKey(name) => {
                 self.fail(
                     YamlErrorKind::DuplicateKey,
                     format!("Map keys must be unique: {name}"),
                     start,
                 );
+                return;
             }
-        }
+        };
+        self.nodes.push(NodeSpan {
+            path: node_path.clone(),
+            offset: node_position,
+        });
         if anchor != 0 {
+            // 记下定义位置：「路径穿过别名」要把定义那棵的节点复制到别名路径下，别名的标量档还要用
+            // 定义节点自己的起点（设计 §8.7）。
+            self.anchor_definitions.insert(
+                anchor,
+                AnchorDefinition {
+                    path: if is_scalar { None } else { Some(node_path) },
+                    offset: node_position,
+                },
+            );
             self.anchors.insert(anchor, value);
         }
     }
@@ -863,19 +920,23 @@ fn canonical_tag(tag: &Tag) -> String {
 }
 
 /// 别名指向的标量 → 它能当键名的那段文本（集合不能当键：键在模型里只有字符串）。
+///
+/// 非字符串标量的文本口径按 **JS 的 `String()`**（dsh 那边键就是对象属性名）：`1.0` → `"1"`、
+/// `NaN` → `"NaN"`、`Infinity` → `"Infinity"`、`-Infinity` → `"-Infinity"`。（≥1e21 的有限值
+/// 这里给十进制全写、JS 给指数写法——差异记在设计 §8.7。）
 fn key_text(value: &ConfigValue) -> Option<String> {
     match value {
         ConfigValue::Null => Some("null".to_owned()),
         ConfigValue::Bool(flag) => Some(flag.to_string()),
         ConfigValue::Int(number) => Some(number.to_string()),
         ConfigValue::Float(number) => Some(if number.is_nan() {
-            ".nan".to_owned()
+            "NaN".to_owned()
         } else if *number == f64::INFINITY {
-            ".inf".to_owned()
+            "Infinity".to_owned()
         } else if *number == f64::NEG_INFINITY {
-            "-.inf".to_owned()
+            "-Infinity".to_owned()
         } else {
-            format!("{number:?}")
+            format!("{number}")
         }),
         ConfigValue::Str(text) => Some(text.to_string()),
         ConfigValue::Array(_) | ConfigValue::Object(_) => None,
