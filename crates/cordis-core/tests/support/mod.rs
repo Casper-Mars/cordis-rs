@@ -51,6 +51,38 @@ pub fn poll_once<F: Future + ?Sized>(fut: &mut Pin<Box<F>>, waker: &Waker) -> Po
     fut.as_mut().poll(&mut cx)
 }
 
+/// **只在被 waker 唤醒时才复 poll** 的驱动（评审 X1/X2 要的回归网）。
+///
+/// 与 `block_on` / `spin_until` 不同：那些是**无条件复 poll**，会把
+/// 「该 wake 时没 wake / 该认领时不认领」的缺陷掩盖过去（一轮跑完时忘记认领新一轮，
+/// 用无条件复 poll 的重试照样能过）。这里是真正的事件驱动：poll 一次；返回 `Pending` 且
+/// 这一轮里**没被 wake** 就停手。
+///
+/// 返回 `Some(output)` = 在被 wake 的驱动下跑完了；`None` = 挂住了（缺陷）。
+pub fn poll_until_woken<F: Future>(
+    fut: &mut Pin<Box<F>>,
+    waker: &Waker,
+    woken: &Arc<AtomicBool>,
+    max_polls: usize,
+) -> Option<F::Output> {
+    let mut polls = 0;
+    loop {
+        // 先清标志再 poll：poll 里触发的 wake（包括注册之后立刻 fire 的）都能被看到。
+        woken.store(false, Ordering::SeqCst);
+        if let Poll::Ready(output) = poll_once(fut, waker) {
+            return Some(output);
+        }
+        polls += 1;
+        if polls >= max_polls {
+            return None;
+        }
+        if !woken.load(Ordering::SeqCst) {
+            // 没被 wake：真实执行器不会复 poll，所以这就是「挂住了」。
+            return None;
+        }
+    }
+}
+
 struct DriverInner {
     queue: RefCell<Vec<LocalBoxFuture<'static, ()>>>,
     spawns: Cell<usize>,

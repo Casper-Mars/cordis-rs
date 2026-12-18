@@ -267,6 +267,10 @@ impl Context {
 
     /// 注册一个同步 effect（API-4；K5、K6）。失败时逆序回滚已收集的清理并把错误上抛。
     ///
+    /// **清理闭包不要强持自己的 `Context` / `Fiber`**（克隆的 `Context` 或 `Fiber` 句柄）：清理归 fiber 的 effect 树拥有，闭包再强持回来就是
+    /// `fiber → effect → disposer → 闭包 → fiber` 的强环，句柄丢光也不释放（评审 X6，本卡只写在文档里、
+    /// 不做环检测）。需要引用 fiber 时用 `Weak` 或短命的临时句柄。
+    ///
     /// # Errors
     ///
     /// - `lifecycle.inactive_effect`：注册门关闭（fiber 正在卸载或已 dispose）。

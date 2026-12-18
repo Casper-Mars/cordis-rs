@@ -354,20 +354,19 @@ impl FiberCell {
         }
         let sig = Signal::new();
         *self.inertia.borrow_mut() = Some(sig.clone());
-        // 转移中态：这一轮是激活（epoch 就绪、这一轮还没激活过、而且当前没有 error）
-        // → 从排好转移起就算 Loading。有两个「不设」：
-        // - `error` 有值（Failed）：§6.4 的转移表里 Failed → Loading 只有「update() 清 error 后」一条，
-        //   所以 restart() 途中仍然报 Failed；
-        // - uid 已清（dispose）：状态按判定顺序第一条给出 Disposed。
-        if self.uid.get().is_some() && self.error.borrow().is_none() {
-            let epoch = self.epoch.borrow().clone();
-            if self.needs_load(&epoch) {
-                self.set_transient(FiberState::Loading);
-            }
-        }
+        self.note_loading();
         // 这一轮转移的 future **不存进任何长期对象**：有执行器就交给执行器队列（任务归它所有），
         // 没有执行器就由等待点在 `settled()` 里自己起一轮（归等待方所有）。见 PR §4 的所有权模型。
-        let task = inertia_task(Rc::downgrade(self), sig.clone());
+        // 交给执行器的任务把 `InertiaDriver` 包在 `async` 块里：只有**第一次被 poll**
+        // 才建 driver（= 这一轮真的被接手了）。
+        // - 没被 poll 就被丢（执行器还没跑就关了）：什么都没开始，不必收口（否则会在
+        //   `Parked` 那条路上自递归）；
+        // - poll 过之后被丢（执行器中途被关）：driver 的 `Drop` 走与等待方那一支对称的收口（X2）。
+        let task_weak = Rc::downgrade(self);
+        let task_sig = sig.clone();
+        let task: LocalBoxFuture<'static, ()> = Box::pin(async move {
+            InertiaDriver::new(task_weak, task_sig).await;
+        });
         match self.kernel.spawn(task) {
             SpawnOutcome::Spawned => {
                 self.inertia_inline.set(false);
@@ -407,13 +406,33 @@ impl FiberCell {
         fiber_logger(self).log_error_code(
             LogLevel::Warn,
             ErrorCode::Internal,
-            "fiber transition dropped: its waiter was dropped before the round finished",
+            "fiber transition dropped before the round finished: its driver (waiter or executor queue) was dropped; re-scheduled",
         );
         let _ = self.inertia.borrow_mut().take();
         self.claimed.set(false);
         sig.fire(());
-        self.retrigger.set(true);
-        self.schedule();
+        // 这里就直接登记下一轮（不尝试再塞给执行器：驱动都被丢了，塞过去只会再被丢掉，做成
+        // `Drop → schedule → 任务被丢 → Drop` 的自递归）；也不要再置 `retrigger`（X5），
+        // 那会让下一轮完成时再排一轮空转移。
+        self.schedule_inline();
+    }
+
+    /// 只登记一轮给等待点（不尝试交给执行器）：丢弃驱动之后的收口用。
+    fn schedule_inline(self: &Rc<Self>) {
+        *self.inertia.borrow_mut() = Some(Signal::new());
+        self.inertia_inline.set(true);
+        self.claimed.set(false);
+        self.note_loading();
+    }
+
+    /// 这一轮是激活就把转移中态置 `Loading`（两个「不设」见 `schedule` 的注释）。
+    fn note_loading(self: &Rc<Self>) {
+        if self.uid.get().is_some() && self.error.borrow().is_none() {
+            let epoch = self.epoch.borrow().clone();
+            if self.needs_load(&epoch) {
+                self.set_transient(FiberState::Loading);
+            }
+        }
     }
 
     fn finish_inertia(self: &Rc<Self>, sig: Rc<Signal<()>>) {
@@ -445,12 +464,7 @@ impl FiberCell {
                     if claimable {
                         if let Some(sig) = cell.inertia.borrow().clone() {
                             cell.claimed.set(true);
-                            driver = Some(InertiaDriver {
-                                fut: inertia_task(weak.clone(), sig.clone()),
-                                weak: weak.clone(),
-                                sig,
-                                done: false,
-                            });
+                            driver = Some(InertiaDriver::new(weak.clone(), sig));
                         }
                     }
                 }
@@ -461,8 +475,13 @@ impl FiberCell {
                     Poll::Pending => return Poll::Pending,
                     Poll::Ready(()) => driver = None,
                 }
+                // 这一轮跑完了：**回到 ① 复检**——它可能刚刚又排了新一轮（retrigger /
+                // 失败收口的再排），那一轮没有别的驱动者，必须由这里接着认领并驱动。
+                // 以前这里落到 ③ 去等新一轮的信号，而那一轮没人 fire（`claimed == false`、
+                // 没有执行器）→ 等待方永久 Pending（X1）。
+                continue;
             }
-            // 3) 这一轮结束（或被别人驱动完）：复检 inertia，可能又起了一轮
+            // 3) 手里没有可驱动的轮次：等 inertia 的信号（别的驱动者在跑，或还没到认领条件）
             let current = match weak.upgrade() {
                 Some(cell) => cell.inertia.borrow().clone(),
                 None => None,
@@ -473,6 +492,7 @@ impl FiberCell {
                     if sig.poll_ready(cx).is_pending() {
                         return Poll::Pending;
                     }
+                    // 信号被点亮（别的驱动者跑完了这一轮）：回到 ① 复检。
                 }
             }
         })
@@ -762,14 +782,28 @@ fn inertia_task(weak: Weak<FiberCell>, sig: Rc<Signal<()>>) -> LocalBoxFuture<'s
     })
 }
 
-/// 等待点手里的这一轮转移（没有执行器时由等待点驱动）。
+/// 一轮转移的驱动句柄：**等待点手里的一份**（没有执行器时）与**交给执行器的那份**是同一个类型。
 ///
-/// `Drop` 是「等待方被丢掉」的收口：见 `FiberCell::abort_inertia`。
+/// 两支的 `Drop` 收口必须对称（PR `4.1 的驱动不变量）：谁驱动这一轮谁负责「被丢掉时收口」——
+/// 等待方被 drop、执行器（连同队列里的任务）被 drop，都走 `FiberCell::abort_inertia`：
+/// 清 `inertia`、发信号唤醒别的等待方、记一条 warn，然后重新排一轮（那一轮在没执行器时由
+/// 下一个等待点认领并驱动）。
 struct InertiaDriver {
     fut: LocalBoxFuture<'static, ()>,
     weak: Weak<FiberCell>,
     sig: Rc<Signal<()>>,
     done: bool,
+}
+
+impl InertiaDriver {
+    fn new(weak: Weak<FiberCell>, sig: Rc<Signal<()>>) -> Self {
+        Self {
+            fut: inertia_task(weak.clone(), sig.clone()),
+            weak,
+            sig,
+            done: false,
+        }
+    }
 }
 
 impl Future for InertiaDriver {
@@ -894,6 +928,13 @@ impl Fiber {
     ///
     /// 这一轮激活失败时返回 fiber 记录的 `error`（`plugin.*` / `config.invalid` /
     /// `lifecycle.*`，见 §7.3）；成功收敛返回 `Ok(())`。
+    ///
+    /// # Cancel（丢弃这个 future）
+    ///
+    /// 与 `await_settled` 同一条口径：没有执行器时丢弃它 = 中止在飞的一轮并立刻重排一轮
+    /// （在飞行的 `apply` 被丢掉，下一个等待点会先 `run_unload` 清掉半注册的 effect 再
+    /// `apply` 一次，所以**无执行器时 `apply` 可能重跑一次**）；有执行器时这一轮归执行器
+    /// 队列，丢弃等待方不影响它、`apply` 不重跑。等待方被丢掉时会记一条 warn 并重排一轮（`abort_inertia`）。
     pub fn await_settled(&self) -> impl Future<Output = Result<(), CordisError>> + 'static {
         let cell = self.cell.clone();
         async move {
@@ -903,6 +944,13 @@ impl Fiber {
     }
 
     /// 重算一轮：`revision + 1` → 重算 epoch → 等收敛。`restart()` 不清 error（K3 边界）。
+    ///
+    /// # Cancel（丢弃这个 future）
+    ///
+    /// 与 `await_settled` 同一条口径：没有执行器时丢弃它 = 中止在飞的一轮并立刻重排一轮
+    /// （在飞行的 `apply` 被丢掉，下一个等待点会先 `run_unload` 清掉半注册的 effect 再
+    /// `apply` 一次，所以**无执行器时 `apply` 可能重跑一次**）；有执行器时这一轮归执行器
+    /// 队列，丢弃等待方不影响它、`apply` 不重跑。`revision` 已经 +1 的那部分不回滚。
     ///
     /// # Errors
     ///
@@ -926,6 +974,13 @@ impl Fiber {
     ///
     /// `update()` 是唯一清 error 的入口（K4 边界），所以它也把 `Failed` 的 fiber 救回来：
     /// 清 error 之后配置轮次变了，驱动会真的重新走一次激活（m2）。
+    ///
+    /// # Cancel（丢弃这个 future）
+    ///
+    /// 与 `await_settled` 同一条口径：没有执行器时丢弃它 = 中止在飞的一轮并立刻重排一轮
+    /// （在飞行的 `apply` 被丢掉，下一个等待点会先 `run_unload` 清掉半注册的 effect 再
+    /// `apply` 一次，所以**无执行器时 `apply` 可能重跑一次**）；有执行器时这一轮归执行器
+    /// 队列，丢弃等待方不影响它、`apply` 不重跑。配置已经写进去的那部分**不回滚**（`config_raw` / `config_effective` / `error` 保持写入后的状态）。
     ///
     /// # Errors
     ///
@@ -968,6 +1023,13 @@ impl Fiber {
     /// 卸载并置 `Disposed`；返回时该 fiber 的所有 effect 已完成清理（§10.2 的卸载收敛判据）。
     ///
     /// 根 fiber 的 `dispose()` 等于 `restart()`（K4）。
+    ///
+    /// # Cancel（丢弃这个 future）
+    ///
+    /// `uid` 一清就已经是 `Disposed`（不可逆），但**卸载还要靠驱动**：
+    /// 没有执行器时丢弃它 = 中止在飞的那一轮卸载并立刻重排一轮，下一个等待点会接着把它跑完；
+    /// 有执行器时那一轮在执行器队列里，丢弃等待方不影响它。
+    /// 无论哪支，**丢弃 future 不等于「卸载已完成」**——要等一次新的 `dispose()` / `await_settled()`。
     pub fn dispose(&self) -> impl Future<Output = ()> + 'static {
         let cell = self.cell.clone();
         async move {

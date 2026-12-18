@@ -99,7 +99,19 @@ impl KernelState {
     pub(crate) fn spawn(self: &Rc<Self>, task: LocalBoxFuture<'static, ()>) -> SpawnOutcome {
         let spawner = self.spawner.as_ref().and_then(Weak::upgrade);
         match spawner {
-            None => SpawnOutcome::Parked(task),
+            None => {
+                // 有注入过执行器但现在 upgrade 不到 = 宿主把 `Rc<dyn LocalSpawner>` 丢了（X4）。
+                // 内核退回「没有执行器」的路径（调用方自己决定怎么收），但要留一条日志：
+                // 否则「装了执行器却没人驱动」会静默变成「等待点驱动」。
+                if self.spawner.is_some() {
+                    self.logger("cordis.kernel").log_error_code(
+                        LogLevel::Warn,
+                        ErrorCode::Internal,
+                        "the injected spawner is gone (its Rc was dropped); falling back to waiter-driven transitions",
+                    );
+                }
+                SpawnOutcome::Parked(task)
+            }
             Some(spawner) => match spawner.spawn_local(task) {
                 Ok(()) => SpawnOutcome::Spawned,
                 Err(error) => {
