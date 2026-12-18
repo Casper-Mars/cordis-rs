@@ -25,7 +25,7 @@ use crate::effect::{
     rollback_registered_effect, snapshot, Disposer, EffectCleanupWait, EffectNode, EffectSnapshot,
 };
 use crate::error::{inactive_context, inactive_effect, CordisError, ErrorCode};
-use crate::event::{dispatch_emit, dispatch_waterfall, EventScope};
+use crate::event::{dispatch_emit, dispatch_waterfall, DispatchScope};
 use crate::inject::Inject;
 use crate::internal::{
     self, CommitEvent, ConfigEvent, PluginEvent, PluginPhase, StatusEvent, UpdateDecision,
@@ -174,8 +174,7 @@ impl FiberCell {
     /// 新建一个插件 fiber（内部）。
     // 理由（R13）：这是 fiber 的内部构造器，参数就是「擦除后的插件部件」逐项（uid / ctx / 名字 /
     // 父上下文 / 内核 / inject / apply / builder / exporter / config / runtime）；收成
-    // `PluginParts` 结构体会让 `create_plugin_fiber` 多一层没有语义的搬运，等下一张卡加
-    // 服务依赖时再一起收。
+    // `PluginParts` 结构体会让 `create_plugin_fiber` 多一层没有语义的搬运。
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new_plugin(
         uid: u64,
@@ -392,7 +391,7 @@ impl FiberCell {
             &self.kernel,
             &internal::status(),
             payload,
-            &EventScope::Unfiltered,
+            &DispatchScope::Unfiltered,
         ) {
             fiber_logger(self).log_error_code(
                 LogLevel::Warn,
@@ -418,9 +417,11 @@ impl FiberCell {
 
     /// 依赖 epoch（K3）：`revision` + 每个依赖当前解析到的 impl uid；任一缺失即 `Inactive`。
     fn compute_epoch(&self) -> Epoch {
-        let inject = self.inject.borrow();
+        // 先把名字克隆出来再循环：`dependency → check_ok` 会调用户的可用性谓词，**不能**在
+        // `inject` 借用里跑对外回调（设计 §11.3 D-1；谓词重入 `Fiber::add_inject` 会 RefCell panic）。
+        let names: Vec<ServiceName> = self.inject.borrow().names().map(Rc::from).collect();
         let mut deps = Vec::new();
-        for name in inject.names() {
+        for name in &names {
             // 查不到实现（没提供 / 提供方不是 Active / 可用性谓词为 false）就停在 Inactive（Pending）。
             match self.dependency(name) {
                 Some(impl_) => deps.push(impl_.uid()),
@@ -433,12 +434,9 @@ impl FiberCell {
         }
     }
 
-    /// 本 fiber 上下文上某个服务名解析到的标签：覆盖链最近的一层赢，查不到回落根作用域表。
+    /// 本 fiber 上下文上某个服务名解析到的标签（与 `Context::label_for` 共用一份实现）。
     pub(crate) fn label_for(&self, name: &str) -> Option<Label> {
-        self.scope
-            .as_ref()
-            .and_then(|overlay| overlay.lookup(name))
-            .or_else(|| self.kernel.services.root_label(name))
+        crate::context::resolve_label(self.scope.as_ref(), &self.kernel.services, name)
     }
 
     /// 本 fiber 是否声明了这个依赖（服务通知的过滤条件之一，K2）。
@@ -509,6 +507,15 @@ impl FiberCell {
     /// 本 fiber 提供的实现快照（状态翻转与卸载等待用；借用先收起来）。
     fn provision_impls(&self) -> Vec<Rc<Impl>> {
         self.provisions.borrow().clone()
+    }
+
+    /// 本 fiber 提供出去的那些实现当前还挂着的依赖方（卸载等待用；借用先收起来）。
+    fn provision_dependents(&self) -> Vec<Rc<FiberCell>> {
+        self.provisions
+            .borrow()
+            .iter()
+            .flat_map(|impl_| impl_.dependents_snapshot())
+            .collect()
     }
 
     /// fiber 名字。
@@ -963,42 +970,18 @@ async fn run_unload(weak: &Weak<FiberCell>) {
 
 /// 等本 fiber 的 provisions 的依赖方清完（K6 / §6.3）。
 ///
-/// 等待方直接 join 依赖方的 `settled()`：**没有执行器时这里就是依赖方卸载的驱动点**。
-/// 没有依赖方、或本 fiber 已经没人持有，就立刻返回。
+/// 走共享的 `service::settle_dependents`：**没有执行器时等待方就是依赖方卸载的驱动点**。
+/// 本 fiber 已经没人持有就立刻返回。只取内核句柄，不把 `Rc<FiberCell>` 带过 await。
 async fn wait_for_provision_dependents(weak: &Weak<FiberCell>) {
-    // 轮次上限：每一轮都得有依赖方收敛才算进展。真超限说明有依赖方没被通知到（K2 的通知漏了），
-    // 这时**不能**把内核线程挂死在一个永不就绪的 await 上——记一条 warn 之后放行（表里的条目
-    // 留着，下一次卸载还能再收）。正常路径每轮都有依赖方卸干净，走不到这里。
-    const WAIT_ROUNDS: usize = 1_000;
-    let mut rounds = 0usize;
-    loop {
-        let pending: Vec<Rc<FiberCell>> = match weak.upgrade() {
-            None => return,
-            Some(cell) => cell
-                .provisions
-                .borrow()
-                .iter()
-                .flat_map(|impl_| impl_.dependents_snapshot())
-                .collect(),
-        };
-        if pending.is_empty() {
-            return;
-        }
-        if rounds >= WAIT_ROUNDS {
-            if let Some(cell) = weak.upgrade() {
-                fiber_logger(&cell).log_error_code(
-                    LogLevel::Warn,
-                    ErrorCode::Internal,
-                    format!(
-                        "service dependents did not settle in {WAIT_ROUNDS} rounds; giving up the wait"
-                    ),
-                );
-            }
-            return;
-        }
-        rounds += 1;
-        join_all(pending.iter().map(|cell| cell.settled())).await;
-    }
+    let Some(kernel) = weak.upgrade().map(|cell| cell.kernel.clone()) else {
+        return;
+    };
+    let provision = weak.clone();
+    crate::service::settle_dependents(&kernel, "fiber unload", move || match provision.upgrade() {
+        Some(cell) => cell.provision_dependents(),
+        None => Vec::new(),
+    })
+    .await;
 }
 
 /// 一轮转移的 future。
@@ -1157,7 +1140,8 @@ impl Fiber {
 
     /// 追加一个依赖（`internal/plugin` 监听者的接缝，T-LIFE-07）：注册期追加的依赖进本轮解析。
     ///
-    /// 激活之后追加只会影响下一次 epoch 重算（M1 里没有服务表，查不到实现就停在 Pending）。
+    /// 激活之后追加要等下一次依赖重算（服务变化触发的 notify）才生效：那时新依赖还没有实现
+    /// 就在 epoch 重算时停在 `Pending`，有实现则重挂整个 fiber。
     pub fn add_inject(&self, name: &str) {
         self.cell.inject.borrow_mut().push(name);
     }
@@ -1297,7 +1281,7 @@ impl Fiber {
                 &cell.kernel,
                 &internal::config(),
                 ConfigEvent::new(fiber.clone(), config.clone()),
-                &EventScope::Unfiltered,
+                &DispatchScope::Unfiltered,
                 move || config,
             )?;
             // 2) 校验解析后的候选：不合法就停在这里，一个字段都不改。
@@ -1308,7 +1292,7 @@ impl Fiber {
                 &cell.kernel,
                 &internal::commit(),
                 CommitEvent::new(fiber.clone(), candidate.clone()),
-                &EventScope::Unfiltered,
+                &DispatchScope::Unfiltered,
             ) {
                 return Err(CordisError::from(error));
             }
@@ -1319,7 +1303,7 @@ impl Fiber {
                 &cell.kernel,
                 &internal::update(),
                 UpdateEvent::new(fiber, candidate.clone()),
-                &EventScope::Filtered {
+                &DispatchScope::Filtered {
                     ctx: Fiber { cell: cell.clone() }.ctx(),
                 },
                 || UpdateDecision::Apply,
@@ -1390,7 +1374,7 @@ impl Fiber {
                 &cell.kernel,
                 &internal::plugin(),
                 PluginEvent::new(Fiber { cell: cell.clone() }, PluginPhase::Disposed, raw),
-                &EventScope::Unfiltered,
+                &DispatchScope::Unfiltered,
             );
             if let Err(error) = teardown {
                 fiber_logger(&cell).log_error_code(
@@ -1468,7 +1452,7 @@ pub(crate) fn create_plugin_fiber(
         &kernel,
         &internal::plugin(),
         PluginEvent::new(child.clone(), PluginPhase::Pending, raw),
-        &EventScope::Unfiltered,
+        &DispatchScope::Unfiltered,
     );
     if let Err(error) = published {
         rollback_unpublished(parent, &ownership, &cell);

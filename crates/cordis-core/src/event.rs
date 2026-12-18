@@ -5,7 +5,9 @@
 //! - 同一个 hook 列表服务全部派发方式；hook 注册时分三种形态：`plain`（给 `emit` / `parallel`）、
 //!   `query`（有返回值，给 `serial` / `bail`）、`waterfall`（收 `next`）。
 //! - 派发带一个**显式** `EventScope`（`Unfiltered` 或 `Filtered { ctx }`）：只用于过滤与归属，
-//!   不作为监听者参数（没有 JS 的 thisArg）。
+//!   不作为监听者参数（没有 JS 的 thisArg）。**公开的 `EventScope` 只有这两种形态**（D-M1-07）；
+//!   内核自己按「归属 fiber uid 集合」过滤时用 crate 内部的 `DispatchScope`（K2 的
+//!   `internal/service` 要按隔离标签挑监听者），那不是公开面。
 //! - 监听**归 fiber**：注册即一个 effect，fiber 卸载自动摘（§10.2 的监听泄漏判据）。
 //!
 //! 派发语义（§8.4 的四步）：取快照 → 按 `EventScope` 过滤（`global` 绕过）→ 按签名筛 hook
@@ -289,14 +291,36 @@ pub enum EventScope {
         /// 过滤用的上下文：取它所属的 fiber 作为「谁可以听」。
         ctx: Context,
     },
-    /// 只让「归属 fiber 在这个集合里」的 hook 参与；`global` 的 hook 绕过过滤。
-    ///
-    /// 给「按作用域过滤的内部事件」用（K2 的 `internal/service`）：要按隔离标签挑监听者，而
-    /// hook 只记归属 fiber 的 uid（§6.6），所以集合由服务注册表在 notify 时算好传进来。
+}
+
+/// 内核派发用的作用域（crate 内部形状）：公开的 `EventScope` 之外，多一种「按归属 fiber uid
+/// 的集合过滤」。
+///
+/// 用在按隔离标签挑监听者的内部事件上（K2 的 `internal/service`）：hook 只记归属 fiber 的 uid
+/// （§6.6），所以集合由服务注册表在 notify 时算好传进来。**不公开**——公开的 `EventScope` 保持
+/// `Unfiltered` / `Filtered { ctx }` 两形态，不把内核的 fiber uid 暴露出去（D-M1-07）。
+pub(crate) enum DispatchScope {
+    /// 不过滤。
+    Unfiltered,
+    /// 只让「归属与这个上下文同一个 fiber」的 hook 参与。
+    Filtered {
+        /// 过滤用的上下文。
+        ctx: Context,
+    },
+    /// 只让「归属 fiber 在这个集合里」的 hook 参与（`global` 绕过）。
     OwnedBy {
         /// 可以收到这次派发的归属 fiber uid（`uid` 为 `None` 的 hook 不在其中）。
         fiber_uids: Vec<u64>,
     },
+}
+
+impl From<EventScope> for DispatchScope {
+    fn from(scope: EventScope) -> Self {
+        match scope {
+            EventScope::Unfiltered => DispatchScope::Unfiltered,
+            EventScope::Filtered { ctx } => DispatchScope::Filtered { ctx },
+        }
+    }
 }
 
 /// 一次派发里所有失败的聚合（K8：`emit` / `parallel` 把同步错误聚成一个错误上抛）。
@@ -516,7 +540,7 @@ impl EventBus {
 fn select<T: 'static>(
     kernel: &Rc<KernelState>,
     event: &Event<T>,
-    scope: &EventScope,
+    scope: &DispatchScope,
     form: HookForm,
     ret: TypeId,
 ) -> Vec<Rc<HookEntry>> {
@@ -528,9 +552,9 @@ fn select<T: 'static>(
         Owners(Vec<u64>),
     }
     let filter = match scope {
-        EventScope::Unfiltered => ScopeFilter::None,
-        EventScope::Filtered { ctx } => ScopeFilter::Owner(ctx.fiber().uid()),
-        EventScope::OwnedBy { fiber_uids } => ScopeFilter::Owners(fiber_uids.clone()),
+        DispatchScope::Unfiltered => ScopeFilter::None,
+        DispatchScope::Filtered { ctx } => ScopeFilter::Owner(ctx.fiber().uid()),
+        DispatchScope::OwnedBy { fiber_uids } => ScopeFilter::Owners(fiber_uids.clone()),
     };
     let mut selected = Vec::new();
     for entry in kernel.events.snapshot(event.name()) {
@@ -611,7 +635,7 @@ fn note_dispatch(kernel: &Rc<KernelState>, name: &'static str) {
     }
     let event = crate::internal::dispatch();
     let payload = crate::internal::DispatchEvent::new(name);
-    if let Err(error) = dispatch_emit(kernel, &event, payload, &EventScope::Unfiltered) {
+    if let Err(error) = dispatch_emit(kernel, &event, payload, &DispatchScope::Unfiltered) {
         // 观察者失败只记日志：它不该阻断被观察的那次派发。
         kernel.logger("cordis.events").log_error_code(
             LogLevel::Warn,
@@ -629,7 +653,7 @@ pub(crate) fn dispatch_emit<T: 'static>(
     kernel: &Rc<KernelState>,
     event: &Event<T>,
     payload: T,
-    scope: &EventScope,
+    scope: &DispatchScope,
 ) -> Result<(), EmitError> {
     note_dispatch(kernel, event.name());
     let mut errors = Vec::new();
@@ -649,7 +673,7 @@ pub(crate) async fn dispatch_parallel<T: 'static>(
     kernel: &Rc<KernelState>,
     event: &Event<T>,
     payload: T,
-    scope: &EventScope,
+    scope: &DispatchScope,
 ) -> Result<(), EmitError> {
     note_dispatch(kernel, event.name());
     let payload = Rc::new(payload);
@@ -677,7 +701,7 @@ pub(crate) fn dispatch_bail<T: 'static, R: 'static>(
     kernel: &Rc<KernelState>,
     event: &Event<T>,
     payload: T,
-    scope: &EventScope,
+    scope: &DispatchScope,
 ) -> Result<Option<R>, EmitError> {
     note_dispatch(kernel, event.name());
     for entry in select::<T>(kernel, event, scope, HookForm::Query, TypeId::of::<R>()) {
@@ -703,7 +727,7 @@ pub(crate) async fn dispatch_serial<T: 'static, R: 'static>(
     kernel: &Rc<KernelState>,
     event: &Event<T>,
     payload: T,
-    scope: &EventScope,
+    scope: &DispatchScope,
 ) -> Result<Option<R>, EmitError> {
     dispatch_bail::<T, R>(kernel, event, payload, scope)
 }
@@ -726,7 +750,7 @@ pub(crate) fn dispatch_waterfall<T: 'static, R: 'static>(
     kernel: &Rc<KernelState>,
     event: &Event<T>,
     payload: T,
-    scope: &EventScope,
+    scope: &DispatchScope,
     terminal: impl FnOnce() -> R + 'static,
 ) -> Result<R, CordisError> {
     note_dispatch(kernel, event.name());
@@ -775,7 +799,7 @@ pub(crate) async fn dispatch_waterfall_async<T: 'static, R: 'static>(
     kernel: &Rc<KernelState>,
     event: &Event<T>,
     payload: T,
-    scope: &EventScope,
+    scope: &DispatchScope,
     terminal: impl FnOnce() -> R + 'static,
 ) -> Result<R, CordisError> {
     dispatch_waterfall(kernel, event, payload, scope, terminal)
@@ -890,7 +914,12 @@ impl Context {
         payload: T,
         scope: EventScope,
     ) -> Result<(), EmitError> {
-        dispatch_emit(&self.node.kernel, event, payload, &scope)
+        dispatch_emit(
+            &self.node.kernel,
+            event,
+            payload,
+            &DispatchScope::from(scope),
+        )
     }
 
     /// 并发派发（K8）：await 所有 plain 监听，错误同样聚合。
@@ -904,7 +933,10 @@ impl Context {
     ) -> impl Future<Output = Result<(), EmitError>> + 'static {
         let kernel = self.node.kernel.clone();
         let event = *event;
-        async move { dispatch_parallel(&kernel, &event, payload, &scope).await }
+        async move {
+            let scope = DispatchScope::from(scope);
+            dispatch_parallel(&kernel, &event, payload, &scope).await
+        }
     }
 
     /// 顺序派发（K8）：逐个等到某个 query 监听给出 bail 值（`Some`）即停。
@@ -918,7 +950,10 @@ impl Context {
     ) -> impl Future<Output = Result<Option<R>, EmitError>> + 'static {
         let kernel = self.node.kernel.clone();
         let event = *event;
-        async move { dispatch_serial::<T, R>(&kernel, &event, payload, &scope).await }
+        async move {
+            let scope = DispatchScope::from(scope);
+            dispatch_serial::<T, R>(&kernel, &event, payload, &scope).await
+        }
     }
 
     /// `Context::serial` 的同步版（K8）。
@@ -932,7 +967,12 @@ impl Context {
         payload: T,
         scope: EventScope,
     ) -> Result<Option<R>, EmitError> {
-        dispatch_bail::<T, R>(&self.node.kernel, event, payload, &scope)
+        dispatch_bail::<T, R>(
+            &self.node.kernel,
+            event,
+            payload,
+            &DispatchScope::from(scope),
+        )
     }
 
     /// 串成链派发（K8）：监听包住 `next`，不调 `next` 即否决；末端是 `terminal`。
@@ -948,7 +988,13 @@ impl Context {
         scope: EventScope,
         terminal: impl FnOnce() -> R + 'static,
     ) -> Result<R, CordisError> {
-        dispatch_waterfall(&self.node.kernel, event, payload, &scope, terminal)
+        dispatch_waterfall(
+            &self.node.kernel,
+            event,
+            payload,
+            &DispatchScope::from(scope),
+            terminal,
+        )
     }
 
     /// `Context::waterfall` 的异步入口（§7.2）。M1 的 hook 与终端都是同步的。
@@ -965,7 +1011,10 @@ impl Context {
     ) -> impl Future<Output = Result<R, CordisError>> + 'static {
         let kernel = self.node.kernel.clone();
         let event = *event;
-        async move { dispatch_waterfall_async(&kernel, &event, payload, &scope, terminal).await }
+        async move {
+            let scope = DispatchScope::from(scope);
+            dispatch_waterfall_async(&kernel, &event, payload, &scope, terminal).await
+        }
     }
 
     /// 事件总线里当前的 hook 总数（诊断；§10.2 的监听泄漏判据）。

@@ -18,7 +18,7 @@ use crate::inject::Inject;
 use crate::kernel::{KernelState, LocalSpawner};
 use crate::logger::{LogSink, Logger};
 use crate::plugin::{InjectPlugin, Plugin};
-use crate::service::{self, CheckFn, ServiceKey};
+use crate::service::{self, CheckFn, ServiceKey, ServiceRegistry};
 use crate::LocalBoxFuture;
 
 /// 服务名：作用域覆盖与服务注册表的键。
@@ -57,6 +57,20 @@ impl ScopeOverlay {
         }
         self.parent.as_ref().and_then(|parent| parent.lookup(name))
     }
+}
+
+/// 解析一个服务名的隔离标签：先沿覆盖链（最近的一层赢），查不到回落根作用域表（§6.2 / §6.3）。
+///
+/// `Context::label_for` 与 `FiberCell::label_for` **共用这一份**——「provide 落在哪个标签上」与
+/// 「依赖方解析到哪个标签」不能分叉（评审 2）。
+pub(crate) fn resolve_label(
+    scope: Option<&Rc<ScopeOverlay>>,
+    services: &ServiceRegistry,
+    name: &str,
+) -> Option<Label> {
+    scope
+        .and_then(|overlay| overlay.lookup(name))
+        .or_else(|| services.root_label(name))
 }
 
 /// intercept 覆盖链的一层：名字 → 配置值。
@@ -242,13 +256,12 @@ impl Context {
     /// 回落**只落在标签表上**：隔离边界换了个新标签、那个标签上没有提供方时，读这个服务就是
     /// 「没有实现」，不会回落到父作用域的已注入视图（K2）。
     pub(crate) fn label_for(&self, name: &str) -> Option<Label> {
-        self.scope_label(name)
-            .or_else(|| self.node.kernel.services.root_label(name))
+        resolve_label(self.node.scope.as_ref(), &self.node.kernel.services, name)
     }
 
     /// 某服务的 intercept 层，按合并顺序给出（K12）：注入处元数据最低，随后祖先层（离根近的在前）。
     ///
-    /// 合并本身由服务自己的合并函数做（服务表在下一张卡）：**顺序即优先级，不按名字覆盖**。
+    /// 合并本身由服务自己的合并函数做（内核只排优先级）：**顺序即优先级，不按名字覆盖**。
     pub fn intercept_layers(
         &self,
         name: &str,
@@ -292,8 +305,12 @@ impl Context {
 
     /// 带可用性谓词的 provide（K3 的 `impl.check`，超出契约最小集，见 D-M1-19）。
     ///
-    /// 谓词返回 `false` 时，依赖方把它当成「这个服务还没有」：epoch 停在 `Inactive`（`Pending`），
+    /// 谓词返回 `false` 时，**依赖方**把它当成「这个服务还没有」：epoch 停在 `Inactive`（`Pending`），
     /// 等下一次 notify 再校验。谓词 panic 收口成「不可用」并记一条 `plugin.panicked` 日志。
+    ///
+    /// **谓词只管依赖是否就绪，不拦 `get` / `service`**：`get` 只看「提供方是否 Active」与
+    /// 实现是否存在（与 dsh 的 `_getImpl` 同一条口径——`check` 只在 `_checkImpl` 里被问）。
+    /// 提供方自己读自己的服务也不该被谓词挡住。
     ///
     /// # Errors
     ///
@@ -317,6 +334,9 @@ impl Context {
     ///
     /// 本 fiber 本轮激活 `committed` 的那份实现是兜底：依赖方 teardown 期间仍能读服务（K6），
     /// 但只在这个标签上退（隔离不回退，K2）。
+    ///
+    /// **不看可用性谓词**（`provide_with_check` 的 `check`）：那是「依赖方能不能装载」的判定，
+    /// 不是「这个值还能不能读」；谓词为 `false` 时 `get` 照样给（dsh 的 `_getImpl` 同口径）。
     pub fn get<T: 'static>(&self, key: &ServiceKey<T>) -> Option<Rc<T>> {
         let impl_ = service::resolve(self, key.name())?;
         impl_.value().clone().downcast::<T>().ok()
@@ -324,7 +344,8 @@ impl Context {
 
     /// 动态字符串查询（API-2）：与 `get` 读同一个实现，只是不带类型（K2）。
     ///
-    /// 严格与否同 [`Context::get`]；取回 `Rc<dyn Any>` 由调用方自己 downcast。
+    /// 严格与否同 [`Context::get`]（含「不看可用性谓词」那一条）；取回 `Rc<dyn Any>` 由调用方
+    /// 自己 downcast。
     pub fn service(&self, name: &str) -> Option<Rc<dyn Any>> {
         service::resolve(self, name).map(|impl_| impl_.value().clone())
     }

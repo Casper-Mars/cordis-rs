@@ -294,17 +294,26 @@ pub(crate) fn provide(
 ) -> Result<Disposer, CordisError> {
     let cell = ctx.fiber_cell();
     let kernel = cell.kernel.clone();
-    // 标签：上下文覆盖链里有就用它，否则取/分配根作用域表的默认标签（§8.2 第 1 步）。
-    let label = match ctx.label_for(name) {
-        Some(label) => label,
-        None => kernel.services.root_label_or_allocate(&kernel, name),
-    };
     let provider = Rc::downgrade(&cell);
     let label_text = format!("ctx.provide({name:?})");
     // 闭包拿走自己那份 Rc：装配完还要用外面的 cell / kernel 决定「提供方已经 Active 就 notify」。
     let setup_cell = cell.clone();
     let setup_kernel = kernel.clone();
+    let setup_ctx = ctx;
+    // setup 里算出来的标签要带回外面做 notify（effect 注册成功就一定有值）。
+    let chosen_label: Rc<Cell<Option<Label>>> = Rc::new(Cell::new(None));
+    let chosen_in = chosen_label.clone();
     let disposer = ctx.effect(&label_text, move |_scope| {
+        // 标签：上下文覆盖链里有就用它，否则取/分配根作用域表的默认标签（§8.2 第 1 步）。
+        // **分配放在 setup 里**：注册门（已 dispose / Unloading）在 setup 之前就拒绝了，
+        // 那时不该在根表里留下一枚指向空实现的标签（评审 3）。
+        let label = match setup_ctx.label_for(name) {
+            Some(label) => label,
+            None => setup_kernel
+                .services
+                .root_label_or_allocate(&setup_kernel, name),
+        };
+        chosen_in.set(Some(label));
         if let Some(existing) = setup_kernel.services.store_get(label) {
             // 同 label 重复 provide：报错且不改表（K2 边界）。
             return Err(CordisError::new(
@@ -335,8 +344,11 @@ pub(crate) fn provide(
         }))
     })?;
     // 写表之后才 notify：提供方已经 Active 就唤醒依赖方（§8.2 第 1 步）。
-    if cell.state() == FiberState::Active {
-        kernel.notify_service(name, label);
+    // 标签只有 setup 跑过才有（注册成功就有）：拿不到就是注册门拒了，这里已返回 Err。
+    if let Some(label) = chosen_label.get() {
+        if cell.state() == FiberState::Active {
+            kernel.notify_service(name, label);
+        }
     }
     Ok(disposer)
 }
@@ -371,40 +383,140 @@ async fn retire_provision(
     if kernel.services.remove_if_uid(label, impl_.uid()) {
         kernel.notify_service(impl_.name(), label);
     }
-    wait_dependents(kernel, impl_).await;
+    settle_dependents(kernel, &format!("service {}", impl_.name()), || {
+        impl_.dependents_snapshot()
+    })
+    .await;
     if let Some(cell) = provider.upgrade() {
         cell.remove_provision(impl_);
     }
 }
 
-/// 等一份实现的依赖方都清完（K6：提供方卸载、provide 的 disposer 都要等）。
+/// 等一批依赖方收敛（K6）——提供方卸载、provide 的 disposer 共用这一份（评审 2）。
 ///
-/// 等待方直接 join 依赖方的 `settled()`：**没有执行器时这里就是依赖方卸载的驱动点**
-/// （有执行器时只是等它们的信号）。依赖方的卸载之所以已经排上，是因为提供方的状态已经翻出
-/// `Active`（见 `FiberCell` 的 `notify_status`）。
-async fn wait_dependents(kernel: &Rc<KernelState>, impl_: &Rc<Impl>) {
-    // 轮次上限：每一轮都得有依赖方收敛才算进展。真超限说明有依赖方没被通知到（通知漏了），
-    // 这时记一条 warn 之后放行，不把内核线程挂死在一个永不就绪的 await 上（正常路径走不到）。
-    const WAIT_ROUNDS: usize = 1_000;
-    let mut rounds = 0usize;
+/// `pending` 每轮给出「此刻还挂在 dependents 里的 fiber」。等待方直接 join 它们的 `settled()`：
+/// **没有执行器时这里就是依赖方卸载的驱动点**（有执行器时只是等它们的信号）。依赖方的卸载
+/// 之所以已经排上，是因为提供方的状态已经翻出 `Active`（见 `FiberCell::notify_status`）。
+///
+/// 能力边界（评审 5）：
+/// - 它只打断「依赖方 `settled()` 立即就绪、但一个都没从 dependents 里掉」的忙等：那样一轮
+///   走完快照没变，说明有通知漏发（bug 路径），记一条 warn 之后放行，不空转；
+/// - 「清理永不 settle」的等待**不设默认超时**（§8.4 的异常路径表），这里照样等下去。
+pub(crate) async fn settle_dependents(
+    kernel: &Rc<KernelState>,
+    what: &str,
+    pending: impl Fn() -> Vec<Rc<FiberCell>>,
+) {
     loop {
-        let pending = impl_.dependents_snapshot();
-        if pending.is_empty() {
+        let current = pending();
+        if current.is_empty() {
             return;
         }
-        if rounds >= WAIT_ROUNDS {
+        // 借用先收起来：settled() 会在没执行器时驱动依赖方的转移（可能重入注册表）。
+        join_all(current.iter().map(|cell| cell.settled())).await;
+        let after = pending();
+        if after.is_empty() {
+            return;
+        }
+        // 一轮走完快照没变（同一批、没少一个）：没有任何依赖方因为这次等待而收敛 = 无进展。
+        if same_dependents(&current, &after) {
             kernel.logger("cordis.services").log_error_code(
                 LogLevel::Warn,
                 ErrorCode::Internal,
                 format!(
-                    "service {name} still had dependents after {WAIT_ROUNDS} rounds; giving up the wait",
-                    name = impl_.name()
+                    "{what}: dependents did not settle in a round (a notification was missed?); giving up the wait"
                 ),
             );
             return;
         }
-        rounds += 1;
-        // 借用先收起来：settled() 会在没执行器时驱动依赖方的转移（可能重入注册表）。
-        join_all(pending.iter().map(|cell| cell.settled())).await;
+    }
+}
+
+/// 两批依赖方是不是同一批（按指针比，顺序也含在内）。
+fn same_dependents(left: &[Rc<FiberCell>], right: &[Rc<FiberCell>]) -> bool {
+    left.len() == right.len() && left.iter().zip(right).all(|(a, b)| Rc::ptr_eq(a, b))
+}
+
+#[cfg(test)]
+mod tests {
+    //! crate 内单测：只用来钉**表里的内部不变量**（公开 API 看不到 root_labels）。
+    //! 行为面都在 `tests/services.rs`。
+
+    use super::*;
+    use crate::plugin::Plugin;
+    use crate::LocalBoxFuture;
+    use serde_json::Value;
+
+    struct Noop;
+
+    impl Plugin for Noop {
+        type Config = Value;
+
+        fn name(&self) -> &str {
+            "noop"
+        }
+
+        fn apply(
+            self: Rc<Self>,
+            _ctx: Context,
+            _config: Value,
+        ) -> LocalBoxFuture<'static, Result<(), CordisError>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    fn block_on<F: std::future::Future>(fut: F) -> F::Output {
+        use std::task::{Context as TaskContext, Poll, Waker};
+
+        // 没有执行器、也不等唤醒：反复 poll 到完成为止（std 的空 waker 就够）。
+        let mut cx = TaskContext::from_waker(Waker::noop());
+        let mut fut = Box::pin(fut);
+        for _ in 0..10_000 {
+            if let Poll::Ready(value) = fut.as_mut().poll(&mut cx) {
+                return value;
+            }
+        }
+        panic!("block_on: 未来在 10000 次轮询内没有完成");
+    }
+
+    /// 评审 3：注册门拒绝的 provide 不该在根作用域表里留下半截条目。
+    #[test]
+    fn a_rejected_provide_does_not_allocate_a_default_label() {
+        let root = Context::root();
+        let fiber = root.plugin(Noop, Value::Null).expect("装载");
+        block_on(fiber.dispose());
+        assert_eq!(fiber.state(), FiberState::Disposed);
+
+        let key: ServiceKey<u32> = ServiceKey::new("ghost");
+        let error = fiber
+            .ctx()
+            .provide(key, Rc::new(1u32))
+            .expect_err("已 dispose 的 fiber 上 provide 要被注册门拒绝");
+        assert_eq!(error.code, ErrorCode::LifecycleInactiveEffect);
+        assert_eq!(
+            root.fiber_cell().kernel.services.root_label("ghost"),
+            None,
+            "被注册门拒绝时不该在根作用域表里留下指向空标签的条目"
+        );
+        assert!(root.service("ghost").is_none(), "表里也没有条目");
+    }
+
+    /// 对照面：注册成功的 provide 才分配默认标签，且同名字第二次拿的是同一个标签。
+    #[test]
+    fn a_successful_provide_allocates_one_default_label() {
+        let root = Context::root();
+        let key: ServiceKey<u32> = ServiceKey::new("labeled");
+        let disposer = root.provide(key, Rc::new(1u32)).expect("provide");
+        let label = root.fiber_cell().kernel.services.root_label("labeled");
+        assert!(label.is_some(), "提供成功才在根表里落一条");
+
+        let conflict = root.provide(key, Rc::new(2u32)).expect_err("同 label 冲突");
+        assert_eq!(conflict.code, ErrorCode::LifecycleServiceConflict);
+        assert_eq!(
+            root.fiber_cell().kernel.services.root_label("labeled"),
+            label,
+            "冲突路径不改根表（还是同一条）"
+        );
+        drop(disposer);
     }
 }

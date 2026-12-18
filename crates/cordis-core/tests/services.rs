@@ -8,9 +8,25 @@ use std::rc::Rc;
 
 use cordis_core::internal;
 use cordis_core::internal::ServiceEvent;
-use cordis_core::{Disposer, ErrorCode, FiberState, Hook, HookOptions, Inject, ServiceKey};
+use cordis_core::{
+    Context, CordisError, Disposer, ErrorCode, FiberState, Hook, HookOptions, Inject, ServiceKey,
+};
 use serde_json::Value;
 use support::{spin_until, Gate, TestDriver, TestPlugin};
+
+/// 没有执行器的驱动：反复 poll 一个等待方（每个等待点自己就是驱动点，D-M1-17）。
+///
+/// 到轮询上限还没完成就 panic——语义一变要报错，不要把测试挂死。
+fn drive<F: std::future::Future>(fut: F) -> F::Output {
+    let mut fut = Box::pin(fut);
+    let (waker, _) = support::flag_waker();
+    for _ in 0..10_000 {
+        if let std::task::Poll::Ready(value) = support::poll_once(&mut fut, &waker) {
+            return value;
+        }
+    }
+    panic!("drive: 未来在 10000 次轮询内没有完成（没有执行器时等待点就是驱动点）");
+}
 
 /// S-SVC-01 · K2：同一个隔离标签上重复 provide 报 lifecycle.service_conflict，且不改表。
 #[test]
@@ -280,6 +296,34 @@ fn s_svc_06_an_isolated_scope_does_not_fall_back_to_the_parent_view() {
     driver.block_on(inner.dispose());
     assert!(isolated.get(&key).is_none(), "隔离作用域那份也撤掉了");
     assert_eq!(root.get(&key).map(|value| *value), Some(1));
+
+    // committed 兜底也守着隔离边界（评审 6a）：依赖方已经 commit 了根标签那一份，
+    // 从它的 ctx 上再 isolate 一层读，一样读不到——兜底只退同标签。
+    let dependent = root
+        .inject(Inject::of(&["view"]), |_ctx| {
+            Box::pin(async move { Ok(()) })
+        })
+        .expect("装载依赖方");
+    assert!(driver.block_on(dependent.await_settled()).is_ok());
+    let dependent_ctx = dependent.ctx();
+    assert_eq!(
+        dependent_ctx.get(&key).map(|value| *value),
+        Some(1),
+        "依赖方自己的 ctx 读得到（store 严格查询）"
+    );
+    let isolated_from_dependent = dependent_ctx.isolate("view".into(), None);
+    assert!(
+        isolated_from_dependent.get(&key).is_none(),
+        "依赖方 ctx 上再 isolate 一层：committed 兜底也只退同标签，读不到"
+    );
+    assert!(isolated_from_dependent.service("view").is_none());
+    assert_eq!(
+        dependent_ctx.get(&key).map(|value| *value),
+        Some(1),
+        "原 ctx 不受影响"
+    );
+
+    driver.block_on(dependent.dispose());
     driver.block_on(outer.dispose());
 }
 
@@ -528,6 +572,15 @@ fn availability_check_keeps_dependents_pending_until_it_passes() {
         FiberState::Pending,
         "提供方 Active 但谓词为 false：依赖方不算就绪"
     );
+    assert_eq!(
+        root.get(&key).map(|value| *value),
+        Some(7),
+        "谓词只管依赖是否就绪，不拦 get（与 dsh 的 _getImpl 同口径）"
+    );
+    assert!(
+        root.service("ready").is_some(),
+        "动态查询同一条口径：谓词为 false 也读得到"
+    );
 
     // 谓词通过 + 提供方状态翻一轮（restart 会把状态翻出 Active 再翻回来）-> 依赖方自动激活
     ready.set(true);
@@ -537,4 +590,214 @@ fn availability_check_keeps_dependents_pending_until_it_passes() {
 
     driver.block_on(provider.dispose());
     assert_eq!(dependent.state(), FiberState::Pending);
+}
+/// 没有执行器（`Context::root()`）时，等待方就是依赖方卸载的驱动点（评审 6b；D-M1-17）。
+///
+/// 提供方是根 fiber（它不会卸载）：provide 的 disposer 直接跑 —— 摘 store、notify，然后等
+/// 依赖方清完。没有执行器，依赖方的卸载只能由**这个等待方**驱动；它驱动不起来就会永远
+/// Pending（`drive` 的轮询上限会直接 panic）。
+#[test]
+fn a_waiter_drives_dependent_unloads_without_an_executor() {
+    let root = Context::root();
+    let key: ServiceKey<u32> = ServiceKey::new("no-executor");
+
+    let disposer = root.provide(key, Rc::new(4u32)).expect("provide");
+
+    let cleaned = Rc::new(Cell::new(false));
+    let cleaned_in = cleaned.clone();
+    let dependent = root
+        .inject(Inject::of(&["no-executor"]), move |ctx| {
+            let cleaned = cleaned_in.clone();
+            Box::pin(async move {
+                ctx.effect("use-no-executor", |_scope| {
+                    let cleaned = cleaned.clone();
+                    Ok(Disposer::from_fn(move || cleaned.set(true)))
+                })?;
+                Ok(())
+            })
+        })
+        .expect("装载依赖方");
+    assert!(drive(dependent.await_settled()).is_ok());
+    assert_eq!(dependent.state(), FiberState::Active);
+
+    // 撤服务：disposer 等依赖方清完；没有执行器时这里就是它的驱动点
+    drive(disposer.dispose());
+    assert!(cleaned.get(), "依赖方的 cleanup 跑过了");
+    assert_eq!(dependent.state(), FiberState::Pending);
+    assert!(root.get(&key).is_none());
+}
+
+/// 可用性谓词 panic 收口成「不可用」并记一条 `plugin.panicked` 日志（评审 6c）。
+#[test]
+fn a_panicking_availability_check_is_contained_and_logged() {
+    let driver = TestDriver::new();
+    let root = driver.context();
+    let sink = support::RecordingSink::new();
+    root.install_log_sink(Rc::new(sink.clone()));
+    let key: ServiceKey<u32> = ServiceKey::new("panicky");
+
+    let provider = root
+        .plugin(
+            TestPlugin::new("panicky-provider", move |ctx| {
+                Box::pin(async move {
+                    ctx.provide_with_check(key, Rc::new(1u32), |_| panic!("check boom"))?;
+                    Ok(())
+                })
+            }),
+            Value::Null,
+        )
+        .expect("装载提供方");
+    assert!(
+        driver.block_on(provider.await_settled()).is_ok(),
+        "谓词不在 provide 时跑：provide 本身照样成功"
+    );
+    assert_eq!(provider.state(), FiberState::Active);
+
+    // 依赖方装载时要问谓词 -> panic 被收口成「不可用」-> 停在 Pending，提供方不受影响
+    let dependent = root
+        .inject(Inject::of(&["panicky"]), |_ctx| {
+            Box::pin(async move { Ok(()) })
+        })
+        .expect("装载依赖方");
+    assert_eq!(
+        dependent.state(),
+        FiberState::Pending,
+        "谓词 panic 收口成不可用：依赖方不算就绪"
+    );
+    assert_eq!(
+        provider.state(),
+        FiberState::Active,
+        "提供方没被谓词的 panic 带倒"
+    );
+    assert_eq!(root.get(&key).map(|value| *value), Some(1), "值仍然读得到");
+    assert!(
+        sink.count_code(ErrorCode::PluginPanicked) >= 1,
+        "谓词 panic 要留下一条 plugin.panicked 日志，实际记录：{records:?}",
+        records = sink.records().len()
+    );
+}
+
+/// `internal/service` 的观察者失败只记日志，不阻断 ensure 与收敛（评审 6c；§8.4 的失败隔离）。
+#[test]
+fn a_failing_internal_service_observer_does_not_break_provide() {
+    let driver = TestDriver::new();
+    let root = driver.context();
+    let sink = support::RecordingSink::new();
+    root.install_log_sink(Rc::new(sink.clone()));
+
+    let after_failure = Rc::new(Cell::new(0));
+    let after_in = after_failure.clone();
+    root.on(
+        internal::service(),
+        Hook::plain(move |_event: &ServiceEvent| {
+            after_in.set(after_in.get() + 1);
+            Ok(())
+        }),
+    )
+    .expect("正常的观察者");
+    root.on(
+        internal::service(),
+        Hook::plain(|_event: &ServiceEvent| {
+            Err(CordisError::new(ErrorCode::Internal, "observer boom"))
+        }),
+    )
+    .expect("会报错的观察者");
+
+    let key: ServiceKey<u32> = ServiceKey::new("observed");
+    let disposer = root.provide(key, Rc::new(11u32)).expect("provide 照样成功");
+    assert_eq!(root.get(&key).map(|value| *value), Some(11), "表已经写好");
+    assert_eq!(after_failure.get(), 1, "一个观察者报错不阻断其它观察者");
+    assert!(
+        sink.count_code(ErrorCode::Internal) >= 1,
+        "观察者失败要记一条日志"
+    );
+
+    driver.block_on(disposer.dispose());
+}
+
+/// 5 级依赖链：`notify` 的同步级联要能穿过整条链（评审 7）。
+///
+/// 每多一层「原本 Active 的提供方」，`notify_status → notify_service → refresh → schedule →
+/// note_loading → set_transient → notify_status` 就多一层同步栈。这里钉住五层能收敛，
+/// 也钉住撤掉链头之后五层一起回到 `Pending`。
+#[test]
+fn notify_cascades_through_a_five_level_dependency_chain() {
+    let driver = TestDriver::new();
+    let root = driver.context();
+    const NAMES: [&str; 5] = ["chain-a", "chain-b", "chain-c", "chain-d", "chain-e"];
+
+    let mut fibers = Vec::new();
+    for (index, name) in NAMES.iter().enumerate() {
+        let inject = if index == 0 {
+            Inject::none()
+        } else {
+            Inject::of(&[NAMES[index - 1]])
+        };
+        let value = index as u32 + 1;
+        let service_name: &'static str = name;
+        let fiber = root
+            .inject(inject, move |ctx| {
+                Box::pin(async move {
+                    ctx.provide(ServiceKey::<u32>::new(service_name), Rc::new(value))?;
+                    Ok(())
+                })
+            })
+            .expect("装载链上的一层");
+        fibers.push(fiber);
+    }
+
+    // 第一层没有依赖 -> 直接就绪 -> 逐层级联到第五层
+    for (index, fiber) in fibers.iter().enumerate() {
+        assert!(
+            driver.block_on(fiber.await_settled()).is_ok(),
+            "第 {index} 层应该就绪",
+            index = index + 1
+        );
+        assert_eq!(
+            fiber.state(),
+            FiberState::Active,
+            "第 {index} 层 Active",
+            index = index + 1
+        );
+    }
+    for name in NAMES {
+        assert!(root.service(name).is_some(), "{name} 应该已经提供出去");
+    }
+
+    // 撤掉链头：整条链级联卸载（提供方等 dependents 清完 -> 一路回 Pending）
+    driver.block_on(fibers[0].dispose());
+    for (index, fiber) in fibers.iter().enumerate().skip(1) {
+        assert_eq!(
+            fiber.state(),
+            FiberState::Pending,
+            "第 {index} 层跟着回到 Pending",
+            index = index + 1
+        );
+    }
+    for name in NAMES {
+        assert!(root.service(name).is_none(), "{name} 应该跟着撤掉");
+    }
+}
+
+/// 在已 dispose 的 fiber 上 provide 被注册门拒绝（评审 3 的集成面）。
+#[test]
+fn provide_on_a_disposed_fiber_is_rejected() {
+    let driver = TestDriver::new();
+    let root = driver.context();
+    let fiber = root
+        .plugin(
+            TestPlugin::new("gone", |_ctx| Box::pin(async move { Ok(()) })),
+            Value::Null,
+        )
+        .expect("装载");
+    assert!(driver.block_on(fiber.await_settled()).is_ok());
+    driver.block_on(fiber.dispose());
+
+    let key: ServiceKey<u32> = ServiceKey::new("ghost");
+    let error = fiber
+        .ctx()
+        .provide(key, Rc::new(1u32))
+        .expect_err("已 dispose 的 fiber 上 provide 要被注册门拒绝");
+    assert_eq!(error.code, ErrorCode::LifecycleInactiveEffect);
+    assert!(root.get(&key).is_none(), "表里没有半截条目");
 }

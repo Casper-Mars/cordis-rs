@@ -23,7 +23,7 @@ use futures_util::future::LocalBoxFuture;
 
 use crate::context::{Label, ServiceName};
 use crate::error::{CordisError, ErrorCode};
-use crate::event::{dispatch_emit, EventBus, EventScope};
+use crate::event::{dispatch_emit, DispatchScope, EventBus};
 use crate::fiber::{FiberCell, PluginRuntime};
 use crate::internal;
 use crate::internal::ServiceEvent;
@@ -199,7 +199,8 @@ impl KernelState {
     /// 1. **逐 fiber 校验依赖 + 重算 epoch**：只挑「`inject` 含这个服务名」且「作用域标签相同」的
     ///    fiber（作用域过滤按服务被钉住的标签比）；
     /// 2. **按作用域发 `internal/service`**：可收到它的 hook 归在「作用域标签相同」的那些 fiber
-    ///    名下（外加 `global` 的 hook），所以 `EventScope::OwnedBy`。
+    ///    名下（外加 `global` 的 hook），所以走 crate 内部的 `DispatchScope::OwnedBy`
+    ///    （公开的 `EventScope` 只有 `Unfiltered` / `Filtered` 两形态）。
     ///
     /// 目标先收集齐、借用先收起来再 `refresh`：重算 epoch 会驱动转移、发 `internal/status`，
     /// 监听者可能重入注册表。
@@ -238,7 +239,7 @@ impl KernelState {
             self,
             &internal::service(),
             payload,
-            &EventScope::OwnedBy { fiber_uids: owners },
+            &DispatchScope::OwnedBy { fiber_uids: owners },
         ) {
             // 观察者失败只记日志：服务表已经改了，通知失败不能把收敛卡住（§8.4 的失败隔离）。
             self.logger("cordis.services").log_error_code(

@@ -4,13 +4,13 @@
 //! | --- | --- | --- |
 //! | `internal/plugin` | plain | 子 fiber 激活前（PENDING 视图）、teardown（disposed 视图）—— §8.1 / §8.3 已接 |
 //! | `internal/status` | plain | fiber 状态变化（带 fiber 与旧状态）—— §10.2 已接 |
-//! | `internal/service` | plain | **只建派发点**：服务注册表与 provide / notify 在下一张卡 |
+//! | `internal/service` | plain | 服务表变化（provide / 退役）后的 notify，按隔离标签过滤监听者 —— 已接 |
 //! | `internal/update` | waterfall | `Fiber::update` 的 per-fiber hook 链（不调 `next` 即保留实例）—— 已接 |
 //! | `internal/commit` | plain | `Fiber::update` 落原始值之前 —— 已接 |
 //! | `internal/config` | waterfall | 配置解析（`Fiber::update` 的候选解析）—— 已接 |
 //! | `internal/get` | waterfall | **只建派发点**（Proxy 形态不搬，见 K15） |
 //! | `internal/set` | waterfall | **只建派发点**（同上） |
-//! | `internal/listener` | bail | **只建派发点**（可替换注册的落地在服务表 / loader 卡） |
+//! | `internal/listener` | bail | **只建派发点**（可替换注册的落地在 M2 的 loader） |
 //! | `internal/dispatch` | plain | 每次**非 internal** 事件派发之前（`internal/*` 不触发它）—— 已接 |
 //!
 //! 上面标「只建派发点」的四个只有描述符与形状（名字、参数、形态），触发点留给后续卡；
@@ -109,7 +109,7 @@ pub struct ServiceEvent {
 }
 
 impl ServiceEvent {
-    /// 造一条服务通知（服务注册表在下一张卡接上）。
+    /// 造一条服务通知（内核在 provide / 退役的 notify 里发；测试与工具也可以直接造）。
     pub fn new(name: Rc<str>) -> Self {
         Self { name }
     }
@@ -247,7 +247,7 @@ pub struct ListenerEvent {
 }
 
 impl ListenerEvent {
-    /// 造一条监听注册通知（触发点在服务表 / loader 卡）。
+    /// 造一条监听注册通知（触发点留给 M2 的 loader）。
     pub fn new(name: &'static str, form: HookForm, once: bool, global: bool) -> Self {
         Self {
             name,
@@ -306,7 +306,7 @@ pub fn status() -> Event<StatusEvent> {
     Event::new("internal/status")
 }
 
-/// `internal/service`（plain）：服务通知（触发点是服务注册表的 provide / notify，下一张卡）。
+/// `internal/service`（plain）：服务通知（触发点是服务表的 provide / 退役 / notify）。
 pub fn service() -> Event<ServiceEvent> {
     Event::new("internal/service")
 }
