@@ -16,6 +16,10 @@
 //!   （§5.3）。`RuntimeHandle` 因此是 `Send` 的纯数据句柄（编号 + 内核线程 id）。
 //! - **M1 的边界**：不做 `spawn_blocking`、不做多线程内核（D2）、不带 Host Ports / 协议 facade /
 //!   session（本阶段边界之外）。
+//! - **M2 增补（feature `std-fs`，默认开）**：`StdFileStore`（API-24）是 loader 的 `FileStore`
+//!   注入接缝的默认实现 —— 同目录临时文件 + 重命名 + 有限重试 + 原子比较并写，是本仓库**唯一**
+//!   直接调 `std::fs` 的库位置（不变式 6）。关掉 `std-fs` 就不依赖 `cordis-loader`，本 crate
+//!   只剩 M1 的执行器面。
 //!
 //! ## 启动与关闭（§9.3）
 //!
@@ -81,9 +85,13 @@
 #![forbid(unsafe_code)]
 
 mod config;
+#[cfg(feature = "std-fs")]
+mod file_store;
 mod log;
 mod runtime;
 
 pub use config::RuntimeConfig;
+#[cfg(feature = "std-fs")]
+pub use file_store::StdFileStore;
 pub use log::threshold_sink;
 pub use runtime::{yield_now, Runtime, RuntimeBuilder, RuntimeHandle};

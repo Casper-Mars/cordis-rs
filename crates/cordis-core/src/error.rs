@@ -134,6 +134,13 @@ impl From<ConfigError> for CordisError {
     }
 }
 
+impl From<crate::schema::ValidationError> for CordisError {
+    fn from(value: crate::schema::ValidationError) -> Self {
+        // 值校验失败统一走 config.invalid（§7.3）；消息是 invalid config: 列表。
+        CordisError::new(ErrorCode::ConfigInvalid, value.to_string())
+    }
+}
+
 /// 内核内部用的小工具：造 `lifecycle.inactive_effect`。
 pub(crate) fn inactive_effect(what: &str) -> CordisError {
     CordisError::new(

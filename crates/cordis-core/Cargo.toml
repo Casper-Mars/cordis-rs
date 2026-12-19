@@ -10,3 +10,13 @@ rust-version.workspace = true
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 # 配置原文（Value）。
 serde_json = "1"
+# volatile 引用的类型约束（Serialize + DeserializeOwned，S20）；派生由用户自己 derive（D-M2-02），
+# 所以这里不带 derive feature（依赖边界：cargo tree -p cordis-core -e normal 只见 serde / serde_json /
+# cordis-core-macros，没有 tokio / 正则 / fs）。
+serde = "1"
+# #[derive(Config)]（API-18）：生成 impl Schema 与 impl Config；proc-macro，编译期依赖。
+cordis-core-macros = { path = "../cordis-core-macros" }
+
+[dev-dependencies]
+# 测试里的配置结构体自己 #[derive(Serialize, Deserialize)]（D-M2-02）；只在测试 / doctest 编译时生效。
+serde = { version = "1", features = ["derive"] }

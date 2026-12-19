@@ -45,6 +45,8 @@
 | T-VOL-09 | 稀疏数组空槽双向按 undefined 比较 | M2 |
 | T-VOL-10 | 不支持的 volatile 值以带路径的校验 issue 报告 | M2 |
 
+**状态（2026-12-18）**：T-VOL-01–10 已移植并通过（M2）：落点 `crates/cordis-core/tests/volatile_config.rs`（`t_vol_01_*` – `t_vol_10_*`）；实现 `crates/cordis-core/src/schema/{volatile.rs,resolve.rs,simplify.rs,node.rs}`；重复包装的类型层拒绝见 `crates/cordis-core/src/schema/volatile.rs` 的 `compile_fail` doctest（S11）。与 JS 的形态差异（普通 JSON 没有 class 实例 / 环 / undefined）在各条用例里写明。
+
 ### 2.2 来源：`scripts/loader-config-diff.spec.ts`（11 个用例）
 
 | ID | 用例 | 目标 |
@@ -60,6 +62,8 @@
 | T-DIFF-09 | 稀疏数组普通编辑双向可检出 | M2 |
 | T-DIFF-10 | 名称匹配 Object 原型属性的未知字段也参与比较 | M2 |
 | T-DIFF-11 | 无元数据序列化 schema 节点比较 | M2 |
+
+**状态（2026-12-18）**：T-DIFF-01–11 已移植并通过（M2）：落点 `crates/cordis-core/tests/config_diff.rs`（`t_diff_01_*` – `t_diff_11_*`）；实现 `crates/cordis-core/src/schema/diff.rs`（`equal_except_volatile`：不执行回调、不校验、不改输入）。
 
 ### 2.3 来源：`scripts/loader-volatile-update.spec.ts`（20 个用例）
 
@@ -87,6 +91,21 @@
 | T-LV-20 | 普通字段解析成新类实例时 remount 而非提交 | M2 |
 
 > 注：文件共 20 个 `it`（上表按行为索引；以源文件为准）。
+
+### 2.4 新增：schema 语义用例（S-SCH-01–08，M2；方案 §10.1）
+
+来源：`docs/tech/m2-config-loader-design-v1.0.md` §10.1 的「新增用例（本方案定的验收项）」；行为断言以 `docs/parity-schema.md` §1 为准。
+
+| ID | 行为断言 | 状态（2026-12-18） | 落点 |
+| --- | --- | --- | --- |
+| S-SCH-01 | 默认值填充：缺键 / null / required / intersect 沿 list[0] 找默认 | 已移植 | `crates/cordis-core/tests/schema.rs` `s_sch_01_*` |
+| S-SCH-02 | 解析错误路径与文案：`$.` / `[i]` / `[<key>]`，消息主体与账本 S2 / S13 一致 | 已移植 | `crates/cordis-core/tests/schema.rs` `s_sch_02_*` |
+| S-SCH-03 | object 非 strict 并回未知键、tuple 保留多余元素、dict 键校验 | 已移植 | `crates/cordis-core/tests/schema.rs` `s_sch_03_*` |
+| S-SCH-04 | union 按序试、intersect 严格支 + 非 strict 并回、transform 的 preserve 双输出 | 已移植 | `crates/cordis-core/tests/schema.rs` `s_sch_04_*` |
+| S-SCH-05 | `simplify`：等于默认不落盘、volatile 取快照值、dict / object / array / union 的递归口径（dict 默认比较用 strict，S10） | 已移植 | `crates/cordis-core/tests/schema.rs` `s_sch_05_*` |
+| S-SCH-06 | `loose` × `autofix` × `required` × 默认值的矩阵（方案 §6.1 的表逐行一例） | 已移植 | `crates/cordis-core/tests/schema.rs` `s_sch_06_*` |
+| S-SCH-07 | volatile 路径约束：祖先 volatile / 数组 / 字典值 / 字典键 / union / tuple 下的 volatile 都报错 | 已移植 | `crates/cordis-core/tests/schema.rs` `s_sch_07_*` |
+| S-SCH-08 | derive 往返：`validate(raw) → to_raw()` 等于简化后的 raw；未知字段不被吞掉 | 已移植 | `crates/cordis-core/tests/schema.rs` `s_sch_08_*`（手写 impl 的往返与未知字段）+ `crates/cordis-core/tests/derive_config.rs`（`#[derive(Config)]` 的往返 / 元数据 / volatile / lazy 递归 / 手写 `impl Schema` / 两条导入路径 / `#[serde(flatten)]` 保留未知字段） |
 
 ## 3. Loader / Include / Patch（M2）
 
@@ -139,7 +158,27 @@
 - `packages/host/directory-picker-auto/tests/loader-composition.spec.ts`：`T-LOADERCOMP-06` — terminal debounced-write failure 在 teardown owner 处重新抛出（M2/M3）。
 - `packages/boot/plugin-manager/tests/patch.spec.ts`：保留注释/表达式/无关配置/最后覆盖；缺失 patch 文件创建并追加在 insert 后；name 断言覆盖；读失败不把目录覆盖成配置；最后匹配 named override 更新；M2/M3。
 
-### 3.5 YAML 方言与源码位置（`scripts/cordis-entry-yaml.spec.ts` 6 条 + `scripts/cordis-loader-rc9.spec.ts` 2 条）
+### 3.5 解析与项目 scope（L10 静态；`scripts/cordis-loader-resolve.spec.ts` 5 条）
+
+**状态（2026-12-18，m2_dev_seams 第 2 段）**：S-RES-01 / S-RES-02 已移植，落点 `crates/cordis-loader/src/resolve.rs` + `crates/cordis-loader/tests/resolve.rs`；S-FS-01 只落 FileStore 分支（`crates/cordis-loader/tests/fs.rs` 的 `MemoryFileStore` + `crates/cordis-runtime/tests/file_store.rs` 的 `StdFileStore`），`flush()` 的 `loader.persistence` 错误归 Include 卡。
+
+**口径（D-M2-17）**：不复刻 Node 解析器的 `.cordis/resolve.mjs` 生成与 rename 重试；Rust 无 Node 内建模块（`node:path`）、无 `package.json` 的 `imports` / `exports` / self-reference 解析。上游 5 条逐条处置：
+
+| 上游用例（`scripts/cordis-loader-resolve.spec.ts`） | 处置 | 原因 / Rust 落点 |
+| --- | --- | --- |
+| loads import-only dependencies, subpaths and package mappings from the config project | 不适用（包解析）+ 可映射部分已落 | 不读 `package.json`、不扫 `node_modules`、不生成 `.cordis/resolve.mjs`（D-M2-17）；可映射的「项目内注册名在 base 的 scope 里解析 + 缺模块报 `ModuleNotFound`」落 `registered_name_resolves_from_the_static_registry_within_the_projects_scope` / `missing_name_and_missing_relative_path_are_module_not_found_at_the_entry_name` |
+| keeps project scopes independent and shares concurrent resolution within one scope | 已映射（S-RES-02） | `scope_of` 从 base 目录向上找项目标记得 `ScopeKey`；同 scope 命中缓存、不同 scope 各自缓存（`same_scope_reuses_the_cached_factory_and_skips_the_registry` / `different_scopes_keep_independent_cache_entries`）；并发不适用：解析是单线程同步的 |
+| imports relative, URL and builtin specifiers without changing their identity | 已映射（S-RES-01） | 相对路径按 base 解析成绝对路径后交宿主解析器（`relative_path_is_resolved_against_the_base_and_handed_to_the_resolver_as_an_absolute_path`）；`cordis:group` / `cordis:include` 走内置名表（`builtin_names_resolve_from_the_data_contract_without_consulting_the_resolver`）；URL 与 Node 内建模块（`node:path`）不适用（无 URL / 无 Node 内建；非相对非 `cordis:` 的 name 原样交宿主解析器） |
+| retains native import while helper creation is denied and retries it later | 不适用 | D-M2-17：不写 `.cordis/resolve.mjs`、不做 rename 重试；「失败之后下一轮能成功」映射到失败不缓存（`failed_resolution_is_not_cached_and_retrying_after_register_succeeds`） |
+| retains native import without a file-backed package scope | 不适用 | Rust API 的 base 就是文件系统路径（没有 URL / 缺省 base 形态；base 缺省由 EntryTree 卡定）；可映射口径：没有项目标记时 scope 退到 base 目录自身（最保守一档，`scope_of_falls_back_to_the_base_directory_when_no_marker_exists`） |
+
+| ID | 状态 | 落点 |
+| --- | --- | --- |
+| S-RES-01 | 已移植（2026-12-18） | `crates/cordis-loader/tests/resolve.rs`：内置名命中与缺失、相对路径按 base 解析成绝对路径、项目内注册名、找不到报 `ModuleNotFound` 且 `name` 是 entry 的 specifier、其它错误走 `Other` |
+| S-RES-02 | 已移植（2026-12-18） | 同文件：同 scope 命中缓存（`lookups` / `cache_hits` 可观察）、不同 scope 不共享、失败不缓存且登记后重试成功、`scope_of` 向上找项目标记（无标记退 base 目录）、`Builtins` 键是完整 specifier（不是 suffix）的断言、无目录成分的相对 base 按 `.` 算（`relative_base_without_a_directory_component_resolves_against_dot`） |
+| S-FS-01 | 部分移植（FileStore 分支已落；`flush()` 的 `loader.persistence` 归 Include 卡） | `crates/cordis-loader/tests/fs.rs`（读 / 写 / 不存在 / 只读 / Stale，`MemoryFileStore`；另有 `fail_next_read` 一次性读失败与「Stale 先于只读」优先序）与 `crates/cordis-runtime/tests/file_store.rs`（`StdFileStore` 同一套断言 + 「Stale 先于只读」） |
+
+### 3.6 YAML 方言与源码位置（`scripts/cordis-entry-yaml.spec.ts` 6 条 + `scripts/cordis-loader-rc9.spec.ts` 2 条）
 
 `scripts/cordis-entry-yaml.spec.ts`（6 条，parity L8 / L9）：
 

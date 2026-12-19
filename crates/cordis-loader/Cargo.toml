@@ -1,14 +1,15 @@
 [package]
 name = "cordis-loader"
-description = "Cordis V4 的装载层：共享配置值 ConfigValue、YAML 1.2 core 解析 / 源码位置、两条写回路径的 serializer、选项路径到源位置的映射（value / yaml / emit / locate 四面）"
+description = "Cordis V4 的装载层：entry 树 / patch / include / YAML / 解析 / 观察；文件读写与模块解析只走注入的 FileStore / PluginResolver 接口（不变式 6）。已落地数据层四面（value / yaml / emit / locate）与两个接缝（fs / resolve）"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-# 依赖面按 docs/tech/m2-config-loader-design-v1.0.md §9.1：只允许 cordis-core（若用到）/ serde_json /
-# YAML crate。本卡是 value / yaml / emit / locate 四面（共享配置值、解析与源码位置、两条写回路径的
-# serializer、选项路径到源位置的映射），还用不到 cordis-core（entry 树 / patch 进来的那张卡再加）。
+# 依赖面按 docs/tech/m2-config-loader-design-v1.0.md §9.1：只允许 cordis-core、serde_json 与 YAML crate，
+# 不放异步运行时、HTTP 或 fs crate。
+# 插件 trait / Context / Fiber / CordisError 与插件配置值（Value）。
+cordis-core = { path = "../cordis-core" }
 # 边界转换（ConfigValue ↔ serde_json::Value）。
 serde_json = "1"
 # YAML 1.2 事件解析器（spike 选型见设计 §9.1）：只取解析面（事件带 marker、tag、anchor / alias id
