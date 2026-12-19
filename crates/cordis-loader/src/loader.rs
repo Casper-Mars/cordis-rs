@@ -57,8 +57,9 @@ use serde_json::Value;
 
 use crate::entry::{base_url_of, direct_entry_of, show_log};
 use crate::fs::FileStore;
+use crate::include::include_factory;
 use crate::observer::{EntryId, EntrySnapshot};
-use crate::resolve::{Builtins, PluginResolver};
+use crate::resolve::{BuiltinKind, Builtins, PluginResolver};
 use crate::tree::{EntryChange, EntryTree, TreeDeps};
 use crate::value::ConfigValue;
 
@@ -232,6 +233,9 @@ impl Plugin for LoaderPlugin {
                 base,
             };
             let tree = EntryTree::new(ctx.clone(), deps)?;
+            // `cordis:include` 的载体随 Loader 登记（它要 `loader` 服务与注入的 FileStore；只建树不装
+            // Loader 的调用方没有这两样，内置名仍按「缺载体接线」报）；`register_builtin` 可换。
+            let _ = tree.register_builtin(BuiltinKind::Include, include_factory());
             let waiters: Rc<RefCell<Vec<Fiber>>> = Rc::new(RefCell::new(Vec::new()));
             let loader = Rc::new(Loader {
                 tree,
@@ -289,7 +293,7 @@ fn register_loader_hooks(ctx: &Context) -> Result<(), CordisError> {
 /// 候选解析失败（pending fiber 上直接 `fiber.update` 一份非法配置）：整次更新失败、一个字段都不写
 /// （错误码 `config.invalid` 原样上抛，`internal/commit` 的聚合把这次更新挡在落字段之前）。
 /// 简化后的 config 与现有的一样时不重写 / 不 commit（幂等：多个 Loader 同时挂着也只落一次）。
-fn write_back(fiber: &Fiber, raw: &Value) -> Result<(), CordisError> {
+pub(crate) fn write_back(fiber: &Fiber, raw: &Value) -> Result<(), CordisError> {
     let Some(parent) = fiber.ctx().parent() else {
         return Ok(());
     };

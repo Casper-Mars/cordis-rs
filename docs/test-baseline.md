@@ -92,7 +92,7 @@
 
 > 注：文件共 20 个 `it`（上表按行为索引；以源文件为准）。
 
-**状态（2026-12-19，m2_dev_loader 第 3 段）**：12 条已移植、6 条不适用、2 条部分不适用（T-LV-09 与 T-LV-10 的 Include 面归 Include 卡）。Rust 落点集中在 `crates/cordis-loader/tests/volatile_update.rs`（行 8–26 的模块表逐条列着用例名）；实现是 `crates/cordis-loader/src/entry.rs#Entry::update` 的判定顺序（§8.2 第 1–7 步）与 `Entry::commit_volatile`（K11 三条硬规则）、`crates/cordis-loader/src/loader.rs#write_back`（`internal/commit` 回写）与 `reload_log`、以及 `crates/cordis-core/src/fiber.rs` 的加性五方法（`config_ordinary` / `config_refs` / `set_config_raw` / `update_no_save` / `refresh_dependencies`）。判据与差异见 `docs/parity-schema.md` 的 S27–S30。
+**状态（2026-12-19，m2_dev_loader 第 3 段 + m2_dev_include 第 3 段）**：14 条已移植、6 条不适用。Rust 落点集中在 `crates/cordis-loader/tests/volatile_update.rs`（行 8–26 的模块表逐条列着用例名）与 Include 面（`crates/cordis-loader/tests/include_persist.rs`：`t_lv_09_include_reloads_real_yaml_and_persists_plain_values` / `t_lv_10_include_patch_update_commits_volatile_children_without_remounting` / `t_lv_12_include_file_volatile_update_parses_through_the_config_hook_only`）；实现是 `crates/cordis-loader/src/entry.rs#Entry::update` 的判定顺序（§8.2 第 1–7 步）与 `Entry::commit_volatile`（K11 三条硬规则）、`crates/cordis-loader/src/loader.rs#write_back`（`internal/commit` 回写）与 `reload_log`、`crates/cordis-loader/src/include.rs#Include` 的 journal 接线（读 → 对账 → 应用 → 写回 / drain），以及 `crates/cordis-core/src/fiber.rs` 的加性五方法（`config_ordinary` / `config_refs` / `set_config_raw` / `update_no_save` / `refresh_dependencies`）。判据与差异见 `docs/parity-schema.md` 的 S27–S30 / S33–S34。
 
 | ID | 状态 | 落点 / 不适用理由 |
 | --- | --- | --- |
@@ -104,10 +104,10 @@
 | T-LV-06 | 已移植 | `t_lv_06_resolves_pending_updates_and_creates_fresh_references_after_dependency_replacement` |
 | T-LV-07 | **不适用** | 「修改的类实例与循环普通配置」不成立：Rust 的配置值是 `serde_json::Value` / `ConfigValue`（没有 class 实例、没有循环引用，整数与浮点分开存，账本 S21）。可映射的那半（普通值变了就走普通重挂）由 T-LV-05 与 `ordinary_fingerprint_mismatch_falls_back_to_the_ordinary_remount_and_logs` 钉住 |
 | T-LV-08 | **不适用** | 「volatile 数组里的 undefined 与 null」不成立：Rust 没有 undefined（缺键与 null 的区分见账本 S1 / S24，数组元素没有空洞）；缺键 / null 的比较口径由 T-VOL-09 与 T-DIFF-09 覆盖 |
-| T-LV-09 | 部分不适用 | 「真实 YAML 重载」是文件驱动的重读，归 Include 卡（`Include::refresh`）；「普通值持久化独立于自定义 update hooks」已落：`commit_writeback_simplifies_the_runtime_config_and_reports_the_change`（回写形状 = `ConfigOps::simplify(typed)`，与 `internal/update` 的 hook 链无关）与 `t_lv_04_*`（volatile 变更绕过自定义 update hooks） |
-| T-LV-10 | 部分移植 | Group 面已落：`t_lv_10_group_reconcile_commits_volatile_children_without_remounting`（经 group 重排更新 volatile 子项并保存普通配置）；**Include 面归 Include 卡**（文件重读触发的同一路径） |
+| T-LV-09 | 已移植（2026-12-19，Include 面本段补齐） | `crates/cordis-loader/tests/include_persist.rs`：`t_lv_09_include_reloads_real_yaml_and_persists_plain_values`（真实 YAML 文件重载只改 volatile → 引用提交不重挂；`Fiber::update` 的普通值经 `internal/commit` 回写 + `Include::flush` 落 YAML；`update_no_save` 不落盘；自定义 `internal/update` hook 只是观察者）；`crates/cordis-loader/tests/volatile_update.rs`：`commit_writeback_simplifies_the_runtime_config_and_reports_the_change`（回写形状 = `ConfigOps::simplify(typed)`）与 `t_lv_04_*`（volatile 变更绕过自定义 update hooks） |
+| T-LV-10 | 已移植（2026-12-19，Group 面在 loader 卡、Include 面本段补齐） | Group 面：`crates/cordis-loader/tests/volatile_update.rs` 的 `t_lv_10_group_reconcile_commits_volatile_children_without_remounting`；Include 面：`crates/cordis-loader/tests/include_persist.rs` 的 `t_lv_10_include_patch_update_commits_volatile_children_without_remounting`（直接更新 Include 的 fiber 配置加 patch → include 的 `internal/update` hook `Retain` 不重启 Include，`flush` 后子项 volatile 引用就地提交、`loader/volatile-update` 只发一次、include / group / consumer 的 fiber 身份不变） |
 | T-LV-11 | 已移植 | `t_lv_11_commits_volatile_edits_in_place_and_retains_direct_fiber_updates` |
-| T-LV-12 | 已移植 | `t_lv_12_volatile_only_update_parses_through_the_config_hook_without_patching_the_entry_context` |
+| T-LV-12 | 已移植（Include 面本段补齐） | `t_lv_12_volatile_only_update_parses_through_the_config_hook_without_patching_the_entry_context`（entry 直更面）；Include 面：`crates/cordis-loader/tests/include_persist.rs` 的 `t_lv_12_include_file_volatile_update_parses_through_the_config_hook_only`（文件重载只改 volatile → 经 `internal/config` hook 解析一次并提交引用 `[resolve, notify]`，不走 `internal/update`、不重挂） |
 | T-LV-13 | 已移植 | `t_lv_13_logs_an_invalid_candidate_and_keeps_references_while_other_entries_commit` |
 | T-LV-14 | **不适用** | 配置表达式（D9 不做）：`!!js` 在 YAML 层按 `config.expression_unsupported` 拒掉，没有「表达式解析」这一步；「解析出的普通值变了就重挂」那半由 T-LV-05 与 `ordinary_fingerprint_mismatch_falls_back_to_the_ordinary_remount_and_logs` 覆盖 |
 | T-LV-15 | **不适用** | 同上（URL 与 transform 里的表达式都不做；URL 是普通字符串）。可映射的那半「普通字段按值比较」在 `t_lv_05_*`（`date` / `list` 普通值比较） |
@@ -167,6 +167,20 @@
 | T-RELOAD-05 | schema 拒绝后保留上一 fiber 配置；再次有效编辑可重试 | M2 |
 | T-RELOAD-06 | 启动后组合共享同一 isolate realm 的一组行 | M2 |
 
+**状态（2026-12-19，m2_dev_include 第 1 段 + 第 3 段）**：T-RELOAD-01–06 已移植，落点 `crates/cordis-loader/src/include.rs#Include`（读链 / 对账 / 写回 / drain）与 `crates/cordis-loader/tests/include.rs` / `crates/cordis-loader/tests/include_persist.rs`。逐条：
+
+| ID | 状态 | 落点 |
+| --- | --- | --- |
+| T-RELOAD-01 | 已移植（第 1 段） | `tests/include.rs`：`a_missing_include_file_writes_and_activates_the_initial_entries`（缺文件 → 写 `initial` 再读）、`an_existing_include_file_ignores_initial`（文件存在时不写 `initial`） |
+| T-RELOAD-02 | 已移植（第 1 段） | `tests/include.rs`：`an_invalid_edit_keeps_the_last_good_tree_warns_and_the_next_valid_edit_applies`（非法文件只 warn 保留好树，随后有效编辑生效）；`include_persist.rs` 的 `a_bad_file_without_pending_changes_only_warns` 钉「无未落盘改动时读失败只 warn」 |
+| T-RELOAD-03 | 已移植（第 1 段） | `tests/include.rs`：`patches_are_replayed_on_every_read_so_a_reload_matches_the_initial_load` |
+| T-RELOAD-04 | 已移植（第 1 段） | `tests/include.rs`：`a_later_patch_layer_can_configure_or_disable_a_row_an_earlier_layer_inserted` |
+| T-RELOAD-05 | 已移植（第 1 段） | `tests/include.rs`：`a_schema_rejection_keeps_the_previous_fiber_config_and_a_valid_edit_retries` |
+| T-RELOAD-06 | 已移植（第 1 段） | `tests/include.rs`：`a_group_in_the_included_file_shares_one_isolate_realm_between_its_rows` |
+| S-LD-10 | 已移植（第 1 段） | `tests/include.rs`：`changing_one_entry_config_remounts_only_that_fiber`（只改一条 entry 的 config → 只有它的 fiber 重挂；邻居不重挂）与 `anonymous_entries_reuse_ids_by_shape_and_parent_and_ids_stay_out_of_the_file` / `anonymous_group_children_reuse_ids_within_the_same_parent`（改邻居不重挂）；程序化树那边在 `tests/entry.rs` |
+
+**口径**：T-RELOAD 的 include 读链只认 `.json` / `.yaml` / `.yml`，`.json` 与 YAML 走同一条解析（位置统一）；匿名 id「先只在内存，直到下次写盘」（`AnonymousIds` 跨轮复用「形状相同 + 同父」的旧 id，新 id 先写进内存行，下一次因运行时改动写盘时随文件行写出；见 `docs/parity-schema.md` S34 与设计 §8.3 第 4 步）。文件驱动的移除不写盘（只读不写，文件文本原样保留：`tests/include_persist.rs` 的 `file_driven_removal_keeps_file_text_and_stop_drains_runtime_edits`）。
+
 ### 3.2 `packages/boot/app-boot/tests/user-patches.spec.ts`（19 个用例）
 
 | ID | 用例 | 目标 |
@@ -205,9 +219,34 @@
 - `packages/host/directory-picker-auto/tests/loader-composition.spec.ts`：`T-LOADERCOMP-06` — terminal debounced-write failure 在 teardown owner 处重新抛出（M2/M3）。
 - `packages/boot/plugin-manager/tests/patch.spec.ts`：保留注释/表达式/无关配置/最后覆盖；缺失 patch 文件创建并追加在 insert 后；name 断言覆盖；读失败不把目录覆盖成配置；最后匹配 named override 更新；M2/M3。
 
+**状态（2026-12-19，m2_dev_include 第 2 段 + 第 3 段）**：`scripts/cordis-include-journal.spec.ts` 的 10 条里，数据层的两条由 entry tree 卡覆盖（`crates/cordis-loader/tests/tree.rs`），其余由本卡的 Include 接线覆盖（`crates/cordis-loader/tests/include_persist.rs`）；`Include` 的 journal 规则在 `crates/cordis-loader/src/include/journal.rs`（数据层，`tests/include_journal.rs`），读写循环 / 写回 / `flush` / `stop` 在 `crates/cordis-loader/src/include.rs#Include`。
+
+| 上游用例（`scripts/cordis-include-journal.spec.ts`） | 状态 | 本仓库落点 |
+| --- | --- | --- |
+| `merges independent file and runtime edits with refresh-first ordering` / `… update-first ordering` | 已移植 | `tests/include_persist.rs`：`independent_file_and_runtime_edits_merge_in_either_order`（同一用例跑两种顺序：文件改 b、运行时改 a，最终文件与树都是 [a=2, b=3]） |
+| `lets the file win a conflicting config edit and reports the conflict` | 已移植 | `tests/include_persist.rs`：`the_file_wins_a_conflicting_config_edit_and_reports_the_conflict`（文件值生效、冲突键从 journal 删掉、`config conflict in /proj/root.json: entry a key "config" modified both in file and at runtime; file wins` 进 loader error 日志）；数据层在 `tests/include_journal.rs` 的 `reconcile_lets_the_file_win_a_conflicting_key_and_reports_it` 等 |
+| `retains unsaved edits across a missing or invalid file and clears failure after recovery` | 已移植 | `tests/include_persist.rs`：`unsaved_edits_survive_a_missing_or_invalid_file_and_clear_after_recovery`（缺文件只 warn 保留 journal、flush 报 `loader.persistence` + unsaved；非法文件 refresh 报 parse 失败且不覆盖文件；恢复后重读对账、写回 [a=2, b=1]、flush 成功） |
+| `routes patch-owned fields and inserted rows into the parent file` | 已移植 | `tests/include_persist.rs`：`routes_patch_owned_fields_and_inserted_rows_into_the_parent_file`（嵌套 include：a 的 disabled 与 insert 行 b 的 config 路由回父 include 的配置文件，子文件字节不动） |
+| `retains read-only file changes until a writable retry succeeds` | 已移植 | `tests/include_persist.rs`：`read_only_file_changes_survive_until_a_writable_retry_succeeds`（只读 → restore + warn、flush 报 unsaved；可写后重试成功） |
+| `preserves file text on file-driven removal and drains runtime edits before shutdown` | 已移植 | `tests/include_persist.rs`：`file_driven_removal_keeps_file_text_and_stop_drains_runtime_edits`（文件驱动的移除不重写文件；`stop()` 最后 flush 写运行时改动再停子树；disposed 后 refresh 不读不写不 warn）；fiber 释放路径：`releasing_the_include_entry_drains_runtime_edits_and_disposes_the_subtree` |
+| `keeps persisted runtime edits when the Include config changes` | 已移植 | `tests/include_persist.rs`：`include_config_changes_keep_persisted_runtime_edits`（已写盘的 a disabled 在 Include 配置加 enable_logs 后仍在，树与文件都保留） |
+| `keeps generated ids and fibers for anonymous file and inserted rows across updates` | 已移植 | `tests/include_persist.rs`：`include_config_updates_keep_generated_ids_and_fibers`（匿名文件行与匿名 insert 行的 id / fiber 跨配置更新与 refresh 不变）；匿名 id 复用数据层在 `tests/include.rs` 的 `anonymous_entries_reuse_ids_by_shape_and_parent_and_ids_stay_out_of_the_file` / `patch_inserts_get_ids_at_construction_so_anonymous_inserted_rows_keep_their_fiber` |
+| `persists a row moved into the Include from another tree as a complete creation` | 已移植 | `tests/include_persist.rs`：`a_row_moved_into_the_include_is_persisted_as_a_complete_creation`（移入的 entry identity 保住、源树移除、按完整创建写进 include 文件且组内位置保留） |
+| `rejects a cross-tree move onto an id the destination already holds` | 已移植（数据层，entry tree 卡） | `tests/tree.rs`：`cross_tree_move_onto_an_occupied_id_leaves_both_trees_unchanged`（写盘部分随本卡接线：被拒的移动不产生 journal / 文件写入） |
+| `transfers the members of a group moved into the Include` | 已移植（数据层，entry tree 卡 + group 卡） | `tests/tree.rs`：`moving_a_group_transfers_its_members_and_subgroup_tree`、`tests/group.rs`：`group_carrier_is_the_default_cordis_group_builtin_and_creates_children`；本卡补「移入的行按完整创建写盘」见上一条 |
+
+**S-FS 行为基线状态（设计 §10.1）**：
+
+| 编号 | 状态 | 落点 |
+| --- | --- | --- |
+| S-FS-01 | 已移植（2026-12-19，本卡补齐 flush 的 `loader.persistence`） | FileStore 分支在 `tests/fs.rs` / `crates/cordis-runtime/tests/file_store.rs`；flush 的三支（未落盘 → `loader.persistence` + `config file <f> has <n> unsaved change(s)`、只读 / 缺文件只 warn 保留 journal、其它写失败 restore + 上抛）在 `tests/include_persist.rs` 的 `read_only_file_changes_survive_until_a_writable_retry_succeeds` / `other_write_failures_restore_the_batch_and_throw_persistence_errors` / `unsaved_edits_survive_a_missing_or_invalid_file_and_clear_after_recovery` |
+| S-FS-02 | 已移植（第 2 段数据层 + 第 3 段接线） | 数据层：`tests/include_journal.rs`（批合并 `restore_merges_new_changes_into_the_taken_batch_without_losing_edits`、恢复、冲突文件赢、创建后即删不留痕 `merge_records_cancels_created_then_removed_and_downgrades_rebuilt_entries`、移动冲突 `reconcile_move_conflicts_clear_the_parent_and_drop_empty_records`）；接线：`tests/include_persist.rs` 的 `the_file_wins_a_conflicting_config_edit_and_reports_the_conflict` |
+| S-FS-03 | 已移植（本卡） | `tests/include_persist.rs`：`a_stale_write_rereads_and_merges_instead_of_overwriting`（写时 `WriteOutcome::Stale` → 退回 `dirty_read + dirty_write` 重读对账再写，外部改的 b=5 保留）；写前预读发现外部改动在 `the_file_wins_a_conflicting_config_edit_and_reports_the_conflict` / `independent_file_and_runtime_edits_merge_in_either_order` 也走到同一支 |
+| S-FS-04 | 已移植（本卡） | `tests/include_persist.rs`：`file_driven_removal_keeps_file_text_and_stop_drains_runtime_edits`（stop 的 flush 与子树 stop、disposed 后 refresh 是 no-op：不读不写不 warn）、`releasing_the_include_entry_drains_runtime_edits_and_disposes_the_subtree`（fiber 释放时 effect 清理调 `stop()`） |
+
 ### 3.5 解析与项目 scope（L10 静态；`scripts/cordis-loader-resolve.spec.ts` 5 条）
 
-**状态（2026-12-18，m2_dev_seams 第 2 段）**：S-RES-01 / S-RES-02 已移植，落点 `crates/cordis-loader/src/resolve.rs` + `crates/cordis-loader/tests/resolve.rs`；S-FS-01 只落 FileStore 分支（`crates/cordis-loader/tests/fs.rs` 的 `MemoryFileStore` + `crates/cordis-runtime/tests/file_store.rs` 的 `StdFileStore`），`flush()` 的 `loader.persistence` 错误归 Include 卡。
+**状态（2026-12-18，m2_dev_seams 第 2 段；2026-12-19，m2_dev_include 第 3 段补 S-FS-01 的 flush 面）**：S-RES-01 / S-RES-02 已移植，落点 `crates/cordis-loader/src/resolve.rs` + `crates/cordis-loader/tests/resolve.rs`；S-FS-01 的 FileStore 分支在 `crates/cordis-loader/tests/fs.rs`（`MemoryFileStore`）+ `crates/cordis-runtime/tests/file_store.rs`（`StdFileStore`），`flush()` 的 `loader.persistence` 错误已在本卡落地（`crates/cordis-loader/tests/include_persist.rs`，见 §3.4 的 S-FS 表）。
 
 **口径（D-M2-17）**：不复刻 Node 解析器的 `.cordis/resolve.mjs` 生成与 rename 重试；Rust 无 Node 内建模块（`node:path`）、无 `package.json` 的 `imports` / `exports` / self-reference 解析。上游 5 条逐条处置：
 
@@ -223,7 +262,7 @@
 | --- | --- | --- |
 | S-RES-01 | 已移植（2026-12-18） | `crates/cordis-loader/tests/resolve.rs`：内置名命中与缺失、相对路径按 base 解析成绝对路径、项目内注册名、找不到报 `ModuleNotFound` 且 `name` 是 entry 的 specifier、其它错误走 `Other` |
 | S-RES-02 | 已移植（2026-12-18） | 同文件：同 scope 命中缓存（`lookups` / `cache_hits` 可观察）、不同 scope 不共享、失败不缓存且登记后重试成功、`scope_of` 向上找项目标记（无标记退 base 目录）、`Builtins` 键是完整 specifier（不是 suffix）的断言、无目录成分的相对 base 按 `.` 算（`relative_base_without_a_directory_component_resolves_against_dot`） |
-| S-FS-01 | 部分移植（FileStore 分支已落；`flush()` 的 `loader.persistence` 归 Include 卡） | `crates/cordis-loader/tests/fs.rs`（读 / 写 / 不存在 / 只读 / Stale，`MemoryFileStore`；另有 `fail_next_read` 一次性读失败与「Stale 先于只读」优先序）与 `crates/cordis-runtime/tests/file_store.rs`（`StdFileStore` 同一套断言 + 「Stale 先于只读」） |
+| S-FS-01 | 已移植（2026-12-19，本卡补齐 `flush()` 的 `loader.persistence`） | `crates/cordis-loader/tests/fs.rs`（读 / 写 / 不存在 / 只读 / Stale，`MemoryFileStore`；另有 `fail_next_read` 一次性读失败与「Stale 先于只读」优先序）与 `crates/cordis-runtime/tests/file_store.rs`（`StdFileStore` 同一套断言 + 「Stale 先于只读」）；`flush()` 的 persistence 错误与写失败三支在 `crates/cordis-loader/tests/include_persist.rs`（`unsaved_edits_survive_a_missing_or_invalid_file_and_clear_after_recovery` / `read_only_file_changes_survive_until_a_writable_retry_succeeds` / `other_write_failures_restore_the_batch_and_throw_persistence_errors`） |
 
 ### 3.6 YAML 方言与源码位置（`scripts/cordis-entry-yaml.spec.ts` 6 条 + `scripts/cordis-loader-rc9.spec.ts` 2 条）
 

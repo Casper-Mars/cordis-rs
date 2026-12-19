@@ -18,6 +18,14 @@
 //!   [`cordis_core::ScopeCell`]（换表后已存在的 fiber 立刻看见；找不到实现的搬运判定给 warn）；
 //! - [`group`]（L5 / S-LD-07）：`cordis:group` 载体插件（组 entry 的 `config` 是子 entry 列表，
 //!   按 id 增 / 改 / 删子项；父组停用时子项一起停；组自身恒 enabled；树构造时默认登记）；
+//! - [`mod@include`]（L6 / L3；设计 §8.3 / §8.4）：`cordis:include` 载体与文件树 —— `path` 相对
+//!   `base_url` 解析与扩展名校验、读 → 解析 → 顶层数组 / 条目对象形状校验（`ConfigFileError` 的
+//!   `stage = read / parse / validate`，`!!js` 走 `config.expression_unsupported`）、缺文件时用
+//!   `initial` 写盘再读、`ensure_insert_ids`、匿名 id 复用（[`tree::AnonymousIds`]）、每次切树都
+//!   `apply_patches` 重放、`root.update(tree)` 的最小化重挂；journal 数据模型在本模块的
+//!   [`include::journal`] 子模块（`record` / `merge_records` / `restore` / `reconcile`（文件赢）/
+//!   `apply_journal`），读 / 写 / drain 的接线在 [`include::Include`]（`refresh` / `flush` / `stop`
+//!   三个外部入口；树侧变更经 `EntryTree::with_commit` 进 journal，写回经 `FileStore::write(expected)`）；
 //! - [`entry`]（API-15）：entry 选项 [`entry::EntryOptions`] 与校验 [`entry::validate_options`]（先校验后改树、
 //!   失败零副作用；[`entry::EntryValidationError`] 的 `formatIssues` / `Locate` 形状）、entry 节点
 //!   [`entry::Entry`]（disabled 沿父链判定、inject 合并进 fiber 依赖、按 `resolve_name` +
@@ -72,8 +80,8 @@
 //!   （`crate::tree::register_entry_plugin_hook` / `crate::tree::self_dispose`：顺序即行为，任一命中
 //!   即不写；全不命中才把 `entry.options.disabled` 写成 `true` 并 `commit` 一条 `EntryChange`）。
 //!   `unload` 日志（`show_log`）打在第 5 条（树在销毁）之后、第 6 条之前，与 `apply` / `reload` 同一条件；
-//! - **还没做的**：`cordis:include` 载体插件本体与 journal / 文件持久化（Include 卡）、
-//!   `Entry::get_location` 接 [`locate::Locator`]（源位置接缝 `EntryTree::set_entry_source` 已留）。
+//! - **还没做的**：`Entry::get_location` 接 [`locate::Locator`]（源位置接缝
+//!   `EntryTree::set_entry_source` 已接上「entry → 行位置」那一档，`get_location(path)` 的三支还没接）。
 
 #![deny(missing_docs)]
 #![deny(missing_debug_implementations)]
@@ -86,6 +94,7 @@ pub mod entry;
 pub mod events;
 pub mod fs;
 pub mod group;
+pub mod include;
 pub mod isolation;
 pub mod loader;
 pub mod locate;
