@@ -49,7 +49,7 @@
 
 #### 1.3.1 Config derive 落 `cordis-core-macros`，core 的 schema 模块 re-export
 
-- **接口**：用户侧只写 `#[derive(Config)]`（`use cordis_core::schema::Config;` 或 `cordis_core::Config` 的 re-export）。生成两件事：`impl cordis_core::schema::Schema`（给出该类型的 `SchemaNode` 描述）与 `impl cordis_core::Config`（`schema()` / `volatile_refs()` / `simplify()`；`validate` 与 `to_raw` 由 schema + serde 走默认实现）。proc-macro crate 只依赖 `syn` / `quote` / `proc-macro2`，**不依赖 core**（生成代码写 `::cordis_core::…` 路径，与 serde derive 同形），因此 `core → core-macros` 不成环。
+- **接口**：用户侧只写 `#[derive(Config)]`（`use cordis_core::schema::Config;` 或 `cordis_core::Config` 的 re-export）。生成两件事：`impl cordis_core::schema::Schema`（给出该类型的 `SchemaNode` 描述）与 `impl cordis_core::Config`（`schema()` / `validate()` / `to_raw()`：`validate` 走 `schema::resolve` + serde 反序列化、`to_raw` 走 serde 序列化；`volatile_refs()` 只在含 `Volatile<T>` 字段时生成（否则走 trait 默认的空列表）；`simplify()` 走 trait 的默认实现 = `schema::simplify(&Self::schema(), &self.to_raw())`）。trait 没有 `DeserializeOwned` 约束（M1 手写 impl 与 `Value` 不改也要编），所以 `Config::validate` 的默认实现只能返回「未实现」错误，真正的校验由 derive 或手写 impl 给出（返工改准，见 `docs/parity-schema.md` S25）。proc-macro crate 只依赖 `syn` / `quote` / `proc-macro2`，**不依赖 core**（生成代码写 `::cordis_core::…` 路径，与 serde derive 同形），因此 `core → core-macros` 不成环。
 - **代价**：workspace 多一个成员；`cordis-core` 的依赖表增加 `cordis-core-macros` 与 `serde`（`derive`），`docs/technical-design.md` §6 与 `AGENTS.md` §3 的依赖边界要改（附录 B）；`cordis-sdk` 推迟到 M3，插件作者面在 M2 只能通过 `cordis-core` 用到 derive。
 - **退出条件**：M3 的 `cordis-sdk` 若要把 derive 与插件作者 API 合并发布 → 把 `cordis-core-macros` 收进 `cordis-sdk`，只改 re-export 路径与包名，不改 API 语义。若「schema 描述数据化」被证明表达不了真实配置（A-3 失败）→ 退路是让 `impl Schema` 手写成为一等公民（现在就是设计前提：`Schema` 是公开 trait，derive 只是糖），不引入运行时类型注册表。
 
@@ -431,7 +431,7 @@ ConfigValue = Null | Bool | Int | Float | Str(Rc<str>) | Array(Rc<Vec<ConfigValu
 | --- | --- | --- |
 | D-M2-01 | schema 描述**数据化**（`SchemaNode`），derive 生成数据；resolve / diff / simplify 共用同一份数据 | 比 trait object 多一层间接；换来 derive 与手写并存、可打印可对账 |
 | D-M2-02 | derive 只生成 `Schema` + `Config`；`Serialize / Deserialize` 由用户自己 `#[derive]`（serde 是 core 的依赖，但不是 derive 的隐藏生成） | 用户写两行 derive；换来宏不替用户选类型映射 |
-| D-M2-03 | `Config` 的五个方法都有默认实现，M1 类型不改也能编；`Value` 的 `validate` 语义不变 | 默认实现让「忘写 schema」悄悄变成 `Any`；用 rustdoc 与 `#[deny(missing_docs)]` 提醒 + 用例覆盖 |
+| D-M2-03 | `Config` 的五个方法都有默认实现，M1 类型不改也能编；`Value` 的 `validate` 语义不变。缺省 `validate` 报「未实现」（trait 没有 `DeserializeOwned` 约束，通用校验写不出），真正的 `validate` / `to_raw` 由 `#[derive(Config)]`（`resolve` + serde）或手写 impl 给出（返工改准，账本 S25） | 默认实现让「忘写 schema」悄悄变成 `Any`；用 rustdoc 与 `#[deny(missing_docs)]` 提醒 + 用例覆盖 |
 | D-M2-04 | volatile 用 `Volatile<T>` 类型（快照不可变）+ `VolatileHandle` 类型擦除句柄；重复包在类型层写不出，运行期由 schema 校验兜底 | 字段类型从 `X` 变 `Volatile<X>`；插件侧读值走 `get()` |
 | D-M2-05 | 等值口径：volatile 内容按「序列化后的 JSON 值」比较；普通值按 `serde_json::Value` 深比较（对象键序无关、数组有序）；volatile 引用在「有效值比较」里一律视为相等（对齐 `deepEqual` 的 strict 语义） | JSON 比较对 Map 顺序不敏感；对 NaN / -0.0 等特殊数值按 serde_json 口径（与 JS 不同，记入账本） |
 | D-M2-06 | `simplify` 用 `Option<Value>` 表达「不落盘」（`None`），**不用 null**：null 是合法配置值 | 写回层要区分「键不存在」与「键为 null」；换来不用哨兵值 |

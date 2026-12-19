@@ -21,7 +21,7 @@ use std::rc::Rc;
 use std::task::{Context as TaskContext, Poll, Waker};
 
 use cordis_core::{
-    Config, ConfigError, Context, CordisError, ErrorCode, FiberState, LocalBoxFuture, Plugin,
+    Config, Context, CordisError, ErrorCode, FiberState, LocalBoxFuture, Plugin, ValidationError,
 };
 use cordis_loader::resolve::{
     is_relative_specifier, plugin_factory, resolve_name, resolve_relative, BuiltinKind, Builtins,
@@ -75,11 +75,11 @@ struct Tagged {
 }
 
 impl Config for Tagged {
-    fn validate(raw: &Value) -> Result<Self, ConfigError> {
+    fn validate(raw: &Value) -> Result<Self, ValidationError> {
         let tag = raw
             .get("tag")
             .and_then(Value::as_str)
-            .ok_or_else(|| ConfigError::new("tag must be a string"))?;
+            .ok_or_else(|| ValidationError::new("tag must be a string"))?;
         Ok(Self {
             tag: tag.to_owned(),
         })

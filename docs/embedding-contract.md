@@ -54,7 +54,7 @@
 
 | 编号 | 接口（最小签名，示意） | 语义 | 语义来源 | 最小里程碑 |
 | --- | --- | --- | --- | --- |
-| API-18 | `schema::{SchemaNode, SchemaMeta, ResolveOptions, resolve, simplify, ValidationError, Issue, Volatile<T>, VolatileHandle, ConfigPath, ResolvedConfig}`；`#[derive(Config)]`（core re-export） | schema 的数据模型、解析、简化、错误与 volatile 引用类型 | K10、K11、L1、L3、L12 | M2 |
+| API-18 | `schema::{SchemaNode, SchemaMeta, SchemaKind, PathSeg, ResolveOptions, Resolved, resolve, resolve_detailed, simplify, equal_except_volatile, Schema, ValidationError, Issue, Volatile<T>, VolatileHandle, ConfigPath, ResolvedConfig}`；`#[derive(Config)]`（core re-export：`cordis_core::Config` 与 `cordis_core::schema::Config` 两个路径都可用）；`Schema` trait（手写 `impl Schema` 是一等公民，derive 只是糖） | schema 的数据模型、解析、简化、只差 volatile 的比较器、错误与 volatile 引用类型（`PathSeg` / `ConfigPath` 供手写 `volatile_refs` 构造路径；`resolve_detailed` / `Resolved` 供两段式拿普通值指纹） | K10、K11、L1、L3、L12 | M2 |
 | API-19 | `Fiber::resolve_config(&Value) -> Result<ResolvedConfig, ValidationError>`（纯函数）；`Fiber::config_raw()`、`Fiber::effective_config()`、`Fiber::update(config)` 的两段式语义 | 配置两段式：raw 保留 / 候选解析纯 / 发布点唯一 / 惰性解析 | K10 | M1（面）/ M2（两段式） |
 | API-20 | `ContextKey<T>`、`ctx.annotate / annotation`、`ScopeCell`（`replace_isolate / replace_intercept / replace_parent`）、`ctx.with_scope_cell`、`Context::mint_label()` | entry 标记与 base 地址的承载（注解）；entry 节点上唯一可变的覆盖板（祖先覆盖链仍不可变） | K1、K2、K12、L4 | M2 |
 | API-21 | `fs::FileStore::{read(&Path) -> Result<String, FileError>, write(&Path, &str, Option<&str>) -> Result<WriteOutcome, FileError>}`、`fs::WriteOutcome::{Written, Stale}`、`fs::FileError::{NotFound, PermissionDenied, Other(String)}`、`fs::MemoryFileStore` | 文件访问注入；loader 唯一碰文件的方式（不变式 6 不开口子）；`expected = Some(text)` 是原子比较并写 | L6、L8、L12 | M2 |
@@ -101,6 +101,8 @@
 | 配置表达式 | 不做（D9） | 配置只放静态值 |
 
 ## 6 变更记录
+
+- **v1.4（2026-12-18，条目名补充）**：API-18 的条目名补 `Schema` trait、`equal_except_volatile`、`PathSeg`、`SchemaKind`、`resolve_detailed`、`Resolved`（只补条目名，不改既有条目签名）；`#[derive(Config)]` 注明两处可导入路径。
 
 - **v1.4（2026-12-18）**：M2 面定稿。API-7 扩成五方法（schema / validate / to_raw / simplify / volatile_refs，均有默认实现）；API-15 / API-16 从「按插件对象装一个」改准为 entry 树面与观察面（签名级改动）；新增 §2.4 的 API-18–API-24（schema、两段式、Context 接缝、FileStore、PluginResolver、patch 导出、StdFileStore）。语义见 `docs/tech/m2-config-loader-design-v1.0.md` §7.1。
 
