@@ -24,6 +24,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::rc::Rc;
 
+use cordis_core::ErrorCode;
 use yaml_rust2::parser::{Event, MarkedEventReceiver, Parser, Tag};
 use yaml_rust2::scanner::{Marker, ScanError, Scanner, TScalarStyle, Token, TokenType};
 
@@ -122,12 +123,18 @@ impl YamlError {
         self.kind
     }
 
-    /// 稳定可机读的错误码（设计 §7.3 的码表）。
-    pub fn code(&self) -> &'static str {
+    /// 稳定错误码（设计 §7.3 的 loader 族五码）：`!!js` 是 `config.expression_unsupported`，
+    /// 其余解析失败归 `loader.config_file`（`ConfigFileError` 的 `stage = parse`）。
+    pub fn error_code(&self) -> ErrorCode {
         match self.kind {
-            YamlErrorKind::ExpressionUnsupported => "config.expression_unsupported",
-            _ => "loader.config_file",
+            YamlErrorKind::ExpressionUnsupported => ErrorCode::ConfigExpressionUnsupported,
+            _ => ErrorCode::LoaderConfigFile,
         }
+    }
+
+    /// 稳定可机读的错误码字符串（[`YamlError::error_code`] 的 `as_str()`）。
+    pub fn code(&self) -> &'static str {
+        self.error_code().as_str()
     }
 
     /// 给人读的原因（英文句式，对齐 dsh）。

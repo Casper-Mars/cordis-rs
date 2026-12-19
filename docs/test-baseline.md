@@ -230,6 +230,35 @@
 | S-YML-04 | 已移植 | `crates/cordis-loader/tests/emit.rs`：`stringify_entries_never_outputs_aliases`（不输出 alias）、`dump_include_keeps_shared_nodes_as_anchor_and_alias`（`&anchor` / `*alias` 且读回同一共享身份）、`both_paths_share_one_serializer_and_differ_only_in_the_alias_switch`（D-M2-19：差别只有 alias 开关） |
 | S-YML-05 | 已移植（数据层） | `crates/cordis-loader/tests/locate.rs`：`file_branch_seeks_into_the_document`、`patch_override_branch_maps_to_the_parent_patches_entry`、`patch_embedded_branch_uses_the_insert_or_config_prefix`、`runtime_edits_have_no_location`（运行时改过、还没落盘的值没有位置）、`format_location_is_file_line_column`、`collection_positions_follow_the_dsh_seek_rule`（位置口径对齐 dsh 的 `seek`：被键持有的集合取持有它的键的起点）、`aliases_follow_the_dsh_seek_rules`（路径停在别名上取持有它的键、穿过别名落到锚点定义）、`aliases_in_sequence_items_point_at_the_alias`（序列项上的别名取别名自己）、`cross_line_anchors_resolve_through_the_alias`、`chained_aliases_resolve_to_the_final_definition`（链式别名）、`root_block_mapping_starts_at_its_first_key`、`alias_bombs_do_not_expand_nodes`（别名炸弹不放大 `nodes`）；**`Entry::get_location` 本体随 entry 树那张卡**，本段给的是它能直接接上的数据层映射 |
 
+### 3.7 entry 树 / group / isolate（S-LD-01–04、S-LD-07、S-LD-08、S-LD-09；上游 4 条 + 1 条间接）
+
+**状态（2026-12-19，m2_dev_entry_tree 第 3 段）**：entry 树组已落齐 —— S-LD-01–04 / S-LD-07 / S-LD-08 在 B 段（`55eff74`）落地，S-LD-09（isolate / intercept）在本段落地；本段另落 `cordis:group` 载体、loader 族错误码（`loader.entry_invalid` / `loader.module_not_found` 等，设计 §7.3）。同组的 S-LD-05（8 分支自 dispose）/ S-LD-06（观察面）/ S-LD-10（最小重挂）不在本组（分别归 L11 / L11 / L3 卡），这里不记。
+
+上游用例逐条处置：
+
+| 上游用例 | 本仓库落点 | 状态 |
+| --- | --- | --- |
+| `scripts/cordis-loader-rc9.spec.ts`「rejects invalid options before a tree changes」 | `crates/cordis-loader/tests/entry.rs`（`validate_options_reports_every_rejected_field`、`deep_validation_walks_group_children_with_config_paths`）+ `crates/cordis-loader/tests/tree.rs`（`invalid_options_are_rejected_before_any_tree_change`）+ `crates/cordis-loader/tests/errors.rs`（`entry_validation_failures_map_to_loader_entry_invalid`） | 已移植（`disabled: 'yes'` 与 `isolate: { svc: 1 }` 两条 issue、顺序与路径逐条对齐；校验失败后 `root.data` 仍空；`group: true` 缺 `config` 报 `config is required`；对外错误码 `loader.entry_invalid` 带 issues 与路径） |
+| `scripts/cordis-entry-commit.spec.ts`「reports assigned ids and applied options for create, update, move and remove」 | `crates/cordis-loader/tests/tree.rs`（`create_assigns_ids_reports_the_change_and_starts_the_fiber`、`reports_update_move_and_remove_with_applied_options_and_legacy`） | 已移植（报告形状：create 无 `legacy`、同树移动带 `from`、remove 只有 `legacy`；`options` 与 `resolve(id).options` 是同一份内容） |
+| `scripts/cordis-include-journal.spec.ts`「rejects a cross-tree move onto an id the destination already holds」 | `crates/cordis-loader/tests/tree.rs`（`cross_tree_move_onto_an_occupied_id_leaves_both_trees_unchanged`） | 已移植数据层（占用直接抛错、两棵树都不变）；**文件写入部分不适用**（journal 归 Include 卡） |
+| `scripts/cordis-include-journal.spec.ts`「transfers the members of a group moved into the Include」 | `crates/cordis-loader/tests/tree.rs`（`moving_a_group_transfers_its_members_and_subgroup_tree`）+ `crates/cordis-loader/tests/group.rs`（`group_carrier_is_the_default_cordis_group_builtin_and_creates_children`） | 已移植数据层（成员的 `store` 登记 / `subgroup.tree` / `parent` 一起转移）；**文件写入部分不适用**（Include 落盘归 Include 卡） |
+| `packages/boot/app-boot/tests/config-reload.spec.ts`「lets a booted composition share one isolate realm across a group of rows」（L4 的间接用例） | `crates/cordis-loader/tests/isolation.rs`（`isolate_label_shares_one_realm_across_entries_and_recycles_it`） | 已映射到 entry 树数据层（同 label 的 entry 拿同一枚 `Label`、互相看得见对方的实现）；boot 全链路（Include 重读）归 Include 卡 |
+
+**行为断言状态与落点**（设计 §10.1）：
+
+| 编号 | 状态 | 落点 |
+| --- | --- | --- |
+| S-LD-01 | 已移植（B 段 `55eff74`；错误码本段补齐） | `crates/cordis-loader/tests/entry.rs`（`validate_options_reports_every_rejected_field`、`deep_validation_walks_group_children_with_config_paths`、`format_issues_matches_the_dsh_shape_with_and_without_locate`）+ `crates/cordis-loader/tests/tree.rs`（`invalid_options_are_rejected_before_any_tree_change`）+ `crates/cordis-loader/tests/errors.rs`（`entry_validation_failures_map_to_loader_entry_invalid`、`validation_locations_reach_the_error_details`） |
+| S-LD-02 | 已移植（B 段） | `crates/cordis-loader/tests/entry.rs`（`anonymous_ids_are_eight_hex_unique_and_reused_by_shape_and_parent`、`anonymous_ids_respect_the_used_callback_and_group_parents`）+ `crates/cordis-loader/tests/tree.rs`（`create_assigns_ids_reports_the_change_and_starts_the_fiber`）+ `crates/cordis-loader/tests/group.rs`（`nested_groups_keep_anonymous_grandchild_ids_across_outer_reconciles`：嵌套组 + 匿名孙项的 id 在外层重排 / 停用再启用前后不变）+ `EntryTree::ensure_id` |
+| S-LD-03 | 已移植（B 段） | `crates/cordis-loader/tests/tree.rs`（`cross_tree_move_onto_an_occupied_id_leaves_both_trees_unchanged`、`cross_tree_move_reports_twice_and_transfers_store_and_parent`、`moving_a_group_transfers_its_members_and_subgroup_tree`）；本段补组 `data` ↔ 组 entry `options.config` 的镜像（同一行为在 dsh 里靠同一个数组对象） |
+| S-LD-04 | 已移植（B 段） | `crates/cordis-loader/tests/tree.rs`（`reports_update_move_and_remove_with_applied_options_and_legacy`、`cross_tree_move_reports_twice_and_transfers_store_and_parent`、`group_update_reconciles_by_id_and_logs_invalid_rows_without_reports` 的「文件驱动对账不产报告」） |
+| S-LD-07 | 已移植（B 段 + 本段 group 载体） | `crates/cordis-loader/tests/tree.rs`（`disabled_propagates_up_the_chain_and_groups_stay_enabled`、`disabling_disposes_the_fiber_and_reenabling_starts_a_new_one`）+ `crates/cordis-loader/tests/group.rs`（`disabling_a_group_stops_its_children_and_reenabling_starts_them`、`removing_a_group_entry_stops_the_subtree`、`nested_groups_reconcile_the_whole_subtree`、`nested_groups_keep_anonymous_grandchild_ids_across_outer_reconciles`、`updating_the_group_fiber_config_reorders_children`） |
+| S-LD-08 | 已移植（B 段；`{ loader: { await: true } }` 的等待语义归 Loader 卡） | `crates/cordis-loader/tests/tree.rs`（`entry_inject_is_merged_into_the_fiber_dependency_table`） |
+| S-LD-09 | 已移植（本段 2026-12-19） | `crates/cordis-loader/tests/isolation.rs`（`isolate_true_gives_the_entry_a_private_realm`、`isolate_label_shares_one_realm_across_entries_and_recycles_it`、`changing_the_label_releases_the_old_realm`、`intercept_table_is_a_layered_config_on_the_entry_node`、`swapping_isolate_tables_is_visible_to_existing_fibers`、`rebinding_a_label_without_any_implementation_does_not_warn`、`rebinding_a_label_with_a_live_implementation_warns`、`moving_an_entry_across_trees_keeps_its_shared_realm`） |
+
+**口径（D-M2-15 / 设计 §6.3 的 M2 等价物）**：两张表都写 entry 节点的 `ScopeCell`（换表后已存在的子上下文 / fiber 立刻看见，不重挂 fiber）；`true` 是 entry 私有 `Label`、字符串是 `(label 文本, 服务名)` 的共享 `Label`（引用归零回收、旧 `Label` 不再被解析到）；`intercept` 层的值是 `Rc<serde_json::Value>`。**差异**：core 的实现在 `provide` 时钉住标签（K2），没有换键的接缝，所以 dsh 的「搬运实现」在 M2 只落成「搬运判定 + `expected service <name> to be implemented` 的 warn」，判据按上游 `isolate.ts:110-117` 收窄成**旧覆盖标签上确有实现、且换表后标签变了**（上游是「符号在 store 里有实现但 impl 的 fiber 缺失」，Rust 没有 fiber 缺失这一态）；**没人 provide 过的服务不告警**、**首次建表不告警**、没有旧覆盖（原本落在根回落标签）不算搬运。共享 realm 登记表按树共享（子树继承父树），独立构造的两棵树之间不共享；跨树移动时归属随 entry 转到目标树的登记表（父树 ↔ 子树本就是同一张表，是空操作，用例钉住共享关系与引用回收）；group 的 `data` ↔ 组 entry `options.config` 镜像逐层向上走（嵌套组的匿名子行 id 不丢，S-LD-02 在嵌套组下同样成立）。
+
+
 ## 4. HMR 与配置监听（M3）
 
 ### 4.1 `packages/boot/hmr/tests/modules.spec.ts`（16 个用例）

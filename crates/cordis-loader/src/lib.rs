@@ -12,7 +12,19 @@
 //!   `!!js` 只识别不求值（`config.expression_unsupported`）；
 //! - [`emit`]：两条写回路径共用的 serializer 骨架——[`emit::stringify_entries`] 不输出 alias，
 //!   [`emit::dump_include`] 保留共享节点输出 `&anchor` / `*alias`，差别只有 [`emit::AliasPolicy`] 一个开关；
-//! - [`locate`]：选项路径到源位置的三支（文件 / patch 覆盖 / patch 内嵌）+ 「运行时改过还没落盘」无位置。
+//! - [`locate`]：选项路径到源位置的三支（文件 / patch 覆盖 / patch 内嵌）+ 「运行时改过还没落盘」无位置；
+//! - [`isolation`]（L4 / S-LD-09）：entry 级 `isolate` / `intercept` 的 realm —— `LocalRealm`
+//!   （entry 私有）与 `GlobalRealm`（同 label 共享、按引用回收），两张表写进 entry 节点的
+//!   [`cordis_core::ScopeCell`]（换表后已存在的 fiber 立刻看见；找不到实现的搬运判定给 warn）；
+//! - [`group`]（L5 / S-LD-07）：`cordis:group` 载体插件（组 entry 的 `config` 是子 entry 列表，
+//!   按 id 增 / 改 / 删子项；父组停用时子项一起停；组自身恒 enabled；树构造时默认登记）；
+//! - [`entry`]（API-15）：entry 选项 [`entry::EntryOptions`] 与校验 [`entry::validate_options`]（先校验后改树、
+//!   失败零副作用；[`entry::EntryValidationError`] 的 `formatIssues` / `Locate` 形状）、entry 节点
+//!   [`entry::Entry`]（disabled 沿父链判定、inject 合并进 fiber 依赖、按 `resolve_name` +
+//!   `PluginFactory::spawn` 建 fiber）；
+//! - [`tree`]（API-15）：[`tree::EntryTree`] / [`tree::EntryGroup`] / [`entry::Entry`] 的 create / update /
+//!   remove 与跨树移动（先查目标占用再动两棵树、报两次）、[`tree::EntryChange`] 报告形状、`ensure_id` 与
+//!   [`tree::AnonymousIds`] 的匿名 id 复用（S-LD-02）。
 //!
 //! ## 定位与边界
 //!
@@ -30,8 +42,14 @@
 //!   写回路径也没有产出表达式的路径。
 //! - 写整文件带 `expected` 是「文件赢 + 冲突上报」的原子比较并写：不带预条件的写会静默覆盖外部编辑，
 //!   冲突就观察不到（设计 §1.3.2）。
-//! - **还没做的**：entry 树 / patch / include / 观察与 `Loader` 服务（同一里程碑的后续卡，
-//!   `Entry::get_location` 会拿 [`locate::Locator`] 接上）。
+//! - **错误码**（设计 §7.3）：`cordis_core::ErrorCode` 的 loader 族五码已接上 —— entry 选项校验失败
+//!   走 `loader.entry_invalid`（[`entry::EntryValidationError::to_cordis_error`]，带 issues 与路径 /
+//!   位置）、`name` 解析不到走 `loader.module_not_found`（[`entry::Entry::last_error`]）、
+//!   `!!js` / 解析失败走 `config.expression_unsupported` / `loader.config_file`
+//!   （[`yaml::YamlError::error_code`]）；树操作错误经 `From<TreeError> for CordisError` 上抛。
+//! - **还没做的**：配置重挂 / volatile（L3）、`loader/*` 六个事件与 8 分支自 dispose（L11）、
+//!   `cordis:include` 载体插件本体（Include 卡）、patch / include / 观察与 `Loader` 服务（同一里程碑的
+//!   后续卡，`Entry::get_location` 会拿 [`locate::Locator`] 接上）。
 
 #![deny(missing_docs)]
 #![deny(missing_debug_implementations)]
@@ -40,8 +58,12 @@
 #![forbid(unsafe_code)]
 
 pub mod emit;
+pub mod entry;
 pub mod fs;
+pub mod group;
+pub mod isolation;
 pub mod locate;
 pub mod resolve;
+pub mod tree;
 pub mod value;
 pub mod yaml;

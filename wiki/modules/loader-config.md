@@ -1,6 +1,6 @@
 # 模块页：配置与 Loader
 
-> `cordis-core::schema` 与 `derive(Config)` 派生宏已落地（M2 schema 实施段）；`cordis-loader` 已落地 `fs`（文件注入，API-21）与 `resolve`（模块解析 / 项目 scope，API-22）两面，entry 树 / patch / include / YAML / 观察仍在规划中。
+> `cordis-core::schema` 与 `derive(Config)` 派生宏已落地（M2 schema 实施段）；`cordis-loader` 已落地 `fs`（文件注入，API-21）、`resolve`（模块解析 / 项目 scope，API-22）、`value` / `yaml` / `emit` / `locate`（配置值与 YAML 方言 / 位置）、`entry` / `tree` / `group` / `isolation`（entry 树、`cordis:group` 载体、entry 级 isolate / intercept）；patch / include / 观察与 `Loader` 服务仍在规划中。
 
 ## 配置两段式
 
@@ -21,8 +21,12 @@
 
 ## Loader 结构
 
-- Entry 树字段：`id / name / config / group / disabled / inject / isolate / intercept`，未知字段保留。
-- `group` 嵌套子树；`include` 挂载 yaml/json 子树。两者的**载体**在 M2 落地（`cordis:group` / `cordis:include`），M3 只做插件包形态。
+- **entry 字段**：`id / name / config / group / disabled / inject / isolate / intercept`，未知字段原样保留（`crates/cordis-loader/src/entry.rs#EntryOptions`）；校验在 `crates/cordis-loader/src/entry.rs#validate_options`（`deep` 时递归 group 子条目，路径前缀 `config, <i>`），**先校验后改树**、失败零副作用；`disabled` 只认布尔（`!!js` 在 YAML 层就按 `config.expression_unsupported` 拒掉，D9）。
+- **树的形状**：`crates/cordis-loader/src/tree.rs#EntryTree`（根组 + `store` + 分隔符 `:`；`resolve` 按 `:` 走嵌套子树，`entries` 递归枚举）、`crates/cordis-loader/src/tree.rs#EntryGroup`（`create / remove / unlink / update / stop`；`data` 与组 entry 的 `options.config` 保持镜像 —— dsh 里它们是同一个数组对象；Rust 是 `Vec` 拷贝，所以镜像**逐层向上**走：匿名子行分到的 id 也要带进外层组 `data` 里那条「组 entry 的行」，否则外层重排会重新 `ensure_id`、「改邻居不重挂」失效）；跨树移动时成员的 realm 归属一起转到目标树的登记表、`crates/cordis-loader/src/tree.rs#EntryChange`（变更报告：create / update / move / remove，跨树移动报两次）；`disabled` 沿父链判定而 group 自身恒 enabled（`crates/cordis-loader/src/entry.rs#Entry`）。
+- **`cordis:group` 载体**（`crates/cordis-loader/src/group.rs#GroupCarrier`）：`group: true` 的 entry 的 `config` 是子 entry 列表（`crates/cordis-loader/src/group.rs#group_children`）；树构造时默认登记在 `BuiltinKind::Group` 上，`crates/cordis-loader/src/tree.rs#register_builtin` 可换掉它。载体 `apply` 里先挂 `stop()` 的 disposer（先反注册再 dispose 子树）再按 id 增 / 改 / 删子项；组自己的 fiber **不重启** —— 选项变了由 `Entry::update` 用新配置重排 children（dsh 的 `internal/update` 钩子在 M1 的同步 hook 链上落不成，等价行为落在 `Entry::update` 直调 `EntryGroup::update`），父组停用时子项一起停、组自己的 fiber 不 dispose。`cordis:include` 的载体还没落（Include 卡）。
+- **entry 级 isolate / intercept**（`crates/cordis-loader/src/isolation.rs#Realms`）：两张表都写 entry 节点的 `ScopeCell`（不是父链覆盖），换表后已存在的子上下文 / fiber **立刻看见**、不重挂 fiber。`isolate: { svc: true }` → entry 私有 realm（dsh 的 `LocalRealm`，suffix 是井号加 entry id）；`isolate: { svc: "label" }` → 共享 realm（`GlobalRealm`，suffix 是 @ 加 label）：同一 `(label 文本, 服务名)` 在所有引用它的 entry 之间是同一枚 `Label`，引用归零就回收（旧标签不再被解析到，下一个用同一 label 的 entry 领新标签）。`intercept` 层的值是 `Rc<serde_json::Value>`（服务自己的合并函数 downcast 后解释，K12）。
+- **别按 dsh 的「搬运实现」理解**：core 的实现在 `provide` 时钉住标签（K2），Rust 侧没有换键的接缝，所以 M2 只做「搬运判定」：**旧覆盖标签上确有实现、换表后这个名字的标签变了** 才记一条 `expected service <name> to be implemented` 的 warn（对上游 `isolate.ts:110-117` 的 M2 近似——上游是「该符号在 store 里有实现但 impl 的 fiber 缺失」，Rust 没有 fiber 缺失这一态）。**没人 provide 过的服务不告警**（上游在 `!impl` 时直接 `continue`）；**首次建表也不告警**（entry 自己的插件紧接着在 `init` 里启动）；没有旧覆盖（标签原本落在根回落标签上）不算搬运。要让实现落到新标签上得等重挂（L3）。`Entry::update` 的 `force` 入参本卡忽略（`force` 语义归 L3 卡，传 `true` 不会触发重挂）。共享 realm 登记表按树共享（子树继承父树），独立构造的两棵树不共享；跨树移动（父树 ↔ 子树）把它们本来就是同一张表这件事做实（`Entry::transfer_realms` 是空操作，归属随 entry 走）。
+- **错误码**（设计 §7.3）：选项校验失败走 `loader.entry_invalid`（`crates/cordis-loader/src/entry.rs#EntryValidationError`，带 issues + 选项路径 / 位置）、`name` 解析不到走 `loader.module_not_found`（`crates/cordis-loader/src/entry.rs#last_error` / `error_code`）、`!!js` 与解析失败走 `config.expression_unsupported` / `loader.config_file`（`crates/cordis-loader/src/yaml.rs#error_code`）。
 - **Patch**：按顺序应用；`insert` 条目立即建索引，同一 patch 列表后续项可覆盖；未命中告警跳过（`docs/technical-design.md#边插入边索引`）。
 - 配置热重读：diff → 最小化重挂载；观察 entry 初始化/状态/错误。
 - **文件赢**：include 文件与内存改冲突时文件赢（冲突键从 journal 删掉、记 error 日志）；**volatile 提交引用先于一次事件**（所有引用先提交、再发一次 `loader/volatile-update`，监听者抛错只 warn）。
