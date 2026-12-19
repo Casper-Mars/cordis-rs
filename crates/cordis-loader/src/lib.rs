@@ -22,9 +22,10 @@
 //!   `base_url` 解析与扩展名校验、读 → 解析 → 顶层数组 / 条目对象形状校验（`ConfigFileError` 的
 //!   `stage = read / parse / validate`，`!!js` 走 `config.expression_unsupported`）、缺文件时用
 //!   `initial` 写盘再读、`ensure_insert_ids`、匿名 id 复用（[`tree::AnonymousIds`]）、每次切树都
-//!   `apply_patches` 重放、`root.update(tree)` 的最小化重挂与 `Include::refresh()` 的读 → 应用；
-//!   journal 数据模型在本模块的 [`include::journal`] 子模块（`record` / `merge_records` / `restore` /
-//!   `reconcile`（文件赢）/ `apply_journal`）；写回 / `flush` / `stop` 归第 3 段；
+//!   `apply_patches` 重放、`root.update(tree)` 的最小化重挂；journal 数据模型在本模块的
+//!   [`include::journal`] 子模块（`record` / `merge_records` / `restore` / `reconcile`（文件赢）/
+//!   `apply_journal`），读 / 写 / drain 的接线在 [`include::Include`]（`refresh` / `flush` / `stop`
+//!   三个外部入口；树侧变更经 `EntryTree::with_commit` 进 journal，写回经 `FileStore::write(expected)`）；
 //! - [`entry`]（API-15）：entry 选项 [`entry::EntryOptions`] 与校验 [`entry::validate_options`]（先校验后改树、
 //!   失败零副作用；[`entry::EntryValidationError`] 的 `formatIssues` / `Locate` 形状）、entry 节点
 //!   [`entry::Entry`]（disabled 沿父链判定、inject 合并进 fiber 依赖、按 `resolve_name` +
@@ -79,9 +80,8 @@
 //!   （`crate::tree::register_entry_plugin_hook` / `crate::tree::self_dispose`：顺序即行为，任一命中
 //!   即不写；全不命中才把 `entry.options.disabled` 写成 `true` 并 `commit` 一条 `EntryChange`）。
 //!   `unload` 日志（`show_log`）打在第 5 条（树在销毁）之后、第 6 条之前，与 `apply` / `reload` 同一条件；
-//! - **还没做的**：`cordis:include` 的 journal / 三向对账 / 写回 / `flush` / `stop`（Include 卡第 2 / 3 段）、
-//!   `Entry::get_location` 接 [`locate::Locator`]（源位置接缝 `EntryTree::set_entry_source` 已接上
-//!   「entry → 行位置」那一档，`get_location(path)` 的三支还没接）。
+//! - **还没做的**：`Entry::get_location` 接 [`locate::Locator`]（源位置接缝
+//!   `EntryTree::set_entry_source` 已接上「entry → 行位置」那一档，`get_location(path)` 的三支还没接）。
 
 #![deny(missing_docs)]
 #![deny(missing_debug_implementations)]

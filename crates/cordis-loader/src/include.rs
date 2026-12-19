@@ -108,6 +108,7 @@ use crate::resolve::{
     plugin_factory, resolve_relative, BuiltinKind, PluginFactory, CORDIS_INCLUDE,
 };
 use crate::tree::{AnonymousIds, EntryChange, EntryCommit, EntrySourceLocate, EntryTree};
+use crate::util::collect_explicit_ids;
 use crate::value::ConfigValue;
 use crate::yaml::{parse_entry_yaml, Document, PathSeg, SourceLocation, YamlError};
 
@@ -361,11 +362,7 @@ impl fmt::Display for ConfigFileError {
             write!(formatter, ": {cause}")?;
         }
         for issue in &self.issues {
-            write!(
-                formatter,
-                "\\n  - {} (at {})",
-                issue.message, issue.location
-            )?;
+            write!(formatter, "\n  - {} (at {})", issue.message, issue.location)?;
         }
         Ok(())
     }
@@ -879,7 +876,11 @@ impl Include {
         let patched = route_journal(&batch, &mut data, &mut patches, &self.warn);
         if patched {
             // 先把新 patches 收进来（下面排的树已经反映它们），再经 fiber.update 让父 entry 持久化。
-            self.persist_patches(patches);
+            if let Err(error) = self.persist_patches(patches) {
+                // patch 没持久化：批合回 journal（下轮重试）、不写盘，失败交给 drain 记日志。
+                self.restore_batch(batch);
+                return Err(error);
+            }
         }
         // 5. 文件内容没变（只有 patch 变了 / 只补了匿名 id）→ 只排应用，不写盘。
         if data == cache_data {
@@ -976,7 +977,11 @@ impl Include {
     /// patch 变了（`route_journal` 返回 true）：更新本 include 的 `config.patches`，通过 fiber 的
     /// `update` 让父 entry 持久化（**不 await**：`fiber.update` 在 `Retain` 路径上同步收尾；
     /// drain 循环不等 fiber）；没有父 entry（内存树）→ warn「运行时改了 patch 但无法持久化」。
-    fn persist_patches(&self, patches: Vec<PatchOptions>) {
+    ///
+    /// 返回 `Err` 表示持久化没成（fiber.update 失败 / 未在同步路径上收尾 / 卸载时回写失败）：
+    /// 调用方把批合回 journal、留下未落盘的 `config.patches`，失败进 `persistence_error` 与
+    /// error 日志（不静默丢）。
+    fn persist_patches(&self, patches: Vec<PatchOptions>) -> Result<(), CordisError> {
         self.config.borrow_mut().patches = patches;
         self.sync_raw_patches();
         let raw = self.raw_config.borrow().clone();
@@ -985,26 +990,34 @@ impl Include {
                 "patches of {} changed at runtime but cannot be persisted",
                 self.filename.display()
             ));
-            return;
+            return Ok(());
         }
         let fiber = self.ctx.fiber();
         if fiber.uid().is_none() {
             // 载体 fiber 正在卸载（stop() 在 effect 清理里跑）：fiber.update 会报
             // lifecycle.inactive_context，直接走 Loader 的 L12 回写把 patch 写进父 entry 的选项
             // 并交给父树 commit（父树还在时它的 journal 收得到）。
-            if let Err(error) = crate::loader::write_back(&fiber, &raw) {
-                self.ctx.logger("loader").error(error.to_string());
-            }
-            return;
+            return crate::loader::write_back(&fiber, &raw);
         }
         match poll_now(fiber.update(raw)) {
-            Some(Err(error)) => self.ctx.logger("loader").error(error.to_string()),
-            Some(Ok(())) => {}
-            None => self
-                .ctx
-                .logger("loader")
-                .warn("include config update did not settle synchronously"),
+            Some(result) => result,
+            None => Err(self.unsettled_persist_error()),
         }
+    }
+
+    /// patch 持久化的 `fiber.update` 没在同步路径上收尾（`internal/update` 链上出现真异步 /
+    /// 走了 Apply 分支）：错误写进 `persistence_error` 的形状（`loader.persistence`），让
+    /// `flush()` 报出来而不是把未完成的 future 丢成 warn。
+    fn unsettled_persist_error(&self) -> CordisError {
+        let pending = self.journal.borrow().len();
+        let path = self.filename.display().to_string();
+        CordisError::new(
+            ErrorCode::LoaderPersistence,
+            format!("failed to persist patches of {path}: config update did not settle"),
+        )
+        .with_detail(format!("path={path}"))
+        .with_detail(format!("pending={pending}"))
+        .with_detail("cause=include config update did not settle synchronously")
     }
 
     /// 把最新的 `config.patches` 写回原始配置对象的 `patches` 键（`config` 覆盖里新分配的 id 与
@@ -1047,6 +1060,10 @@ impl Include {
     /// Include 自己配置变了（`internal/update` 的 waterfall hook）：`path` 不变就换配置、
     /// `ensure_insert_ids`、`schedule_apply` 并 `Retain`（不重启 Include，保住 journal / cache /
     /// 匿名 id）；`path` 变了走 `next`（重挂载体，重新建 Include）。
+    ///
+    /// **调用方约定**：hook 只排 pending tree，树上的 apply 在 `flush()` / `refresh()` / `stop()`
+    /// 里驱动 —— 改完 include 配置要一次 `flush()`（或 `refresh()`）子树才换成新配置（dsh 的 hook
+    /// 返回 `_applyTask`、父树的 update 会等 apply 完成；Rust 没有异步 hook 链，留给调用方驱动）。
     fn handle_config_update(
         &self,
         raw: &Value,
@@ -1141,8 +1158,10 @@ impl Include {
     }
 }
 
-/// 把一个未来驱动到就绪（`fiber.update` 的 `Retain` 路径是同步收尾的；drain 不 await fiber）。
-/// 超过轮数上限仍未就绪返回 `None`（调用方记一条 warn，不阻塞 drain）。
+/// 把 `fiber.update` 驱动到就绪：只用于 `internal/update` 的 `Retain` 路径（同步收尾，
+/// 不起 fiber 转移；drain 不 await fiber）。超过轮数上限仍未就绪返回 `None` —— 调用方必须把
+/// 失败写进 `persistence_error` / error 日志并保留未落盘的批（`persist_patches` 走这条），
+/// 不能把未完成的 future 丢成 warn。
 fn poll_now<F: Future>(future: F) -> Option<F::Output> {
     let waker = Waker::noop();
     let mut task = TaskContext::from_waker(waker);
@@ -1384,19 +1403,6 @@ fn walk_entries(
     None
 }
 
-/// 收集条目（含 group 子条目）里的显式 id（patch 的 `insert` 占用）。
-fn collect_explicit_ids(entries: &[EntryOptions], used: &mut HashSet<String>) {
-    for options in entries {
-        if let Some(id) = options.id().filter(|id| !id.is_empty()) {
-            used.insert(id.to_owned());
-        }
-        if options.group() && matches!(options.config(), Some(ConfigValue::Array(_))) {
-            let children = group_children(options.config());
-            collect_explicit_ids(&children, used);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
@@ -1451,10 +1457,12 @@ mod tests {
             draining: Cell::new(false),
             applying: Gate::default(),
         });
-        include.persist_patches(vec![PatchOptions::from_json(&json!({
-            "id": "a",
-            "disabled": true
-        }))]);
+        include
+            .persist_patches(vec![PatchOptions::from_json(&json!({
+                "id": "a",
+                "disabled": true
+            }))])
+            .expect("without a parent entry the patch change only warns");
         assert_eq!(
             include.config.borrow().patches.len(),
             1,

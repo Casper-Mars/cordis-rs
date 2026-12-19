@@ -35,7 +35,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::entry::{EntryOptions, InjectSpec};
 use crate::group::group_children;
-use crate::util::next_random;
+use crate::util::{collect_explicit_ids, next_random};
 use crate::value::{ConfigObject, ConfigValue};
 
 /// 告警回调：结构化 message + 字段（设计 §6.5 的 `Warn`；对应 dsh 的 `(format, ...args) => void`）。
@@ -1229,17 +1229,6 @@ fn apply_changes_to_patch(patch: &mut PatchOptions, changes: &JournalChanges) {
         match change {
             Some(value) => patch.set_key(key, value.clone()),
             None => patch.remove_key(key),
-        }
-    }
-}
-
-fn collect_explicit_ids(entries: &[EntryOptions], used: &mut HashSet<String>) {
-    for entry in entries {
-        if let Some(id) = entry.id().filter(|id| !id.is_empty()) {
-            used.insert(id.to_owned());
-        }
-        if let Some(children) = children_of(entry) {
-            collect_explicit_ids(&children, used);
         }
     }
 }

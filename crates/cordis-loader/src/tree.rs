@@ -66,7 +66,7 @@ use crate::resolve::{
     resolve_name, BuiltinKind, Builtins, PluginFactory, PluginResolver, ResolveError,
     ResolvedModule,
 };
-use crate::util::next_random;
+use crate::util::{collect_explicit_ids, next_random};
 use crate::value::ConfigValue;
 use crate::yaml::SourceLocation;
 
@@ -1385,20 +1385,6 @@ fn option_children(options: &EntryOptions) -> Option<Vec<EntryOptions>> {
     match options.config() {
         Some(config @ ConfigValue::Array(_)) => Some(group_children(Some(config))),
         _ => None,
-    }
-}
-
-/// 收集显式 id（含 group 子条目的递归）进 `used_set`（空串不算 id，对齐 dsh 的 `if (options.id)`）。
-fn collect_explicit_ids(entries: &[EntryOptions], used_set: &mut HashSet<String>) {
-    for options in entries {
-        if let Some(id) = options.id().filter(|id| !id.is_empty()) {
-            used_set.insert(id.to_owned());
-        }
-        if options.group() {
-            if let Some(children) = option_children(options) {
-                collect_explicit_ids(&children, used_set);
-            }
-        }
     }
 }
 

@@ -467,6 +467,16 @@ fn initial_load_reports_read_parse_and_validate_failures_with_stages_and_locatio
         "details: {:?}",
         error.details
     );
+    assert!(
+        error.message.contains("\n  - "),
+        "issue 另起一行（真换行，不是字面量 \\n）: {:?}",
+        error.message
+    );
+    assert!(
+        !error.message.contains("\\n  - "),
+        "不能输出字面量反斜杠 n: {:?}",
+        error.message
+    );
 
     // 解析失败：未知 tag（stage=parse）
     fx.file("/proj/tag.yml", "- id: noop\n  name: !!binary aGVsbG8=\n");
