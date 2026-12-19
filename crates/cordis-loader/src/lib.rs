@@ -12,7 +12,14 @@
 //!   `!!js` 只识别不求值（`config.expression_unsupported`）；
 //! - [`emit`]：两条写回路径共用的 serializer 骨架——[`emit::stringify_entries`] 不输出 alias，
 //!   [`emit::dump_include`] 保留共享节点输出 `&anchor` / `*alias`，差别只有 [`emit::AliasPolicy`] 一个开关；
-//! - [`locate`]：选项路径到源位置的三支（文件 / patch 覆盖 / patch 内嵌）+ 「运行时改过还没落盘」无位置。
+//! - [`locate`]：选项路径到源位置的三支（文件 / patch 覆盖 / patch 内嵌）+ 「运行时改过还没落盘」无位置；
+//! - [`entry`]（API-15）：entry 选项 [`entry::EntryOptions`] 与校验 [`entry::validate_options`]（先校验后改树、
+//!   失败零副作用；[`entry::EntryValidationError`] 的 `formatIssues` / `Locate` 形状）、entry 节点
+//!   [`entry::Entry`]（disabled 沿父链判定、inject 合并进 fiber 依赖、按 `resolve_name` +
+//!   `PluginFactory::spawn` 建 fiber）；
+//! - [`tree`]（API-15）：[`tree::EntryTree`] / [`tree::EntryGroup`] / [`entry::Entry`] 的 create / update /
+//!   remove 与跨树移动（先查目标占用再动两棵树、报两次）、[`tree::EntryChange`] 报告形状、`ensure_id` 与
+//!   [`tree::AnonymousIds`] 的匿名 id 复用（S-LD-02）。
 //!
 //! ## 定位与边界
 //!
@@ -30,7 +37,9 @@
 //!   写回路径也没有产出表达式的路径。
 //! - 写整文件带 `expected` 是「文件赢 + 冲突上报」的原子比较并写：不带预条件的写会静默覆盖外部编辑，
 //!   冲突就观察不到（设计 §1.3.2）。
-//! - **还没做的**：entry 树 / patch / include / 观察与 `Loader` 服务（同一里程碑的后续卡，
+//! - **还没做的**：配置重挂 / volatile（L3）、`loader/*` 六个事件与 8 分支自 dispose（L11）、
+//!   `cordis:group` / `cordis:include` 载体插件本体与 group 子树停用（第 3 段）、isolate / intercept
+//!   的 entry 级接线（第 3 段）、patch / include / 观察与 `Loader` 服务（同一里程碑的后续卡，
 //!   `Entry::get_location` 会拿 [`locate::Locator`] 接上）。
 
 #![deny(missing_docs)]
@@ -40,8 +49,10 @@
 #![forbid(unsafe_code)]
 
 pub mod emit;
+pub mod entry;
 pub mod fs;
 pub mod locate;
 pub mod resolve;
+pub mod tree;
 pub mod value;
 pub mod yaml;
