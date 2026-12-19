@@ -24,7 +24,11 @@
 //!   `PluginFactory::spawn` 建 fiber）；
 //! - [`tree`]（API-15）：[`tree::EntryTree`] / [`tree::EntryGroup`] / [`entry::Entry`] 的 create / update /
 //!   remove 与跨树移动（先查目标占用再动两棵树、报两次）、[`tree::EntryChange`] 报告形状、`ensure_id` 与
-//!   [`tree::AnonymousIds`] 的匿名 id 复用（S-LD-02）。
+//!   [`tree::AnonymousIds`] 的匿名 id 复用（S-LD-02）；
+//! - [`patch`]（API-23）：patch 组合算法唯一一份实现——[`patch::apply_patches`]（L13 的
+//!   [`patch::apply_entry_patches`] 是它的再导出）、归属索引 [`patch::PatchIndex`] / [`patch::EntryOwner`]、
+//!   [`patch::PatchResult`] 唯一产出、[`patch::ensure_ids`] / [`patch::ensure_insert_ids`] 与
+//!   [`patch::route_journal`]；顺序敏感、边插入边索引、替换 group 的 config 前先 unmount（S-PATCH-01–04）。
 //!
 //! ## 定位与边界
 //!
@@ -48,7 +52,7 @@
 //!   `!!js` / 解析失败走 `config.expression_unsupported` / `loader.config_file`
 //!   （[`yaml::YamlError::error_code`]）；树操作错误经 `From<TreeError> for CordisError` 上抛。
 //! - **还没做的**：配置重挂 / volatile（L3）、`loader/*` 六个事件与 8 分支自 dispose（L11）、
-//!   `cordis:include` 载体插件本体（Include 卡）、patch / include / 观察与 `Loader` 服务（同一里程碑的
+//!   `cordis:include` 载体插件本体与文件持久化（Include 卡）、观察与 `Loader` 服务（同一里程碑的
 //!   后续卡，`Entry::get_location` 会拿 [`locate::Locator`] 接上）。
 
 #![deny(missing_docs)]
@@ -63,6 +67,7 @@ pub mod fs;
 pub mod group;
 pub mod isolation;
 pub mod locate;
+pub mod patch;
 pub mod resolve;
 pub mod tree;
 pub mod value;

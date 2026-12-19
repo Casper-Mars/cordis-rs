@@ -1256,7 +1256,9 @@ fn collect_explicit_ids(entries: &[EntryOptions], used_set: &mut HashSet<String>
 }
 
 /// xorshift64* 的一步：给匿名 id 一个不依赖外部 crate 的伪随机 32 位值。
-fn next_random(seed: &mut u64) -> u32 {
+///
+/// `patch` 模块的 `ensure_ids` / `ensure_insert_ids` 用同一份随机源（匿名 id 口径只有一种）。
+pub(crate) fn next_random(seed: &mut u64) -> u32 {
     let mut state = *seed;
     if state == 0 {
         state = 0x9E37_79B9_7F4A_7C15;
