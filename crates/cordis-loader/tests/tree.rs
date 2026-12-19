@@ -1104,13 +1104,32 @@ fn builtin_names_use_registered_carriers_and_report_missing_ones() {
     let applied = Rc::new(Cell::new(0));
     let resolver = Rc::new(StaticResolver::new(|_dir: &Path| false));
     let tree = tree_from(&resolver);
-    tree.register_builtin(
+
+    // cordis:group 走 Builtins::preinstalled() 的内置名，树构造时默认登记了真实载体（GroupCarrier）。
+    let id = block_on(tree.create(
+        opts(json!({"id": "g", "name": "cordis:group", "group": true, "config": []})),
+        None,
+        None,
+    ))
+    .expect("builtin entry");
+    let entry = tree.resolve(&id).expect("entry");
+    let fiber = entry.fiber().expect("carrier fiber");
+    settle(&fiber);
+    assert_eq!(fiber.state(), FiberState::Active);
+    assert_eq!(fiber.name(), "cordis:group");
+
+    // 工厂注册接缝：register_builtin 换掉默认载体，返回被替换掉的那个工厂。
+    let previous = tree.register_builtin(
         BuiltinKind::Group,
         counted_factory("carrier", applied.clone()),
     );
-
-    let id = block_on(tree.create(opts(json!({"id": "g", "name": "cordis:group"})), None, None))
-        .expect("builtin entry");
+    assert!(previous.is_some(), "树默认登记了 cordis:group 的载体");
+    let id = block_on(tree.create(
+        opts(json!({"id": "h", "name": "cordis:group", "group": true, "config": []})),
+        None,
+        None,
+    ))
+    .expect("overridden carrier entry");
     let entry = tree.resolve(&id).expect("entry");
     let fiber = entry.fiber().expect("carrier fiber");
     settle(&fiber);

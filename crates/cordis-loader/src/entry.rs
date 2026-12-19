@@ -12,20 +12,33 @@
 //!   `disabled` 沿父链判定（`group` 自身恒不 disabled）；`inject` 由 entry 的插件 fiber 依赖表
 //!   合并（见 [`crate::tree`] 的 `internal/plugin` 接缝）；停用 / 移除时的 fiber 收尾在
 //!   `Entry::dispose_fiber`（先反注册由所属组做，见 [`crate::tree`]）。
+//! - **isolate / intercept 的 entry 级接线**（L4、S-LD-09；[`crate::isolation`]）：`update` 时按选项
+//!   换 [`ScopeCell`] 上的两张表（`isolate: true` 是 entry 私有 realm、字符串是共享 label，
+//!   `intercept` 是一层按服务名给的配置值）；换表后已存在的子上下文 / fiber 立刻看见新表，换表
+//!   前已有 fiber 且新标签上没有实现时记一条 `expected service <name> to be implemented` 的 warn。
+//!   entry 被移除时释放 realm 引用（共享 realm 没人引用就回收）。
+//! - **group 子树**（L5；[`crate::group`]）：`update` 对 `group: true` 的 entry 按新选项重排子项
+//!   （父组 disabled → 子项一起停），组自己的 fiber 不重启。
+//! - **错误码**（设计 §7.3）：选项校验失败→`loader.entry_invalid`（[`EntryValidationError::to_cordis_error`]），
+//!   `name` 解析不到→`loader.module_not_found`（[`Entry::last_error`] / [`Entry::error_code`]）。
 //!
 //! 边界：本模块不做配置值校验（那是 `cordis_core::schema` 的 `ValidationError`），不做
-//! `loader/patch-context` / `loader/partial-dispose` 事件（后续卡），也不做配置重挂（§8.2 的
+//! `loader/patch-context` / `loader/partial-dispose` 事件（后续 L11 卡），也不做配置重挂（§8.2 的
 //! volatile 判定与最小重挂归后续 L3 卡）。
 
 use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 
-use cordis_core::{Context, ContextKey, Fiber, ScopeCell};
+use cordis_core::{Context, ContextKey, CordisError, ErrorCode, Fiber, ScopeCell};
 use serde_json::Value;
 
+use crate::group::group_children;
+use crate::isolation::{self, RealmSlot, Realms};
 use crate::locate::Locate;
+use crate::resolve::ResolveError;
 use crate::tree::{EntryGroup, EntryTree, TreeError};
 use crate::value::{ConfigObject, ConfigValue};
 use crate::yaml::{PathSeg, SourceLocation};
@@ -382,6 +395,31 @@ impl EntryValidationError {
     pub fn format(&self, locate: Option<&Locate<'_>>) -> String {
         format_issues("invalid entry options", &self.issues, locate)
     }
+
+    /// 转成统一的 `CordisError`：码是 `loader.entry_invalid`（设计 §7.3），`message` 是带标题的
+    /// issue 列表，`details` 逐条给「消息 + 选项路径 +（有 `Locate` 时）源位置」。
+    ///
+    /// 校验失败**先于**任何树变更（L1 的边界），所以拿到这个错误时树还是原样。
+    pub fn to_cordis_error(&self, locate: Option<&Locate<'_>>) -> CordisError {
+        let mut error = CordisError::new(ErrorCode::LoaderEntryInvalid, self.format(locate));
+        for issue in &self.issues {
+            let path = format_option_path(&issue.path);
+            let location = locate.and_then(|locate| locate(&issue.path));
+            error = error.with_detail(format_issue(
+                &issue.message,
+                location.as_ref(),
+                if path.is_empty() { None } else { Some(&path) },
+            ));
+        }
+        error
+    }
+}
+
+impl From<EntryValidationError> for CordisError {
+    fn from(value: EntryValidationError) -> Self {
+        // 没有 Locate 时只带选项路径（位置归调用方用 `to_cordis_error` 补）。
+        value.to_cordis_error(None)
+    }
 }
 
 impl fmt::Display for EntryValidationError {
@@ -595,7 +633,9 @@ fn check_field(
 /// 字段按用途分组：`options` 是当前选项（与所属组的 `data` 同步）；`parent` 是所在组；
 /// `fiber` 是插件 fiber（停用 / 移除后保留已 dispose 的句柄，状态可查）；`subgroup` 是 group
 /// 载体的子组（同树；由 `EntryGroup::new` 回填）；`subtree` 是子树载体（跨树边界；由
-/// `EntryTree::new` 回填）；`ctx` 是带 [`ENTRY_KEY`] 注解的 entry 上下文。
+/// `EntryTree::new` 回填）；`ctx` 是带 [`ENTRY_KEY`] 注解的 entry 上下文；`scope_cell` 是
+/// 挂在该节点上的覆盖板（isolate / intercept 两张表 + 父覆盖，API-20）；`realms` 是树的共享
+/// realm 登记表（`GlobalRealm` 的引用与回收），`realm_slots` 是这条 entry 自己的 realm 归属。
 pub struct Entry {
     ctx: Context,
     options: RefCell<EntryOptions>,
@@ -604,7 +644,9 @@ pub struct Entry {
     subgroup: RefCell<Option<EntryGroup>>,
     subtree: RefCell<Option<EntryTree>>,
     scope_cell: ScopeCell,
-    error: RefCell<Option<String>>,
+    realms: Rc<Realms>,
+    realm_slots: RefCell<BTreeMap<String, RealmSlot>>,
+    error: RefCell<Option<CordisError>>,
 }
 
 impl fmt::Debug for Entry {
@@ -621,8 +663,10 @@ impl fmt::Debug for Entry {
 
 impl Entry {
     /// 在 `parent` 组下造一个节点（未登记 store；由 [`EntryGroup::create`] 负责登记与更新）。
-    pub(crate) fn new(parent: &EntryGroup) -> Rc<Entry> {
+    /// `realms` 是所属树的共享 realm 登记表（`EntryTree::realms`）。
+    pub(crate) fn new(parent: &EntryGroup, realms: &Rc<Realms>) -> Rc<Entry> {
         let cell = ScopeCell::new();
+        let realms = realms.clone();
         // `annotate` 自己造一个挂在组上下文下的新节点；不用再 extend 一层（父就是组的上下文）。
         let base_ctx = parent.ctx();
         let parent_slot = parent.clone();
@@ -639,6 +683,8 @@ impl Entry {
                 subgroup: RefCell::new(None),
                 subtree: RefCell::new(None),
                 scope_cell: cell,
+                realms,
+                realm_slots: RefCell::new(BTreeMap::new()),
                 error: RefCell::new(None),
             }
         })
@@ -652,6 +698,11 @@ impl Entry {
     /// 当前选项的快照（与所属组 `data` 的对应行一致）。
     pub fn options(&self) -> EntryOptions {
         self.options.borrow().clone()
+    }
+
+    /// 直接换掉选项快照（只给所属组的 `options.config` 镜像用：不走 `update`、不碰 fiber）。
+    pub(crate) fn set_options(&self, options: EntryOptions) {
+        *self.options.borrow_mut() = options;
     }
 
     /// 所属组。
@@ -679,9 +730,21 @@ impl Entry {
         self.subtree.borrow().clone()
     }
 
-    /// 最近一次导入 / 启动失败的原因（成功启动后清空）。
+    /// 最近一次导入 / 启动失败的原因（成功启动后清空）：`CordisError` 的 `Display`（`<code>: <message>`）。
     pub fn error(&self) -> Option<String> {
+        self.error.borrow().as_ref().map(ToString::to_string)
+    }
+
+    /// 最近一次导入 / 启动失败的完整错误（带 `code` 与 `details`；成功启动后清空）。
+    ///
+    /// 码是设计 §7.3 的 loader 族码：`name` 解析不到是 `loader.module_not_found`。
+    pub fn last_error(&self) -> Option<CordisError> {
         self.error.borrow().clone()
+    }
+
+    /// 最近一次失败的错误码（没失败过 / 已经恢复就是 `None`）。
+    pub fn error_code(&self) -> Option<ErrorCode> {
+        self.error.borrow().as_ref().map(|error| error.code)
     }
 
     /// 完整 entry id：`父树路径 + ':' + 局部 id`（局部 id 是树内 `store` 的键）。
@@ -722,8 +785,14 @@ impl Entry {
     ///
     /// `create = true` 时整份替换（`options` 就是完整选项），否则把 `options` 当局部补丁合并
     /// （`null` 删键、顶层键重排）。调用方**必须先校验**（[`validate_options`]）；本方法不校验
-    /// 选项形状。`disabled`（沿父链）命中时停掉已有 fiber 并返回；否则有存活 fiber 时保持原样
-    /// （配置重挂归后续 L3 卡），没有时启动插件 fiber。
+    /// 选项形状。`disabled`（沿父链）命中时停掉已有 fiber 并返回；否则：
+    ///
+    /// 1. 把父指针指到所在组（[`ScopeCell::replace_parent`]）；
+    /// 2. 按新选项换 isolate / intercept 两张表（private 的 `apply_scope_tables`；A 段的 ScopeCell
+    ///    让已存在的子上下文 / fiber 立刻看见新表）；
+    /// 3. 有存活 fiber 时：group 载体按新配置重排子项（private 的 `reconcile_children`，也就是
+    ///    「父组停用时子项一起停」的落点），**不重挂**配置（`loader/patch-context`、volatile、
+    ///    最小重挂归后续 L3 卡）；没有 fiber 时走 private 的 `init`。
     pub async fn update(
         self: &Rc<Self>,
         options: EntryOptions,
@@ -755,11 +824,71 @@ impl Entry {
             .borrow()
             .as_ref()
             .is_some_and(|fiber| fiber.uid().is_some());
+        self.apply_scope_tables(&next, alive);
         if alive {
-            // 缺省：已有存活 fiber 时本卡不重挂（配置 / volatile 更新是后续 L3 卡）。
+            if next.group() {
+                // group 的选项变了就按新配置重排 children（dsh 把这一步挂在 `internal/update` 上；
+                // M1 的 hook 链是同步的，这里直接调）。父组 disabled 时子项在这一步一起停。
+                self.reconcile_children().await;
+            }
+            // 存活 fiber 的配置 / volatile 重挂是后续 L3 卡。
             return Ok(());
         }
         self.init()
+    }
+
+    /// 按 `options` 换 isolate / intercept 两张表（S-LD-09；[`crate::isolation`] 的换表）。
+    ///
+    /// 换表后对「有效标签变了」的服务名逐个做搬运判定：新标签上查不到实现、且这条 entry 换表前
+    /// 已有 fiber（`alive`）时记一条 `expected service <name> to be implemented` 的 warn。
+    /// 首次建表（`alive = false`）不告警：这条 entry 自己的插件紧接着在 `init` 里启动，它注册的
+    /// 实现会落在新标签上。
+    fn apply_scope_tables(self: &Rc<Self>, options: &EntryOptions, alive: bool) {
+        let ctx = self.ctx();
+        let previous = self.realm_slots.borrow().clone();
+        let swap = isolation::compute_swap(&ctx, options, &previous, &self.realms);
+        self.scope_cell.replace_isolate(swap.isolate);
+        self.scope_cell.replace_intercept(swap.intercept);
+        *self.realm_slots.borrow_mut() = swap.slots;
+        if !alive {
+            return;
+        }
+        for (name, before) in swap.before {
+            if ctx.scope_label(&name) == before {
+                continue;
+            }
+            if ctx.service(&name).is_none() {
+                ctx.logger("loader")
+                    .warn(format!("expected service {name} to be implemented"));
+            }
+        }
+    }
+
+    /// 按当前选项重排 group 的子项（`subgroup` 由 [`crate::group::GroupCarrier`] 的 `apply` 建）。
+    async fn reconcile_children(self: &Rc<Self>) {
+        let Some(subgroup) = self.subgroup() else {
+            return;
+        };
+        let options = self.options();
+        let children = group_children(options.config());
+        // 组可以嵌套（子项里还有 group）：`update → create → entry.update → reconcile` 这条链
+        // 递归，这里 `Box::pin` 提供间接层，免得 future 类型无限大。
+        Box::pin(subgroup.update(children)).await;
+    }
+
+    /// 放掉这条 entry 的 realm 归属：共享 realm 的引用减一（归零就回收），并把两张表清空。
+    ///
+    /// entry 被移除时由所属组调（先反注册再 dispose 之后）；私有 realm 随 entry 一起丢，没有引用
+    /// 要还。
+    pub(crate) fn release_realms(&self) {
+        let slots = std::mem::take(&mut *self.realm_slots.borrow_mut());
+        for (name, slot) in &slots {
+            if let isolation::RealmKind::Shared(text) = &slot.kind {
+                self.realms.release(text, name);
+            }
+        }
+        self.scope_cell.replace_isolate(HashMap::new());
+        self.scope_cell.replace_intercept(HashMap::new());
     }
 
     /// 停掉已有 fiber（已 dispose 的句柄保留在 `fiber` 上，状态可查）。
@@ -789,8 +918,10 @@ impl Entry {
 
     /// 启动插件：按 `resolve_name` 的优先级解析 `name` → [`PluginFactory::spawn`] 建 fiber。
     ///
-    /// 导入失败（解析不到 / 内置载体未注册）记错误 + `loader` 日志，entry 保持无 fiber（其余 entry
-    /// 继续；报在 `name` 位置由后续观察卡补位置）；`PluginFactory::spawn` 失败原样上抛并记错。
+    /// 导入失败（`name` 解析不到 / 内置载体未注册）记错误 + `loader` 日志，entry 保持无 fiber
+    /// （其余 entry 继续）；`name` 解析不到是设计 §7.3 的 `loader.module_not_found`（报在
+    /// `name` 位置：`details` 带 `specifier` 与 `at name`；源位置归 `Entry::get_location` 接线）。
+    /// `PluginFactory::spawn` 失败原样上抛并记错。
     fn init(self: &Rc<Self>) -> Result<(), TreeError> {
         if self
             .fiber
@@ -805,9 +936,10 @@ impl Entry {
         }
         let options = self.options();
         let Some(name) = options.name().map(str::to_owned) else {
-            let message = "entry has no name".to_owned();
-            self.record_error(message.clone());
-            self.ctx.logger("loader").error(message);
+            self.record_error(&CordisError::new(
+                ErrorCode::LoaderEntryInvalid,
+                "entry has no name",
+            ));
             return Ok(());
         };
         let Some(tree) = self.tree() else {
@@ -816,9 +948,7 @@ impl Entry {
         let factory = match tree.import(&name) {
             Ok(factory) => factory,
             Err(error) => {
-                let message = format!("failed to import plugin module {name}: {error}");
-                self.record_error(message.clone());
-                self.ctx.logger("loader").error(message);
+                self.record_error(&import_failure(&name, &error));
                 return Ok(());
             }
         };
@@ -833,15 +963,35 @@ impl Entry {
                 Ok(())
             }
             Err(error) => {
-                let message = error.to_string();
-                self.record_error(message.clone());
-                self.ctx.logger("loader").error(message);
+                self.record_error(&error);
                 Err(TreeError::Plugin(error))
             }
         }
     }
 
-    fn record_error(&self, message: String) {
-        *self.error.borrow_mut() = Some(message);
+    /// 记一条失败原因并写 `loader` 日志（`error()` / `last_error()` / `error_code()` 读它）。
+    fn record_error(&self, error: &CordisError) {
+        self.ctx.logger("loader").error(error.to_string());
+        *self.error.borrow_mut() = Some(error.clone());
+    }
+}
+
+/// 把一次导入失败包成 `CordisError`（设计 §7.3 / §8.8 第 4 条）。
+///
+/// 只有「这个 `name` 本身找不到」（[`ResolveError::ModuleNotFound`]）才是
+/// `loader.module_not_found`，`details` 带 `specifier` 与 `at name`（报在 entry 的 `name`
+/// 位置）；其余（内置名认识但载体没登记、解析器内部错）不算找不到，走 `internal`。
+fn import_failure(name: &str, error: &ResolveError) -> CordisError {
+    match error {
+        ResolveError::ModuleNotFound { name: specifier } => CordisError::new(
+            ErrorCode::LoaderModuleNotFound,
+            format!("failed to import plugin module {name}: {error}"),
+        )
+        .with_detail(format!("specifier: {specifier}"))
+        .with_detail("at name"),
+        ResolveError::Other(reason) => CordisError::new(
+            ErrorCode::Internal,
+            format!("failed to import plugin module {name}: {reason}"),
+        ),
     }
 }

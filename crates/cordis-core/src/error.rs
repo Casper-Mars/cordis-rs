@@ -4,7 +4,9 @@ use std::fmt;
 
 /// 内核侧错误码（设计 §7.3）。`as_str()` 给出稳定可机读的字符串。
 ///
-/// 只有内核侧分类：`lifecycle.*` / `plugin.*` / `config.*` / `internal`。
+/// 分类：`lifecycle.*` / `plugin.*` / `config.*` / `loader.*` / `internal`。`loader.*` 与
+/// `config.expression_unsupported` 是 M2 的 loader 族五码（设计 §7.3：模块解析不到、选项校验失败、
+/// 配置文件读 / 解析 / 形状失败、`!!js` 不求值、`flush()` 时 journal 非空）。
 ///
 /// **`#[non_exhaustive]`**：码表后续里程碑会扩（服务表、事件、执行器各自要加码），外部不该对它做
 /// 穷尽匹配——和 `std::io::ErrorKind` / `syn` 的 AST 类型一样；匹配时留 `_` 分支即可。
@@ -29,6 +31,16 @@ pub enum ErrorCode {
     PluginPanicked,
     /// `config.invalid`：Config 校验失败。
     ConfigInvalid,
+    /// `loader.module_not_found`：entry 的 `name` 解析不到（含 `cordis:` 内置名缺失）。
+    LoaderModuleNotFound,
+    /// `loader.entry_invalid`：entry 选项校验失败（`EntryValidationError`；校验先于树变更，树不变）。
+    LoaderEntryInvalid,
+    /// `loader.config_file`：配置文件读 / 解析 / 形状失败（`stage` = read / parse / validate）。
+    LoaderConfigFile,
+    /// `config.expression_unsupported`：YAML 里出现 `!!js`（D9：不求值，带源位置）。
+    ConfigExpressionUnsupported,
+    /// `loader.persistence`：`flush()` 时 journal 非空（写失败 / 只读 / 缺文件 / Stale 重试后仍失败）。
+    LoaderPersistence,
     /// `internal`：未分类内部错误。
     Internal,
 }
@@ -46,6 +58,11 @@ impl ErrorCode {
             ErrorCode::PluginInvalid => "plugin.invalid",
             ErrorCode::PluginPanicked => "plugin.panicked",
             ErrorCode::ConfigInvalid => "config.invalid",
+            ErrorCode::LoaderModuleNotFound => "loader.module_not_found",
+            ErrorCode::LoaderEntryInvalid => "loader.entry_invalid",
+            ErrorCode::LoaderConfigFile => "loader.config_file",
+            ErrorCode::ConfigExpressionUnsupported => "config.expression_unsupported",
+            ErrorCode::LoaderPersistence => "loader.persistence",
             ErrorCode::Internal => "internal",
         }
     }
@@ -155,4 +172,30 @@ pub(crate) fn inactive_context(what: &str) -> CordisError {
         ErrorCode::LifecycleInactiveContext,
         format!("fiber is not active: {what}"),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 设计 §7.3：loader 族五码的机读字符串是码表左列，`Display` 与 `as_str()` 同步。
+    ///
+    /// 五个码分别对应：`name` 解析不到 / 选项校验失败 / 配置文件失败 / `!!js` 不求值 / journal 落盘失败。
+    #[test]
+    fn loader_error_codes_use_the_design_strings() {
+        let cases = [
+            (ErrorCode::LoaderModuleNotFound, "loader.module_not_found"),
+            (ErrorCode::LoaderEntryInvalid, "loader.entry_invalid"),
+            (ErrorCode::LoaderConfigFile, "loader.config_file"),
+            (
+                ErrorCode::ConfigExpressionUnsupported,
+                "config.expression_unsupported",
+            ),
+            (ErrorCode::LoaderPersistence, "loader.persistence"),
+        ];
+        for (code, text) in cases {
+            assert_eq!(code.as_str(), text, "as_str 是码表左列");
+            assert_eq!(code.to_string(), text, "Display 跟 as_str 走同一份字符串");
+        }
+    }
 }

@@ -31,11 +31,16 @@
 //! - **树操作是 async 的**：涉及 fiber 生命周期的部分（`update` 的停用、`remove` 的 dispose）
 //!   等 fiber 收敛（`Fiber::dispose`）；没有执行器时由等待点驱动（core 的无执行器口径），测试用
 //!   本地 `block_on` 轮询即可。
-//! - **本卡的 entry.update 不重挂配置**：存活 fiber 的配置 / volatile 更新（`loader/patch-context`、
-//!   最小重挂）归后续 L3 卡；本段只落选项合并、disabled 停机与初次 fiber 建链。
+//! - **entry.update 不重挂配置**：存活 fiber 的配置 / volatile 更新（`loader/patch-context`、
+//!   最小重挂）归后续 L3 卡；这里只做选项合并、disabled 停机、isolate / intercept 换表
+//!   （[`crate::isolation`]）、group 子项重排（[`crate::group`]）与初次 fiber 建链。
+//! - **group 载体与子树**（L5、S-LD-07）：树构造时默认把 [`group_factory`] 登记在
+//!   `BuiltinKind::Group` 上（`cordis:group` 直接可用；[`EntryTree::register_builtin`] 可换）；
+//!   `EntryGroup` 的 `data` 与组 entry 的 `options.config` 保持镜像（dsh 里它们是同一个数组对象）。
+//! - **错误码**（设计 §7.3）：[`TreeError::code`] 与 `From<TreeError> for CordisError` 把树操作
+//!   错误接到 `loader.entry_invalid` / 插件自己的码上。
 //! - **不在这张卡**：`loader/*` 六个事件、8 分支自 dispose、`snapshot` / 观察面（L11 卡）；
-//!   `cordis:group` / `cordis:include` 载体插件本体与 group 子树停用（第 3 段）；
-//!   isolate / intercept 的 entry 级接线与 realm（第 3 段）。
+//!   `cordis:include` 的载体插件本体（Include 卡）。
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -44,12 +49,14 @@ use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 
 use cordis_core::internal::{self, PluginEvent, PluginPhase};
-use cordis_core::{Context, CordisError, Hook};
+use cordis_core::{Context, CordisError, ErrorCode, Hook};
 
 use crate::entry::{
     direct_entry_of, entry_of, validate_options, Entry, EntryOptions, EntryValidationError,
     BASE_URL_KEY,
 };
+use crate::group::group_factory;
+use crate::isolation::Realms;
 use crate::resolve::{
     resolve_name, BuiltinKind, Builtins, PluginFactory, PluginResolver, ResolveError,
     ResolvedModule,
@@ -162,6 +169,7 @@ pub(crate) struct TreeInner {
     builtins: Builtins,
     base: PathBuf,
     carriers: RefCell<HashMap<BuiltinKind, Rc<dyn PluginFactory>>>,
+    realms: Rc<Realms>,
     commit: Rc<dyn EntryCommit>,
     seed: Cell<u64>,
 }
@@ -213,6 +221,11 @@ impl EntryTree {
             .extend()
             .annotate(BASE_URL_KEY, Rc::new(deps.base.clone()));
         register_entry_inject_hook(&ctx)?;
+        // 子树（Include 的 ctx 挂在某个 entry 下）继承父树的共享 realm 登记表：同一张表里的 entry
+        // 用同一个 label 拿到同一枚 `Label`；独立构造的树各自一张（不做模块级全局状态）。
+        let realms = entry_of(&ctx)
+            .and_then(|owner| owner.parent().tree())
+            .map_or_else(Realms::new, |tree| tree.inner.realms.clone());
         let root_ctx = ctx.clone();
         let inner = Rc::new_cyclic(move |weak| {
             let root = Rc::new(GroupInner {
@@ -232,7 +245,9 @@ impl EntryTree {
                 resolver: deps.resolver,
                 builtins: deps.builtins,
                 base: deps.base,
-                carriers: RefCell::new(HashMap::new()),
+                // M2 只带 `cordis:group` 一个载体（Include 的载体随 Include 卡）；`register_builtin` 可换。
+                carriers: RefCell::new(HashMap::from([(BuiltinKind::Group, group_factory())])),
+                realms,
                 commit,
                 seed: Cell::new(0),
             }
@@ -257,6 +272,13 @@ impl EntryTree {
     /// base 路径（相对路径解析与 scope 的锚点）。
     pub fn base(&self) -> &Path {
         &self.inner.base
+    }
+
+    /// 本树的共享 realm 登记表（`GlobalRealm` 的引用与回收；子树与父树是同一张）。
+    ///
+    /// 诊断 / 断言用（[`Realms::shared_label`] / [`Realms::shared_count`]）；换表本身由 entry 做。
+    pub fn realms(&self) -> Rc<Realms> {
+        self.inner.realms.clone()
     }
 
     /// 根组句柄。
@@ -681,6 +703,7 @@ impl EntryGroup {
                         // 先反注册再 dispose：disposal 不会被当成自 dispose（L11 判据）。
                         tree.store_remove(id);
                         entry.dispose_fiber().await;
+                        entry.release_realms();
                         // TODO(loader/partial-dispose)：后续 L11 卡在这里发 (entry, options, false)。
                     }
                 }
@@ -696,7 +719,7 @@ impl EntryGroup {
                 entry
             }
             None => {
-                let entry = Entry::new(self);
+                let entry = Entry::new(self, &tree.realms());
                 tree.store_insert(id, entry.clone());
                 entry
             }
@@ -708,10 +731,13 @@ impl EntryGroup {
     /// 从本组的 `data` 里摘掉指定局部 id 的那一行（不碰 `store` / fiber；跨树移动的源树
     /// `unlink` 与 `remove` 都用它）。
     pub fn unlink(&self, id: &str) {
-        let mut data = self.inner.data.borrow_mut();
-        if let Some(index) = data.iter().position(|options| options.id() == Some(id)) {
-            data.remove(index);
+        {
+            let mut data = self.inner.data.borrow_mut();
+            if let Some(index) = data.iter().position(|options| options.id() == Some(id)) {
+                data.remove(index);
+            }
         }
+        self.sync_owner_config();
     }
 
     /// 停掉并移除本组的一条 entry（局部 id；对齐 dsh 的 `EntryGroup.remove`）。
@@ -736,6 +762,8 @@ impl EntryGroup {
         // 先反注册再 dispose：这个顺序是 L11 区分「移除」与「自 dispose」的判据（§8.4）。
         tree.store_remove(id);
         entry.dispose_fiber().await;
+        // 移除的 entry 放掉自己的 realm 引用：共享 realm 没有其他 entry 引用时被收掉（S-LD-09）。
+        entry.release_realms();
         if !is_dispose {
             self.unlink(id);
         }
@@ -798,20 +826,47 @@ impl EntryGroup {
 
     fn set_data(&self, config: Vec<EntryOptions>) {
         *self.inner.data.borrow_mut() = config;
+        self.sync_owner_config();
     }
 
     fn insert_data_at(&self, position: Option<usize>, options: EntryOptions) {
-        let mut data = self.inner.data.borrow_mut();
-        let index = position.map_or(data.len(), |index| index.min(data.len()));
-        data.insert(index, options);
+        {
+            let mut data = self.inner.data.borrow_mut();
+            let index = position.map_or(data.len(), |index| index.min(data.len()));
+            data.insert(index, options);
+        }
+        self.sync_owner_config();
     }
 
     /// 选项更新后把 `data` 里同 id 的那一行同步成新选项（保留行位置）。
     pub(crate) fn replace_options(&self, id: &str, options: &EntryOptions) {
-        let mut data = self.inner.data.borrow_mut();
-        if let Some(row) = data.iter_mut().find(|row| row.id() == Some(id)) {
-            *row = options.clone();
+        {
+            let mut data = self.inner.data.borrow_mut();
+            if let Some(row) = data.iter_mut().find(|row| row.id() == Some(id)) {
+                *row = options.clone();
+            }
         }
+        self.sync_owner_config();
+    }
+
+    /// 把组员的当前内容镜像回组 entry 的 `options.config`。
+    ///
+    /// dsh 里 `EntryGroup.data` 与组 entry 的 `options.config` 是**同一个数组对象**（`Group` 的
+    /// config 就是它），所以 `tree.create(child, Some(groupId))` 追加的那一行自动出现在
+    /// `options.config` 里；Rust 的 `Vec` 是拷贝，不镜像的话下一次按新选项重排 children 会把
+    /// 这些行当成「新配置里没有」删掉。根组没有 owner entry，什么都不做。
+    fn sync_owner_config(&self) {
+        let Some(owner) = self.owner_entry() else {
+            return;
+        };
+        let rows: Vec<ConfigValue> = self
+            .data()
+            .into_iter()
+            .map(EntryOptions::into_value)
+            .collect();
+        let mut options = owner.options();
+        options.set_key("config", ConfigValue::array(rows));
+        owner.set_options(options);
     }
 
     fn tree_matches(&self, tree: &EntryTree) -> bool {
@@ -845,7 +900,7 @@ impl fmt::Debug for EntryGroup {
     }
 }
 
-/// 树操作的错误（本地错误类型；核心还没有 loader 族的 `ErrorCode`，本卡不改 core）。
+/// 树操作的错误（设计 §7.3 的错误码口径由 [`TreeError::code`] / `From<TreeError> for CordisError` 接上）。
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum TreeError {
@@ -894,6 +949,34 @@ impl std::error::Error for TreeError {
             Self::InvalidOptions(error) => Some(error),
             Self::Plugin(error) => Some(error),
             _ => None,
+        }
+    }
+}
+
+impl TreeError {
+    /// 稳定可机读的错误码（设计 §7.3）：
+    ///
+    /// - 选项校验失败 → `loader.entry_invalid`（校验先于树变更，树不变）；
+    /// - 插件启动失败 → 它自己的码（[`CordisError::code`]）；
+    /// - 其余树操作错误（找不到 entry / 不是 group / 跨树目标占用 / 树已释放）不属于 §7.3 的
+    ///   loader 族五码，归 `internal`。
+    pub fn code(&self) -> ErrorCode {
+        match self {
+            Self::InvalidOptions(_) => ErrorCode::LoaderEntryInvalid,
+            Self::Plugin(error) => error.code,
+            _ => ErrorCode::Internal,
+        }
+    }
+}
+
+impl From<TreeError> for CordisError {
+    fn from(error: TreeError) -> Self {
+        match error {
+            // 选项校验失败带 issues（`message` 是列表、`details` 逐条给路径）；有 `Locate` 的调用方
+            // 用 `EntryValidationError::to_cordis_error(locate)` 把源位置一起带上。
+            TreeError::InvalidOptions(validation) => validation.to_cordis_error(None),
+            TreeError::Plugin(error) => error,
+            other => CordisError::new(other.code(), other.to_string()),
         }
     }
 }
