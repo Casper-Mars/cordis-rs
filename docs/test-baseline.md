@@ -92,6 +92,31 @@
 
 > 注：文件共 20 个 `it`（上表按行为索引；以源文件为准）。
 
+**状态（2026-12-19，m2_dev_loader 第 3 段）**：12 条已移植、6 条不适用、2 条部分不适用（T-LV-09 与 T-LV-10 的 Include 面归 Include 卡）。Rust 落点集中在 `crates/cordis-loader/tests/volatile_update.rs`（行 8–26 的模块表逐条列着用例名）；实现是 `crates/cordis-loader/src/entry.rs#Entry::update` 的判定顺序（§8.2 第 1–7 步）与 `Entry::commit_volatile`（K11 三条硬规则）、`crates/cordis-loader/src/loader.rs#write_back`（`internal/commit` 回写）与 `reload_log`、以及 `crates/cordis-core/src/fiber.rs` 的加性五方法（`config_ordinary` / `config_refs` / `set_config_raw` / `update_no_save` / `refresh_dependencies`）。判据与差异见 `docs/parity-schema.md` 的 S27–S30。
+
+| ID | 状态 | 落点 / 不适用理由 |
+| --- | --- | --- |
+| T-LV-01 | 已移植 | `t_lv_01_updates_a_whole_config_reference_and_reports_the_root_path`（根 volatile 引用 + 空路径） |
+| T-LV-02 | 已移植 | `t_lv_02_commits_all_references_before_one_local_event_without_remounting` |
+| T-LV-03 | 已移植 | `t_lv_03_keeps_references_on_invalid_updates_and_replaces_them_on_mixed_updates` |
+| T-LV-04 | 已移植 | `t_lv_04_bypasses_custom_update_hooks_for_volatile_changes_and_retains_them_for_mixed_changes` |
+| T-LV-05 | 已移植 | `t_lv_05_compares_ordinary_values_and_keeps_non_volatile_remount_behavior` |
+| T-LV-06 | 已移植 | `t_lv_06_resolves_pending_updates_and_creates_fresh_references_after_dependency_replacement` |
+| T-LV-07 | **不适用** | 「修改的类实例与循环普通配置」不成立：Rust 的配置值是 `serde_json::Value` / `ConfigValue`（没有 class 实例、没有循环引用，整数与浮点分开存，账本 S21）。可映射的那半（普通值变了就走普通重挂）由 T-LV-05 与 `ordinary_fingerprint_mismatch_falls_back_to_the_ordinary_remount_and_logs` 钉住 |
+| T-LV-08 | **不适用** | 「volatile 数组里的 undefined 与 null」不成立：Rust 没有 undefined（缺键与 null 的区分见账本 S1 / S24，数组元素没有空洞）；缺键 / null 的比较口径由 T-VOL-09 与 T-DIFF-09 覆盖 |
+| T-LV-09 | 部分不适用 | 「真实 YAML 重载」是文件驱动的重读，归 Include 卡（`Include::refresh`）；「普通值持久化独立于自定义 update hooks」已落：`commit_writeback_simplifies_the_runtime_config_and_reports_the_change`（回写形状 = `ConfigOps::simplify(typed)`，与 `internal/update` 的 hook 链无关）与 `t_lv_04_*`（volatile 变更绕过自定义 update hooks） |
+| T-LV-10 | 部分移植 | Group 面已落：`t_lv_10_group_reconcile_commits_volatile_children_without_remounting`（经 group 重排更新 volatile 子项并保存普通配置）；**Include 面归 Include 卡**（文件重读触发的同一路径） |
+| T-LV-11 | 已移植 | `t_lv_11_commits_volatile_edits_in_place_and_retains_direct_fiber_updates` |
+| T-LV-12 | 已移植 | `t_lv_12_volatile_only_update_parses_through_the_config_hook_without_patching_the_entry_context` |
+| T-LV-13 | 已移植 | `t_lv_13_logs_an_invalid_candidate_and_keeps_references_while_other_entries_commit` |
+| T-LV-14 | **不适用** | 配置表达式（D9 不做）：`!!js` 在 YAML 层按 `config.expression_unsupported` 拒掉，没有「表达式解析」这一步；「解析出的普通值变了就重挂」那半由 T-LV-05 与 `ordinary_fingerprint_mismatch_falls_back_to_the_ordinary_remount_and_logs` 覆盖 |
+| T-LV-15 | **不适用** | 同上（URL 与 transform 里的表达式都不做；URL 是普通字符串）。可映射的那半「普通字段按值比较」在 `t_lv_05_*`（`date` / `list` 普通值比较） |
+| T-LV-16 | **不适用** | 「普通父表达式移除活跃引用路径」需要表达式（D9）；活跃引用路径上的 volatile 变更由 T-LV-02 / T-LV-03 覆盖 |
+| T-LV-17 | 已移植 | `t_lv_17_keeps_an_ordinary_plugin_mounted_when_an_absent_object_becomes_its_explicit_default` |
+| T-LV-18 | 已移植 | `t_lv_18_keeps_a_no_save_volatile_value_as_the_pending_raw_across_a_noop_entry_update` |
+| T-LV-19 | 已移植 | `t_lv_19_isolates_a_failing_notification_listener_and_dispatches_to_the_owning_fiber` |
+| T-LV-20 | **不适用** | 「普通字段解析成新类实例」不成立（Rust 没有 class 实例）；「不是提交而是重挂」这半由 `ordinary_fingerprint_mismatch_falls_back_to_the_ordinary_remount_and_logs` 钉住 |
+
 ### 2.4 新增：schema 语义用例（S-SCH-01–08，M2；方案 §10.1）
 
 来源：`docs/tech/m2-config-loader-design-v1.0.md` §10.1 的「新增用例（本方案定的验收项）」；行为断言以 `docs/parity-schema.md` §1 为准。
@@ -232,7 +257,7 @@
 
 ### 3.7 entry 树 / group / isolate（S-LD-01–04、S-LD-07、S-LD-08、S-LD-09；上游 4 条 + 1 条间接）
 
-**状态（2026-12-19，m2_dev_entry_tree 第 3 段）**：entry 树组已落齐 —— S-LD-01–04 / S-LD-07 / S-LD-08 在 B 段（`55eff74`）落地，S-LD-09（isolate / intercept）在本段落地；本段另落 `cordis:group` 载体、loader 族错误码（`loader.entry_invalid` / `loader.module_not_found` 等，设计 §7.3）。同组的 S-LD-05（8 分支自 dispose）/ S-LD-06（观察面）/ S-LD-10（最小重挂）不在本组（分别归 L11 / L11 / L3 卡），这里不记。
+**状态（2026-12-19，m2_dev_entry_tree 第 3 段）**：entry 树组已落齐 —— S-LD-01–04 / S-LD-07 / S-LD-08 在 B 段（`55eff74`）落地，S-LD-09（isolate / intercept）在本段落地；本段另落 `cordis:group` 载体、loader 族错误码（`loader.entry_invalid` / `loader.module_not_found` 等，设计 §7.3）。同组的 S-LD-05（8 分支自 dispose）与 S-LD-06（观察面）在 m2_dev_loader 第 3 段落地（2026-12-19，见下表与 `docs/tech/m2-config-loader-design-v1.0.md` §8.9）；S-LD-10（最小重挂）仍归 L3 卡，这里不记。
 
 上游用例逐条处置：
 
@@ -242,6 +267,8 @@
 | `scripts/cordis-entry-commit.spec.ts`「reports assigned ids and applied options for create, update, move and remove」 | `crates/cordis-loader/tests/tree.rs`（`create_assigns_ids_reports_the_change_and_starts_the_fiber`、`reports_update_move_and_remove_with_applied_options_and_legacy`） | 已移植（报告形状：create 无 `legacy`、同树移动带 `from`、remove 只有 `legacy`；`options` 与 `resolve(id).options` 是同一份内容） |
 | `scripts/cordis-include-journal.spec.ts`「rejects a cross-tree move onto an id the destination already holds」 | `crates/cordis-loader/tests/tree.rs`（`cross_tree_move_onto_an_occupied_id_leaves_both_trees_unchanged`） | 已移植数据层（占用直接抛错、两棵树都不变）；**文件写入部分不适用**（journal 归 Include 卡） |
 | `scripts/cordis-include-journal.spec.ts`「transfers the members of a group moved into the Include」 | `crates/cordis-loader/tests/tree.rs`（`moving_a_group_transfers_its_members_and_subgroup_tree`）+ `crates/cordis-loader/tests/group.rs`（`group_carrier_is_the_default_cordis_group_builtin_and_creates_children`） | 已移植数据层（成员的 `store` 登记 / `subgroup.tree` / `parent` 一起转移）；**文件写入部分不适用**（Include 落盘归 Include 卡） |
+| `scripts/cordis-entry-commit.spec.ts`「reports explicit Fiber saves and self-disposal but ignores child disposal」 | `crates/cordis-loader/tests/self_dispose.rs`（`upstream_reports_explicit_fiber_saves_and_self_disposal_but_ignores_child_disposal`）+ `crates/cordis-loader/tests/volatile_update.rs`（`commit_writeback_simplifies_the_runtime_config_and_reports_the_change`） | 已移植（显式 `fiber.update` 由 Loader 的 `internal/commit` 回写报一条、子插件 dispose 不报、手动 `fiber.dispose()` 报一条 `disabled = true` 且 `legacy` 里没有 disabled；回写那一面另有一份不带自 dispose 的用例） |
+| `scripts/cordis-entry-commit.spec.ts`「keeps adopted entries and does not report file-driven removal or owner teardown」 | `crates/cordis-loader/tests/self_dispose.rs`（`upstream_keeps_adopted_entries_and_does_not_report_file_driven_removal_or_owner_teardown`） | 已移植（被收养的条目留组里、`root.remove` 对已不在本组的条目是空操作；文件驱动的移除走「先反注册再 dispose」不报；owner 拆除不报） |
 | `packages/boot/app-boot/tests/config-reload.spec.ts`「lets a booted composition share one isolate realm across a group of rows」（L4 的间接用例） | `crates/cordis-loader/tests/isolation.rs`（`isolate_label_shares_one_realm_across_entries_and_recycles_it`） | 已映射到 entry 树数据层（同 label 的 entry 拿同一枚 `Label`、互相看得见对方的实现）；boot 全链路（Include 重读）归 Include 卡 |
 
 **行为断言状态与落点**（设计 §10.1）：
@@ -254,6 +281,8 @@
 | S-LD-04 | 已移植（B 段） | `crates/cordis-loader/tests/tree.rs`（`reports_update_move_and_remove_with_applied_options_and_legacy`、`cross_tree_move_reports_twice_and_transfers_store_and_parent`、`group_update_reconciles_by_id_and_logs_invalid_rows_without_reports` 的「文件驱动对账不产报告」） |
 | S-LD-07 | 已移植（B 段 + 本段 group 载体） | `crates/cordis-loader/tests/tree.rs`（`disabled_propagates_up_the_chain_and_groups_stay_enabled`、`disabling_disposes_the_fiber_and_reenabling_starts_a_new_one`）+ `crates/cordis-loader/tests/group.rs`（`disabling_a_group_stops_its_children_and_reenabling_starts_them`、`removing_a_group_entry_stops_the_subtree`、`nested_groups_reconcile_the_whole_subtree`、`nested_groups_keep_anonymous_grandchild_ids_across_outer_reconciles`、`updating_the_group_fiber_config_reorders_children`） |
 | S-LD-08 | 已移植（B 段；`{ loader: { await: true } }` 的等待语义归 Loader 卡） | `crates/cordis-loader/tests/tree.rs`（`entry_inject_is_merged_into_the_fiber_dependency_table`） |
+| S-LD-05 | 已移植（2026-12-19，m2_dev_loader 第 3 段） | `crates/cordis-loader/tests/self_dispose.rs` 14 条：8 分支逐条（1 创建视图 `creation_view_does_not_write_disabled`、2 `a_plugin_outside_any_entry_is_ignored`、3 `child_plugin_disposal_is_not_reported_and_does_not_write`、5 `tree_teardown_does_not_write_disabled`、6 `unloading_parent_takes_the_child_without_writing_disabled`、7 `loader_removal_unregisters_before_disposing_so_nothing_is_written`、8 `loader_driven_disable_is_not_written_back` + `disabling_an_ancestor_group_does_not_write_its_children`）+ 「写」四组（`user_disposal_writes_disabled_and_reports_the_change`、`user_disposal_inside_a_group_reports_to_that_group`、`user_disposal_of_a_pending_fiber_is_still_written`、`unload_logs_sit_between_the_tree_check_and_the_loader_branches`）+ 上游两条映射。**第 4 条（插件身份已注销）在 M2 没有触发路径**（没有删除插件身份的入口，hmr / 动态后端在 M3）：判据是加性 `Fiber::plugin_registered`，由 `crates/cordis-core/tests/plugin_events.rs`（`plugin_registered_stays_true_without_a_removal_path`）钉住「恒不命中、不误写」 |
+| S-LD-06 | 已移植（2026-12-19，m2_dev_loader 第 3 段） | `crates/cordis-loader/tests/loader.rs`：`snapshot_reports_phase_error_source_and_fiber`（import 失败 `loader.module_not_found`、激活失败 `plugin.invalid`、恢复后错误清掉 / 不抹旧值、source 走 `Locate`）与 `snapshot_reports_validation_config_and_panic_failures`（options 校验失败 `loader.entry_invalid` 且树 / 快照不变、配置校验失败 `config.invalid` 带 `invalid config:` 与 `file:line:col`、激活 panic 收口成 `plugin.panicked`、恢复后 phase 回 Active） |
 | S-LD-09 | 已移植（本段 2026-12-19） | `crates/cordis-loader/tests/isolation.rs`（`isolate_true_gives_the_entry_a_private_realm`、`isolate_label_shares_one_realm_across_entries_and_recycles_it`、`changing_the_label_releases_the_old_realm`、`intercept_table_is_a_layered_config_on_the_entry_node`、`swapping_isolate_tables_is_visible_to_existing_fibers`、`rebinding_a_label_without_any_implementation_does_not_warn`、`rebinding_a_label_with_a_live_implementation_warns`、`moving_an_entry_across_trees_keeps_its_shared_realm`） |
 
 **口径（D-M2-15 / 设计 §6.3 的 M2 等价物）**：两张表都写 entry 节点的 `ScopeCell`（换表后已存在的子上下文 / fiber 立刻看见，不重挂 fiber）；`true` 是 entry 私有 `Label`、字符串是 `(label 文本, 服务名)` 的共享 `Label`（引用归零回收、旧 `Label` 不再被解析到）；`intercept` 层的值是 `Rc<serde_json::Value>`。**差异**：core 的实现在 `provide` 时钉住标签（K2），没有换键的接缝，所以 dsh 的「搬运实现」在 M2 只落成「搬运判定 + `expected service <name> to be implemented` 的 warn」，判据按上游 `isolate.ts:110-117` 收窄成**旧覆盖标签上确有实现、且换表后标签变了**（上游是「符号在 store 里有实现但 impl 的 fiber 缺失」，Rust 没有 fiber 缺失这一态）；**没人 provide 过的服务不告警**、**首次建表不告警**、没有旧覆盖（原本落在根回落标签）不算搬运。共享 realm 登记表按树共享（子树继承父树），独立构造的两棵树之间不共享；跨树移动时归属随 entry 转到目标树的登记表（父树 ↔ 子树本就是同一张表，是空操作，用例钉住共享关系与引用回收）；group 的 `data` ↔ 组 entry `options.config` 镜像逐层向上走（嵌套组的匿名子行 id 不丢，S-LD-02 在嵌套组下同样成立）。

@@ -23,21 +23,33 @@
 //! - **错误码**（设计 §7.3）：选项校验失败→`loader.entry_invalid`（[`EntryValidationError::to_cordis_error`]），
 //!   `name` 解析不到→`loader.module_not_found`（[`Entry::last_error`] / [`Entry::error_code`]）。
 //!
-//! 边界：本模块不做配置值校验（那是 `cordis_core::schema` 的 `ValidationError`），不做
-//! `loader/patch-context` / `loader/partial-dispose` 事件（后续 L11 卡），也不做配置重挂（§8.2 的
-//! volatile 判定与最小重挂归后续 L3 卡）。
+//! - **更新判定**（§8.2 的第 1–7 步，[`Entry::update`]）：没变就返回；`disabled` 沿父链 → 停 fiber；
+//!   只差 volatile 字段（changes 恰为 `["config"]`、fiber `Active`、ctx 父指针没换过、
+//!   `equal_except_volatile` 成立）→ 只落 raw、`Entry::commit_volatile` 提交引用（K11 三条硬
+//!   规则）不重挂；其余走 `loader/partial-dispose` + `loader/patch-context`（换父指针 / 换覆盖表 /
+//!   按需刷依赖）再 `fiber.update(config, no_save)`；没有 fiber 走 `init`。
+//! - **配置值校验错误的源位置**（[`Entry::trace_validation`]）：`invalid config:` 标题 + 点分路径 +
+//!   `file:line:col`（位置经 `set_entry_source` 接缝）；没有源位置时原样返回。
+//!
+//! 边界：本模块不做配置值校验本身（那是 `cordis_core::schema` 的 `ValidationError`），也不做
+//! `internal/commit` 的回写与 `internal/update` 的 reload 日志（那两件挂在 Loader 侧，
+//! [`crate::loader`]）；8 分支自 dispose 与 `unload` 日志在 [`crate::tree`] 的 `internal/plugin`
+//! teardown 监听里（`register_entry_plugin_hook` / `self_dispose`）。
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 
+use cordis_core::schema::{equal_except_volatile, PathSeg as ValuePathSeg, ValidationError};
 use cordis_core::{
-    Context, ContextKey, CordisError, ErrorCode, Fiber, Label, ScopeCell, ServiceName,
+    ConfigPath, Context, ContextKey, CordisError, ErrorCode, EventScope, Fiber, FiberState, Label,
+    ScopeCell, ServiceName,
 };
 use serde_json::Value;
 
+use crate::events;
 use crate::group::group_children;
 use crate::isolation::{self, RealmSlot, Realms};
 use crate::locate::Locate;
@@ -674,7 +686,7 @@ impl Entry {
         // `annotate` 自己造一个挂在组上下文下的新节点；不用再 extend 一层（父就是组的上下文）。
         let base_ctx = parent.ctx();
         let parent_slot = parent.clone();
-        Rc::new_cyclic(move |weak| {
+        let entry = Rc::new_cyclic(move |weak| {
             // 板子挂在带注解的那个节点上（入口节点）：`ctx.parent()` 与父覆盖都从这个节点算。
             let ctx = base_ctx
                 .annotate(ENTRY_KEY, Rc::new(weak.clone()))
@@ -691,7 +703,25 @@ impl Entry {
                 realm_slots: RefCell::new(BTreeMap::new()),
                 error: RefCell::new(None),
             }
-        })
+        });
+        // `loader/entry-init`（§7.2）：Entry 构造、fiber 未建时 emit（全上下文）。
+        events::emit_entry_init(&entry.ctx(), entry.clone());
+        entry
+    }
+
+    /// entry ctx 的有效父节点是不是**当前**父组的上下文（dsh 的
+    /// `Object.getPrototypeOf(ctx) === parent.ctx`；§8.2 第 3 步的 volatile-only 判据之一）。
+    ///
+    /// 直接比 [`Context::parent`]（**覆盖感知**：`ScopeCell::replace_parent` 之后走新父节点）与
+    /// `EntryGroup::ctx()` 的节点 id，不另存一份「是否同步」的标记：
+    /// - 构造时相等（entry ctx 就是挂在组 ctx 下的子节点）；
+    /// - 换组（[`Entry::set_parent`]）之后不等 —— ctx 的有效父还是旧组，直到
+    ///   `loader/patch-context` 的默认终端 `replace_parent(Some(parent.ctx()))` 指过去；
+    /// - 同一组再来一次自然还是相等（组内重排 / 对账不会被当成「换过父」）；
+    /// - 父 `Context` 已被释放（`replace_parent` 只弱持父节点）时 `parent()` 给 `None` →
+    ///   **按「不同步」处理**：让这次更新走普通重挂，不去赌一个读不到的父。
+    fn ctx_parent_synced(&self) -> bool {
+        self.ctx().parent().map(|parent| parent.id()) == Some(self.parent().ctx().id())
     }
 
     /// entry 自己的上下文（带 [`ENTRY_KEY`] 注解；父链沿 [`ScopeCell`] 的父覆盖走）。
@@ -785,35 +815,41 @@ impl Entry {
         }
     }
 
-    /// 合并新选项并按需启动 / 停用（§8.1 第 4–7 步；§8.2 的 volatile 判定与最小重挂归后续卡）。
+    /// 合并新选项并按需启动 / 停用 / 重挂（§8.2 的判定顺序 1–7；**顺序即行为，不能重排**）。
     ///
     /// `create = true` 时整份替换（`options` 就是完整选项），否则把 `options` 当局部补丁合并
     /// （`null` 删键、顶层键重排）。调用方**必须先校验**（[`validate_options`]）；本方法不校验
-    /// 选项形状。`disabled`（沿父链）命中时停掉已有 fiber 并返回；否则：
+    /// 选项形状。`force` 为真时即使没有 pending 也走第 6 步（重挂钩子 + 重排子项）。
     ///
-    /// 1. 把父指针指到所在组（[`ScopeCell::replace_parent`]；放在 `disabled` 判定之前 —— 跨组 /
-    ///    跨树移动同时 disabled 时，entry ctx 的父覆盖也要指到新组，期间祖先解析不读旧树；它不改
-    ///    fiber）；
-    /// 2. 按新选项换 isolate / intercept 两张表（private 的 `apply_scope_tables`；A 段的 ScopeCell
-    ///    让已存在的子上下文 / fiber 立刻看见新表）；
-    /// 3. 有存活 fiber 时：group 载体按新配置重排子项（private 的 `reconcile_children`，也就是
-    ///    「父组停用时子项一起停」的落点），**不重挂**配置（`loader/patch-context`、volatile、
-    ///    最小重挂归后续 L3 卡）；没有 fiber 时走 private 的 `init`。
-    ///
-    /// **`_force` 本卡忽略**（对齐 dsh `update(.., force)` 的入参形状，但这里即使 `force = true`
-    /// 也不会在没有选项变化时重跑任何步骤）：`force` 的语义（dsh 的 `_patchContext([])`）归
-    /// 后续 L3 卡。调用方别以为传 `true` 能触发重挂。
+    /// 1. 记 `legacy` 快照，合并选项（`create` 整份替换），排序键；写进 entry 与父组 `data` 的
+    ///    对应行（**同步 commit 看得到新值**）；
+    /// 2. `disabled`（沿父链）→ `fiber.dispose()` 并返回（不碰覆盖表、不发 `partial-dispose`）；
+    /// 3. 有存活 fiber（uid 在）时算 `changes`（键集合里值变了的那些：`config` 严格比较、其余键
+    ///    按 nullish 等价）与 `volatile_only`（`changes` 恰为 `["config"]`、fiber 状态 `Active`、
+    ///    entry ctx 的有效父节点仍是当前父组（`Entry::ctx_parent_synced`）、
+    ///    `equal_except_volatile(legacy.config, next.config, schema)`）；
+    /// 4. `volatile_only` → 只落 `fiber.raw_config`（**不动 effective**），
+    ///    `Entry::commit_volatile` 提交引用；没有 fiber 走第 7 步；
+    /// 5. `pending = volatile_only && 提交成功 ? [] : changes`；`pending` 空且 `!force` → 直接返回；
+    /// 6. 否则 `loader/partial-dispose(entry, legacy, active = true)` → `loader/patch-context`
+    ///    waterfall（默认终端：换父指针 + 换 [`ScopeCell`] 的 isolate / intercept + 按需刷依赖）；
+    ///    waterfall 没被否决时再按需重挂 fiber（`fiber.update(config, no_save)`：`config` 在
+    ///    pending 里且不是 group entry），group entry 重排子项；
+    /// 7. 没有存活 fiber → `Entry::init`：**import 成功之后**才 `loader/patch-context`（换父指针 +
+    ///    换覆盖表，`alive = false`）、打 `apply` 日志、建 fiber；import 失败直接返回
+    ///    （不发事件、不换表；设计 §8.1 第 6 步）。
     pub async fn update(
         self: &Rc<Self>,
         options: EntryOptions,
         create: bool,
-        _force: bool,
+        force: bool,
     ) -> Result<(), TreeError> {
+        // 1. 选项：整份替换或合并 + 排序键；同步给父组 data 的对应行（同步 commit 看到新值）。
         let legacy = self.options();
         let mut next = if create {
             options
         } else {
-            let mut merged = legacy;
+            let mut merged = legacy.clone();
             merged.merge(&options);
             merged
         };
@@ -823,30 +859,250 @@ impl Entry {
         if let Some(local_id) = next.id().filter(|id| !id.is_empty()) {
             parent.replace_options(local_id, &next);
         }
-        // 父链指向新的组（entry 换组 / 跨树移动时生效；ScopeCell 的父覆盖是唯一可变接缝）。
-        // 放在 `disabled` 判定之前：移动 + 同时 disabled 的 entry 也要让 ctx 的父覆盖指到新组
-        // （期间 `base_url_of` / 祖先解析不该读旧树），这一步不改 fiber。
-        self.scope_cell.replace_parent(Some(parent.ctx()));
+        // 2. disabled：停掉已有 fiber 并返回。
         if self.disabled() {
             self.dispose_fiber().await;
             return Ok(());
         }
-        let alive = self
-            .fiber
-            .borrow()
-            .as_ref()
-            .is_some_and(|fiber| fiber.uid().is_some());
-        self.apply_scope_tables(&next, alive);
-        if alive {
+        // 3. 有存活 fiber（uid 在）：算 changes 与 volatile_only。
+        if let Some(fiber) = self.alive_fiber() {
+            let changes = changed_keys(&legacy, &next);
+            let ops = fiber.config_ops();
+            let schema = ops.as_ref().map(|ops| ops.schema());
+            let volatile_only = changes == ["config"]
+                && fiber.state() == FiberState::Active
+                && self.ctx_parent_synced()
+                && equal_except_volatile(&config_json(&legacy), &config_json(&next), schema);
+            // 4. volatile-only：只落 raw（不动 effective），尝试把引用提交给运行中的 fiber。
+            let committed = volatile_only && {
+                fiber.set_config_raw(config_json(&next));
+                self.commit_volatile(&fiber)
+            };
+            // 5. pending：提交成功就没有待处理项；否则走普通重挂路径。
+            let pending: Vec<String> = if committed { Vec::new() } else { changes };
+            if pending.is_empty() && !force {
+                return Ok(());
+            }
+            // 6. 重挂：先 emit 再 waterfall（dsh 的顺序），waterfall 没被否决才重挂 fiber。
+            events::emit_partial_dispose(&self.ctx(), self.clone(), legacy, true);
+            let continue_path = self.patch_context(&next, true, &pending)?;
+            if continue_path && pending.iter().any(|key| key == "config") && !next.group() {
+                let config = config_json(&next);
+                if let Some(fiber) = self.alive_fiber() {
+                    if let Err(error) = fiber.update_no_save(config.clone()).await {
+                        return Err(TreeError::Plugin(
+                            self.trace_update_error(&fiber, &config, error),
+                        ));
+                    }
+                }
+            }
             if next.group() {
                 // group 的选项变了就按新配置重排 children（dsh 把这一步挂在 `internal/update` 上；
                 // M1 的 hook 链是同步的，这里直接调）。父组 disabled 时子项在这一步一起停。
                 self.reconcile_children().await;
             }
-            // 存活 fiber 的配置 / volatile 重挂是后续 L3 卡。
             return Ok(());
         }
+        // 7. 没有存活 fiber（还没启动 / 已停用）：`init` 的 **import 成功之后**才跑
+        //    `loader/patch-context`（换父指针 + 换覆盖表）、打 `apply` 日志、建 fiber。
+        //    import 失败直接返回：不发事件、不换表（设计 §8.1 第 6 步；上游 `_init` 同序）。
         self.init()
+    }
+
+    /// 当前存活的 fiber（uid 在；已 dispose 的句柄不算）。
+    fn alive_fiber(&self) -> Option<Fiber> {
+        self.fiber
+            .borrow()
+            .as_ref()
+            .filter(|fiber| fiber.uid().is_some())
+            .cloned()
+    }
+
+    /// `loader/patch-context` 的 waterfall（§7.2 / §8.2 第 6 步）：包住「换父指针 + 换覆盖表 + 按需刷依赖」。
+    ///
+    /// 默认终端见 [`Entry::apply_patch_context`]。返回 `Ok(true)` 表示默认终端跑了（hook 调了
+    /// `next`）；hook 不调 `next` 即否决这一步 → `Ok(false)`，调用方据此跳过「重挂 fiber」那一步
+    /// （dsh 里 `_patchContext` 的 `await fiber.update` 也在 `next()` 之后、被否决时不跑）。hook
+    /// 报错按 waterfall 的语义上抛为 [`TreeError::Plugin`]。
+    fn patch_context(
+        self: &Rc<Self>,
+        options: &EntryOptions,
+        alive: bool,
+        pending: &[String],
+    ) -> Result<bool, TreeError> {
+        let entry = self.clone();
+        let options = options.clone();
+        let pending: Vec<String> = pending.to_vec();
+        let event = events::PatchContextEvent::new(self.clone());
+        let ran = Rc::new(Cell::new(false));
+        let ran_in = ran.clone();
+        self.ctx().waterfall(
+            &events::patch_context(),
+            event,
+            EventScope::Unfiltered,
+            move || {
+                ran_in.set(true);
+                entry.apply_patch_context(&options, alive, &pending);
+            },
+        )?;
+        Ok(ran.get())
+    }
+
+    /// `loader/patch-context` 的默认终端（§8.2 第 6 步）：把 entry ctx 的父指针指到当前父组
+    /// （[`ScopeCell::replace_parent`]）→ 换 isolate / intercept 两张表
+    /// （[`Entry::apply_scope_tables`]）→ 存活 fiber 且 `config` 在 pending 里（或 group entry）时
+    /// 刷依赖（[`Fiber::refresh_dependencies`]；dsh 的 `_checkImpl`，P10）。
+    ///
+    /// `fiber.update(config, no_save)` 不在终端里：内核的 waterfall 终端是同步的、拿不到 await，
+    /// 它在 waterfall 没被否决之后紧接着跑（[`Entry::update`] 第 6 步）。
+    fn apply_patch_context(
+        self: &Rc<Self>,
+        options: &EntryOptions,
+        alive: bool,
+        pending: &[String],
+    ) {
+        let parent = self.parent();
+        self.scope_cell.replace_parent(Some(parent.ctx()));
+        self.apply_scope_tables(options, alive);
+        if !alive {
+            return;
+        }
+        let Some(fiber) = self.alive_fiber() else {
+            return;
+        };
+        if pending.iter().any(|key| key == "config") || options.group() {
+            fiber.refresh_dependencies();
+        }
+    }
+
+    /// `_commit_volatile`（§8.2 第 4 步 / K11 的三条硬规则）：把候选解析出的 volatile 新值提交给
+    /// 运行中的引用。**返回 `true` 表示这次更新已处理完**（调用方不再走普通重挂）。
+    ///
+    /// 顺序（对齐 dsh 的 `Entry._commitVolatile`）：
+    /// 1. 没有引用 → 已处理（没有东西要提交）；
+    /// 2. `fiber.resolve_config(raw)` 失败 → 两条 warn（`volatile config update failed for <id>` +
+    ///    错误本身；有源位置时错误带 `file:line:col`）→ **保留旧引用**，返回「已处理」（raw 已
+    ///    留下来等下次激活；其它 entry 不受影响）；
+    /// 3. 候选的普通值指纹与运行中的不等 → 记一条 debug 日志、返回 `false`（普通有效值变了，
+    ///    调用方走普通重挂）；
+    /// 4. 逐条按 path 找候选引用：内容相等跳过（规则 ②：值没变不通知），不等则
+    ///    `handle.assign(candidate)` 并记 path；
+    /// 5. 路径非空 → 发**一次** `loader/volatile-update(paths)`（规则 ①：所有引用先提交、再发一次；
+    ///    只投所属 fiber；规则 ③：监听者抛错只 warn，值已经提交）。
+    fn commit_volatile(&self, fiber: &Fiber) -> bool {
+        let refs = fiber.config_refs();
+        if refs.is_empty() {
+            return true;
+        }
+        let id = self.options().id().unwrap_or_default().to_owned();
+        let raw = config_json(&self.options());
+        let candidate = match fiber.resolve_config(&raw) {
+            Ok(candidate) => candidate,
+            Err(error) => {
+                self.ctx()
+                    .logger("loader")
+                    .warn(format!("volatile config update failed for {id}"));
+                let traced = self.trace_validation(&error);
+                self.ctx().logger("loader").warn(traced.to_string());
+                return true;
+            }
+        };
+        let live_ordinary = fiber.config_ordinary();
+        if live_ordinary.as_ref() != Some(candidate.ordinary()) {
+            self.ctx().logger("loader").debug(format!(
+                "ordinary config values of {id} changed with its volatile values; applying the ordinary update"
+            ));
+            return false;
+        }
+        let mut paths = Vec::new();
+        for (path, live) in &refs {
+            let Some((_, source)) = candidate
+                .refs()
+                .iter()
+                .find(|(candidate_path, _)| candidate_path == path)
+            else {
+                continue;
+            };
+            if live.same_value(source) {
+                continue;
+            }
+            if live.assign(source) {
+                paths.push(path.clone());
+            }
+        }
+        if paths.is_empty() {
+            return true;
+        }
+        self.notify_volatile_update(paths);
+        true
+    }
+
+    /// 重挂路径上 `fiber.update(config, no_save)` 的失败收口：配置值校验失败（`config.invalid`）且
+    /// 这条 entry 有源位置时，用候选重新解析出结构化 `ValidationError`、经
+    /// [`Entry::trace_validation`] 补上位置再变成错误（对齐 dsh 里 `internal/config` 的 trace 钩子：
+    /// entry 驱动的候选就是 `entry.options.config`，能指回源文件）。
+    ///
+    /// 只在失败路径上再解析一次：成功路径不多调 `internal/config` 的 hook（T-LV-12 的「一次」）。
+    fn trace_update_error(&self, fiber: &Fiber, config: &Value, error: CordisError) -> CordisError {
+        if error.code != ErrorCode::ConfigInvalid || self.source().is_none() {
+            return error;
+        }
+        match fiber.resolve_config(config) {
+            Err(validation) => CordisError::from(self.trace_validation(&validation)),
+            Ok(_) => error,
+        }
+    }
+
+    /// 把配置值校验错误改写成带源位置的形态（对齐 dsh 的 `Entry.traceValidation`；设计 §7.3 / §8.1）。
+    ///
+    /// 位置经 entry 的 `Locate`（树的 [`EntryTree::set_entry_source`] 接缝 → [`Entry::source`]）补上；
+    /// **没有源位置时原样返回**（运行时改过、还没写盘的值没有位置）。
+    ///
+    /// 形状对齐 dsh 的 `formatIssues('invalid config', issues, locate)`：标题 `invalid config:`，每条
+    /// `  - <消息> (at <点分路径>, <file:line:col>)`（根路径不带路径；位置都没有时只有消息）。改写后
+    /// 的 issue 路径清空、路径与位置并进消息（`ValidationError::Display` 打出来就是这份文本）。
+    ///
+    /// 位置粒度：`set_entry_source` 今天只给「这一行 entry 在文件里的位置」（id → 位置），所以每个
+    /// issue 的 locate 都落到那一行 —— 等价于 dsh `seek` 在路径不存在时退回最深的已存在祖先。
+    pub fn trace_validation(&self, error: &ValidationError) -> ValidationError {
+        let Some(location) = self.source() else {
+            return error.clone();
+        };
+        let location_text = location.to_string();
+        let issues = error
+            .issues
+            .iter()
+            .map(|issue| {
+                let path = format_value_path(&issue.path);
+                let where_text = [path.as_str(), location_text.as_str()]
+                    .into_iter()
+                    .filter(|part| !part.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let message = if where_text.is_empty() {
+                    issue.message.clone()
+                } else {
+                    format!("{} (at {where_text})", issue.message)
+                };
+                cordis_core::Issue {
+                    message,
+                    path: ConfigPath::new(),
+                }
+            })
+            .collect();
+        ValidationError { issues }
+    }
+
+    /// 发 `loader/volatile-update(paths)`（K11 三条硬规则；§7.2）：**只投所属 fiber**
+    /// （`EventScope::Filtered`），监听者抛错只 warn 不上抛；路径为空不发。
+    ///
+    /// **调用方先把所有引用提交完再调**（规则 ①：监听者读到的是新值）：
+    /// `Entry::commit_volatile` 在 `handle.assign` 全做完之后调它；没有 fiber 时是 no-op。
+    pub fn notify_volatile_update(&self, paths: Vec<ConfigPath>) {
+        let Some(fiber) = self.fiber() else {
+            return;
+        };
+        events::emit_volatile_update(&self.ctx(), &fiber, paths);
     }
 
     /// 按 `options` 换 isolate / intercept 两张表（S-LD-09；[`crate::isolation`] 的换表）。
@@ -971,7 +1227,18 @@ impl Entry {
     }
 
     /// 把父引用换成新组（跨组移动 / 跨树移动时由树改）。
+    ///
+    /// 这里**只换 `parent` 这一格**：entry ctx 的父覆盖还指着旧组，下一次
+    /// `loader/patch-context` 的默认终端才 `replace_parent` 过去。于是换组之后、patch-context
+    /// 之前，`Entry::ctx_parent_synced()` 判出来是「不同步」——volatile-only 判定不能成立
+    /// （对齐 dsh 的 `Object.getPrototypeOf(ctx) === parent.ctx`，§8.2 第 3 步）。
+    ///
+    /// 同一组再来一次是空操作：判据比的是「ctx 的有效父节点」与「父组的 ctx」，组没换就是同一个
+    /// 节点（组内重排 / 对账不会把子项当成「换过父」）。
     pub(crate) fn set_parent(&self, group: EntryGroup) {
+        if *self.parent.borrow() == group {
+            return;
+        }
         *self.parent.borrow_mut() = group;
     }
 
@@ -987,10 +1254,15 @@ impl Entry {
 
     /// 启动插件：按 `resolve_name` 的优先级解析 `name` → [`PluginFactory::spawn`] 建 fiber。
     ///
-    /// 导入失败（`name` 解析不到 / 内置载体未注册）记错误 + `loader` 日志，entry 保持无 fiber
-    /// （其余 entry 继续）；`name` 解析不到是设计 §7.3 的 `loader.module_not_found`（报在
-    /// `name` 位置：`details` 带 `specifier` 与 `at name`；源位置归 `Entry::get_location` 接线）。
-    /// `PluginFactory::spawn` 失败原样上抛并记错。
+    /// 顺序照设计 §8.1 第 6 步与上游 `entry.ts` 的 `_init`（**顺序即行为**）：
+    /// 1. `import(name)` —— 失败就 `_report_import`（记错误 + `loader` 日志）后**直接返回**：
+    ///    不发 `loader/patch-context`、不换覆盖表、不打 `apply` 日志、entry 保持无 fiber
+    ///    （其余 entry 继续）；`name` 解析不到是设计 §7.3 的 `loader.module_not_found`（报在
+    ///    `name` 位置：`details` 带 `specifier` 与 `at name`；源位置归 `Entry::get_location` 接线）；
+    /// 2. import 成功后才 `loader/patch-context`（[`Entry::patch_context`]，`alive = false`：
+    ///    默认终端换父指针 + 换 isolate / intercept 两张表）；
+    /// 3. `show_log("apply")`；
+    /// 4. `PluginFactory::spawn` 建 fiber —— 失败原样上抛并记错。
     fn init(self: &Rc<Self>) -> Result<(), TreeError> {
         if self
             .fiber
@@ -1021,10 +1293,11 @@ impl Entry {
                 return Ok(());
             }
         };
-        let config = options
-            .config()
-            .map(ConfigValue::to_json)
-            .unwrap_or(Value::Null);
+        // import 成功之后才跑 patch-context（上游 `_init`：`await this._patchContext([])` 在
+        // `this.parent.tree.import(...)` 之后、`registry.plugin(...)` 之前）。
+        self.patch_context(&options, false, &[])?;
+        let config = config_json(&options);
+        show_log(self, "apply");
         match factory.spawn(&self.ctx, config) {
             Ok(fiber) => {
                 *self.fiber.borrow_mut() = Some(fiber);
@@ -1043,6 +1316,86 @@ impl Entry {
         self.ctx.logger("loader").error(error.to_string());
         *self.error.borrow_mut() = Some(error.clone());
     }
+}
+
+/// `show_log`（§8.9；对齐 dsh `Loader.showLog`）：**只在 `entry.options.group == false` 且所属树的
+/// `enable_logs` 为真时**记一条 `<kind> plugin <name>` 的 info 日志（走 `loader` 门面）。
+///
+/// 发点：`apply`（`Entry::init` 导入成功、建 fiber 之前）、`reload`（`internal/update` 的 entry
+/// 根 fiber，见 [`crate::loader`]）、`unload`（`internal/plugin` 的 teardown 监听：第 5 条「树在
+/// 销毁」之后、第 6 / 7 / 8 条之前，见 [`crate::tree`] 的 `self_dispose`）。
+pub fn show_log(entry: &Entry, kind: &str) {
+    if entry.options().group() {
+        return;
+    }
+    let Some(tree) = entry.parent().tree() else {
+        return;
+    };
+    if !tree.enable_logs() {
+        return;
+    }
+    let name = entry.options().name().unwrap_or_default().to_owned();
+    entry
+        .ctx()
+        .logger("loader")
+        .info(format!("{kind} plugin {name}"));
+}
+
+/// 选项的 `config` 值转成 JSON（缺键按 `null`，对齐 dsh 的 `config ?? undefined` 口径）。
+fn config_json(options: &EntryOptions) -> Value {
+    options
+        .config()
+        .map(ConfigValue::to_json)
+        .unwrap_or(Value::Null)
+}
+
+/// 两份选项之间值变了的键（dsh 的 `Object.keys({...next, ...legacy}).filter(deepEqual)`）：键集合是
+/// 两边的并集（含未知字段），`config` 用严格比较、其余键按 nullish 等价（缺键 == `null`）；结果有序。
+fn changed_keys(legacy: &EntryOptions, next: &EntryOptions) -> Vec<String> {
+    let mut keys: BTreeMap<String, ()> = BTreeMap::new();
+    for key in option_keys(legacy).into_iter().chain(option_keys(next)) {
+        keys.insert(key, ());
+    }
+    keys.into_keys()
+        .filter(|key| !deep_equal_options(next.get(key), legacy.get(key), key == "config"))
+        .collect()
+}
+
+fn option_keys(options: &EntryOptions) -> Vec<String> {
+    options
+        .as_object()
+        .map(|object| object.keys().map(str::to_owned).collect())
+        .unwrap_or_default()
+}
+
+/// 一个键两边的值是否相等：`strict`（`config`）下缺键与 `null` 不等；非 strict（其余键）下 nullish
+/// 等价（`null` == 缺键 —— 对齐 dsh `deepEqual(a, b, strict)` 的 `isNullable` 口径）。
+fn deep_equal_options(
+    left: Option<&ConfigValue>,
+    right: Option<&ConfigValue>,
+    strict: bool,
+) -> bool {
+    match (left, right) {
+        (None, None) => true,
+        (Some(ConfigValue::Null), Some(ConfigValue::Null)) => true,
+        (None, Some(ConfigValue::Null)) | (Some(ConfigValue::Null), None) => !strict,
+        (Some(left), Some(right)) => left == right,
+        _ => false,
+    }
+}
+
+/// 值路径（`cordis_core` 的 [`ConfigPath`]）按 dsh 的 `path.map(String).join('.')` 打成点分文本。
+fn format_value_path(path: &ConfigPath) -> String {
+    path.segments()
+        .iter()
+        .map(|segment| match segment {
+            ValuePathSeg::Key(key) => key.clone(),
+            ValuePathSeg::Index(index) => index.to_string(),
+            ValuePathSeg::DictKey => "<key>".to_owned(),
+            ValuePathSeg::Wildcard => "*".to_owned(),
+        })
+        .collect::<Vec<_>>()
+        .join(".")
 }
 
 /// 把一次导入失败包成 `CordisError`（设计 §7.3 / §8.8 第 4 条）。

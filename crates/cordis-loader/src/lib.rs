@@ -1,7 +1,7 @@
 //! # cordis-loader
 //!
 //! Cordis V4 的**装载层**（M2）：entry 树 / patch / include / YAML / 解析 / 观察，以及宿主注入的
-//! 两个接缝 —— 文件访问（API-21）与模块解析（API-22）。已落地六面：
+//! 两个接缝 —— 文件访问（API-21）与模块解析（API-22）。已落地各面（按模块列）：
 //!
 //! - [`fs`]（API-21）：文件访问接缝 [`fs::FileStore`] 与 [`fs::MemoryFileStore`]；
 //! - [`resolve`]（API-22）：模块解析接缝 [`resolve::PluginResolver`] / [`resolve::StaticResolver`]、
@@ -24,7 +24,19 @@
 //!   `PluginFactory::spawn` 建 fiber）；
 //! - [`tree`]（API-15）：[`tree::EntryTree`] / [`tree::EntryGroup`] / [`entry::Entry`] 的 create / update /
 //!   remove 与跨树移动（先查目标占用再动两棵树、报两次）、[`tree::EntryChange`] 报告形状、`ensure_id` 与
-//!   [`tree::AnonymousIds`] 的匿名 id 复用（S-LD-02）；
+//!   [`tree::AnonymousIds`] 的匿名 id 复用（S-LD-02）、`internal/plugin` 的 inject 合并（Pending 视图）
+//!   与 **8 分支自 dispose 判定**（Disposed 视图，§8.9 / S-LD-05）；
+//! - [`events`]（§7.2 / API-16）：`loader/*` 的 **5 个**事件描述符与发点（`loader/entry-init`、
+//!   `loader/patch-context`、`loader/partial-dispose`、`loader/config-update`、`loader/volatile-update`；
+//!   上游也只有这 5 个）；
+//! - [`observer`]（API-16 / L11）：只读观察面 [`observer::EntryPhase`]（五态）与
+//!   [`observer::EntrySnapshot`]（id / name / group / phase / error / source / fiber；`error` 不抹旧值
+//!   直到成功、`source` 是源位置）；
+//! - [`loader`]（API-15 / API-16）：Loader 服务与插件 —— [`loader::LoaderPlugin`]（`store` / `resolver` /
+//!   `builtins`，配置 `{"base_url": "…"}` 解析成 [`loader::LoaderOptions`]）装上后提供 `loader` 服务
+//!   （[`loader::LOADER_KEY`]），观察面 `snapshot / entry / locate / tasks / await_ready`，以及
+//!   **await 拦截**（`inject: { loader: { await: true } }` → [`loader::LoaderIntercept`]：`tasks()` 非空时
+//!   依赖方保持 `Pending`，`await_ready()` 等空后唤醒并收敛）；
 //! - [`patch`]（API-23）：patch 组合算法唯一一份实现——[`patch::apply_patches`]（L13 的
 //!   [`patch::apply_entry_patches`] 是它的再导出）、归属索引 [`patch::PatchIndex`] / [`patch::EntryOwner`]、
 //!   [`patch::PatchResult`] 唯一产出、[`patch::ensure_ids`] / [`patch::ensure_insert_ids`] 与
@@ -51,9 +63,17 @@
 //!   位置）、`name` 解析不到走 `loader.module_not_found`（[`entry::Entry::last_error`]）、
 //!   `!!js` / 解析失败走 `config.expression_unsupported` / `loader.config_file`
 //!   （[`yaml::YamlError::error_code`]）；树操作错误经 `From<TreeError> for CordisError` 上抛。
-//! - **还没做的**：配置重挂 / volatile（L3）、`loader/*` 六个事件与 8 分支自 dispose（L11）、
-//!   `cordis:include` 载体插件本体与文件持久化（Include 卡）、观察与 `Loader` 服务（同一里程碑的
-//!   后续卡，`Entry::get_location` 会拿 [`locate::Locator`] 接上）。
+//! - **更新判定 / volatile 提交 / 回写 / reload 日志**（§8.2、K11、L12）：更新判定与 volatile 提交
+//!   在 [`entry::Entry::update`] / `entry::Entry::commit_volatile`；回写（`internal/commit`）与
+//!   reload 日志（`internal/update`）是 [`loader`] 装上时注册的两组监听。值校验错误的源位置由
+//!   [`entry::Entry::trace_validation`] 补（位置经 `EntryTree::set_entry_source` 接缝）。
+//! - **`internal/plugin` 的 8 分支自 dispose 与 `unload` 日志**（§8.9 / D-M2-24 / L11）：树构造时注册
+//!   的同一个监听里，Pending 视图合并 entry 的 `inject`、Disposed 视图做 **8 分支自 dispose 判定**
+//!   （`crate::tree::register_entry_plugin_hook` / `crate::tree::self_dispose`：顺序即行为，任一命中
+//!   即不写；全不命中才把 `entry.options.disabled` 写成 `true` 并 `commit` 一条 `EntryChange`）。
+//!   `unload` 日志（`show_log`）打在第 5 条（树在销毁）之后、第 6 条之前，与 `apply` / `reload` 同一条件；
+//! - **还没做的**：`cordis:include` 载体插件本体与 journal / 文件持久化（Include 卡）、
+//!   `Entry::get_location` 接 [`locate::Locator`]（源位置接缝 `EntryTree::set_entry_source` 已留）。
 
 #![deny(missing_docs)]
 #![deny(missing_debug_implementations)]
@@ -63,10 +83,13 @@
 
 pub mod emit;
 pub mod entry;
+pub mod events;
 pub mod fs;
 pub mod group;
 pub mod isolation;
+pub mod loader;
 pub mod locate;
+pub mod observer;
 pub mod patch;
 pub mod resolve;
 pub mod tree;

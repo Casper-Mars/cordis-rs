@@ -10,7 +10,13 @@
 //!    重排 children（dsh 那边是 `internal/update` 上的钩子；M1 的 hook 链同步，改由 `Entry::update`
 //!    直接调 `EntryGroup::update`）。这一步也是「父组停用时子项一起停」的落点：父组 entry 的
 //!    `disabled` 变了 → 重排时每个子项重新判 [`crate::entry::Entry::disabled`] → 子项 fiber 被
-//!    dispose；重新启用时子项再各自 `init`；
+//!    dispose；重新启用时子项再各自 `init`。
+//!    **与 dsh 的差异（保留现状，账本 `docs/parity-schema.md` S32）**：dsh 的 `_patchContext` 在
+//!    `diff.includes('config') || options.group` 时也 `await fiber.update(config, true)`，Rust 的
+//!    `Entry::update` 第 6 步用 `!next.group()` 把 group entry 排除在外 ⇒ **group entry 的 fiber
+//!    不跑 `fiber.update(config, no_save)`**。M2 没有消费者读 group fiber 的配置有效值（`apply`
+//!    只在首次挂载时按配置排一次 children，后续重排由 `Entry::update` 直调 `EntryGroup::update`），
+//!    所以这条差异在本仓库不可观察；将来有插件要在 group fiber 的配置更新上做事时再补这一步；
 //! 3. group 自身**恒 enabled**（[`crate::entry::Entry::disabled`] 对 `group: true` 恒返回
 //!    `false`），所以父组被 `disabled: true` 时组自己的 fiber 不 dispose，只有子项停。
 //!

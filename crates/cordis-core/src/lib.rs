@@ -157,7 +157,7 @@ pub use kernel::LocalSpawner;
 pub use logger::{LogLevel, LogRecord, LogSink, Logger};
 pub use plugin::Plugin;
 pub use schema::{ConfigPath, Issue, Schema, ValidationError};
-pub use service::ServiceKey;
+pub use service::{CheckContext, ServiceKey};
 
 /// `!Send` 的未来类型别名（插件 `apply` 的返回类型）：只要 trait，不带执行器。
 pub use futures_util::future::LocalBoxFuture;
