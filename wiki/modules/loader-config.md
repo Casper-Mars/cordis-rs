@@ -7,6 +7,7 @@
 1. **原始配置**：保留用户原文（支持回写）；**不放表达式**（D9）。
 2. **解析后配置**：fiber 的 `inject` 全部就绪后才求值（`docs/technical-design.md#惰性求值`）。
 3. **volatile**：仅 volatile 字段变化时提交引用并发出 `loader/volatile-update`，不触发 remount（对齐 dsh #22）。
+4. **两段式的落点（M2，K10 / API-19）**：fiber 存 raw（`crates/cordis-core/src/fiber.rs#config_raw`）与最近一次发布的有效值（`crates/cordis-core/src/fiber.rs#config_effective`）；**未激活 fiber 上的 `update` 只落 raw**（不解析、不报错），激活时（inject 就绪）才走 `internal/config` waterfall → 解析；有效值只有两个发布点——激活成功、`update` 走「重挂」分支（`Retain` 不写）。候选解析 `crates/cordis-core/src/fiber.rs#resolve_config` 是纯函数（不发布、不换 raw、不提交引用）；解析 / 导出 / 回写 / 引用枚举只经 `crates/cordis-core/src/config.rs#ConfigOps`（D-M2-13，`spawn_plugin` 时由 `P::Config` 构造）。
 
 ## schema 引擎（`cordis-core::schema` + `cordis-core-macros`）
 

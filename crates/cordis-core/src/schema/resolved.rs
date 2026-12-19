@@ -53,6 +53,12 @@ impl ResolvedConfig {
         self.typed.clone().downcast::<T>().ok()
     }
 
+    /// 类型化配置的类型擦除句柄（fiber 交给 `apply`；loader 交给 `ConfigOps` 的
+    /// `export` / `simplify` / `volatile_refs`，不必知道具体配置类型）。
+    pub fn typed_any(&self) -> Rc<dyn Any> {
+        self.typed.clone()
+    }
+
     /// 普通值指纹（volatile 路径是固定哨兵）。
     pub fn ordinary(&self) -> &Value {
         &self.ordinary

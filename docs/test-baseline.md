@@ -107,6 +107,28 @@
 | S-SCH-07 | volatile 路径约束：祖先 volatile / 数组 / 字典值 / 字典键 / union / tuple 下的 volatile 都报错 | 已移植 | `crates/cordis-core/tests/schema.rs` `s_sch_07_*` |
 | S-SCH-08 | derive 往返：`validate(raw) → to_raw()` 等于简化后的 raw；未知字段不被吞掉 | 已移植 | `crates/cordis-core/tests/schema.rs` `s_sch_08_*`（手写 impl 的往返与未知字段）+ `crates/cordis-core/tests/derive_config.rs`（`#[derive(Config)]` 的往返 / 元数据 / volatile / lazy 递归 / 手写 `impl Schema` / 两条导入路径 / `#[serde(flatten)]` 保留未知字段） |
 
+### 2.5 配置访问与两段式（K10 / API-19）：`scripts/cordis-config-access.spec.ts` 4 条 + T-VOL-06 / T-LV-12 面
+
+**状态（2026-12-18，m2_dev_twostage）**：上游 4 条逐条处置如下（不适用的一面写明原因）；实现 `crates/cordis-core/src/fiber.rs`（两段式）与 `crates/cordis-core/src/config.rs`（`ConfigOps` 类型擦除接缝）。判据：`docs/tech/m2-config-loader-design-v1.0.md` §6.2 / §7.1.1（API-19）/ §8.1；parity K10 / P7。
+
+| 上游用例（`scripts/cordis-config-access.spec.ts`） | 处置 | 原因 / Rust 落点 |
+| --- | --- | --- |
+| `keeps raw and running references unchanged while resolving valid or invalid candidates` | 已映射 | `crates/cordis-core/tests/fiber_state.rs` `config_access_raw_and_running_references_survive_candidate_resolution`：候选解析不发布、不换 raw、不改运行中的 volatile 引用（候选与运行中的引用是两个槽）；非法候选带 `$.value` 路径报 `ValidationError`；`apply` 只跑一次 |
+| `uses the canonical fiber through registry wrappers and retains raw input without updating` | 部分映射 + 不适用的一面 | 不适用：Rust 没有 registry wrapper（`Fiber` 的 `Clone` 共享同一个 canonical cell）与不带重挂的 `rawConfig` 写口（raw 只经 `Fiber::update` 进来；`rawConfig = …` 的等价写口归 loader 卡的 entry 更新路径）。可映射的两面：`config_access_pending_raw_update_is_retained_until_injection`（raw 更新不写有效值；`resolve_config` 走 `internal/config` 钩子）与 `config_access_resolve_config_runs_only_the_config_hook`（`resolve_config` 不发布任何字段） |
+| `publishes updates through registry wrappers to the canonical fiber` | 已映射 | `config_access_update_publishes_through_the_canonical_fiber`：`update` 经同一个 fiber 句柄发布新 raw / effective，重挂后的 `apply` 收到新配置 |
+| `retains a pending raw update until its injection is available` | 已映射 | `config_access_pending_raw_update_is_retained_until_injection`：Pending 上的 `update` 只落 raw（不解析、无有效值），inject 就绪激活后发布 |
+
+| 本卡的基线面 | 状态（2026-12-18） | 落点 / 说明 |
+| --- | --- | --- |
+| T-VOL-06（递归 lazy schema 只对提供的数据解析） | 已移植（既有，schema 面） | `crates/cordis-core/tests/volatile_config.rs` `t_vol_06_recursive_lazy_schemas_resolve_only_supplied_data`；本卡的惰性解析在 fiber 层另由 `config_access_pending_updates_do_not_resolve_and_activation_resolves_once` 钉（未激活更新 0 次 `validate`、激活 1 次） |
+| T-LV-12 的「只经配置钩子解析、不 patch entry 上下文」面 | 配置钩子面已落；volatile 提交与 entry 上下文面归后续 loader 卡 | `config_access_resolve_config_runs_only_the_config_hook`：`resolve_config` 只走 `internal/config` waterfall，不走 `internal/update`、不发布任何字段（对照：真实 `update` 会走 `internal/update`）。T-LV-12 的另一半（`loader/volatile-update`、引用替换、`loader/patch-context`）属于 loader 卡 |
+| 新增（本卡）：未激活更新不解析、激活后只解析一次 | 已落 | `config_access_pending_updates_do_not_resolve_and_activation_resolves_once`（`validate` 计数）、`config_access_pending_raw_update_is_retained_until_injection` |
+| 新增（本卡）：激活时非法配置 → `Failed` + `config.invalid`，旧有效值不被污染 | 已落 | `config_access_invalid_config_at_activation_fails_with_config_invalid`、`config_access_failed_activation_keeps_the_old_effective_value` |
+| 新增（本卡）：依赖被替换后重挂时按新依赖重新解析 | 已落 | `config_access_dependency_replacement_resolves_against_the_new_provider`（inject 依赖替换 → 收敛 → 重解析） |
+| 新增（本卡）：`ConfigOps` 五操作（schema / resolve / export / simplify / volatile_refs） | 已落 | `crates/cordis-core/tests/fiber_state.rs` `config_ops_exposes_the_five_schema_driven_operations`；实现 `crates/cordis-core/src/config.rs#ConfigOps`，`spawn_plugin` 时由 `P::Config` 构造 |
+| 保留实例分支不写有效值（M1 语义保留） | 既有用例继续绿 | `crates/cordis-core/tests/events.rs` `s_evt_06_internal_update_chain_continues_past_a_removed_hook`（Retain：effective 不变、config_revision 不推进、raw 照落） |
+| 新增（返工 #1）：配置解析失败被 dispose / 新 update 取代时不得写 error / 报 Failed | 已落 | `crates/cordis-core/tests/fiber_state.rs` `config_access_config_failure_superseded_by_dispose_reports_no_failed` / `config_access_config_failure_superseded_by_a_new_update_reports_no_failed`（清理挂起期间目标被取代；断言不 panic、不写 error、不发 Failed、状态正确） |
+
 ## 3. Loader / Include / Patch（M2）
 
 ### 3.1 `packages/boot/app-boot/tests/config-reload.spec.ts`（6 个用例）
