@@ -130,7 +130,7 @@
 | `docs/` | 本方案、账本、roadmap §4、technical-design §6、AGENTS §3/§4、契约 API-15/16/7（附录 B） | 文档同步 |
 | `wiki/` | `modules/loader-config.md` 改写（现在第一行写着「代码未落地」）、`concepts/capabilities-parity.md` 补 M2 状态、`decisions.md` 加一条 M2 落地记录（AGENTS §5 要求） | 文档同步 |
 
-**不改的**：`cordis-core` 不依赖执行器 / tokio / fs / HTTP（B1：`cargo tree -p cordis-core -e normal` 只应出现 `futures-util` / `serde_json` / `serde` / `cordis-core-macros` 与传递的 `syn/quote/proc-macro2`）；fiber 六态与 effect / 事件语义不变；事件名不变（六个 `loader/*` 是新增，不是改名）。
+**不改的**：`cordis-core` 不依赖执行器 / tokio / fs / HTTP（B1：`cargo tree -p cordis-core -e normal` 只应出现 `futures-util` / `serde_json` / `serde` / `cordis-core-macros` 与传递的 `syn/quote/proc-macro2`）；fiber 六态与 effect / 事件语义不变；事件名不变（五个 `loader/*` 是新增，不是改名）。
 
 ## 5 总体设计
 
@@ -372,7 +372,7 @@ ConfigValue = Null | Bool | Int | Float | Str(Rc<str>) | Array(Rc<Vec<ConfigValu
 | 编号 | 接口（最小签名，示意） | 语义 | 来源 | 最小里程碑 |
 | --- | --- | --- | --- | --- |
 | API-15（改准） | `Loader::entry_tree() -> &EntryTree`、`EntryTree::{create, update, remove}`、`EntryTree::{resolve, resolve_group, ensure_id, entries}`、`EntryGroup::{create, remove, update, stop}`、`Include::refresh() / flush() / stop()` | entry 树的宿主入口：**按 entry 的 id / 选项 / 位置操作**，不是「按插件对象装一个」（契约 v1.3 的 `handle.load_plugin(PluginSource, Value)` 与 entry 树模型不符，见 §11.3 U-3） | K7、L1、L2、L5、L6 | M2 |
-| API-16（改准） | `Loader::snapshot() -> Vec<EntrySnapshot>`、`Loader::entry(id) -> Option<EntrySnapshot>`、`Loader::locate(fiber) -> Option<EntryId>`、`Loader::tasks() -> Vec<TaskHandle>`、`Loader::await_ready()`；变更观察用既有事件面 `ctx.on(loader::*) ` | 配置热重读的触发点是 `Include::refresh()`（拉取式）；entry 的初始化 / 状态 / 错误可查询；变更以六个事件通知（§7.2） | L3、L6、L11 | M2 |
+| API-16（改准） | `Loader::snapshot() -> Vec<EntrySnapshot>`、`Loader::entry(id) -> Option<EntrySnapshot>`、`Loader::locate(fiber) -> Option<EntryId>`、`Loader::tasks() -> Vec<TaskHandle>`、`Loader::await_ready()`；变更观察用既有事件面 `ctx.on(loader::*) ` | 配置热重读的触发点是 `Include::refresh()`（拉取式）；entry 的初始化 / 状态 / 错误可查询；变更以五个事件通知（§7.2） | L3、L6、L11 | M2 |
 | API-21 | `fs::FileStore`、`fs::WriteOutcome`、`fs::FileError`、`fs::MemoryFileStore` | 文件访问注入（§1.3.2）；loader 唯一碰文件的方式 | L6、L8（读）/ L12 | M2 |
 | API-22 | `resolve::{PluginResolver, ScopeKey, PluginFactory, PluginId, ResolveError}`、`Loader::builtins()`（`cordis:group` / `cordis:include` 预置） | 模块解析与项目 scope（静态）；`cordis:` 内置名是数据契约 | L10（静态） | M2 |
 | API-23 | `patch::{PatchOptions, PatchResult, PatchIndex, EntryOwner, apply_patches, route_journal, ensure_ids, ensure_insert_ids}` + `patch::apply_entry_patches`（`apply_patches` 的再导出） | patch 组合算法唯一一份实现；L13 的算法部分 | L7、L13 | M2 |
@@ -389,7 +389,7 @@ ConfigValue = Null | Bool | Int | Float | Str(Rc<str>) | Array(Rc<Vec<ConfigValu
 - `loader` 服务带 `await` 拦截（L11）：`inject: { loader: { await: true } }` 的依赖方在「树里还有未完成的 import / 生命周期任务」时保持 `Pending`。M2 提供该 check（`Loader::tasks()` 非空即不就绪），拦截配置由依赖方在 `inject` 里声明 `{ "loader": { "await": true } }`，解析成 `LoaderIntercept { await: bool }`。
 - `Group` / `Include` 作为 `cordis:group` / `cordis:include` 两个内置载体：`Group` 是 `EntryGroup` 的插件壳（init 时挂 stop disposer + `update(config)`，`internal/update` 上按新配置重排）；`Include` 是 `EntryTree` 的插件壳（持久化 + 文件树）。M3 的 `plugins/group`、`plugins/include` 只是同一实现的插件包形态（§11.3 U-2）。
 
-### 7.2 事件（`loader/*` 六个，新增不是改名）
+### 7.2 事件（`loader/*` 五个，新增不是改名）
 
 | 事件 | 形态 | 参数 | 派发范围 | M2 触发点 |
 | --- | --- | --- | --- | --- |
@@ -398,7 +398,6 @@ ConfigValue = Null | Bool | Int | Float | Str(Rc<str>) | Array(Rc<Vec<ConfigValu
 | `loader/partial-dispose` | emit | `(entry, legacy, active)` | 全上下文 | entry 被 `update` 重挂前（`active = true`）、`remove` / `_reject` 时（`active = false`） |
 | `loader/config-update` | emit | 无 | 全上下文 | `Include::commit`（树侧变更进入文件 journal 前） |
 | `loader/volatile-update` | emit | `paths: Vec<ConfigPath>` | **只投给所属 fiber**（`EventScope::Filtered`） | `Entry::_commit_volatile` 提交完所有引用之后，**一次** |
-| `loader/patch-context`（同上，不重复计） | — | — | — | — |
 
 不实现：`exit`（Node 进程信号钩子，不适用）。`loader/entry-init` 的事件对象要能被监听者拿到 entry 的上下文（isolate 插件需要），因此 `Entry` 必须携带可读的 `ctx`；M2 不要求监听者能改 entry 的选项（改选项走 `EntryTree::update`）。
 
@@ -602,7 +601,7 @@ ConfigValue = Null | Bool | Int | Float | Str(Rc<str>) | Array(Rc<Vec<ConfigValu
 
 ### 8.9 Loader 观察与自 dispose 判定（L11）
 
-**事件与观察**：§7.2 的六个事件 + §7.1.2 的 `snapshot / entry / locate / tasks / await_ready`。`show_log`：只在 `entry.options.group == false` 且树的 `enable_logs` 为真时打 `apply` / `reload` / `unload` 日志（对齐 dsh 的 `showLog` 条件）。
+**事件与观察**：§7.2 的五个事件 + §7.1.2 的 `snapshot / entry / locate / tasks / await_ready`。`show_log`：只在 `entry.options.group == false` 且树的 `enable_logs` 为真时打 `apply` / `reload` / `unload` 日志（对齐 dsh 的 `showLog` 条件）。
 
 **自 dispose 的 8 分支**（`internal/plugin` 的 teardown 视图里执行；**顺序即行为**）：
 
@@ -644,7 +643,7 @@ ConfigValue = Null | Bool | Int | Float | Str(Rc<str>) | Array(Rc<Vec<ConfigValu
 2. **准备注入物**：`Rc<StdFileStore>`（或宿主自己的 `FileStore`）、`Rc<StaticResolver>`（注册项目内插件；`cordis:group` / `cordis:include` 由 loader 内置，不需注册）。**前置条件**：`base_url` 已知（它决定相对路径与 scope）。
 3. **装 Loader 插件**：`ctx.plugin(LoaderPlugin{store, resolver}, {"base_url": "..."})` → `loader` 服务就绪（有 `await` 拦截时依赖方等 `tasks()` 空）。**前置条件**：上一步的注入物都在，且 root ctx 还活着。
 4. **装配**：两条路任选 —— ① 在 loader 的树上 `create / update` entry（程序化装配）；② 挂一条 `cordis:include` 的 entry（文件装配，M2 退出条件走这条：一份含 group / include / patch / isolate 的配置）。
-5. **运行期**：更新靠 `EntryTree::update`（程序化）或 `Include::refresh`（拉取式）；观察靠 `Loader::snapshot()` + 六个事件。
+5. **运行期**：更新靠 `EntryTree::update`（程序化）或 `Include::refresh`（拉取式）；观察靠 `Loader::snapshot()` + 五个事件。
 6. **关停顺序**：`Include::stop`（最后一次 flush，未落盘的改动在这里报错）→ Loader 插件卸载（树释放、子 fiber dispose）→ 根 fiber 卸载 → `Runtime::shutdown`。**前置条件**：关停期间不要并发 `refresh()`（`stop` 置 `disposed` 后 `refresh` 是 no-op，但调用方不该依赖它）。
 
 **M2 退出条件的装配样例**（只列形状，不写文件内容以外的规范）：一份 `cordis.yaml`，含 `cordis:include` 行 + `group: true` 的子树 + 两条 `applyEntryPatches` 覆盖（一条 `insert`、一条按 id 覆盖）+ 一条 `isolate: {"demo.svc": true}` 的行 + 一条 `disabled: true` 的行；装配后断言 tree / fiber 状态 / 生效配置（T-RELOAD-01–06、T-LV-10 覆盖）。

@@ -660,10 +660,6 @@ pub struct Entry {
     subgroup: RefCell<Option<EntryGroup>>,
     subtree: RefCell<Option<EntryTree>>,
     scope_cell: ScopeCell,
-    /// entry ctx 的父指针是否已经指到当前父组（dsh 的 `Object.getPrototypeOf(ctx) === parent.ctx`）：
-    /// 构造时成立；换组（`set_parent`）后不成立，等 `loader/patch-context` 的默认终端把父覆盖指过去
-    /// 再成立。volatile-only 判定要求它成立（§8.2 第 3 步）。
-    ctx_parent_synced: Cell<bool>,
     realms: RefCell<Rc<Realms>>,
     realm_slots: RefCell<BTreeMap<String, RealmSlot>>,
     error: RefCell<Option<CordisError>>,
@@ -703,7 +699,6 @@ impl Entry {
                 subgroup: RefCell::new(None),
                 subtree: RefCell::new(None),
                 scope_cell: cell,
-                ctx_parent_synced: Cell::new(true),
                 realms: RefCell::new(realms),
                 realm_slots: RefCell::new(BTreeMap::new()),
                 error: RefCell::new(None),
@@ -712,6 +707,21 @@ impl Entry {
         // `loader/entry-init`（§7.2）：Entry 构造、fiber 未建时 emit（全上下文）。
         events::emit_entry_init(&entry.ctx(), entry.clone());
         entry
+    }
+
+    /// entry ctx 的有效父节点是不是**当前**父组的上下文（dsh 的
+    /// `Object.getPrototypeOf(ctx) === parent.ctx`；§8.2 第 3 步的 volatile-only 判据之一）。
+    ///
+    /// 直接比 [`Context::parent`]（**覆盖感知**：`ScopeCell::replace_parent` 之后走新父节点）与
+    /// `EntryGroup::ctx()` 的节点 id，不另存一份「是否同步」的标记：
+    /// - 构造时相等（entry ctx 就是挂在组 ctx 下的子节点）；
+    /// - 换组（[`Entry::set_parent`]）之后不等 —— ctx 的有效父还是旧组，直到
+    ///   `loader/patch-context` 的默认终端 `replace_parent(Some(parent.ctx()))` 指过去；
+    /// - 同一组再来一次自然还是相等（组内重排 / 对账不会被当成「换过父」）；
+    /// - 父 `Context` 已被释放（`replace_parent` 只弱持父节点）时 `parent()` 给 `None` →
+    ///   **按「不同步」处理**：让这次更新走普通重挂，不去赌一个读不到的父。
+    fn ctx_parent_synced(&self) -> bool {
+        self.ctx().parent().map(|parent| parent.id()) == Some(self.parent().ctx().id())
     }
 
     /// entry 自己的上下文（带 [`ENTRY_KEY`] 注解；父链沿 [`ScopeCell`] 的父覆盖走）。
@@ -816,7 +826,8 @@ impl Entry {
     /// 2. `disabled`（沿父链）→ `fiber.dispose()` 并返回（不碰覆盖表、不发 `partial-dispose`）；
     /// 3. 有存活 fiber（uid 在）时算 `changes`（键集合里值变了的那些：`config` 严格比较、其余键
     ///    按 nullish 等价）与 `volatile_only`（`changes` 恰为 `["config"]`、fiber 状态 `Active`、
-    ///    entry ctx 的父指针没换过、`equal_except_volatile(legacy.config, next.config, schema)`）；
+    ///    entry ctx 的有效父节点仍是当前父组（`Entry::ctx_parent_synced`）、
+    ///    `equal_except_volatile(legacy.config, next.config, schema)`）；
     /// 4. `volatile_only` → 只落 `fiber.raw_config`（**不动 effective**），
     ///    `Entry::commit_volatile` 提交引用；没有 fiber 走第 7 步；
     /// 5. `pending = volatile_only && 提交成功 ? [] : changes`；`pending` 空且 `!force` → 直接返回；
@@ -860,7 +871,7 @@ impl Entry {
             let schema = ops.as_ref().map(|ops| ops.schema());
             let volatile_only = changes == ["config"]
                 && fiber.state() == FiberState::Active
-                && self.ctx_parent_synced.get()
+                && self.ctx_parent_synced()
                 && equal_except_volatile(&config_json(&legacy), &config_json(&next), schema);
             // 4. volatile-only：只落 raw（不动 effective），尝试把引用提交给运行中的 fiber。
             let committed = volatile_only && {
@@ -952,7 +963,6 @@ impl Entry {
     ) {
         let parent = self.parent();
         self.scope_cell.replace_parent(Some(parent.ctx()));
-        self.ctx_parent_synced.set(true);
         self.apply_scope_tables(options, alive);
         if !alive {
             return;
@@ -1218,16 +1228,18 @@ impl Entry {
 
     /// 把父引用换成新组（跨组移动 / 跨树移动时由树改）。
     ///
-    /// 父组真的换了就把 `ctx_parent_synced` 清掉：此刻 entry ctx 的父覆盖还指着旧组（下一次
-    /// `loader/patch-context` 的默认终端才 `replace_parent`），volatile-only 判定不能成立
-    /// （对齐 dsh 的 `Object.getPrototypeOf(ctx) === parent.ctx`，§8.2 第 3 步）。同一组再来一次
-    /// 是空操作（组内重排 / 对账不会把子项当成「换过父」）。
+    /// 这里**只换 `parent` 这一格**：entry ctx 的父覆盖还指着旧组，下一次
+    /// `loader/patch-context` 的默认终端才 `replace_parent` 过去。于是换组之后、patch-context
+    /// 之前，`Entry::ctx_parent_synced()` 判出来是「不同步」——volatile-only 判定不能成立
+    /// （对齐 dsh 的 `Object.getPrototypeOf(ctx) === parent.ctx`，§8.2 第 3 步）。
+    ///
+    /// 同一组再来一次是空操作：判据比的是「ctx 的有效父节点」与「父组的 ctx」，组没换就是同一个
+    /// 节点（组内重排 / 对账不会把子项当成「换过父」）。
     pub(crate) fn set_parent(&self, group: EntryGroup) {
         if *self.parent.borrow() == group {
             return;
         }
         *self.parent.borrow_mut() = group;
-        self.ctx_parent_synced.set(false);
     }
 
     /// 回填 group 载体的子组（由 `EntryGroup::new` 调）。

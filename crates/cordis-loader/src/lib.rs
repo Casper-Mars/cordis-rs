@@ -28,7 +28,7 @@
 //!   与 **8 分支自 dispose 判定**（Disposed 视图，§8.9 / S-LD-05）；
 //! - [`events`]（§7.2 / API-16）：`loader/*` 的 **5 个**事件描述符与发点（`loader/entry-init`、
 //!   `loader/patch-context`、`loader/partial-dispose`、`loader/config-update`、`loader/volatile-update`；
-//!   设计 §7.2 标题的「六个」是计数口误——表里第 6 行是「同上，不重复计」，上游也只有这 5 个）；
+//!   上游也只有这 5 个）；
 //! - [`observer`]（API-16 / L11）：只读观察面 [`observer::EntryPhase`]（五态）与
 //!   [`observer::EntrySnapshot`]（id / name / group / phase / error / source / fiber；`error` 不抹旧值
 //!   直到成功、`source` 是源位置）；

@@ -1,7 +1,6 @@
 //! `loader/*` 的 5 个事件：描述符名字与发点（设计 §7.2 / §7.3；API-16；L11）。
 //!
-//! 5 个是全部（设计 §7.2 标题的「六个」是计数口误：表里第 6 行是「同上，不重复计」，上游也只有
-//! 这 5 个；`exit` 不实现）。这里逐条钉发点与范围：
+//! 5 个是全部（设计 §7.2 的表就是这 5 个；上游也只有这 5 个；`exit` 不实现）。这里逐条钉发点与范围：
 //! - `loader/entry-init`：Entry 构造、fiber 未建时 emit，全上下文；
 //! - `loader/patch-context`：waterfall，包住「换覆盖表（+ 需要时 fiber.update）」，全上下文；
 //! - `loader/partial-dispose`：emit(entry, legacy, active)，重挂前 active=true / remove / 拒绝时 active=false；
