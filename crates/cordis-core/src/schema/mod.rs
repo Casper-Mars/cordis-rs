@@ -105,6 +105,9 @@ pub use volatile::{Volatile, VolatileHandle};
 /// `Config` trait 的再导出：`use cordis_core::schema::Config;` 同时拿到 trait 与派生宏。
 pub use crate::config::Config;
 
+/// 配置适配器 `ConfigOps`（D-M2-13）的再导出（与 `cordis_core::ConfigOps` 同一类型）。
+pub use crate::config::ConfigOps;
+
 /// `#[derive(Config)]`：生成 `impl Schema` 与 `impl Config`（API-18）。
 ///
 /// 与 crate 根的 `cordis_core::Config`（trait）同名的宏 re-export；在

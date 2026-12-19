@@ -144,7 +144,7 @@ mod service;
 
 pub mod internal;
 
-pub use config::Config;
+pub use config::{Config, ConfigOps};
 pub use context::{Context, InterceptValue, Label, ServiceName};
 /// `#[derive(Config)]` 的 re-export：`use cordis_core::Config;` 同时拿到 trait 与派生宏。
 pub use cordis_core_macros::Config;
