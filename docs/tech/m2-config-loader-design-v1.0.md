@@ -575,6 +575,21 @@ ConfigValue = Null | Bool | Int | Float | Str(Rc<str>) | Array(Rc<Vec<ConfigValu
 
 **两条写回路径**见 §6.7。**alias 的两条策略各自对齐**：`stringify_entries` 关闭 alias 输出；`Include::dump` 保留共享节点 → 输出 anchor / alias。**不做** `!!js` 的输出（D9；写回时不可能出现表达式节点）。
 
+**实现口径与差异（m2_dev_yaml 实测，2026-12-18；落点 `crates/cordis-loader/src/yaml.rs` / `emit.rs` / `locate.rs`）**：
+
+- **位置口径（唯一正文；其余各处只指到这里）**：对齐 dsh 的 `seek`——`vendor/include/src/index.ts:216` 的注释「A collection is represented by the key that holds it」、`:220` 循环头 `if (isAlias(node)) node = node.resolve(document)`、`:235` 收尾 `isScalar(node) ? node.range : anchor`。给一条选项路径，返回的位置按下面四条算：
+  1. **标量**节点取它自己的起点（带 tag 的标量取「值」的起点：`!!int 16` 落到 `16` 那一列）。
+  2. **非标量**节点（集合，或**路径停在别名上**时的别名节点——收尾 `isScalar(node)` 对 Alias 为假）不取自己的起点，取 `anchor`，也就是**持有它的位置**：被映射键持有 ⇒ 那个键的起点（`config:\n  value: 1` 的 `config` 集合是 `config` 那一列，不是集合体首行，`:225`）；序列项 ⇒ 该项的起点（`:230`）；根 ⇒ 根节点自己的 range（根集合走第 4 条、根标量走第 1 条）。
+  3. **别名**只在**循环头**解析一次（`:220` 的 `node = node.resolve(document)`），路径末段不再解：**路径停在别名上**（`config: *ref1` 就是问 `config`）⇒ 按第 2 条取持有它的位置——映射值取持有它的键、序列项 / 根取别名自己；**路径穿过别名**（`config: *ref1` 再问 `config.value`）⇒ 改在**锚点定义里**继续走，落到定义里的那个节点（别名链一路穿过去）。**跳过去之后下一段取不到**时回退到跳转**前**的持有位置（dsh 的 `anchor` 只在成功下降时更新，`:223` / `:235`）：`scoped: *shared` 再问 `scoped.missing` 落回 `scoped` 键那一列，不是锚点定义里的 `shared`；序列项上的集合别名缺段时落回 `*alias` 自己（`:230`）；只有跳过去那个定义节点自己是标量时才取那个标量的位置。**键上的锚点**（`&a key: 1` 后 `other: *a` 再问 `other.x`）在模型里没有键的节点路径：实现直接返回那个键的位置，结果与 dsh 一致（dsh 解析出来的是键那个标量，`:235` 返回它的 range）。
+  4. 集合节点自己的起点：块映射按**首个键**（yaml-rust2 的 `MappingStart` marker 落在首个键之后的冒号上，所以 `Builder` 记首个键位置、不直接用 marker）、块序列取首个 `-`、flow 集合取 `[` / `{`；根块映射因此起于首个键。
+  三支位置映射（文件 / patch 覆盖 / patch 内嵌）只是前缀不同，都落到 `Document::locate` 的同一个 `seek`；`Locator::runtime`（运行时改过、还没落盘）恒 `None`。**别名不复制子树**：`Builder` 只记「别名路径 → 锚点定义」，`Document::locate` 边走边跳（每步线性扫 `nodes` 与 `alias_sites`，成本 O(路径长 × (节点数 + 别名数))，跳数上限 `MAX_ALIAS_HOPS`），别名炸弹（链式锚点 / N 键 × N 别名）不会放大 `nodes`。实现：`yaml.rs` 的 `Builder::push_value` / `start_key` / `alias` + `Document::locate` + `locate.rs` 的 `Locator`；对照用例：`tests/locate.rs` 的 `collection_positions_follow_the_dsh_seek_rule` / `aliases_follow_the_dsh_seek_rules` / `aliases_in_sequence_items_point_at_the_alias` / `cross_line_anchors_resolve_through_the_alias` / `chained_aliases_resolve_to_the_final_definition` / `root_block_mapping_starts_at_its_first_key` / `alias_bombs_do_not_expand_nodes`。
+- **带 tag 的节点取「值」的起点**：`!!int 16` 落到 `16` 那一列、`!!js foo: bar` 也落到 `foo` 那一列（dsh 的 tag 起点与这里差几列，报错读起来仍指到那个值上）。**键位与值位走同一份 tag 校验**：`!!js foo: bar`、`!custom key: v` 都报错带位置，不会因为「它是个键」漏过去；键名取原文（`!!int 0x10: v` 的键是 `"0x10"`）。**键上的锚点登记的是 core 解出来的值**（`&a 1: v` 之后 `other: *a` 是数字 `1`，值位不丢类型，与 dsh 一致；`&a key: 1` 之后是字符串 `"key"`）。
+- **别名作键**：显式键写法（`? *a` + `: v`）可用，指向标量的别名拿它的文本当键名——文本按 **JS 的 `String()`** 口径（`1.0` → `"1"`、`NaN` → `"NaN"`、`Infinity` → `"Infinity"`、`-0.0` → `"0"`；有限值只在 `1e-6 ≤ |x| < 1e21` 与 JS 一致——`|x| ≥ 1e21` 或 `0 < |x| < 1e-6` 时这里是十进制全写、JS 给指数写法（`1e21` / `1e-7`），这一档是残余差异），指向集合的别名当键报 `NonScalarKey`（模型里键只有字符串）。**隐式写法 `*a: v` 被 yaml-rust2 的 scanner 拦下**（上游 YAML 库接受这一写法）：前面没有同名锚点时报 `Unresolved alias: *a:`（注意扫出来的名字带冒号）、定义过锚点时报 `Syntax`（`simple key expect ':'`）——用例 `tests/yaml.rs::implicit_alias_keys_are_a_parser_limitation` 钉住这两种真实结果。
+- **core tag 打在不相搭的集合上**（`!!seq {…}` / `!!str [...]`）报 `InvalidTagValue`（「Cannot resolve a collection with tag …」），不是 `UnknownTag`——tag 是认识的，只是解不出值。
+- **超大整数**：十进制溢出 `i64` 落成 `Float`（JS 只有一个 number），连 `i128` 都放不下的整数由 `core_plain` 落到 `core_float`（纯数字串是合法浮点字法），同样是 `Float`。
+- **形状错各报一条（带位置、取第一条）**：重复键（`Map keys must be unique: <key>`）、非标量键（`Map keys must be scalars`）、多文档（`Source contains multiple documents`）、自引用 / 循环 alias（`Alias refers to an anchor that has not finished parsing`）——上游 YAML 库同样拒这几类。
+- **写回形状**：字符串一律单引号（键也是），含控制字符（换行 / 制表符）的走双引号加转义；dsh 的 js-yaml 只在必要时加引号 ⇒ 写回字节不保证与 dsh 一致，读回语义一致（L8 的处置是「可改形态」）。浮点写成能往返的最短形态（`1.0` 不写 `1`，否则读回会变 `Int`）。
+
 ### 8.8 模块解析与项目 scope（L10 静态）
 
 1. `cordis:` 前缀 → `loader.builtins[name[7..]]`（M2 预置 `cordis:group`、`cordis:include`）；没有 → `ModuleNotFound`。**差异注记（2026-12-18，m2_dev_seams）**：Rust 实现 `resolve::Builtins` 的键是**完整 specifier**（`cordis:group` / `cordis:include`），不是 `name[7..]` 的 suffix —— 以 `docs/embedding-contract.md` API-22 为准；理由：内置名是数据契约，profile 里写的就是 `cordis:include`，键与配置字面量一致。
@@ -617,7 +632,9 @@ ConfigValue = Null | Bool | Int | Float | Str(Rc<str>) | Array(Rc<Vec<ConfigValu
 
 **YAML 依赖的选型判据（四条都要满足，缺一条就换或自建薄解析层）**：① YAML 1.2 core；② 节点起始位置（行 / 列）与错误位置；③ tag / anchor / alias 可观察（区分 `!!js` 与未知 tag）；④ 序列化支持「关闭 alias 输出」与「保留共享节点输出 alias」两种模式。**候选**：`saphyr` / `saphyr-parser` 一族（YAML 1.2、事件带 marker）。M2 的第一步前置就是用它跑一个最小解析 spike 验证 ①–④（§11.1 A-1），不过就按 §11.4 的退出条件处置。
 
-**CI 增加**：`cargo test -p cordis-loader`（新）、`cargo tree` 三条断言（写进 `Makefile` 的 `ci` 目标或 `scripts/`，谁加都行，但必须有门禁）、`make lint-wiki` 仍跑。
+**选型已定（2026-12-18，m2_dev_yaml 的 spike）**：`yaml-rust2` **0.13.2**（只取解析面，MIT OR Apache-2.0，纯 Rust）。四条判据的实测：① **通过**——YAML 1.2 事件解析器（plain 标量原样给文本，core schema 由 loader 自己按 1.2 core 解：`yes` 是字符串、`0123` 是十进制 123、`0o17` = 15、`0x1F` = 31、`0b101` 是字符串）；② **通过**——`parser::MarkedEventReceiver` 给每个事件的 `Marker`（字符下标 + 行 / 列），`ScanError::marker()` 给错误位置（`- id: a\n  name: [\n` 报 3:0 → 1 基 `$file:3:1`）；列按 UTF-16 由 `yaml::LineMap` 从字符下标换算；③ **通过（且是选它的理由）**——`Event` 带 `Tag { handle, suffix }` 区分 `!!js` / `!!binary` / `!custom`，`scanner::Token` 额外给 `Anchor(名字)` / `Alias(名字)`：`saphyr-parser` 只给 anchor 编号、scanner 不公开，`Alias *x must follow its anchor` 与 `Unresolved alias: *x` 这两条文案就只能靠扫源码猜；④ **不通过**——两个候选的 `YamlEmitter` 都不输出 anchor / alias（`Yaml::Alias(_) => Ok(())` 静默丢掉；`saphyr` 只有双引号开关、没有行宽）。④ **已由 loader 自建的 emitter 满足**（m2_dev_yaml 第二段，2026-12-18 落地）：`crates/cordis-loader/src/emit.rs` 的 `stringify(value, options, policy)` 一个骨架，`AliasPolicy::Expand`（`stringify_entries`）**不输出 alias**、`AliasPolicy::Preserve`（`dump_include`）对共享节点输出 `&ref1` / `*ref1`，`lineWidth` 默认 80、`-1` 关折叠；④ 的可观察性由 `crates/cordis-loader/tests/emit.rs` 的 6 条断言守住（S-YML-04）。为什么自建而不是换 crate：D-M2-19 的 alias 策略依赖 `ConfigValue` 的 `Rc` 身份，第三方 emitter 的值模型装不下共享节点——解析侧一门标准（YAML 1.2 事件语法）交给 crate，写回侧 ~200 行的引号 / 折行 / alias 开关是我们自己的；`.json` 走同一条解析。
+
+**CI 增加**：`cargo test -p cordis-loader`（新；已被 `cargo test --workspace` 覆盖）、`cargo tree` 三条断言、`make lint-wiki` 仍跑。**门禁已落（2026-12-18，PR #23 合进 feature 时带的）**：`cargo tree` 三条断言（含 `cargo tree -p cordis-loader -e normal` 无 tokio / 无 fs crate）外加 §9.1 的代码面 grep 一条，都由 `scripts/check-deps.sh` 落；跑 `bash scripts/check-deps.sh` 即可（`m2_dev_yaml` 的 `yaml-rust2 0.13.2` 在允许面内）。
 
 ### 9.2 宿主接线顺序（只写顺序与前置条件）
 
@@ -756,7 +773,7 @@ ConfigValue = Null | Bool | Int | Float | Str(Rc<str>) | Array(Rc<Vec<ConfigValu
 | U-2 | `group` / `include` 的载体在 M2 落、插件包在 M3；roadmap §5 写的「group、include 插件」与 M2 工作项 5 有重叠 | **已决（负责人 2026-12-18）：归属 M2，M3 只做插件包形态**；roadmap v0.5 §5 / §9 已改 | 已落 roadmap v0.5 与 wiki D16 |
 | U-3 | 契约里 API-15 / API-16 的签名（`handle.load_plugin(PluginSource, Value)`）与 loader 的 entry 树模型对不上 | CTO 在契约 v1.4 里定稿 | 改用本方案 §7.1.2 的 entry 树面；建议措辞见附录 B 第 5 条 |
 | U-4 | 账本待补 S13–S19：本方案已把 S14 / S15 / S16 定掉（§6.1），**S13 / S17 / S18 / S19 要随实现补齐** | 实现者：`docs/parity-schema.md` 就地加行，且**必须与实现同批提交**（缺行不算完成） | 施工时补齐；已定的四条先落 v0.2 的行 |
-| U-5 | YAML crate 的具体选型（名字 + 版本） | 实现者按 §9.1 判据在 spike 之后定 | 判据写死；选型进 PR 描述与账本 |
+| U-5 | YAML crate 的具体选型（名字 + 版本） | **已决（实现者，2026-12-18，m2_dev_yaml 的 spike）：`yaml-rust2` 0.13.2，只取解析面**；①②③ 实测通过；④ 两个候选的 emitter 都不过（不输出 anchor / alias），改由 loader 自建的 emitter 满足——本段（m2_dev_yaml 第二段，2026-12-18）已落地并实测可观察：`crates/cordis-loader/src/emit.rs` 的 `AliasPolicy` 一个开关，`tests/emit.rs` 6 条；四条判据的实测结论见 §9.1 | 判据写死；选型进 PR 描述与账本 |
 
 ### 11.4 退出条件（方案级 kill criteria）
 

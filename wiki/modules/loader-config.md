@@ -32,6 +32,13 @@
 - **模块解析走注入接口**：`PluginResolver`（`crates/cordis-loader/src/resolve.rs#PluginResolver`）由宿主注入，`scope_of` 从 base 目录向上找项目标记得 `ScopeKey`；`StaticResolver`（`crates/cordis-loader/src/resolve.rs#StaticResolver`）是静态注册表实现，按 scope 缓存解析结果、**失败不缓存**。`cordis:group` / `cordis:include` 两个内置名是数据契约（`crates/cordis-loader/src/resolve.rs#Builtins`），其余 `cordis:*` 报 `ModuleNotFound`。
 - **错误位置指到 name**：只有「这个 name 本身找不到」才是 `ModuleNotFound`（`crates/cordis-loader/src/resolve.rs#ResolveError`），entry 把它报在 `name` 位置；相对路径找不到时错误里的 `name` 仍是原 specifier，不是解析出来的绝对路径。其它错误走 `Other`，不扣「找不到」的帽子。
 
+## YAML 方言与源码位置 / alias 两条策略
+
+- **方言**：YAML 1.2 core（`yes` / `on` 是字符串、`0123` 是十进制 123）；`.json` 与 `.yaml` / `.yml` 走**同一条解析**。`!!js` 是认识的 tag 但**不求值**（D9）：报 `config.expression_unsupported` 并带源位置。位置 1 基行、列按 UTF-16 code units。入口 `crates/cordis-loader/src/yaml.rs#parse_entry_yaml`，位置与报错形状是 `crates/cordis-loader/src/yaml.rs#SourceLocation` 与 `crates/cordis-loader/src/yaml.rs#format_location`（`file:line:column`）。
+- **两条写回路径只差一个 alias 开关**（D-M2-19）：`stringify_entries`（entry 列表 / patch 片段）**不输出 alias**，重复结构写全；`Include::dump` 的序列化面**保留共享**，同一 `Rc` 节点第二次出现写 `*alias`、首次带 `&anchor`。两条都走同一个骨架 `crates/cordis-loader/src/emit.rs#stringify`，策略是 `crates/cordis-loader/src/emit.rs#AliasPolicy`——不各写一份，否则写回形状会漂移。序列化自建：YAML crate 的 emitter 不输出 anchor / alias（选型见 `docs/tech/m2-config-loader-design-v1.0.md#§9.1`）。
+- **位置链三支**（`Entry::get_location` 的数据层，entry 树那张卡接上）：文件本身 `crates/cordis-loader/src/locate.rs#Locator::file`、patch 覆盖（父 entry 的 `config.patches[i]`）`crates/cordis-loader/src/locate.rs#Locator::patch_override`、patch 内嵌（`insert` / `config` 前缀）`crates/cordis-loader/src/locate.rs#Locator::patch_embedded`；**运行时改过、还没落盘的值没有位置**（`crates/cordis-loader/src/locate.rs#Locator::runtime`）。
+- **别碰**：写回不产出 `!!js`（D9）；整数与浮点分开存（`crates/cordis-loader/src/value.rs#ConfigValue` 的 `Int` / `Float` 不互变，账本 S21）；`cordis-loader` 不出现 `std::fs`（不变式 6）。位置口径对齐 dsh 的 `seek`（标量取自己的起点、非标量取「持有它的位置」；别名只在循环头解析——路径停在别名上取持有它的位置，穿过去才落到锚点定义里，且是惰性改写不复制子树），规则正文只在 `docs/tech/m2-config-loader-design-v1.0.md#位置口径` 一处，这里不重抄；别名作键只支持显式键写法（`? *a`），隐式 `*a: v` 被 yaml-rust2 的 scanner 拦下（与上游的方言差异，用例 `crates/cordis-loader/tests/yaml.rs#implicit_alias_keys_are_a_parser_limitation` 钉着）。
+
 ## 验收（M2，issue #3）
 
 - 含 group/include/patch/isolate 的示例配置正确装配。

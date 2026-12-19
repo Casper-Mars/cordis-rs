@@ -1,22 +1,37 @@
 //! # cordis-loader
 //!
 //! Cordis V4 的**装载层**（M2）：entry 树 / patch / include / YAML / 解析 / 观察，以及宿主注入的
-//! 两个接缝 —— 文件访问（API-21）与模块解析（API-22）。
+//! 两个接缝 —— 文件访问（API-21）与模块解析（API-22）。已落地六面：
+//!
+//! - [`fs`]（API-21）：文件访问接缝 [`fs::FileStore`] 与 [`fs::MemoryFileStore`]；
+//! - [`resolve`]（API-22）：模块解析接缝 [`resolve::PluginResolver`] / [`resolve::StaticResolver`]、
+//!   内置名 [`resolve::Builtins`] 与 [`resolve::resolve_name`]；
+//! - [`value`]：共享配置值 [`value::ConfigValue`]（`Rc` 共享节点、整数与浮点分开存、到
+//!   `serde_json::Value` 的边界转换显式）；
+//! - [`yaml`]：YAML 1.2 core 解析（`.json` 走同一条解析）、1 基行 / 列且列按 UTF-16 的源码位置、
+//!   `!!js` 只识别不求值（`config.expression_unsupported`）；
+//! - [`emit`]：两条写回路径共用的 serializer 骨架——[`emit::stringify_entries`] 不输出 alias，
+//!   [`emit::dump_include`] 保留共享节点输出 `&anchor` / `*alias`，差别只有 [`emit::AliasPolicy`] 一个开关；
+//! - [`locate`]：选项路径到源位置的三支（文件 / patch 覆盖 / patch 内嵌）+ 「运行时改过还没落盘」无位置。
 //!
 //! ## 定位与边界
 //!
 //! - **不直接碰文件系统**（不变式 6）：读整文件与写整文件都走注入的 [`fs::FileStore`]；默认实现是
-//!   `cordis_runtime::StdFileStore`，测试用 [`fs::MemoryFileStore`]。本 crate 里不出现任何文件系统调用。
+//!   `cordis_runtime::StdFileStore`，测试用 [`fs::MemoryFileStore`]。本 crate 里不出现任何文件系统调用；
+//!   解析与写回也只吃字符串与文件名。
 //! - **模块解析也是注入接口**（L10 静态部分）：[`resolve::PluginResolver`]（`scope_of` / `resolve`）
 //!   由宿主给，本模块提供静态注册表实现 [`resolve::StaticResolver`]（按项目 scope 缓存解析结果、
 //!   失败不缓存）；`cordis:` 内置名是数据契约（[`resolve::Builtins`]，M2 预置 `cordis:group` /
 //!   `cordis:include`），[`resolve::resolve_name`] 是「内置名 → 相对路径 → 宿主解析器」的优先级入口。
 //!   找不到只有「这个 name 本身找不到」才是 [`resolve::ResolveError::ModuleNotFound`]（报在 entry 的
 //!   `name` 位置）。
-//! - **已落地两面**（m2_dev_seams）：`fs`（API-21）与 `resolve`（API-22）；entry 树 / patch /
-//!   include / YAML / 观察与 `Loader` 服务留给同一里程碑的后续卡。
+//! - **整数与浮点分开存**：`1` 与 `1.0` 不互变（设计 §6.7 / D-M2-19、账本 S21）。
+//! - **不做表达式**（D9）：`!!js` 是认识的 tag，但这里直接拒绝并给位置，不求值、也不产出表达式节点；
+//!   写回路径也没有产出表达式的路径。
 //! - 写整文件带 `expected` 是「文件赢 + 冲突上报」的原子比较并写：不带预条件的写会静默覆盖外部编辑，
 //!   冲突就观察不到（设计 §1.3.2）。
+//! - **还没做的**：entry 树 / patch / include / 观察与 `Loader` 服务（同一里程碑的后续卡，
+//!   `Entry::get_location` 会拿 [`locate::Locator`] 接上）。
 
 #![deny(missing_docs)]
 #![deny(missing_debug_implementations)]
@@ -24,5 +39,9 @@
 // 本 crate 只做纯数据与注入接缝，不碰裸指针。
 #![forbid(unsafe_code)]
 
+pub mod emit;
 pub mod fs;
+pub mod locate;
 pub mod resolve;
+pub mod value;
+pub mod yaml;

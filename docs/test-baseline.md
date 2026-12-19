@@ -178,6 +178,36 @@
 | S-RES-02 | 已移植（2026-12-18） | 同文件：同 scope 命中缓存（`lookups` / `cache_hits` 可观察）、不同 scope 不共享、失败不缓存且登记后重试成功、`scope_of` 向上找项目标记（无标记退 base 目录）、`Builtins` 键是完整 specifier（不是 suffix）的断言、无目录成分的相对 base 按 `.` 算（`relative_base_without_a_directory_component_resolves_against_dot`） |
 | S-FS-01 | 部分移植（FileStore 分支已落；`flush()` 的 `loader.persistence` 归 Include 卡） | `crates/cordis-loader/tests/fs.rs`（读 / 写 / 不存在 / 只读 / Stale，`MemoryFileStore`；另有 `fail_next_read` 一次性读失败与「Stale 先于只读」优先序）与 `crates/cordis-runtime/tests/file_store.rs`（`StdFileStore` 同一套断言 + 「Stale 先于只读」） |
 
+### 3.6 YAML 方言与源码位置（`scripts/cordis-entry-yaml.spec.ts` 6 条 + `scripts/cordis-loader-rc9.spec.ts` 2 条）
+
+`scripts/cordis-entry-yaml.spec.ts`（6 条，parity L8 / L9）：
+
+| # | 上游用例（行为） | 本仓库落点 | 状态 |
+| --- | --- | --- | --- |
+| 1 | `reads scalars under the YAML 1.2 core schema`：`0b101` 是字符串、`0o17` = 15、`0x1F` = 31、`yes` 是字符串、日期是字符串、空文档是 undefined | `crates/cordis-loader/tests/yaml.rs`：`core_scalars_follow_yaml_1_2_core`、`yaml_1_1_booleans_and_octal_are_not_applied`、`empty_document_is_not_a_value` | 已移植（空文档 → `Ok(None)`，对应 dsh 的 undefined） |
+| 2 | `rejects unknown tags`：`!!binary` / `!custom` | `unknown_tag_reports_the_first_problem_with_position` | 已移植（dsh 那边是 warning，这里按设计边界当致命错、取第一条） |
+| 3 | `locates parse errors`：语法错 / 未解析 alias / alias 在锚点之前，各带行列 | `syntax_error_reports_the_first_problem_with_position`、`unresolved_alias_reports_position`、`alias_before_its_anchor_reports_its_own_message` | 已移植（1 基行 + UTF-16 列；错因文案照搬 dsh） |
+| 4 | `reads and writes !!js scalars as expression nodes` | — | **不适用**（D9 不做配置表达式）：读侧 `!!js` 按 `config.expression_unsupported` 报错并给位置（`expression_tag_is_recognized_but_never_evaluated`）；写侧没有表达式节点可输出 |
+| 5 | 重复引用全写（`aliasDuplicateObjects: false`，写回不出 alias） | `crates/cordis-loader/tests/emit.rs`：`stringify_entries_never_outputs_aliases`、`dump_include_keeps_shared_nodes_as_anchor_and_alias` | 已移植（两条策略各一例，见 S-YML-04） |
+| 6 | 折行（`lineWidth` 默认 80、`-1` 关折叠） | `line_width_folds_long_strings_and_minus_one_disables_it` | 已移植（折完读回来仍是同一份值） |
+
+`scripts/cordis-loader-rc9.spec.ts` 的 2 条 YAML 用例：
+
+| 上游用例 | 本仓库落点 | 状态 |
+| --- | --- | --- |
+| `parses YAML 1.2 core scalars and locates syntax errors` | `syntax_error_reports_the_first_problem_with_position`（`0x10` → 16，语法错报 `{ line: 3 }`） | 已移植（列是 1 基 UTF-16，上游那条只断言行） |
+| `locates an unresolved alias as a parse error` | `unresolved_alias_reports_position` 第二段（行 3 列 11，`stage = parse`） | 已移植 |
+
+**S-YML 状态与落点**（设计 §10.1）：
+
+| 编号 | 状态 | 落点 |
+| --- | --- | --- |
+| S-YML-01 | 已移植 | `crates/cordis-loader/tests/yaml.rs`：`core_scalars_follow_yaml_1_2_core`、`yaml_1_1_booleans_and_octal_are_not_applied`、`floats_and_string_styles_are_distinguished`、`scalar_positions_are_one_based_with_utf16_columns` |
+| S-YML-02 | 已移植 | 同文件：`syntax_error_reports_the_first_problem_with_position`、`unknown_tag_reports_the_first_problem_with_position`、`expression_tag_is_recognized_but_never_evaluated`、`empty_document_is_not_a_value`、`tagged_keys_are_validated_like_values`（`!!js` 与未知 tag 的**键**同样报错带位置）、`core_tags_on_mismatched_collections_are_value_errors`；`crates/cordis-loader/src/yaml.rs` 内单测 `the_unknown_anchor_wording_is_pinned`（钉住 yaml-rust2 的 alias 错文案，判据收成一处常量） |
+| S-YML-03 | 已移植 | 同文件：`unresolved_alias_reports_position`、`alias_before_its_anchor_reports_its_own_message`、`anchors_and_aliases_work_on_keys`（键上的锚点登记 core 解出来的值：`&a 1: v` 之后 `other: *a` 是数字 1）、`alias_key_text_follows_js_string_rules`（别名键文本按 JS `String()`）、`implicit_alias_keys_are_a_parser_limitation`（隐式 `*a: v` 被 yaml-rust2 的 scanner 拦下：`Unresolved alias: *a:` / `Syntax`） |
+| S-YML-04 | 已移植 | `crates/cordis-loader/tests/emit.rs`：`stringify_entries_never_outputs_aliases`（不输出 alias）、`dump_include_keeps_shared_nodes_as_anchor_and_alias`（`&anchor` / `*alias` 且读回同一共享身份）、`both_paths_share_one_serializer_and_differ_only_in_the_alias_switch`（D-M2-19：差别只有 alias 开关） |
+| S-YML-05 | 已移植（数据层） | `crates/cordis-loader/tests/locate.rs`：`file_branch_seeks_into_the_document`、`patch_override_branch_maps_to_the_parent_patches_entry`、`patch_embedded_branch_uses_the_insert_or_config_prefix`、`runtime_edits_have_no_location`（运行时改过、还没落盘的值没有位置）、`format_location_is_file_line_column`、`collection_positions_follow_the_dsh_seek_rule`（位置口径对齐 dsh 的 `seek`：被键持有的集合取持有它的键的起点）、`aliases_follow_the_dsh_seek_rules`（路径停在别名上取持有它的键、穿过别名落到锚点定义）、`aliases_in_sequence_items_point_at_the_alias`（序列项上的别名取别名自己）、`cross_line_anchors_resolve_through_the_alias`、`chained_aliases_resolve_to_the_final_definition`（链式别名）、`root_block_mapping_starts_at_its_first_key`、`alias_bombs_do_not_expand_nodes`（别名炸弹不放大 `nodes`）；**`Entry::get_location` 本体随 entry 树那张卡**，本段给的是它能直接接上的数据层映射 |
+
 ## 4. HMR 与配置监听（M3）
 
 ### 4.1 `packages/boot/hmr/tests/modules.spec.ts`（16 个用例）
