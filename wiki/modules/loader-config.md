@@ -65,8 +65,9 @@
 - **位置链三支**（`Entry::get_location` 的数据层，entry 树那张卡接上）：文件本身 `crates/cordis-loader/src/locate.rs#Locator::file`、patch 覆盖（父 entry 的 `config.patches[i]`）`crates/cordis-loader/src/locate.rs#Locator::patch_override`、patch 内嵌（`insert` / `config` 前缀）`crates/cordis-loader/src/locate.rs#Locator::patch_embedded`；**运行时改过、还没落盘的值没有位置**（`crates/cordis-loader/src/locate.rs#Locator::runtime`）。
 - **别碰**：写回不产出 `!!js`（D9）；整数与浮点分开存（`crates/cordis-loader/src/value.rs#ConfigValue` 的 `Int` / `Float` 不互变，账本 S21）；`cordis-loader` 不出现 `std::fs`（不变式 6）。位置口径对齐 dsh 的 `seek`（标量取自己的起点、非标量取「持有它的位置」；别名只在循环头解析——路径停在别名上取持有它的位置，穿过去才落到锚点定义里，且是惰性改写不复制子树），规则正文只在 `docs/tech/m2-config-loader-design-v1.0.md#位置口径` 一处，这里不重抄；别名作键只支持显式键写法（`? *a`），隐式 `*a: v` 被 yaml-rust2 的 scanner 拦下（与上游的方言差异，用例 `crates/cordis-loader/tests/yaml.rs#implicit_alias_keys_are_a_parser_limitation` 钉着）。
 
-## 验收（M2，issue #3）
+## 验收（M2，issue #3；2026-12-19 已收口）
 
-- 含 group/include/patch/isolate 的示例配置正确装配。
-- volatile 与惰性解析用例跑通。
+- 含 group/include/patch/isolate 的示例配置正确装配 —— 判据：`crates/cordis-runtime/tests/e2e.rs`（fixture 在 `crates/cordis-runtime/tests/fixtures/m2-e2e/`：`cordis.yaml` 含 `cordis:include` 行 + `group: true` 子树 + 两条 patch 覆盖 + `isolate` 行 + `disabled` 行）。用例走 §9.2 的宿主接线顺序（`Runtime` → `LoaderPlugin` → 挂一条 `cordis:include` entry 走文件装配），断言树形状 / fiber 状态 / 生效配置与共享 isolate realm 的台账，再走一次 `Include::refresh()` 与 §9.2 第 6 步的关停顺序。
+- volatile 与惰性解析用例跑通 —— 用例组：T-VOL-01–10、T-DIFF-01–11、T-LV 的 Rust 映射组、两段式 `config_access_*`、T-RELOAD-01–06（逐组落点见 `docs/test-baseline.md` §3.9）。
 - 表达式已定不做（D9）；若 profile 静态展开后不可维护，评估构建期生成器（工具链侧，`docs/roadmap.md#M2`）。
+- `docs/test-baseline.md` 的 M2 各组都有「已移植 / 不适用 / 部分映射」状态与落点，没有遗留的「待移植」项；设计附录 B 的 B1–B8 已逐条对账。

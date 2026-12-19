@@ -834,6 +834,8 @@ ConfigValue = Null | Bool | Int | Float | Str(Rc<str>) | Array(Rc<Vec<ConfigValu
 ## 附录 B · 要同步的文档与改法
 
 > 2026-12-18 已落地：B1（roadmap §4 / §5 / §9 / §11，v0.5）、B7 的 wiki 模块页与 `docs/decisions.md`（D16）；其余按本方案分配给对应实现任务同批落地。
+>
+> **2026-12-19 收口**：B1–B8 全部已落，逐条对账见本节末的「B1–B8 对账（2026-12-19，m2_dev_e2e 收口）」。两处改正：① B7 说的「D16」在 `wiki/decisions.md` 已被 2026-12-18 的「M2 的范围归属」占用，M2 落地那条记为 **D17**；② 决策档案的文件是 `wiki/decisions.md`（`docs/decisions.md` 不存在）。
 
 > 原则：改设计与路线图时同步改 `docs/*.md` 与 `wiki/`（`AGENTS.md` §5）；一个提交只做一件事（`AGENTS.md` §6）。下面每条给「改哪一句 → 改成什么」。
 
@@ -888,6 +890,21 @@ ConfigValue = Null | Bool | Int | Float | Str(Rc<str>) | Array(Rc<Vec<ConfigValu
 **B8（可选）`docs/roadmap.md` §10 风险表**
 
 - 补两行：「YAML 解析器的位置 / alias 能力不满足 L8」→ 缓解：判据 + spike 先行 + S-YML 用例；「`ScopeCell` 给上下文开了可变口子」→ 缓解：只挂 entry 节点、整表替换、父链不可变（§5.3）。
+
+**B1–B8 对账（2026-12-19，m2_dev_e2e 收口；逐条给「已落 + 落点」）**
+
+| 条 | 状态 | 落点 |
+| --- | --- | --- |
+| B1 `docs/roadmap.md` §4 / §5 / §9 / §11 | 已落 | `docs/roadmap.md`：§4 补了 L8 / L10（静态）/ L12 三条、把「Loader 观察」与「组合导出」拆成两条、交付物加 `docs/parity-schema.md`；§5 组合导出有补注；§11 状态行（v0.5 写「M2 已立项」，v0.6 已改为「M2 完成」并给两条退出条件各自的判据落点）；本卡另按 B8 补 §10 两行 |
+| B2 `docs/technical-design.md` §6 crate 表 | 已落 | `docs/technical-design.md` §6：`cordis-core-macros` 一行（`Config` derive，不依赖运行时 crate）、`cordis-sdk` 行改 M3、`cordis-loader` 行补「YAML 方言与源码位置、patch 组合导出、注入的 FileStore / PluginResolver」（`cordis-runtime` 行另有 M2 的 `StdFileStore`） |
+| B3 `AGENTS.md` §3 依赖边界与目录表 | 已落 | `AGENTS.md`：§3 工作区一句写全四个成员与方向（`runtime → loader → core`、`core → core-macros`）；常用命令有 `cargo test -p cordis-loader`、`cargo tree -p cordis-loader -e normal`、`bash scripts/lint-wiki.sh`（本卡加；容器里没有 make）；§2 目录表有 `crates/cordis-core-macros/`、`crates/cordis-loader/`、`docs/parity-schema.md`、`docs/tech/m2-config-loader-design-v1.0.md`，本卡把 `crates/cordis-loader/` 行与 `crates/cordis-runtime/` 行从「2 个模块 / 后续卡落地」改准成实际落地面，并加 e2e 行 |
+| B4 `AGENTS.md` §4 不变式 6 | 已落 | `AGENTS.md` §4 第 6 条已含「loader 取文件走注入的 `FileStore` 接口（默认实现 `cordis-runtime::StdFileStore`，测试用内存实现）；`cordis-loader` 里不出现 `std::fs`；本不变式不为 loader 新增例外」 |
+| B5 `docs/embedding-contract.md` v1.4 | 已落 | 契约 v1.4：API-7 五方法、API-15 / API-16 改准为 entry 树面与观察面、§2 表补 API-18–API-24（最小里程碑 M2）、变更记录 v1.4 多条；本卡复核 API-1–API-24 与实现签名（补了一条收口记录） |
+| B6 `docs/test-baseline.md` | 已落 | `docs/test-baseline.md`：§2 / §3 的每组都有「已移植 / 不适用 / 部分映射」状态与落点，§10.1 的 S-* 编号都在清单里；本卡补齐 T-USERP / T-DUMP 两组的逐条处置，新增 §3.9（两个退出条件的判据组），并清掉「待移植」的遗留 |
+| B7 `wiki/` | 已落 | `wiki/modules/loader-config.md`（实际落点、volatile 的「引用先提交后一次事件」与「文件赢」两条红线、验收落点）、`wiki/concepts/capabilities-parity.md`（M1 / M2 已落地状态）、`wiki/decisions.md` 的 **D17**（实现层选择记 D-M2-01–28、两处 CTO 约定、可逆度）、`wiki/index.md` 的决策行改 D1–D17；没有新增 wiki 页 |
+| B8 `docs/roadmap.md` §10 风险表 | 已落 | `docs/roadmap.md` §10 补两行：YAML 解析器的位置 / alias 能力（缓解：判据写进 §9.1 + spike 先行 + S-YML-01–04 用例）、`ScopeCell` 给上下文开的可变口子（缓解：只挂 entry 节点、整表替换、父链不可变，用例钉住换表可见性） |
+
+**编号更正（B7）**：B7 原文写「加一条 D16 M2 落地（2026-12-18）」，但 `wiki/decisions.md` 的 D16 已被同日的「M2 的范围归属（负责人拍板）」占用；本卡按 **D17** 落，内容即 B7 要求的那条（实现层选择记 §7.4 的 D-M2-01–28、两处 CTO 约定按拍板单、可逆度）。
 
 ## 附录 C · 交付物清单与落点
 

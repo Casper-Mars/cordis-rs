@@ -21,16 +21,17 @@
 | `docs/plugin-distribution.md` | 插件构建-发布-安装（Wasm Component） |
 | `docs/embedding-contract.md` | 内核库 API 最小契约（v1.4，只含 cordis-v4） |
 | `docs/embedding-compatibility.md` | 后置背景：外壳-协议-内核 + Host Ports（不在目标） |
-| `docs/roadmap.md` | 路线图 v0.4：M0–M3 + 可选扩展（目标 = cordis-v4） |
-| `docs/parity-schema.md` | schema 语义对照账本（M2，v0.2）：S1–S26 的 dsh 行为 → Rust 落法；施工时就地加行 |
+| `docs/roadmap.md` | 路线图 v0.6：M0–M3 + 可选扩展（目标 = cordis-v4；M1 / M2 已完成） |
+| `docs/parity-schema.md` | schema 语义对照账本（M2，v0.2）：S1–S34 的 dsh 行为 → Rust 落法；施工时就地加行 |
 | `docs/tech/m2-config-loader-design-v1.0.md` | M2 技术方案 v1.0：配置系统（schema / 两段式 / volatile）+ `cordis-loader`（§1.3 两处 CTO 约定、§6.1 schema、§7.1 契约面、附录 A 账本 / B 文档同步） |
 | `wiki/` | 知识层：改哪儿 / 别碰哪儿 / 为什么。入口 `wiki/index.md`；锚点 `路径#符号`，`make lint-wiki` 校验 |
 | `scripts/lint-wiki.sh` | wiki 自检脚本 |
 | `scripts/check-deps.sh` | 依赖边界门：§5.2 三条 tree 断言（core / cordis-core-macros / loader 的正常依赖无 tokio / 异步运行时 / HTTP / fs crate；macros 只有 syn / quote / proc-macro2 / unicode-ident）+ §9.1 的 grep 一条（`std::fs` / `std::process` / `std::net` 只命中 `crates/cordis-runtime/`） |
 | `crates/cordis-core/` | 内核 crate（对象模型 + 服务表 + 事件总线 + `schema` 引擎）：`src/` 13 个模块（含 `schema/`）+ `tests/` **17 个用例文件**（api_signatures / config_diff / derive_config / effect_lifecycle / events / failure_isolation / fiber_state / internal_events / liveness / ownership / plugin_events / reentrant / schema / scope / services / volatile_config / waits）+ `tests/support/` 测试驱动（实现 `LocalSpawner`）：行为基线 T-LIFE-* / T-VOL-* / T-DIFF-* / S-SCH-* / S-*、签名用例、句柄释放与驱动不变量 |
 | `crates/cordis-core-macros/` | `#[derive(Config)]` 派生宏（proc-macro；只依赖 syn / quote / proc-macro2，不依赖 core）：生成 `impl Schema` + `impl Config`（schema / validate / to_raw / volatile_refs）；由 `cordis-core` 的 crate 根与 `schema` 模块 re-export；crate 根同样 `#![deny(missing_docs)]` / `#![deny(missing_debug_implementations)]` / `#![forbid(unsafe_code)]` |
-| `crates/cordis-loader/` | 装载层 crate（M2）：`src/` 2 个模块（`fs` / `resolve`）+ `tests/` 2 个用例文件（fs / resolve）：`FileStore` 注入接缝（API-21）与 `PluginResolver` / `StaticResolver` / `cordis:` 内置名（API-22，`cargo tree -p cordis-loader -e normal` 无异步运行时 / fs crate）；entry 树 / patch / include / YAML / 观察由后续卡落地 |
-| `crates/cordis-runtime/` | 执行器 crate（`src/` 3 个模块 + `lib.rs`）：`Runtime` / `RuntimeBuilder` / `RuntimeHandle`（API-9、API-10）、`RuntimeConfig`（API-11）、Logger 门面的 sink 接线与 `log_level` 阈值（本仓库唯一依赖 tokio 的地方）；`tests/` 4 个用例文件（api_signatures / exec / logging / hello）+ `tests/support/` |
+| `crates/cordis-loader/` | 装载层 crate（M2，已全部落地）：`src/` 16 个模块 + `lib.rs`（`fs` / `resolve` / `value` / `yaml` / `emit` / `locate` / `isolation` / `group` / `include`（其下的 `journal` 子模块）/ `entry` / `tree` / `events` / `observer` / `loader` / `patch` + `util`）+ `tests/` 19 个用例文件（树 / 组 / include 与 journal / patch / YAML / emit / locate / entry / 错误码 / isolate / 观察面 / 自 dispose / volatile 更新 / value / fs / resolve）：`FileStore` 注入接缝（API-21）、`PluginResolver` / `StaticResolver` / `cordis:` 内置名（API-22）、entry 树与 8 分支自 dispose（API-15 / API-16）、`cordis:group` / `cordis:include` 载体、YAML 1.2 core 与源码位置、patch 组合算法与归属索引（API-23，`cargo tree -p cordis-loader -e normal` 无异步运行时 / fs crate） |
+| `crates/cordis-runtime/tests/e2e.rs` + `tests/fixtures/m2-e2e/` | **M2 退出条件 ① 的示例装配**：一份 `cordis.yaml`（`cordis:include` 行 + `group: true` 子树 + 两条 patch 覆盖 + `isolate` 行 + `disabled` 行）+ 它引用的 `demo-plugin.yaml`，按 §9.2 的宿主接线顺序在 `Runtime` 上装配，断言树形状 / fiber 状态 / 生效配置，再走一次 `Include::refresh()` 与 §9.2 第 6 步的关停顺序（库内 fixture，不引 CLI） |
+| `crates/cordis-runtime/` | 执行器 crate（`src/` 4 个模块 + `lib.rs`）：`Runtime` / `RuntimeBuilder` / `RuntimeHandle`（API-9、API-10）、`RuntimeConfig`（API-11）、Logger 门面的 sink 接线与 `log_level` 阈值、`StdFileStore`（API-24，本仓库唯一依赖 tokio 与唯一直接碰 `std::fs` 的地方）；`tests/` 6 个用例文件（api_signatures / e2e / exec / file_store / hello / logging）+ `tests/support/` + `tests/fixtures/m2-e2e/` |
 | `crates/cordis-runtime/examples/hello.rs` | **hello plugin 示例**：一份 hello plugin 定义（声明依赖 `hello.formatter` / 提供 `hello.greeter` 服务 / 监听 `hello/ping` 事件 / 卸载清理 effect）+ `run()` 走完「建 Runtime → 装载 → 补依赖 → 触发事件 → 卸载 → 关 Runtime」；`cargo run -p cordis-runtime --example hello` 打印观察面；`tests/hello.rs` 用 `#[path]` 收它进来做断言（卸载后监听 0 条、effect 清空、服务退出表、清理闭包写了日志） |
 | `Makefile` / `rust-toolchain.toml` / `.github/workflows/ci.yml` | 人用的 make 入口、工具链 pin、CI（lint / test 两个 job） |
 | `AGENTS.md` | 本文件：Agent/贡献者导航与规则 |
@@ -46,12 +47,14 @@ cargo doc --workspace --no-deps                         # 文档门：rustdoc �
 cargo build --workspace                                 # 构建各 workspace 成员的 lib 单元（拒绝项：`missing_docs` / `missing_debug_implementations` / `forbid(unsafe_code)`，见本文件 §3 末尾）；示例与测试不在这条里编
 cargo build --workspace --all-targets                   # 连示例与测试一起编译（hello 示例的编译面就是这条；`cargo test --workspace` 也会编它）
 cargo test -p cordis-core                               # 行为基线（T-LIFE-* / S-*）、签名用例（API-*）、句柄释放（ownership）与驱动不变量（liveness）
-cargo test -p cordis-runtime                            # 执行器（S-EXEC / S-FAIL-02）、签名用例与 hello plugin 示例测试
+cargo test -p cordis-runtime                            # 执行器（S-EXEC / S-FAIL-02）、签名用例、hello 示例与 M2 退出条件 ① 的示例装配（tests/e2e.rs）
 cargo test --workspace                                  # 全量回归：core + core-macros + loader + runtime 的用例与 doctest
 cargo run -p cordis-runtime --example hello             # hello plugin 示例：装载 → 触发事件 → 卸载 → 打印清理观察面
 bash scripts/check-deps.sh                              # 依赖边界门：core / core-macros / loader 的正常依赖无 tokio / 异步运行时 / HTTP / fs crate，且 std::fs / std::process / std::net 只命中 crates/cordis-runtime/（§5.2 三条 tree + §9.1 的 grep；需要 cargo）
 cargo test -p cordis-loader                             # loader：entry 树 / patch / include / YAML / 解析 / 观察
+cargo tree -p cordis-loader -e normal                   # 依赖边界：loader 不得依赖 tokio / 异步运行时 / HTTP / fs crate
 make lint-wiki                                          # 仓库根 wiki/ 与 wiki/index.md 锚点存活（不需要 toolchain）
+bash scripts/lint-wiki.sh                               # 同上，容器里没有 make 时直接跑脚本
 git log --oneline -10
 ```
 

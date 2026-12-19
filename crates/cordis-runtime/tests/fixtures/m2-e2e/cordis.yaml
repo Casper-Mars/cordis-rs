@@ -1,0 +1,41 @@
+# M2 退出条件 ①（设计 §9.2 第 4 步的文件装配）的示例装配。
+# 宿主在 loader 的树上挂一条 `cordis:include` entry 指向本文件（base_url = /proj/cordis.yaml），
+# 本文件自身含：一条 `cordis:include` 行 + 一个 `group: true` 子树 + 一条 `isolate` 行 +
+# 一条 `disabled: true` 行；两条 patch 叠在 include 行的 `config.patches` 上（一条 `insert`、
+# 一条按 id 覆盖已有行的 `config`）。
+- id: incl
+  name: cordis:include
+  config:
+    path: ./demo-plugin.yaml
+    patches:
+      - insert:
+          - id: extra
+            name: demo-worker
+            config:
+              value: 100
+      - id: demo
+        config:
+          value: patched
+- id: group
+  name: cordis:group
+  group: true
+  config:
+    - id: worker-a
+      name: demo-worker
+      config:
+        value: 1
+    - id: worker-b
+      name: demo-worker
+      config:
+        value: 2
+- id: shared
+  name: demo-worker
+  isolate:
+    demo.svc: demo-shared
+  config:
+    value: 3
+- id: napping
+  name: demo-worker
+  disabled: true
+  config:
+    value: 4

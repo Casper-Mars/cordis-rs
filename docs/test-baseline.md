@@ -5,6 +5,7 @@
 > 状态图例：`待移植`（Rust 侧尚未实现）、`已移植`。移植目标为「同行为断言」，不要求同代码结构。
 > **范围说明（2026-12-17 收口）**：本项目目标 = 重写 dsh 的 Cordis V4，M1 只做 §1（T-LIFE-01–11）。§3.2 的 profile / bootstrap 用例与 `packages/boot/*` 来源（user patches、config-dump、profile reconciliation）属 dsh 产品层，**不属本项目目标**（见 roadmap §8）；§2 的表达式相关用例已随 D9 作废（见 parity §7 第 6 条）。
 > 来源路径均在 `deepseek-harness/`（vendor 基线 commit 见 `vendor/README.md`）。
+> **M2 收口（2026-12-19）**：M2 范围内的 §2、§3 每组都有「已移植 / 不适用 / 部分映射」状态与落点，没有遗留的「待移植」M2 项；M2 两个退出条件的判据组见 §3.9。§4（HMR）与 §5（CLI / app-boot 辅助）仍是 M3 / M6 的清单。
 
 ## 1. 生命周期与 Effect（最高优先级，M1）
 
@@ -203,6 +204,26 @@
 
 > 源文件共 19 个 `it`；上表列出直接覆盖 loader/patch/表达式/失败恢复的核心用例，其余 profile/bootstrap 用例归 M6。
 
+**状态（2026-12-19，m2_dev_e2e 收口）**：T-USERP 组是 dsh `packages/boot/app-boot` 的 **user patch 层**（profile / launcher 的层叠 patch 文件，属 dsh 产品层 → D14 / `docs/roadmap.md` §8 移出目标）；其中与 loader / patch / 两段式有对应关系的那半逐条处置如下，**本组没有待移植项**。
+
+| ID | 状态 | 落点 / 不适用理由 |
+| --- | --- | --- |
+| T-USERP-01 | **不适用** | 「保留 `!!js` 表达式节点」随 D9 作废（`docs/parity.md` §7 第 6 条）；user patch 文件层属 dsh profile（D14）。patch 列表在 Rust 侧住在 include 行的 `config.patches` 上，由 S-PATCH-01–03 覆盖 |
+| T-USERP-02 | 部分映射 | 「插入的相对名锚定在 patch 所属文件」= include 子树的 base 换成 include 文件自身：`crates/cordis-loader/tests/include.rs` 的 `include_resolves_path_against_base_url_and_rebases_children_on_the_include_directory`；「断言名保持字面量」= patch 的 `name` 不符跳过：`crates/cordis-loader/tests/patch.rs` 的 `a_matching_name_still_applies_the_patch` / `skipped_patches_warn_structured_messages_and_leave_no_keys` |
+| T-USERP-03 | 已映射 | 读失败 / 非法 YAML / 非顶层数组 / 条目非对象都带 `stage` 与位置报出来：`crates/cordis-loader/tests/include.rs` 的 `initial_load_reports_read_parse_and_validate_failures_with_stages_and_locations`（`loader.config_file{stage=read\|parse\|validate}`） |
+| T-USERP-04 | **不适用** | 「嵌套行 `!!js` 属于该行 fiber」随 D9 作废；`!!js` 在 YAML 层按 `config.expression_unsupported` 拒掉：`crates/cordis-loader/tests/yaml.rs` 的 `expression_tag_is_recognized_but_never_evaluated` |
+| T-USERP-05 | 部分映射 | 「等 inject 就绪后再解析」= 两段式惰性解析：`crates/cordis-core/tests/fiber_state.rs` 的 `config_access_pending_updates_do_not_resolve_and_activation_resolves_once`、`config_access_dependency_replacement_resolves_against_the_new_provider`；`!!js` 重解析不适用（D9） |
+| T-USERP-06 | **不适用** | `disabled` 只认布尔（`crates/cordis-loader/tests/entry.rs` 的 `validate_options_reports_every_rejected_field`），`!!js` 在 YAML 层就拒（D9）；「update 后重算」那半由 `crates/cordis-loader/tests/tree.rs` 的 `disabling_disposes_the_fiber_and_reenabling_starts_a_new_one` 覆盖 |
+| T-USERP-07 | **不适用** | profile reconciliation 属 dsh 的 profile 层（D14 / `docs/roadmap.md` §8） |
+| T-USERP-08 | **不适用** | 「无 launcher root Include 的 context」是 dsh launcher 的 profile 形态（D14） |
+| T-USERP-09 | 部分映射 | 观察面的 `error` 口径（不抹旧值直到成功、恢复后清掉）：`crates/cordis-loader/tests/loader.rs` 的 `snapshot_reports_phase_error_source_and_fiber`；`remove` 对已不在本组的条目是空操作：`crates/cordis-loader/tests/self_dispose.rs` 的 `upstream_keeps_adopted_entries_and_does_not_report_file_driven_removal_or_owner_teardown` |
+| T-USERP-10 | 部分映射 | 「配置被拒保留旧配置、有效编辑可重试」= T-RELOAD-05：`crates/cordis-loader/tests/include.rs` 的 `a_schema_rejection_keeps_the_previous_fiber_config_and_a_valid_edit_retries`；「未变失败 entry 报 warning」属 dsh boot 层（D14） |
+| T-USERP-11 | **不适用** | 「entry 移除期间 settle 的 activation failure 上报」是 dsh boot 层的 entry 生命周期编排（D14）；可映射的那半（被取代的失败不写 error）在 `crates/cordis-core/tests/fiber_state.rs` 的 `config_access_config_failure_superseded_by_dispose_reports_no_failed` |
+| T-USERP-12 | **不适用** | 「等待移除插件释放资源」需要删除插件身份的入口（hmr / 动态后端，M3）；M2 的 `Fiber::plugin_registered` 恒为 `true`：`crates/cordis-core/tests/plugin_events.rs` 的 `plugin_registered_stays_true_without_a_removal_path` |
+| T-USERP-13 | 部分映射 | 「id 覆盖 + insert」= S-PATCH-01 / S-PATCH-02 与 `crates/cordis-runtime/tests/e2e.rs`（两条 patch 叠加的示例装配，见 §3.9）；「环境变量 `!!js` 插值」不适用（D9） |
+| T-USERP-14 | **不适用** | 用户 patch 层属 dsh profile（D14）；空 patch 列表的零效果在 `crates/cordis-loader/tests/patch.rs` 的 `file_entries_are_deep_cloned_and_detached_even_with_no_patches` |
+| T-USERP-15 | **不适用** | profile 相关（D14） |
+
 ### 3.3 `packages/boot/app-boot/tests/config-dump.spec.ts`（6 个用例）
 
 | ID | 用例 | 目标 |
@@ -214,10 +235,25 @@
 | T-DUMP-05 | 默认 warn sink 为每跳过 patch 一行 stderr | M2 |
 | T-DUMP-06 | 缺失/不可解析/非数组 base config → fail loud | M2 |
 
+**状态（2026-12-19，m2_dev_e2e 收口）**：T-DUMP 组是 dsh 的 `--dump-config`（CLI，D14 不做；「不启动树输出生效配置」的库级出口在 M3）。算法那半（同一套 patch 组合）已在 M2 落地并复用，打印 / 分层那半随 CLI 一起移出。**本组没有待移植项**。
+
+| ID | 状态 | 落点 / 不适用理由 |
+| --- | --- | --- |
+| T-DUMP-01 | 部分映射 | 「按序组合 + 标注来源与 patches」= API-23 的 `PatchResult` / `PatchIndex`：`crates/cordis-loader/tests/patch.rs` 的 `patches_override_in_order_and_the_later_patch_owns_the_key`、`index_owners_cover_file_patch_and_embedded_slots`；「打印」属 CLI / 库级出口（D14 / M3）；「原样打印 `!!js`」不适用（D9，`docs/parity.md` L13 已记账） |
+| T-DUMP-02 | **不适用** | 行合并是 dump 打印层的分段口径，随 CLI 一起移出（D14）；库级出口在 M3 |
+| T-DUMP-03 | 部分映射 | 「所有层组合为单一扁平 patch 列表」= 组合算法只有一份（D-M2-21）：`crates/cordis-loader/tests/patch.rs` 的 `apply_entry_patches_is_the_same_implementation_as_apply_patches` + `flatten_meta`；boot 与出口在 M3 |
+| T-DUMP-04 | 部分映射 | 「目标行缺失的 patch 告警并继续组合」= `crates/cordis-loader/tests/patch.rs` 的 `skipped_patches_warn_structured_messages_and_leave_no_keys`；「层标签」是 dsh profile 的层概念（D14） |
+| T-DUMP-05 | **不适用** | 默认 warn sink 每跳过一行打 stderr 是 CLI 形态（D14）；Rust 侧 `Warn` 的默认实现是空操作 `no_warn()`，loader 的日志走 `ctx.logger("loader")`（M1 门面） |
+| T-DUMP-06 | 已映射 | 缺文件 / 不可解析 / 非数组 base config 都 fail loud 带 `stage`：`crates/cordis-loader/tests/include.rs` 的 `initial_load_reports_read_parse_and_validate_failures_with_stages_and_locations` |
+
 ### 3.4 Include 持久化与 patch 写出
 
-- `packages/host/directory-picker-auto/tests/loader-composition.spec.ts`：`T-LOADERCOMP-06` — terminal debounced-write failure 在 teardown owner 处重新抛出（M2/M3）。
-- `packages/boot/plugin-manager/tests/patch.spec.ts`：保留注释/表达式/无关配置/最后覆盖；缺失 patch 文件创建并追加在 insert 后；name 断言覆盖；读失败不把目录覆盖成配置；最后匹配 named override 更新；M2/M3。
+**状态（2026-12-19，m2_dev_e2e 收口）**：这两条上游来源都在 dsh 的宿主插件包（`packages/host/directory-picker-auto` / `packages/boot/plugin-manager`，属 dsh 产品层 → D14）；可映射的那半在 M2 的 Include / patch 面上逐条处置如下，**没有待移植项**。
+
+| 上游用例 | 状态 | 落点 / 不适用理由 |
+| --- | --- | --- |
+| `T-LOADERCOMP-06`（terminal debounced-write failure 在 teardown owner 处重新抛出） | 部分映射 | 「写失败在收尾处报出来」= `Include::flush()` / `stop()` 抛 `loader.persistence` 且保留未落盘改动：`crates/cordis-loader/tests/include_persist.rs` 的 `other_write_failures_restore_the_batch_and_throw_persistence_errors`、`unsaved_edits_survive_a_missing_or_invalid_file_and_clear_after_recovery`、`read_only_file_changes_survive_until_a_writable_retry_succeeds`（S-FS-01 / S-FS-04）；debounce 是 M3 的 hmr 面 |
+| `patch.spec.ts`（保留注释 / 表达式 / 无关配置 / 最后覆盖；缺失 patch 文件创建并追加在 insert 后；name 断言覆盖；读失败不把目录覆盖成配置；最后匹配 named override 更新） | 部分映射 | 「无关配置保留 + 最后覆盖 + name 断言」= S-PATCH-01（`crates/cordis-loader/tests/patch.rs` 的 `patches_override_in_order_and_the_later_patch_owns_the_key`、`a_matching_name_still_applies_the_patch`、`patch_options_accessors_mirror_entry_options_and_keep_extra`）；「读失败不覆盖」= T-RELOAD-02（`crates/cordis-loader/tests/include.rs` 的 `an_invalid_edit_keeps_the_last_good_tree_warns_and_the_next_valid_edit_applies`）；「保留注释」**不适用**（写回是结构化 dump，`ConfigValue` 不带注释，见 `crates/cordis-loader/src/emit.rs#stringify`）；「表达式」不适用（D9）；「缺失 patch 文件创建并追加在 insert 后」与「最后匹配 named override 更新」是 dsh plugin-manager 的目录布局（D14） |
 
 **状态（2026-12-19，m2_dev_include 第 2 段 + 第 3 段）**：`scripts/cordis-include-journal.spec.ts` 的 10 条里，数据层的两条由 entry tree 卡覆盖（`crates/cordis-loader/tests/tree.rs`），其余由本卡的 Include 接线覆盖（`crates/cordis-loader/tests/include_persist.rs`）；`Include` 的 journal 规则在 `crates/cordis-loader/src/include/journal.rs`（数据层，`tests/include_journal.rs`），读写循环 / 写回 / `flush` / `stop` 在 `crates/cordis-loader/src/include.rs#Include`。
 
@@ -349,6 +385,17 @@
 
 **Rust 侧口径**（API-23 的落地形状，详见 `docs/embedding-contract.md`）：`PatchOptions` 与 `EntryOptions` 一样以原始对象形状承载（`id` / `name` / `config` / `group` / `disabled` / `inject` / `isolate` / `intercept` / `extra` + `insert`）；`Warn = Rc<dyn Fn(&str, &[&str])>`（结构化 message + 字段，默认空实现 `no_warn()`）；`apply_patches` 不修改输入 `data`，但 `config` 覆盖时 `ensure_ids` 生成的 id 落在 `patches` 自身（对齐上游）；`PatchIndex::file_owned(id, Option<&str>)` 的 `None` 对应上游的 `null` key（条目整体）。`Journal` 是**保序唯一表 newtype**（内部有序 Vec，`insert` 同 id 原位替换内容、保留首次插入序；`get` / `get_mut`（就地改一条记录：对账删冲突键、改 `parent` / `created` 用）/ `remove` / `iter` / `len` / `is_empty`；合并规则 `mergeRecords` 仍归 Include 卡），`JournalRecord` / `JournalChanges` / `EntryParent` 与它一起在 `cordis_loader::patch` 里只有一份，Include 卡接同一份（本卡不写 journal 的文件读写）。上游 `flatten` 的等价物 `pub(crate) flatten_meta` / `FlatMeta`（`parent` / `options` / `path`，`path` 最后一段是所属列表里的位置）也留在 patch 模块，供 Include 的 record / merge / reconcile 复用，不另写一份。`ensure_ids` / `ensure_insert_ids` 的种子混入进程内调用计数与本切片地址（独立调用不得到同一串 id）；`next_random` 放进 crate 内部 `util` 模块，由 entry 树与 patch 共用（匿名 id 随机源只有一份）。
 
+
+### 3.9 示例装配（M2 退出条件 ①）与退出条件 ② 的用例组
+
+**状态（2026-12-19，m2_dev_e2e）**：M2 的**两个退出条件**（设计 §10.1 的验收判定 / roadmap §4 的退出条件）各有一条可复现的判据：
+
+| 退出条件 | 判据 | 落点 |
+| --- | --- | --- |
+| ① 一份含 group / include / patch / isolate 的示例配置正确装配 | 示例 fixture + 一次性装配用例，走 §9.2 的宿主接线顺序：`Runtime::builder(RuntimeConfig).build()` → `root_context()` → 注入 `Rc<MemoryFileStore>` / `Rc<StaticResolver>` → `ctx.plugin(LoaderPlugin, {"base_url": "…"})` → 挂一条 `cordis:include` entry 走文件装配。断言三类：**树形状**（include 行 / `group: true` 子树 / 两条 patch 的 insert 行与按 id 覆盖后的选项 / disabled 行）、**fiber 状态**（普通行 `Active`、disabled 行不启动且观察态 `Disabled`、`cordis:group` 与 `cordis:include` 载体 `Active`）、**生效配置**（patch 覆盖生效、include 文件的值被读进来、`isolate` 行的共享 label 进 `Realms` 台账）；再走一次 `Include::refresh()`（只改文件里一条）断言只有那条重跑 apply、patch 被重放、共享 realm 与其它 fiber 身份不变（T-RELOAD-03 / 06 的组合场景）；最后按 §9.2 第 6 步的关停顺序收掉（`Include::stop` → Loader 插件卸载 → 根 fiber 卸载 → `Runtime::shutdown`） | fixture：`crates/cordis-runtime/tests/fixtures/m2-e2e/cordis.yaml`（主文件）与 `demo-plugin.yaml`（include 行引用的文件）；用例：`crates/cordis-runtime/tests/e2e.rs`（`the_sample_configuration_assembles_with_the_expected_tree_fiber_states_and_effective_config`、`refreshing_the_included_file_remounts_only_the_edited_row_and_replays_the_patches`、`shutdown_follows_the_inline_order_from_include_stop_to_runtime_shutdown`） |
+| ② volatile 与惰性解析用例通过 | 五组全绿：T-VOL-01–10（§2.1）、T-DIFF-01–11（§2.2）、T-LV 的 Rust 映射组（§2.3：14 条已移植 / 6 条不适用，逐条有落点）、两段式惰性解析 `config_access_*`（§2.5）、T-RELOAD-01–06（§3.1）；判据命令 = `cargo test --workspace` 全绿（这三组所在文件都在其中） | `crates/cordis-core/tests/{volatile_config,config_diff,fiber_state}.rs`、`crates/cordis-loader/tests/{volatile_update,include,include_persist}.rs` |
+
+**为什么示例装配落在 `cordis-runtime` 的 tests 里**：§9.2 的接缝是宿主侧的（建 `Runtime`、注入 `FileStore` / `PluginResolver`、装 `LoaderPlugin`），用例需要同时拿到 `cordis_runtime` 与 `cordis_loader`；依赖方向是 `runtime → loader → core`，`cordis-loader` 的 dev-dependency 不能反向依赖 `cordis-runtime`（会绕成环），所以 fixture 与用例落在 `crates/cordis-runtime/tests/`。fixture 用 `include_str!` 读进内存 `MemoryFileStore`（测试不碰 `std::fs`，不变式 6 不开口子）；`isolate` 行用共享 label 形态（`{"demo.svc": "demo-shared"}`）而不是 `true`：只有共享 realm 会进 `Realms` 台账（`shared_label` / `shared_count` 可观察），entry 私有的 `Local` realm 没有公开读面。
 
 ## 4. HMR 与配置监听（M3）
 

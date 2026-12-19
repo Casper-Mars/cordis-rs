@@ -81,6 +81,14 @@
 - **M1 行为改准一处**：`Fiber::update` 在未激活 fiber 上改为只落原始配置、不校验（K10 的惰性），失败推迟到激活时报；契约 API-7 / API-19 的表述随之改。
 - 可逆度：高（归属与措辞；惰性解析改准属语义层，由 M1 用例的全量回归守）。
 
+## D17 M2 落地（2026-12-19）
+
+- M2 全部实现：配置系统（`Config` derive / schema / 两段式惰性解析 / volatile 提交）+ `cordis-loader`（entry 树 / group / include / patch / YAML 方言与源码位置 / 模块解析与 scope / commit 回写 / 热重读 / Loader 观察与 8 分支自 dispose）+ `cordis-runtime::StdFileStore`；两个退出条件各有可复现判据（示例装配 `crates/cordis-runtime/tests/e2e.rs`；volatile 与惰性解析用例组见 `docs/test-baseline.md#3.9 示例装配`）。
+- 实现层选择共 28 条（D-M2-01–D-M2-28）直接记在设计 `docs/tech/m2-config-loader-design-v1.0.md` §7.4，不另立 ADR；文档收口（该设计附录 B 的 B1–B8 对账、`docs/test-baseline.md` 全表状态、契约 v1.4、`docs/roadmap.md` §10 风险两行）与实现同批落盘。
+- 两处 CTO 约定按拍板单：`FileStore` 注入接口（读 / 写走宿主，`cordis-loader` 里不出现 `std::fs`，不变式 6 不开口子）与 `ScopeCell`（只挂 entry 节点、整表替换、父链与祖先覆盖链不可变）。
+- 可逆度：高（实现层；语义边界仍由 D14 / `docs/roadmap.md` §8 与 parity 条目约束）。除 `FileStore` / `ScopeCell` 两条要按设计 §1.3 / §11.4 的退出条件走（`FileStore` 长出 fs 细节 → 改 loader 内 `std::fs` + feature 并在不变式 6 写例外与代价；`ScopeCell` 无痛加入失败 → 退到「isolate / intercept 变化一律重挂」并重开一次设计）。
+- 编号说明：设计附录 B7 原本写的是「加 D16 M2 落地」，但 D16 已被 2026-12-18 的「M2 的范围归属」占用，故本条目记 D17（内容即附录 B7 要求的那条）。
+
 ## 未决问题（Open）
 
 > 2026-12-17 收口（D14）：宿主语言 / 表达式 / preset 归属 / 协议兼容均已结或移出目标；下面只留「现在真的没答案」的几条，每条写清缺什么、谁定、默认怎么走。
