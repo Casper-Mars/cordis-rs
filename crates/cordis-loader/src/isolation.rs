@@ -16,10 +16,12 @@
 //!    realm 按 `(entry, 服务名)` 记在 entry 自己身上（[`RealmSlot`]）。
 //! 2. **搬运只做判定、不做重挂**：dsh 的 `loader/patch-context` 在换表后把 `reflect.store` 里的
 //!    实现从旧 label 搬到新 label。Rust 的 `Impl` 在 `provide` 时钉住标签（K2），没有换键的
-//!    接缝，所以 M2 的等价物是「按 (旧 label, 新 label) 对每个服务名做一次搬运判定」：换表后从
-//!    entry 的 ctx 查不到新标签上的实现、且这条 entry 换表前已有 fiber 时，记一条
-//!    `expected service <name> to be implemented` 的 warn（dsh 的同一句文案）。实现留在旧标签
-//!    上，要它在新标签上生效得等重挂（L3）。
+//!    接缝，所以 M2 的等价物是「按 (旧 label, 新 label) 对每个服务名做一次搬运判定」：**旧标签上
+//!    确有实现（本卡搬不走）且标签变了** 时记一条 `expected service <name> to be implemented` 的
+//!    warn（dsh 的同一句文案）。上游 `isolate.ts:110-117` 的条件是「该符号在 store 里有实现、但
+//!    那条实现的 fiber 缺失（拿不到 delimiter、搬不了）」——Rust 没有 fiber 缺失这一态，M2 近似成
+//!    「旧标签上有实现、搬不走」；**没人 provide 过的服务不告警**（上游在 `!impl` 时直接
+//!    `continue`）。实现留在旧标签上，要它在新标签上生效得等重挂（L3）。
 //!
 //! `intercept` 表的值类型：`ConfigValue` 在边界转成 `serde_json::Value` 后包成
 //! `Rc<serde_json::Value>` 存进 [`InterceptValue`]（合并 / 解释归
@@ -96,7 +98,10 @@ impl Realms {
     }
 
     /// 拿 `(label 文本, 服务名)` 的共享标签（没有就铸造一枚），引用数 +1。
-    fn acquire(&self, label: &str, name: &str, mint: impl FnOnce() -> Label) -> Label {
+    ///
+    /// 跨树移动时 `Entry::transfer_realms` 也用它把归属在两张登记表之间搬过去（目标表已有这一格
+    /// 就沿用那枚标签，不重铸）。
+    pub(crate) fn acquire(&self, label: &str, name: &str, mint: impl FnOnce() -> Label) -> Label {
         let mut shared = self.shared.borrow_mut();
         let names = shared.entry(label.to_owned()).or_default();
         if let Some(slot) = names.get_mut(name) {
@@ -133,6 +138,17 @@ impl Realms {
     }
 }
 
+/// 换表**前**一个候选服务名的现场（搬运判定的依据，见 [`compute_swap`]）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct BeforeSwap {
+    /// 服务名。
+    pub name: String,
+    /// 换表前从 entry 的 ctx 解析到的**覆盖标签**（自己那一格 + 祖先链；没有覆盖就是 `None`）。
+    pub label: Option<Label>,
+    /// 换表前这个名字在旧标签上有没有实现（`ctx.service(name)` 能解析到，即提供方 Active）。
+    pub implemented: bool,
+}
+
 /// 一次换表的产物（[`compute_swap`] 的返回）。
 pub(crate) struct ScopeSwap {
     /// 写进 `ScopeCell::replace_isolate` 的表。
@@ -141,9 +157,9 @@ pub(crate) struct ScopeSwap {
     pub intercept: HashMap<ServiceName, InterceptValue>,
     /// 换表后的 realm 归属（存在 entry 上，供下一次换表与移除时释放）。
     pub slots: BTreeMap<String, RealmSlot>,
-    /// 换表**前**每个候选服务名的有效标签（本 entry 自己那一格 + 祖先链）：调用方换表后再查一次，
-    /// 两者不等就是「搬运判定」的对象（见模块注释第 2 条）。
-    pub before: Vec<(String, Option<Label>)>,
+    /// 换表前每个候选服务名的现场（有效标签 + 旧标签上有没有实现）：调用方换表后再查一次标签，
+    /// 标签变了且旧标签上确有实现就是「搬运判定」要告警的对象（见模块注释第 2 条）。
+    pub before: Vec<BeforeSwap>,
 }
 
 /// 算一次换表：`options` 的 `isolate` / `intercept` 两张表与换表后的归属。
@@ -232,9 +248,15 @@ pub(crate) fn compute_swap(
         }
     }
 
+    // 换表前的现场要在这里读（调用方随后就 replace_isolate / replace_intercept 了）：有效标签看
+    // 覆盖链，有没有实现看 `ctx.service(name)`（此刻还解析在旧标签上）。
     let before = candidates
         .iter()
-        .map(|name| (name.clone(), ctx.scope_label(name)))
+        .map(|name| BeforeSwap {
+            name: name.clone(),
+            label: ctx.scope_label(name),
+            implemented: ctx.service(name).is_some(),
+        })
         .collect();
 
     let mut intercept: HashMap<ServiceName, InterceptValue> = HashMap::new();

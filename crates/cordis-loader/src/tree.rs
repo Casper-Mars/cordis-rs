@@ -55,7 +55,7 @@ use crate::entry::{
     direct_entry_of, entry_of, validate_options, Entry, EntryOptions, EntryValidationError,
     BASE_URL_KEY,
 };
-use crate::group::group_factory;
+use crate::group::{group_children, group_factory};
 use crate::isolation::Realms;
 use crate::resolve::{
     resolve_name, BuiltinKind, Builtins, PluginFactory, PluginResolver, ResolveError,
@@ -465,7 +465,9 @@ impl EntryTree {
     /// 4. 源组 `unlink` → 目标组 `data` 按 `position` 插入 → 重设 `entry.parent` →
     ///    成员的 `store` 登记与 `subgroup.tree` 一起转移；
     /// 5. [`Entry::update`]（合并选项、disabled 停机 / 启动 fiber）；
-    /// 6. 上报：跨树两条（源树 remove + 目标树 create），同树一条（带 `from`）。
+    /// 6. 上报：跨树两条（源树 remove + 目标树 create），同树一条（带 `from`）。**`entry.update`
+    ///    失败（`Err(Plugin)`）也照样上报**：树已经改了（对齐 dsh 的「先改树再报」），只是 fiber
+    ///    没起来，错误原样回给调用方。
     ///
     /// # Errors
     ///
@@ -516,6 +518,7 @@ impl EntryTree {
             source.unlink(&local_id);
             target_group.insert_data_at(position, legacy.clone());
             entry.set_parent(target_group.clone());
+            let target_realms = target_tree.realms();
             for member in moved {
                 let member_id = member.options().id().unwrap_or_default().to_owned();
                 source_tree.store_remove(&member_id);
@@ -525,6 +528,8 @@ impl EntryTree {
                         subgroup.set_tree(&target_tree);
                     }
                 }
+                // realm 归属一起转移到目标树的登记表（子树与父树同一张表时是空操作）。
+                member.transfer_realms(&target_realms);
             }
         }
         let outcome = entry.update(options, false, true).await;
@@ -849,16 +854,31 @@ impl EntryGroup {
         self.sync_owner_config();
     }
 
-    /// 把组员的当前内容镜像回组 entry 的 `options.config`。
+    /// 把组员的当前内容镜像回组 entry 的 `options.config`，再**逐层向上**镜像它的那一行。
     ///
     /// dsh 里 `EntryGroup.data` 与组 entry 的 `options.config` 是**同一个数组对象**（`Group` 的
     /// config 就是它），所以 `tree.create(child, Some(groupId))` 追加的那一行自动出现在
-    /// `options.config` 里；Rust 的 `Vec` 是拷贝，不镜像的话下一次按新选项重排 children 会把
-    /// 这些行当成「新配置里没有」删掉。根组没有 owner entry，什么都不做。
+    /// `options.config` 里、给匿名子行 `ensureId` 也写在同一批对象上；Rust 的 `Vec` 是拷贝，不镜像
+    /// 的话下一次按新选项重排 children 会把追加的行当成「新配置里没有」删掉。
+    ///
+    /// 向上那一跳也是必需的：组可以嵌套，组 entry 自己也是外层组 `data` 里的一行。anonymous 子行
+    /// 的 id 是在重排时由 `ensure_id` 分配的，只改组 entry 自己的 `options.config` 的话，外层组
+    /// data 里那一行仍停在「子行没有 id」的旧版本 —— 外层下次重排（`create(row)` → 组 entry
+    /// `update(create = true)` 整份换 `options.config`）会给孙项重新 `ensure_id`，旧 id 走 remove
+    /// （fiber dispose）、新 id 走 create（新 fiber），S-LD-02「改邻居不重挂」就失效了。
+    ///
+    /// 链的尽头是根组（它没有 owner entry，直接返回）。
     fn sync_owner_config(&self) {
         let Some(owner) = self.owner_entry() else {
             return;
         };
+        // 只镜像到 **group 载体**的组 entry（`group: true`）：dsh 里只有 `Group` 的 `data` 与组
+        // entry 的 `options.config` 是同一个数组对象。Include 的子树根组也挂在 include entry 的
+        // `subgroup` 上，但它的行是文件数据，不是 include entry 的 `options.config`（那是
+        // `{ path, patches, initial }`）—— 不能往那里镜像。
+        if !owner.options().group() {
+            return;
+        }
         let rows: Vec<ConfigValue> = self
             .data()
             .into_iter()
@@ -866,7 +886,12 @@ impl EntryGroup {
             .collect();
         let mut options = owner.options();
         options.set_key("config", ConfigValue::array(rows));
-        owner.set_options(options);
+        owner.set_options(options.clone());
+        // 继续向上：owner entry 在它自己的父组 `data` 里也有一行，那一行要带上刚分配的子行 id。
+        let Some(id) = options.id().filter(|id| !id.is_empty()) else {
+            return;
+        };
+        owner.parent().replace_options(id, &options);
     }
 
     fn tree_matches(&self, tree: &EntryTree) -> bool {
@@ -1162,16 +1187,11 @@ fn members(entry: &Rc<Entry>) -> Vec<Rc<Entry>> {
     result
 }
 
-/// group 子条目的 `config` 数组（不是数组 / 没有时给 `None`）。
+/// group 子条目的 `config` 数组（不是数组 / 没有时给 `None`）：解析规则与
+/// [`group_children`] 同一份，这里只多一层 `Option`（`AnonymousIds` 用「有没有子列表」区分）。
 fn option_children(options: &EntryOptions) -> Option<Vec<EntryOptions>> {
-    match options.get("config") {
-        Some(ConfigValue::Array(items)) => Some(
-            items
-                .iter()
-                .cloned()
-                .map(EntryOptions::from_value)
-                .collect(),
-        ),
+    match options.config() {
+        Some(ConfigValue::Array(_)) => Some(group_children(options.config())),
         _ => None,
     }
 }

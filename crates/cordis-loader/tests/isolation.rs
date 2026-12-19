@@ -15,7 +15,7 @@ use cordis_core::{
 };
 use cordis_loader::entry::{Entry, EntryOptions};
 use cordis_loader::resolve::{plugin_factory, PluginFactory, StaticResolver};
-use cordis_loader::tree::{EntryTree, TreeDeps};
+use cordis_loader::tree::{EntryTree, TargetGroup, TreeDeps};
 use serde_json::{json, Value};
 
 /// 测试用的服务名（provider 提供、probe 按当前标签解析）。
@@ -103,9 +103,10 @@ impl LogSink for RecordingSink {
     }
 }
 
-/// 一棵树 + 两个探针槽（`probe` / `probe2`）+ 日志。
+/// 一棵树 + 两个探针槽（`probe` / `probe2`）+ 日志 + 解析器（子树要用同一份）。
 struct Fixture {
     tree: EntryTree,
+    resolver: Rc<StaticResolver>,
     probe: Rc<RefCell<Option<Context>>>,
     other: Rc<RefCell<Option<Context>>>,
     logs: Rc<RefCell<Vec<LogRecord>>>,
@@ -119,14 +120,18 @@ impl Fixture {
         resolver.register("provider", plugin_factory(|| Provider));
         resolver.register("probe", probe_factory(&probe));
         resolver.register("probe2", probe_factory(&other));
-        let tree = EntryTree::new(Context::root(), TreeDeps::new(resolver, "/proj/cordis.yml"))
-            .expect("tree");
+        let tree = EntryTree::new(
+            Context::root(),
+            TreeDeps::new(resolver.clone(), "/proj/cordis.yml"),
+        )
+        .expect("tree");
         let logs = Rc::new(RefCell::new(Vec::new()));
         tree.ctx().install_log_sink(Rc::new(RecordingSink {
             records: logs.clone(),
         }));
         Self {
             tree,
+            resolver,
             probe,
             other,
             logs,
@@ -381,7 +386,7 @@ fn intercept_table_is_a_layered_config_on_the_entry_node() {
 }
 
 /// L4 / S-LD-09：换表后**已存在的 fiber 立刻看见**新表（ScopeCell 的能力），不重挂 fiber；
-/// 新标签上没有实现时记一条 warn。
+/// 旧标签上确有实现、标签被改时记一条 warn。
 #[test]
 fn swapping_isolate_tables_is_visible_to_existing_fibers() {
     let fx = Fixture::new();
@@ -426,9 +431,12 @@ fn swapping_isolate_tables_is_visible_to_existing_fibers() {
         Some(2),
         "已存在的 fiber 立刻看见新表"
     );
-    assert!(fx.warnings().is_empty(), "新标签上有实现，不告警");
+    assert!(
+        fx.warnings().is_empty(),
+        "旧标签没有覆盖（None），搬运判定不适用于根回落标签 → 不告警"
+    );
 
-    // 再换到私有 realm：新标签上没有实现 → 看不到（隔离边界），记一条 warn。
+    // 再换到私有 realm：旧标签（共享 label）上确有实现、标签变了 → 看不到（隔离边界）+ 一条 warn。
     block_on(fx.tree.update(
         "c",
         opts(json!({"isolate": {"demo.svc": true}})),
@@ -445,10 +453,10 @@ fn swapping_isolate_tables_is_visible_to_existing_fibers() {
     );
 }
 
-/// S-LD-09：首次建表（entry 自己的插件还没启动）不告警；给已经活着的 fiber 换表、新标签上没有
-/// 实现时记一条 `expected service <name> to be implemented`。
+/// S-LD-09：**没人 provide 过的服务不告警**（上游 `isolate.ts:110-117` 在 `!impl` 时直接
+/// `continue`）—— 首次建表不告警，之后把标签改到别的 label 也不告警（旧标签上压根没有实现）。
 #[test]
-fn missing_implementation_warns_only_when_a_live_fiber_is_rebound() {
+fn rebinding_a_label_without_any_implementation_does_not_warn() {
     let fx = Fixture::new();
     let ghost = fx.create(json!({
         "id": "ghost",
@@ -460,6 +468,7 @@ fn missing_implementation_warns_only_when_a_live_fiber_is_rebound() {
         fx.warnings().is_empty(),
         "首次建表不告警：entry 自己的插件紧接着在 init 里启动"
     );
+    let local = ghost.ctx().scope_label("ghost.svc").expect("local label");
     block_on(fx.tree.update(
         "ghost",
         opts(json!({"isolate": {"ghost.svc": "shared-ghost"}})),
@@ -467,8 +476,123 @@ fn missing_implementation_warns_only_when_a_live_fiber_is_rebound() {
         None,
     ))
     .expect("swap label");
+    let shared = ghost.ctx().scope_label("ghost.svc").expect("shared label");
+    assert_ne!(shared, local, "标签确实换了（不是被「没变」跳过）");
+    assert!(
+        fx.warnings().is_empty(),
+        "没人 provide 过 ghost.svc → 旧标签上没有实现 → 不告警"
+    );
+}
+
+/// S-LD-09：**旧标签上确有实现、标签被改 → warn**（那份实现钉在旧标签上，本卡搬不走）。
+#[test]
+fn rebinding_a_label_with_a_live_implementation_warns() {
+    let fx = Fixture::new();
+    let live = fx.create(json!({
+        "id": "live",
+        "name": "provider",
+        "config": 4,
+        "isolate": {"demo.svc": "realm-a"}
+    }));
+    settle_entry(&live);
+    let first = live.ctx().scope_label("demo.svc").expect("realm-a label");
+    assert_eq!(live.ctx().get(&SVC).map(|value| *value), Some(4));
+    assert!(fx.warnings().is_empty());
+
+    block_on(fx.tree.update(
+        "live",
+        opts(json!({"isolate": {"demo.svc": "realm-b"}})),
+        None,
+        None,
+    ))
+    .expect("swap label");
+    let second = live.ctx().scope_label("demo.svc").expect("realm-b label");
+    assert_ne!(first, second);
     assert_eq!(
         fx.warnings(),
-        vec!["expected service ghost.svc to be implemented".to_owned()]
+        vec!["expected service demo.svc to be implemented".to_owned()],
+        "旧标签上确有实现（钉在旧标签上搬不走）→ 一条 warn"
     );
+    // 实现还在旧标签上：新标签上读不到（要它落到新标签上得等 L3 的重挂）。
+    assert_eq!(live.ctx().get(&SVC).map(|value| *value), None);
+}
+
+/// L4 / S-LD-09：跨树移动（父树 → 子树）时 realm 归属跟到目标树 —— 子树与父树本来就是同一张
+/// 共享 realm 登记表，标签不变、共享关系保持，移除时引用还回同一张表。
+#[test]
+fn moving_an_entry_across_trees_keeps_its_shared_realm() {
+    let fx = Fixture::new();
+    let inner = fx.create(json!({"id": "inner", "name": "probe2"}));
+    let subtree = EntryTree::new(
+        inner.ctx(),
+        TreeDeps::new(fx.resolver.clone(), "/proj/rows.yml"),
+    )
+    .expect("subtree");
+    assert!(
+        Rc::ptr_eq(&fx.tree.realms(), &subtree.realms()),
+        "子树从父树继承同一张共享 realm 登记表"
+    );
+
+    let full_id = block_on(subtree.create(
+        opts(json!({
+            "id": "sp",
+            "name": "provider",
+            "config": 3,
+            "isolate": {"demo.svc": "shared"}
+        })),
+        None,
+        None,
+    ))
+    .expect("create in subtree");
+    assert_eq!(full_id, "inner:sp", "子树里的 entry 完整 id 带父树路径");
+    let sp = subtree.resolve("sp").expect("sp");
+    settle_entry(&sp);
+    let shared = sp.ctx().scope_label("demo.svc").expect("shared label");
+    assert_eq!(
+        subtree.realms().shared_label("shared", "demo.svc"),
+        Some(shared)
+    );
+
+    // 父树里的同 label entry：拿到同一枚标签，看得见子树里 provider 的实现。
+    let rp = fx.create(json!({
+        "id": "rp",
+        "name": "probe",
+        "isolate": {"demo.svc": "shared"}
+    }));
+    let ctx = fx.probe.borrow().clone().expect("probe ctx");
+    assert_eq!(ctx.scope_label("demo.svc"), Some(shared));
+    assert_eq!(ctx.get(&SVC).map(|value| *value), Some(3));
+
+    // 把 rp 移进子树的根组（跨树移动）：归属跟到目标树，标签不变、共享关系保持。
+    block_on(fx.tree.update(
+        "rp",
+        opts(json!({})),
+        Some(TargetGroup::Entry("inner")),
+        None,
+    ))
+    .expect("cross-tree move");
+    assert!(fx.tree.resolve("rp").is_err());
+    let moved = subtree.resolve("rp").expect("moved entry");
+    assert!(Rc::ptr_eq(&moved, &rp));
+    assert_eq!(moved.ctx().scope_label("demo.svc"), Some(shared));
+    assert_eq!(
+        subtree.realms().shared_label("shared", "demo.svc"),
+        Some(shared)
+    );
+    assert_eq!(
+        ctx.get(&SVC).map(|value| *value),
+        Some(3),
+        "搬进子树的 probe 仍看得见同 label 上的实现"
+    );
+    assert!(fx.warnings().is_empty(), "标签没变 → 没有搬运判定");
+
+    // 引用跟着 entry 走：移掉一个还剩一个，最后一个移掉才回收。
+    block_on(subtree.remove("rp")).expect("remove rp");
+    assert_eq!(
+        subtree.realms().shared_label("shared", "demo.svc"),
+        Some(shared)
+    );
+    block_on(subtree.remove("sp")).expect("remove sp");
+    assert_eq!(subtree.realms().shared_label("shared", "demo.svc"), None);
+    assert_eq!(fx.tree.realms().shared_count(), 0);
 }

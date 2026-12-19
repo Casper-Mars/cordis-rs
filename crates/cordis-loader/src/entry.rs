@@ -14,9 +14,10 @@
 //!   `Entry::dispose_fiber`（先反注册由所属组做，见 [`crate::tree`]）。
 //! - **isolate / intercept 的 entry 级接线**（L4、S-LD-09；[`crate::isolation`]）：`update` 时按选项
 //!   换 [`ScopeCell`] 上的两张表（`isolate: true` 是 entry 私有 realm、字符串是共享 label，
-//!   `intercept` 是一层按服务名给的配置值）；换表后已存在的子上下文 / fiber 立刻看见新表，换表
-//!   前已有 fiber 且新标签上没有实现时记一条 `expected service <name> to be implemented` 的 warn。
-//!   entry 被移除时释放 realm 引用（共享 realm 没人引用就回收）。
+//!   `intercept` 是一层按服务名给的配置值）；换表后已存在的子上下文 / fiber 立刻看见新表；
+//!   **标签变了且旧标签上确有实现（本卡搬不走）** 时记一条 `expected service <name> to be
+//!   implemented` 的 warn（对上游 `isolate.ts:110-117` 的 M2 近似；没人 provide 过就不告警）。
+//!   entry 被移除时释放 realm 引用（共享 realm 没人引用就回收）；跨树移动时归属一起转移到目标树。
 //! - **group 子树**（L5；[`crate::group`]）：`update` 对 `group: true` 的 entry 按新选项重排子项
 //!   （父组 disabled → 子项一起停），组自己的 fiber 不重启。
 //! - **错误码**（设计 §7.3）：选项校验失败→`loader.entry_invalid`（[`EntryValidationError::to_cordis_error`]），
@@ -32,7 +33,9 @@ use std::fmt;
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 
-use cordis_core::{Context, ContextKey, CordisError, ErrorCode, Fiber, ScopeCell};
+use cordis_core::{
+    Context, ContextKey, CordisError, ErrorCode, Fiber, Label, ScopeCell, ServiceName,
+};
 use serde_json::Value;
 
 use crate::group::group_children;
@@ -634,8 +637,9 @@ fn check_field(
 /// `fiber` 是插件 fiber（停用 / 移除后保留已 dispose 的句柄，状态可查）；`subgroup` 是 group
 /// 载体的子组（同树；由 `EntryGroup::new` 回填）；`subtree` 是子树载体（跨树边界；由
 /// `EntryTree::new` 回填）；`ctx` 是带 [`ENTRY_KEY`] 注解的 entry 上下文；`scope_cell` 是
-/// 挂在该节点上的覆盖板（isolate / intercept 两张表 + 父覆盖，API-20）；`realms` 是树的共享
-/// realm 登记表（`GlobalRealm` 的引用与回收），`realm_slots` 是这条 entry 自己的 realm 归属。
+/// 挂在该节点上的覆盖板（isolate / intercept 两张表 + 父覆盖，API-20）；`realms` 是当前所在树的
+/// 共享 realm 登记表（`GlobalRealm` 的引用与回收；跨树移动时由 `transfer_realms` 换到目标树的），
+/// `realm_slots` 是这条 entry 自己的 realm 归属。
 pub struct Entry {
     ctx: Context,
     options: RefCell<EntryOptions>,
@@ -644,7 +648,7 @@ pub struct Entry {
     subgroup: RefCell<Option<EntryGroup>>,
     subtree: RefCell<Option<EntryTree>>,
     scope_cell: ScopeCell,
-    realms: Rc<Realms>,
+    realms: RefCell<Rc<Realms>>,
     realm_slots: RefCell<BTreeMap<String, RealmSlot>>,
     error: RefCell<Option<CordisError>>,
 }
@@ -683,7 +687,7 @@ impl Entry {
                 subgroup: RefCell::new(None),
                 subtree: RefCell::new(None),
                 scope_cell: cell,
-                realms,
+                realms: RefCell::new(realms),
                 realm_slots: RefCell::new(BTreeMap::new()),
                 error: RefCell::new(None),
             }
@@ -787,12 +791,18 @@ impl Entry {
     /// （`null` 删键、顶层键重排）。调用方**必须先校验**（[`validate_options`]）；本方法不校验
     /// 选项形状。`disabled`（沿父链）命中时停掉已有 fiber 并返回；否则：
     ///
-    /// 1. 把父指针指到所在组（[`ScopeCell::replace_parent`]）；
+    /// 1. 把父指针指到所在组（[`ScopeCell::replace_parent`]；放在 `disabled` 判定之前 —— 跨组 /
+    ///    跨树移动同时 disabled 时，entry ctx 的父覆盖也要指到新组，期间祖先解析不读旧树；它不改
+    ///    fiber）；
     /// 2. 按新选项换 isolate / intercept 两张表（private 的 `apply_scope_tables`；A 段的 ScopeCell
     ///    让已存在的子上下文 / fiber 立刻看见新表）；
     /// 3. 有存活 fiber 时：group 载体按新配置重排子项（private 的 `reconcile_children`，也就是
     ///    「父组停用时子项一起停」的落点），**不重挂**配置（`loader/patch-context`、volatile、
     ///    最小重挂归后续 L3 卡）；没有 fiber 时走 private 的 `init`。
+    ///
+    /// **`_force` 本卡忽略**（对齐 dsh `update(.., force)` 的入参形状，但这里即使 `force = true`
+    /// 也不会在没有选项变化时重跑任何步骤）：`force` 的语义（dsh 的 `_patchContext([])`）归
+    /// 后续 L3 卡。调用方别以为传 `true` 能触发重挂。
     pub async fn update(
         self: &Rc<Self>,
         options: EntryOptions,
@@ -813,12 +823,14 @@ impl Entry {
         if let Some(local_id) = next.id().filter(|id| !id.is_empty()) {
             parent.replace_options(local_id, &next);
         }
+        // 父链指向新的组（entry 换组 / 跨树移动时生效；ScopeCell 的父覆盖是唯一可变接缝）。
+        // 放在 `disabled` 判定之前：移动 + 同时 disabled 的 entry 也要让 ctx 的父覆盖指到新组
+        // （期间 `base_url_of` / 祖先解析不该读旧树），这一步不改 fiber。
+        self.scope_cell.replace_parent(Some(parent.ctx()));
         if self.disabled() {
             self.dispose_fiber().await;
             return Ok(());
         }
-        // 父链指向新的组（entry 换组 / 跨树移动时生效；ScopeCell 的父覆盖是唯一可变接缝）。
-        self.scope_cell.replace_parent(Some(parent.ctx()));
         let alive = self
             .fiber
             .borrow()
@@ -839,28 +851,35 @@ impl Entry {
 
     /// 按 `options` 换 isolate / intercept 两张表（S-LD-09；[`crate::isolation`] 的换表）。
     ///
-    /// 换表后对「有效标签变了」的服务名逐个做搬运判定：新标签上查不到实现、且这条 entry 换表前
-    /// 已有 fiber（`alive`）时记一条 `expected service <name> to be implemented` 的 warn。
-    /// 首次建表（`alive = false`）不告警：这条 entry 自己的插件紧接着在 `init` 里启动，它注册的
-    /// 实现会落在新标签上。
+    /// 搬运判定（对上游 `isolate.ts:110-117` 的 M2 近似）：一条 entry 换表前在**某个覆盖标签**上
+    /// 有实现（`ctx.service(name)` 解析得到）、换表后这个名字的有效标签变了，就记一条
+    /// `expected service <name> to be implemented` 的 warn —— 那份实现被钉在旧标签上（K2），
+    /// 本卡搬不走。**没人 provide 过的服务不告警**（上游在 `!impl` 时直接 `continue`）；首次建表
+    /// （`alive = false`）也不告警：entry 自己的插件紧接着在 `init` 里启动，会在新标签上注册实现。
     fn apply_scope_tables(self: &Rc<Self>, options: &EntryOptions, alive: bool) {
         let ctx = self.ctx();
         let previous = self.realm_slots.borrow().clone();
-        let swap = isolation::compute_swap(&ctx, options, &previous, &self.realms);
+        let realms = self.realms();
+        let swap = isolation::compute_swap(&ctx, options, &previous, &realms);
         self.scope_cell.replace_isolate(swap.isolate);
         self.scope_cell.replace_intercept(swap.intercept);
         *self.realm_slots.borrow_mut() = swap.slots;
         if !alive {
             return;
         }
-        for (name, before) in swap.before {
-            if ctx.scope_label(&name) == before {
+        for before in swap.before {
+            // 覆盖标签都没变（或本来就没有覆盖）→ 没有搬运判定这回事。
+            if before.label.is_none() || ctx.scope_label(&before.name) == before.label {
                 continue;
             }
-            if ctx.service(&name).is_none() {
-                ctx.logger("loader")
-                    .warn(format!("expected service {name} to be implemented"));
+            // 旧标签上压根没有实现 → 没人 provide 过，不告警。
+            if !before.implemented {
+                continue;
             }
+            ctx.logger("loader").warn(format!(
+                "expected service {} to be implemented",
+                before.name
+            ));
         }
     }
 
@@ -876,19 +895,64 @@ impl Entry {
         Box::pin(subgroup.update(children)).await;
     }
 
+    /// 当前所在树的共享 realm 登记表（跨树移动时由 [`Entry::transfer_realms`] 换到目标树的）。
+    fn realms(&self) -> Rc<Realms> {
+        self.realms.borrow().clone()
+    }
+
     /// 放掉这条 entry 的 realm 归属：共享 realm 的引用减一（归零就回收），并把两张表清空。
     ///
     /// entry 被移除时由所属组调（先反注册再 dispose 之后）；私有 realm 随 entry 一起丢，没有引用
     /// 要还。
     pub(crate) fn release_realms(&self) {
+        let realms = self.realms();
         let slots = std::mem::take(&mut *self.realm_slots.borrow_mut());
         for (name, slot) in &slots {
             if let isolation::RealmKind::Shared(text) = &slot.kind {
-                self.realms.release(text, name);
+                realms.release(text, name);
             }
         }
         self.scope_cell.replace_isolate(HashMap::new());
         self.scope_cell.replace_intercept(HashMap::new());
+    }
+
+    /// 跨树移动时把 realm 归属交到目标树的登记表 `target`（`EntryTree::update` 的成员循环调）：
+    /// 共享格先在目标表拿同一 `(label 文本, 服务名)` 的标签（目标表已有这一格就沿用那枚、没有就
+    /// 铸造），再放掉本表的引用；标签变了就把 `ScopeCell` 的 isolate 表重写一遍（已经注册的实现
+    /// 还是钉在旧标签上，跟 `apply_scope_tables` 同一个口径）。私有格不登记在任何表里，跟着 entry 走。
+    ///
+    /// 子树从父树继承同一张登记表 ⇒ 经子树边界的跨树移动里 `target` 与当前表是同一个 `Rc`
+    /// （这里直接返回）；两棵独立构造的树之间没有移动路径，这里把归属做实，免得将来多根树时漏引用。
+    pub(crate) fn transfer_realms(&self, target: &Rc<Realms>) {
+        let source = self.realms();
+        if Rc::ptr_eq(&source, target) {
+            return;
+        }
+        let ctx = self.ctx();
+        let mut changed = false;
+        {
+            let mut slots = self.realm_slots.borrow_mut();
+            for (name, slot) in slots.iter_mut() {
+                if let isolation::RealmKind::Shared(text) = &slot.kind {
+                    let next = target.acquire(text, name, || ctx.mint_label());
+                    source.release(text, name);
+                    if next != slot.label {
+                        slot.label = next;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if changed {
+            let table: HashMap<ServiceName, Label> = self
+                .realm_slots
+                .borrow()
+                .iter()
+                .map(|(name, slot)| (Rc::from(name.as_str()), slot.label))
+                .collect();
+            self.scope_cell.replace_isolate(table);
+        }
+        *self.realms.borrow_mut() = target.clone();
     }
 
     /// 停掉已有 fiber（已 dispose 的句柄保留在 `fiber` 上，状态可查）。
