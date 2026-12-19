@@ -881,7 +881,7 @@ fn emit_warn(warn: &Warn, message: &str, fields: &[&str]) {
     (warn)(message, fields);
 }
 
-fn parent_matches(target: &EntryParent, effective: Option<&str>) -> bool {
+pub(crate) fn parent_matches(target: &EntryParent, effective: Option<&str>) -> bool {
     match target {
         EntryParent::Root => effective.is_none(),
         EntryParent::Group(group) => effective == Some(group.as_str()),
@@ -963,7 +963,11 @@ fn entry_at(entries: &[EntryOptions], path: &[usize]) -> Option<EntryOptions> {
     entry_at(&children, rest)
 }
 
-fn replace_entry_at(entries: &mut [EntryOptions], path: &[usize], value: EntryOptions) -> bool {
+pub(crate) fn replace_entry_at(
+    entries: &mut [EntryOptions],
+    path: &[usize],
+    value: EntryOptions,
+) -> bool {
     let Some((&first, rest)) = path.split_first() else {
         return false;
     };
@@ -984,7 +988,10 @@ fn replace_entry_at(entries: &mut [EntryOptions], path: &[usize], value: EntryOp
     true
 }
 
-fn detach_entry_at(entries: &mut Vec<EntryOptions>, path: &[usize]) -> Option<EntryOptions> {
+pub(crate) fn detach_entry_at(
+    entries: &mut Vec<EntryOptions>,
+    path: &[usize],
+) -> Option<EntryOptions> {
     let (&first, rest) = path.split_first()?;
     if rest.is_empty() {
         if first >= entries.len() {
@@ -1015,7 +1022,7 @@ fn find_entry_path(entries: &[EntryOptions], id: &str) -> Option<Vec<usize>> {
     None
 }
 
-/// 打平一条 entry 的归属 / 位置（上游 `journal.ts` 的 `flatten` 等价物，S-FS-02 的
+/// 打平一条 entry 的归属 / 位置（上游 `journal.ts` 的 `flatten` / `FlatEntry` 等价物，S-FS-02 的
 /// record / merge / reconcile 接同一份形状）。
 ///
 /// 这是某一刻列表的快照：
@@ -1027,11 +1034,11 @@ fn find_entry_path(entries: &[EntryOptions], id: &str) -> Option<Vec<usize>> {
 /// - `path`：从容器列表根到该条目的下标路径；最后一段就是它在所属列表里的位置
 ///   （`position`），前面几段是外层 group 的下标。
 #[derive(Clone, Debug)]
-pub(crate) struct FlatMeta {
+pub struct FlatMeta {
     /// 条目所在组的 id（顶层为 `None`）。
-    pub(crate) parent: Option<String>,
+    pub parent: Option<String>,
     /// 该条目当前的选项克隆。
-    pub(crate) options: EntryOptions,
+    pub options: EntryOptions,
     /// 从容器列表根到该条目的下标路径（最后一段是所属列表里的位置）。
     ///
     /// 这是**打平那一刻的下标快照**：列表一旦增删（`route_journal` 的 detach / place / 新增），
@@ -1045,7 +1052,7 @@ pub(crate) struct FlatMeta {
 /// 只收有非空显式 id 的条目（对齐上游 `if (options.id)`）；同 id 出现多次时后遍历到的覆盖先
 /// 遍历到的（上游也按 Map.set 覆盖）。Include 卡的 record / merge / reconcile 应复用这里的
 /// 形状与遍历口径，不另写一份。
-pub(crate) fn flatten_meta(entries: &[EntryOptions]) -> HashMap<String, FlatMeta> {
+pub fn flatten_meta(entries: &[EntryOptions]) -> HashMap<String, FlatMeta> {
     let mut result = HashMap::new();
     let mut path = Vec::new();
     flatten_meta_into(entries, None, &mut path, &mut result);
@@ -1134,7 +1141,7 @@ fn insert_at_entry_children(
     true
 }
 
-fn place_in_data(
+pub(crate) fn place_in_data(
     data: &mut Vec<EntryOptions>,
     options: EntryOptions,
     parent: Option<&str>,
@@ -1208,7 +1215,7 @@ fn write_patch_slot(patch: &mut PatchOptions, slot: EmbeddedSlot, list: Vec<Entr
     patch.set_key(slot.key_name(), ConfigValue::array(values));
 }
 
-fn apply_changes_to_entry(options: &mut EntryOptions, changes: &JournalChanges) {
+pub(crate) fn apply_changes_to_entry(options: &mut EntryOptions, changes: &JournalChanges) {
     for (key, change) in changes {
         match change {
             Some(value) => options.set_key(key, value.clone()),

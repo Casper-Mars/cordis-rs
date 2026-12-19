@@ -8,8 +8,13 @@
 //! 同父」的复用（[`crate::tree::AnonymousIds`]）、每次切树都 `apply_patches` 重放、
 //! `root.update(tree)` 的最小化重挂，以及 [`Include::refresh`]（只到「读 → 应用」这一步）。
 //!
-//! **不在本段**：journal / 三向对账 / 写回 / `flush` / 持久化（第 2 段）；drain 单飞循环 / `stop`
-//! 收尾 / disposed 后 no-op（第 3 段）；文件监听（M3）；表达式（D9）。
+//! **第 2 段落在这里**：[`journal`] 子模块 —— journal 的记录 / 合并 / 恢复（`record` /
+//! `merge_records` / `merge` / `restore`）、三向对账 `reconcile`（**文件赢**、冲突回报）与
+//! `apply_journal`（按 `EntryParent` 把 journal 叠到 entry 列表上）；记录形状 `JournalRecord` /
+//! `JournalChanges` / `EntryParent` / `Journal` 复用 [`crate::patch`] 那一份。
+//!
+//! **不在本段**：写回路径 / drain 单飞循环 / `flush` / `stop` / 持久化错误（第 3 段）；文件监听
+//! （M3）；表达式（D9）。
 //!
 //! ## 读链（§8.3 的 `_read`）
 //!
@@ -74,6 +79,8 @@ use crate::resolve::{
 use crate::tree::{AnonymousIds, EntrySourceLocate, EntryTree};
 use crate::value::ConfigValue;
 use crate::yaml::{parse_entry_yaml, Document, PathSeg, SourceLocation, YamlError};
+
+pub mod journal;
 
 /// 树侧上下文上的 Include 句柄（弱引用；树 → 上下文 → 注解 → Include → 树 不能成强环）。
 static INCLUDE_KEY: ContextKey<Weak<Include>> = ContextKey::new();

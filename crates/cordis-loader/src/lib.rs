@@ -23,7 +23,8 @@
 //!   `stage = read / parse / validate`，`!!js` 走 `config.expression_unsupported`）、缺文件时用
 //!   `initial` 写盘再读、`ensure_insert_ids`、匿名 id 复用（[`tree::AnonymousIds`]）、每次切树都
 //!   `apply_patches` 重放、`root.update(tree)` 的最小化重挂与 `Include::refresh()` 的读 → 应用；
-//!   journal / 写回 / `flush` / `stop` 归后续两段；
+//!   journal 数据模型在本模块的 [`include::journal`] 子模块（`record` / `merge_records` / `restore` /
+//!   `reconcile`（文件赢）/ `apply_journal`）；写回 / `flush` / `stop` 归第 3 段；
 //! - [`entry`]（API-15）：entry 选项 [`entry::EntryOptions`] 与校验 [`entry::validate_options`]（先校验后改树、
 //!   失败零副作用；[`entry::EntryValidationError`] 的 `formatIssues` / `Locate` 形状）、entry 节点
 //!   [`entry::Entry`]（disabled 沿父链判定、inject 合并进 fiber 依赖、按 `resolve_name` +
