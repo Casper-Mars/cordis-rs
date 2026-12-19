@@ -19,8 +19,8 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use cordis_core::{
-    Config, ConfigError, Context, CordisError, Disposer, ErrorCode, FiberState, LocalBoxFuture,
-    LocalSpawner, Plugin,
+    Config, Context, CordisError, Disposer, ErrorCode, FiberState, LocalBoxFuture, LocalSpawner,
+    Plugin, ValidationError,
 };
 use serde_json::Value;
 use support::{flag_waker, poll_once, poll_until_woken, Gate, RecordingSink, TestDriver};
@@ -65,7 +65,7 @@ impl Plugin for GatedCountingPlugin {
 struct ExplodingConfig;
 
 impl Config for ExplodingConfig {
-    fn validate(_raw: &Value) -> Result<Self, ConfigError> {
+    fn validate(_raw: &Value) -> Result<Self, ValidationError> {
         Ok(Self)
     }
 

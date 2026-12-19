@@ -19,12 +19,15 @@
 |---|---|
 | `docs/technical-design.md` | 技术方案（17 章） |
 | `docs/plugin-distribution.md` | 插件构建-发布-安装（Wasm Component） |
-| `docs/embedding-contract.md` | 内核库 API 最小契约（v1.3，只含 cordis-v4） |
+| `docs/embedding-contract.md` | 内核库 API 最小契约（v1.4，只含 cordis-v4） |
 | `docs/embedding-compatibility.md` | 后置背景：外壳-协议-内核 + Host Ports（不在目标） |
 | `docs/roadmap.md` | 路线图 v0.4：M0–M3 + 可选扩展（目标 = cordis-v4） |
+| `docs/parity-schema.md` | schema 语义对照账本（M2，v0.2）：S1–S26 的 dsh 行为 → Rust 落法；施工时就地加行 |
+| `docs/tech/m2-config-loader-design-v1.0.md` | M2 技术方案 v1.0：配置系统（schema / 两段式 / volatile）+ `cordis-loader`（§1.3 两处 CTO 约定、§6.1 schema、§7.1 契约面、附录 A 账本 / B 文档同步） |
 | `wiki/` | 知识层：改哪儿 / 别碰哪儿 / 为什么。入口 `wiki/index.md`；锚点 `路径#符号`，`make lint-wiki` 校验 |
 | `scripts/lint-wiki.sh` | wiki 自检脚本 |
-| `crates/cordis-core/` | 内核 crate（对象模型 + 服务表 + 事件总线）：`src/` 12 个模块 + `tests/` **13 个用例文件**（api_signatures / effect_lifecycle / events / failure_isolation / fiber_state / internal_events / liveness / ownership / plugin_events / reentrant / scope / services / waits）+ `tests/support/` 测试驱动（实现 `LocalSpawner`）：行为基线 T-LIFE-* / S-*、签名用例、句柄释放与驱动不变量 |
+| `crates/cordis-core/` | 内核 crate（对象模型 + 服务表 + 事件总线 + `schema` 引擎）：`src/` 13 个模块（含 `schema/`）+ `tests/` **17 个用例文件**（api_signatures / config_diff / derive_config / effect_lifecycle / events / failure_isolation / fiber_state / internal_events / liveness / ownership / plugin_events / reentrant / schema / scope / services / volatile_config / waits）+ `tests/support/` 测试驱动（实现 `LocalSpawner`）：行为基线 T-LIFE-* / T-VOL-* / T-DIFF-* / S-SCH-* / S-*、签名用例、句柄释放与驱动不变量 |
+| `crates/cordis-core-macros/` | `#[derive(Config)]` 派生宏（proc-macro；只依赖 syn / quote / proc-macro2，不依赖 core）：生成 `impl Schema` + `impl Config`（schema / validate / to_raw / volatile_refs）；由 `cordis-core` 的 crate 根与 `schema` 模块 re-export；crate 根同样 `#![deny(missing_docs)]` / `#![deny(missing_debug_implementations)]` / `#![forbid(unsafe_code)]` |
 | `crates/cordis-runtime/` | 执行器 crate（`src/` 3 个模块 + `lib.rs`）：`Runtime` / `RuntimeBuilder` / `RuntimeHandle`（API-9、API-10）、`RuntimeConfig`（API-11）、Logger 门面的 sink 接线与 `log_level` 阈值（本仓库唯一依赖 tokio 的地方）；`tests/` 4 个用例文件（api_signatures / exec / logging / hello）+ `tests/support/` |
 | `crates/cordis-runtime/examples/hello.rs` | **hello plugin 示例**：一份 hello plugin 定义（声明依赖 `hello.formatter` / 提供 `hello.greeter` 服务 / 监听 `hello/ping` 事件 / 卸载清理 effect）+ `run()` 走完「建 Runtime → 装载 → 补依赖 → 触发事件 → 卸载 → 关 Runtime」；`cargo run -p cordis-runtime --example hello` 打印观察面；`tests/hello.rs` 用 `#[path]` 收它进来做断言（卸载后监听 0 条、effect 清空、服务退出表、清理闭包写了日志） |
 | `Makefile` / `rust-toolchain.toml` / `.github/workflows/ci.yml` | 人用的 make 入口、工具链 pin、CI（lint / test 两个 job） |

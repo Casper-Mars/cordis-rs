@@ -45,6 +45,8 @@
 | T-VOL-09 | 稀疏数组空槽双向按 undefined 比较 | M2 |
 | T-VOL-10 | 不支持的 volatile 值以带路径的校验 issue 报告 | M2 |
 
+**状态（2026-12-18）**：T-VOL-01–10 已移植并通过（M2）：落点 `crates/cordis-core/tests/volatile_config.rs`（`t_vol_01_*` – `t_vol_10_*`）；实现 `crates/cordis-core/src/schema/{volatile.rs,resolve.rs,simplify.rs,node.rs}`；重复包装的类型层拒绝见 `crates/cordis-core/src/schema/volatile.rs` 的 `compile_fail` doctest（S11）。与 JS 的形态差异（普通 JSON 没有 class 实例 / 环 / undefined）在各条用例里写明。
+
 ### 2.2 来源：`scripts/loader-config-diff.spec.ts`（11 个用例）
 
 | ID | 用例 | 目标 |
@@ -60,6 +62,8 @@
 | T-DIFF-09 | 稀疏数组普通编辑双向可检出 | M2 |
 | T-DIFF-10 | 名称匹配 Object 原型属性的未知字段也参与比较 | M2 |
 | T-DIFF-11 | 无元数据序列化 schema 节点比较 | M2 |
+
+**状态（2026-12-18）**：T-DIFF-01–11 已移植并通过（M2）：落点 `crates/cordis-core/tests/config_diff.rs`（`t_diff_01_*` – `t_diff_11_*`）；实现 `crates/cordis-core/src/schema/diff.rs`（`equal_except_volatile`：不执行回调、不校验、不改输入）。
 
 ### 2.3 来源：`scripts/loader-volatile-update.spec.ts`（20 个用例）
 
@@ -87,6 +91,21 @@
 | T-LV-20 | 普通字段解析成新类实例时 remount 而非提交 | M2 |
 
 > 注：文件共 20 个 `it`（上表按行为索引；以源文件为准）。
+
+### 2.4 新增：schema 语义用例（S-SCH-01–08，M2；方案 §10.1）
+
+来源：`docs/tech/m2-config-loader-design-v1.0.md` §10.1 的「新增用例（本方案定的验收项）」；行为断言以 `docs/parity-schema.md` §1 为准。
+
+| ID | 行为断言 | 状态（2026-12-18） | 落点 |
+| --- | --- | --- | --- |
+| S-SCH-01 | 默认值填充：缺键 / null / required / intersect 沿 list[0] 找默认 | 已移植 | `crates/cordis-core/tests/schema.rs` `s_sch_01_*` |
+| S-SCH-02 | 解析错误路径与文案：`$.` / `[i]` / `[<key>]`，消息主体与账本 S2 / S13 一致 | 已移植 | `crates/cordis-core/tests/schema.rs` `s_sch_02_*` |
+| S-SCH-03 | object 非 strict 并回未知键、tuple 保留多余元素、dict 键校验 | 已移植 | `crates/cordis-core/tests/schema.rs` `s_sch_03_*` |
+| S-SCH-04 | union 按序试、intersect 严格支 + 非 strict 并回、transform 的 preserve 双输出 | 已移植 | `crates/cordis-core/tests/schema.rs` `s_sch_04_*` |
+| S-SCH-05 | `simplify`：等于默认不落盘、volatile 取快照值、dict / object / array / union 的递归口径（dict 默认比较用 strict，S10） | 已移植 | `crates/cordis-core/tests/schema.rs` `s_sch_05_*` |
+| S-SCH-06 | `loose` × `autofix` × `required` × 默认值的矩阵（方案 §6.1 的表逐行一例） | 已移植 | `crates/cordis-core/tests/schema.rs` `s_sch_06_*` |
+| S-SCH-07 | volatile 路径约束：祖先 volatile / 数组 / 字典值 / 字典键 / union / tuple 下的 volatile 都报错 | 已移植 | `crates/cordis-core/tests/schema.rs` `s_sch_07_*` |
+| S-SCH-08 | derive 往返：`validate(raw) → to_raw()` 等于简化后的 raw；未知字段不被吞掉 | 已移植 | `crates/cordis-core/tests/schema.rs` `s_sch_08_*`（手写 impl 的往返与未知字段）+ `crates/cordis-core/tests/derive_config.rs`（`#[derive(Config)]` 的往返 / 元数据 / volatile / lazy 递归 / 手写 `impl Schema` / 两条导入路径 / `#[serde(flatten)]` 保留未知字段） |
 
 ## 3. Loader / Include / Patch（M2）
 

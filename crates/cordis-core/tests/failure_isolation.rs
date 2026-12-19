@@ -16,8 +16,8 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use cordis_core::{
-    Config, ConfigError, Context, CordisError, Disposer, ErrorCode, FiberState, LocalBoxFuture,
-    LogLevel, Plugin,
+    Config, Context, CordisError, Disposer, ErrorCode, FiberState, LocalBoxFuture, LogLevel,
+    Plugin, ValidationError,
 };
 use serde_json::Value;
 use support::{RecordingSink, TestDriver, TestPlugin};
@@ -319,7 +319,7 @@ fn transition_task_panic_is_contained() {
     struct ExplodingConfig;
 
     impl Config for ExplodingConfig {
-        fn validate(_raw: &Value) -> Result<Self, ConfigError> {
+        fn validate(_raw: &Value) -> Result<Self, ValidationError> {
             Ok(Self)
         }
 
