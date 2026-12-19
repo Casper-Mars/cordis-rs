@@ -919,10 +919,15 @@ impl Entry {
     /// 跨树移动时把 realm 归属交到目标树的登记表 `target`（`EntryTree::update` 的成员循环调）：
     /// 共享格先在目标表拿同一 `(label 文本, 服务名)` 的标签（目标表已有这一格就沿用那枚、没有就
     /// 铸造），再放掉本表的引用；标签变了就把 `ScopeCell` 的 isolate 表重写一遍（已经注册的实现
-    /// 还是钉在旧标签上，跟 `apply_scope_tables` 同一个口径）。私有格不登记在任何表里，跟着 entry 走。
+    /// 还是钉在旧标签上）。私有格不登记在任何表里，跟着 entry 走。
+    ///
+    /// **这里不做搬运判定、也不告警**：搬运判定与 `expected service <name> to be implemented` 的
+    /// warn 是 `apply_scope_tables` 那一步的事（换 isolate 选项时）；跨表搬迁本身是「同一个 label
+    /// 文本在另一张登记表里找对应标签」，不是作用域语义的变更。
     ///
     /// 子树从父树继承同一张登记表 ⇒ 经子树边界的跨树移动里 `target` 与当前表是同一个 `Rc`
-    /// （这里直接返回）；两棵独立构造的树之间没有移动路径，这里把归属做实，免得将来多根树时漏引用。
+    /// （这里直接返回，今天不可观测）；两棵独立构造的树之间没有移动路径，这里把归属做实，免得
+    /// 将来多根树时漏引用。
     pub(crate) fn transfer_realms(&self, target: &Rc<Realms>) {
         let source = self.realms();
         if Rc::ptr_eq(&source, target) {

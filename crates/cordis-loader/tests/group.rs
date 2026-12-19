@@ -9,10 +9,12 @@ use std::pin::pin;
 use std::rc::Rc;
 use std::task::{Context as TaskContext, Poll, Waker};
 
-use cordis_core::{Context, CordisError, Fiber, FiberState, LocalBoxFuture, Plugin};
+use cordis_core::{
+    Context, CordisError, Fiber, FiberState, LocalBoxFuture, LogRecord, LogSink, Plugin,
+};
 use cordis_loader::entry::{Entry, EntryOptions};
 use cordis_loader::resolve::{plugin_factory, PluginFactory, StaticResolver};
-use cordis_loader::tree::{EntryTree, TreeDeps};
+use cordis_loader::tree::{EntryTree, TreeDeps, TreeError};
 use cordis_loader::value::ConfigValue;
 use serde_json::{json, Value};
 
@@ -513,4 +515,84 @@ fn nested_groups_keep_anonymous_grandchild_ids_across_outer_reconciles() {
     settle(&new_fiber);
     assert_eq!(new_fiber.state(), FiberState::Active);
     assert_ne!(new_fiber.uid(), grandchild_uid, "重新启用起的是新 fiber");
+}
+
+struct RecordingSink {
+    messages: Rc<std::cell::RefCell<Vec<String>>>,
+}
+
+impl LogSink for RecordingSink {
+    fn log(&self, record: &LogRecord) {
+        self.messages
+            .borrow_mut()
+            .push(format!("{}: {}", record.name, record.message));
+    }
+}
+
+/// L5：组自己的 `config` 里出现「id 等于该组自身（或祖先）的 entry」的行 —— 入口拒绝
+/// （`AlreadyExists`），不把 parent 链弄成环：`sync_owner_config` 的逐层回写 / `Entry::disabled`
+/// 的父链判定 / `members()` 的递归收集都会在成环的 parent 链上转不出来（这里是无限递归 / 栈溢出）。
+#[test]
+fn self_referencing_group_rows_are_rejected_without_recursion() {
+    let applied = Rc::new(Cell::new(0));
+    let resolver = example_resolver(applied.clone());
+    let tree = tree_from(&resolver);
+    let logs = Rc::new(std::cell::RefCell::new(Vec::new()));
+    tree.ctx().install_log_sink(Rc::new(RecordingSink {
+        messages: logs.clone(),
+    }));
+
+    // 组 g 的 config 里有一行 id 也是 g（自引用）：载体重排 children 时那一行被拒。
+    let id = block_on(tree.create(
+        group_options(json!([{"id": "g", "name": "example"}])),
+        None,
+        None,
+    ))
+    .expect("outer group");
+    assert_eq!(id, "g");
+    let group = tree.resolve("g").expect("group entry");
+    let fiber = group.fiber().expect("group carrier fiber");
+    settle(&fiber);
+    assert_eq!(fiber.state(), FiberState::Active, "载体没被自引用行拖死");
+    assert!(Rc::ptr_eq(&tree.resolve("g").expect("group entry"), &group));
+    assert_eq!(
+        group.parent(),
+        tree.root(),
+        "组的 parent 没被改成自己的子组"
+    );
+    assert_eq!(tree.entries().len(), 1, "自引用行没被收成子项");
+    assert!(
+        logs.borrow()
+            .iter()
+            .any(|line| line.contains("already exists")),
+        "自引用行记一条 error 日志：{:?}",
+        logs.borrow()
+    );
+
+    // parent 链没成环：常规操作照常 —— 改组的 config 加一个正常子项。
+    block_on(tree.update(
+        "g",
+        opts(json!({"config": [{"id": "a", "name": "example"}]})),
+        None,
+        None,
+    ))
+    .expect("update group config");
+    let a = tree.resolve("a").expect("a");
+    settle_entry(&a);
+    assert_eq!(a.parent(), group.subgroup().expect("subgroup"));
+
+    // 直接往组里建一条 id 等于组自身的行：动树之前就拒绝（不把 parent 指到自己、行也不进 data）。
+    let error = block_on(tree.create(opts(json!({"id": "g", "name": "example"})), Some("g"), None))
+        .expect_err("self referencing row");
+    assert!(matches!(error, TreeError::AlreadyExists { id } if id == "g"));
+    assert_eq!(
+        group.parent(),
+        tree.root(),
+        "拒绝发生在动树之前：parent 没变"
+    );
+    assert_eq!(
+        tree.resolve_group(Some("g")).expect("group").data().len(),
+        1,
+        "被拒的自引用行没有进组 data"
+    );
 }

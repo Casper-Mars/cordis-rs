@@ -417,17 +417,18 @@ impl EntryTree {
     /// 在根组或某个嵌套组里创建一条 entry（设计 §8.1 的 create 步骤 1–7 本段可落的部分）。
     ///
     /// 顺序即行为：`resolve_group(parent)` → `validate_options(deep = true)`（有 issue 即
-    /// [`TreeError::InvalidOptions`]，**树不动**）→ `ensure_id` → 组 `data` 按 `position`
-    /// 插入（`None` = 末尾）→ `commit(create)` → [`EntryGroup::create`]（建 / 复用节点、
-    /// 启动 fiber）。
+    /// [`TreeError::InvalidOptions`]，**树不动**）→ `ensure_id` → **自引用 id 检查**（行 id 指向
+    /// 本组所属的 entry 或它的任一层祖先 → [`TreeError::AlreadyExists`]，**树不动**）→ 组 `data`
+    /// 按 `position` 插入（`None` = 末尾）→ `commit(create)` → [`EntryGroup::create`]（建 / 复用
+    /// 节点、启动 fiber）。
     ///
     /// 返回 entry 的**完整 id**（子树里的 entry 带父树路径前缀；`commit` 里的 id 是局部 id）。
     ///
     /// # Errors
     ///
     /// 目标组解析失败（[`TreeError::NotFound`] / [`TreeError::NotAGroup`]）、选项校验失败
-    /// （[`TreeError::InvalidOptions`]）、插件启动失败（[`TreeError::Plugin`]）或树已释放
-    /// （[`TreeError::Detached`]）。
+    /// （[`TreeError::InvalidOptions`]）、自引用 id（[`TreeError::AlreadyExists`]）、插件启动失败
+    /// （[`TreeError::Plugin`]）或树已释放（[`TreeError::Detached`]）。
     pub async fn create(
         &self,
         mut options: EntryOptions,
@@ -441,6 +442,14 @@ impl EntryTree {
         }
         let tree = group.tree().ok_or(TreeError::Detached)?;
         let id = tree.ensure_id(&mut options);
+        // 自引用 id（行 id 指向本组所属的 entry 或它的祖先）在动树之前就拒绝：收进来会让 parent
+        // 链成环，`sync_owner_config` 的逐层回写 / `Entry::disabled` 的父链判定 / `members()` 的
+        // 递归收集都会转不出来。
+        if let Some(existing) = tree.store_get(&id) {
+            if group.is_own_ancestor(&existing) {
+                return Err(TreeError::AlreadyExists { id });
+            }
+        }
         group.insert_data_at(position, options.clone());
         tree.commit(EntryChange {
             id,
@@ -696,8 +705,9 @@ impl EntryGroup {
     ///
     /// # Errors
     ///
-    /// 选项非法 → [`TreeError::InvalidOptions`]；树已释放 → [`TreeError::Detached`]；
-    /// 插件启动失败 → [`TreeError::Plugin`]。
+    /// 选项非法 → [`TreeError::InvalidOptions`]；`options.id` 指向本组所属的 entry 或它的任一层
+    /// 祖先（自引用 / 把祖先收进自己的子树会让 parent 链成环）→ [`TreeError::AlreadyExists`]；
+    /// 树已释放 → [`TreeError::Detached`]；插件启动失败 → [`TreeError::Plugin`]。
     pub async fn create(&self, mut options: EntryOptions) -> Result<String, TreeError> {
         let issues = validate_options(&options, false);
         if !issues.is_empty() {
@@ -719,6 +729,12 @@ impl EntryGroup {
         let id = tree.ensure_id(&mut options);
         let entry = match tree.store_get(&id) {
             Some(entry) => {
+                // 组自己的 config 里出现「id 等于本组所属 entry（或它的祖先）」的行：拒绝，别把它
+                // 当成「从别组挪来的成员」去 `set_parent` —— 那会让 parent 链成环（`sync_owner_config`
+                // 的逐层回写、`Entry::disabled` 的父链判定、`members()` 的递归收集都会转不出来）。
+                if self.is_own_ancestor(&entry) {
+                    return Err(TreeError::AlreadyExists { id });
+                }
                 // 可能是从别的组挪来的：重设 parent（对齐 dsh）。
                 entry.set_parent(self.clone());
                 entry
@@ -891,7 +907,36 @@ impl EntryGroup {
         let Some(id) = options.id().filter(|id| !id.is_empty()) else {
             return;
         };
-        owner.parent().replace_options(id, &options);
+        let parent = owner.parent();
+        // 终止条件：owner 的父组就是本组（自引用 / 成环的畸形 parent 链）→ 不再向上，否则
+        // `replace_options → sync_owner_config` 会转回自己（无限递归）。成环的行在 `create` 入口
+        // 就被拒了，这里只是兜底。
+        if parent == *self {
+            return;
+        }
+        parent.replace_options(id, &options);
+    }
+
+    /// `entry` 是不是「本组所属的 entry」或它的任一层祖先。
+    ///
+    /// 组自己的 `config` 里出现 id 指向自己（或祖先）的行、或把祖先收进自己的子树，都会让 parent
+    /// 链成环；`EntryGroup::create` 与 `EntryTree::create` 在动树之前用这个判定拒掉（`AlreadyExists`）。
+    /// 祖先链本身若是环（畸形状态）按「不是祖先」处理并停手，不在这里转不出来。
+    fn is_own_ancestor(&self, entry: &Rc<Entry>) -> bool {
+        let mut seen: Vec<*const Entry> = Vec::new();
+        let mut cursor = self.owner_entry();
+        while let Some(current) = cursor {
+            let ptr = Rc::as_ptr(&current);
+            if seen.contains(&ptr) {
+                return false;
+            }
+            seen.push(ptr);
+            if Rc::ptr_eq(&current, entry) {
+                return true;
+            }
+            cursor = current.parent().owner_entry();
+        }
+        false
     }
 
     fn tree_matches(&self, tree: &EntryTree) -> bool {
@@ -1191,7 +1236,7 @@ fn members(entry: &Rc<Entry>) -> Vec<Rc<Entry>> {
 /// [`group_children`] 同一份，这里只多一层 `Option`（`AnonymousIds` 用「有没有子列表」区分）。
 fn option_children(options: &EntryOptions) -> Option<Vec<EntryOptions>> {
     match options.config() {
-        Some(ConfigValue::Array(_)) => Some(group_children(options.config())),
+        Some(config @ ConfigValue::Array(_)) => Some(group_children(Some(config))),
         _ => None,
     }
 }
