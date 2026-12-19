@@ -246,7 +246,7 @@ fn the_sample_configuration_assembles_with_the_expected_tree_fiber_states_and_ef
     assert!(group.options().group(), "group: true 的子树");
     assert_eq!(group.options().name(), Some("cordis:group"));
 
-    // discord: 把两条 patch 的结果都查出来 —— insert 的行与按 id 覆盖的行。
+    // 下面把两条 patch 的结果都查出来 —— insert 的行与按 id 覆盖的行。
     assert_eq!(fx.config("main:incl:extra"), Some(json!({ "value": 100 })));
     assert_eq!(
         fx.config("main:incl:demo"),

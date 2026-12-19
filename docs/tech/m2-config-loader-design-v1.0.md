@@ -647,6 +647,7 @@ ConfigValue = Null | Bool | Int | Float | Str(Rc<str>) | Array(Rc<Vec<ConfigValu
 6. **关停顺序**：`Include::stop`（最后一次 flush，未落盘的改动在这里报错）→ Loader 插件卸载（树释放、子 fiber dispose）→ 根 fiber 卸载 → `Runtime::shutdown`。**前置条件**：关停期间不要并发 `refresh()`（`stop` 置 `disposed` 后 `refresh` 是 no-op，但调用方不该依赖它）。
 
 **M2 退出条件的装配样例**（只列形状，不写文件内容以外的规范）：一份 `cordis.yaml`，含 `cordis:include` 行 + `group: true` 的子树 + 两条 `applyEntryPatches` 覆盖（一条 `insert`、一条按 id 覆盖）+ 一条 `isolate: {"demo.svc": true}` 的行 + 一条 `disabled: true` 的行；装配后断言 tree / fiber 状态 / 生效配置（T-RELOAD-01–06、T-LV-10 覆盖）。
+    **落地形态（2026-12-19，`m2_dev_e2e`）**：fixture 在 `crates/cordis-runtime/tests/fixtures/m2-e2e/`、用例在 `crates/cordis-runtime/tests/e2e.rs`；`isolate` 那一行落成**共享 label** 形态 `{"demo.svc": "demo-shared"}`（不是 `true`）——退出条件的判据要断言 `Realms` 台账，而只有共享 label 进表（entry 私有的 `Local` realm 走 `Context::scope_label` 读），理由与判据组见 `docs/test-baseline.md` §3.9；两条 patch 按样例的「一条 `insert` + 一条按 id 覆盖已有行」落，所以 T-RELOAD-04 的层叠形状（后一层命中前一层 `insert` 的行）仍由 `crates/cordis-loader/tests/include.rs` 覆盖（见 `docs/test-baseline.md` §3.9 的 ① 行）。
 
 ### 9.3 配置项与默认值
 
@@ -833,7 +834,7 @@ ConfigValue = Null | Bool | Int | Float | Str(Rc<str>) | Array(Rc<Vec<ConfigValu
 
 ## 附录 B · 要同步的文档与改法
 
-> 2026-12-18 已落地：B1（roadmap §4 / §5 / §9 / §11，v0.5）、B7 的 wiki 模块页与 `docs/decisions.md`（D16）；其余按本方案分配给对应实现任务同批落地。
+> 2026-12-18 已落地：B1（roadmap §4 / §5 / §9 / §11，v0.5）、B7 的 wiki 模块页与 `docs/decisions.md`（D16）（路径与编号已在 2026-12-19 收口里更正为 `wiki/decisions.md` / D17，见下）；其余按本方案分配给对应实现任务同批落地。
 >
 > **2026-12-19 收口**：B1–B8 全部已落，逐条对账见本节末的「B1–B8 对账（2026-12-19，m2_dev_e2e 收口）」。两处改正：① B7 说的「D16」在 `wiki/decisions.md` 已被 2026-12-18 的「M2 的范围归属」占用，M2 落地那条记为 **D17**；② 决策档案的文件是 `wiki/decisions.md`（`docs/decisions.md` 不存在）。
 

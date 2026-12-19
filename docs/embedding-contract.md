@@ -102,7 +102,7 @@
 
 ## 6 变更记录
 
-- **v1.4（2026-12-19，API-1–API-24 逐条对账）**：按实现把本页出现过的标识符与公开面逐条核对（`m2_dev_e2e` 的结构对账脚本 + 人工看签名），只有一处措辞与实现不符，已就地改准：API-15 列表里的「`EnableLogs` 配置键」读起来像一个公开类型，实际没有这个类型——配置解析是 `crates/cordis-loader/src/include.rs` 的**私有** `IncludeConfig::validate`，条目改成如实表述（配置键是 `enable_logs`，兼容别名 `enableLogs`）。其余条目（API-1–API-24 的条目名与落地面）与实现一致，无其他改动；语义不变。
+- **v1.4（2026-12-19，API-1–API-24 逐条对账）**：按实现把本页出现过的标识符与公开面逐条核对（`m2_dev_e2e` **人工逐条对账**：把本页反引号里的标识符逐个在 `crates/` 里查存在性与 `pub` 声明，再抽看签名；没有落进仓库的脚本，那两步是一次性的人工核查），只有一处措辞与实现不符，已就地改准：API-15 列表里的「`EnableLogs` 配置键」读起来像一个公开类型，实际没有这个类型——配置解析是 `crates/cordis-loader/src/include.rs` 的**私有** `IncludeConfig::validate`，条目改成如实表述（配置键是 `enable_logs`，兼容别名 `enableLogs`）。其余条目（API-1–API-24 的条目名与落地面）与实现一致，无其他改动；语义不变。
 
 - **v1.4（2026-12-19，补修三处文档不一致）**：API-16 不再解释事件个数——`docs/tech/m2-config-loader-design-v1.0.md` §7.2 已按实际改准为**五个** `loader/*` 事件（并删掉表里的重复行），其余文档的免责说明一并清掉；本页历史条目里「`Entry::update` 的 `force` 本卡忽略」的旧句删净（`force` 已在 API-15 正文写准：为真时 `pending` 空也重跑 `loader/patch-context`）。语义不变。
 
