@@ -389,6 +389,17 @@ impl Journal {
             .map(|(_, record)| record)
     }
 
+    /// 按 id 取可变记录（同 id 只有一条，所以直接改这条即可）。
+    ///
+    /// 文件赢对账（D-M2-22）要从 `record.changes` 删掉冲突键、合并记录要改 `parent` / `created`
+    /// 时走这里，不必 `get` → clone 整条 → `insert` 回写。
+    pub fn get_mut(&mut self, id: &str) -> Option<&mut JournalRecord> {
+        self.records
+            .iter_mut()
+            .find(|(existing, _)| existing == id)
+            .map(|(_, record)| record)
+    }
+
     /// 按 id 删除记录并返回被删的那条；没有这条 id 返回 `None`。
     pub fn remove(&mut self, id: &str) -> Option<JournalRecord> {
         let position = self
@@ -847,7 +858,7 @@ pub fn route_journal(
     patched
 }
 
-const ID_SEED: u64 = 0x9E37_79B9_7F4A_7C15;
+const SEED_BASE: u64 = 0x9E37_79B9_7F4A_7C15;
 
 /// 进程内递增的种子计数：让 `ensure_ids` / `ensure_insert_ids` 的独立调用（哪怕切片地址相同）
 /// 也从不同起点开始，不出现两串一模一样的匿名 id。
@@ -858,9 +869,9 @@ static SEED_COUNTER: AtomicU64 = AtomicU64::new(0);
 fn fresh_seed(context: usize) -> u64 {
     let turn = SEED_COUNTER.fetch_add(1, Ordering::Relaxed);
     let mixed =
-        ID_SEED ^ turn.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (context as u64).rotate_left(17);
+        SEED_BASE ^ turn.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (context as u64).rotate_left(17);
     if mixed == 0 {
-        ID_SEED
+        SEED_BASE
     } else {
         mixed
     }
@@ -1007,6 +1018,10 @@ fn find_entry_path(entries: &[EntryOptions], id: &str) -> Option<Vec<usize>> {
 /// 打平一条 entry 的归属 / 位置（上游 `journal.ts` 的 `flatten` 等价物，S-FS-02 的
 /// record / merge / reconcile 接同一份形状）。
 ///
+/// 这是某一刻列表的快照：
+/// - `path` 里的下标在列表增删后失效（用完即弃，见字段说明）；
+/// - `options` 是克隆，不随后续改动回写（需要改条目时拿 id 重新定位）。
+///
 /// - `parent`：条目所在组的 id；顶层条目为 `None`（对齐上游 `flatten(list, null)`）。
 /// - `options`：该条目当前的选项克隆（`ConfigValue` 仍共享节点）。
 /// - `path`：从容器列表根到该条目的下标路径；最后一段就是它在所属列表里的位置
@@ -1018,6 +1033,9 @@ pub(crate) struct FlatMeta {
     /// 该条目当前的选项克隆。
     pub(crate) options: EntryOptions,
     /// 从容器列表根到该条目的下标路径（最后一段是所属列表里的位置）。
+    ///
+    /// 这是**打平那一刻的下标快照**：列表一旦增删（`route_journal` 的 detach / place / 新增），
+    /// 后面的下标就会失效，只能当次操作内**用完即弃**，不要跨记录或跨轮缓存。
     pub(crate) path: Vec<usize>,
 }
 

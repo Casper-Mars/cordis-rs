@@ -433,13 +433,13 @@ fn patch_fixture() -> (Vec<EntryOptions>, Vec<PatchOptions>) {
     let data = entries(json!([
         {
             "id": "g", "name": "group", "group": true,
-            "config": [{"name": "example", "config": {"v": 1}}]
+            "config": [{"id": "file_child", "name": "example", "config": {"v": 1}}]
         },
         {"id": "x", "name": "example", "config": {"v": 1}}
     ]));
     let patches_list = patches(json!([
         {"insert": [{"name": "example"}], "id": "g"},
-        {"id": "g", "config": [{"name": "example"}]},
+        {"id": "g", "config": [{"id": "patched", "name": "example"}]},
         {"id": "x", "disabled": true}
     ]));
     (data, patches_list)
@@ -447,12 +447,18 @@ fn patch_fixture() -> (Vec<EntryOptions>, Vec<PatchOptions>) {
 
 #[test]
 fn apply_entry_patches_is_the_same_implementation_as_apply_patches() {
-    // S-PATCH-03：再导出的名字走同一份实现，同一输入结果一致（匿名 config 子项的 id 在第一次
-    // 调用写进 patches 自身，第二次调用拿到同一串 id）。
-    let (data, mut patches_list) = patch_fixture();
-    let direct: PatchResult = apply_patches(&data, &mut patches_list, &no_warn());
-    let alias: PatchResult = apply_entry_patches(&data, &mut patches_list, &no_warn());
+    // S-PATCH-03：再导出的名字是同一份实现——两份独立输入的结果与 patches 副作用一致，
+    // 静态上两个 fn 指针也指向同一个函数（不是第二份实现）。
+    let (data, mut patches_direct) = patch_fixture();
+    let (_, mut patches_alias) = patch_fixture();
+    let direct: PatchResult = apply_patches(&data, &mut patches_direct, &no_warn());
+    let alias: PatchResult = apply_entry_patches(&data, &mut patches_alias, &no_warn());
     assert_eq!(direct, alias);
+    assert_eq!(patches_direct, patches_alias);
+    let direct_fn: fn(&[EntryOptions], &mut [PatchOptions], &Warn) -> PatchResult = apply_patches;
+    let alias_fn: fn(&[EntryOptions], &mut [PatchOptions], &Warn) -> PatchResult =
+        apply_entry_patches;
+    assert_eq!(direct_fn as usize, alias_fn as usize);
 }
 
 #[test]
@@ -938,6 +944,17 @@ fn journal_keeps_one_record_per_id_and_preserves_first_position() {
         Some(JournalRecord::Upsert { position: 1, .. })
     ));
     assert!(matches!(journal.get("b"), Some(JournalRecord::Remove)));
+    // get_mut 就地改同一条记录（对账删冲突键 / 合并改 parent / created 走这里）。
+    if let Some(JournalRecord::Upsert { changes, .. }) = journal.get_mut("a") {
+        changes.push(("name".to_owned(), Some(ConfigValue::str("example"))));
+    }
+    assert_eq!(
+        match journal.get("a") {
+            Some(JournalRecord::Upsert { changes, .. }) => changes.len(),
+            _ => 0,
+        },
+        2
+    );
     assert!(matches!(
         journal.remove("a"),
         Some(JournalRecord::Upsert { .. })
