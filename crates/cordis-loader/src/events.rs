@@ -7,7 +7,7 @@
 //! | 事件 | 形态 | 参数 | 派发范围 | 发点 |
 //! | --- | --- | --- | --- | --- |
 //! | `loader/entry-init` | emit | [`Entry`]（`Rc<Entry>`） | 全上下文 | [`crate::entry::Entry`] 构造（fiber 未建） |
-//! | `loader/patch-context` | waterfall | [`PatchContextEvent`] + `next` | 全上下文 | `Entry::update` 包住「换覆盖表（+ 需要时 fiber.update）」 |
+//! | `loader/patch-context` | waterfall | [`PatchContextEvent`] + `next` | 全上下文 | 重挂路径在 `Entry::update` 第 6 步（`loader/partial-dispose` 之后）包住「换覆盖表（+ 需要时 fiber.update）」；新建路径在 `Entry::init` 里 **import 成功之后、spawn 之前**（import 失败不发事件、不换表；设计 §8.1 第 6 步 / 上游 `_init`） |
 //! | `loader/partial-dispose` | emit | [`PartialDisposeEvent`] | 全上下文 | 重挂前 `active = true`；remove / `_reject` 时 `active = false` |
 //! | `loader/config-update` | emit | 无（`()`） | 全上下文 | `EntryTree::commit`（树侧变更进入 journal 前；根树不报） |
 //! | `loader/volatile-update` | emit | `Vec<ConfigPath>` | **只投所属 fiber**（`EventScope::Filtered`） | 值已提交后发一次（[`emit_volatile_update`]；第 2 段的 volatile 提交路径调它） |
@@ -55,7 +55,13 @@ impl PatchContextEvent {
 
 /// `loader/patch-context` 的事件描述符（waterfall；全上下文）。
 ///
-/// 发点：`Entry::update` 包住「换覆盖表（ScopeCell 的 isolate / intercept）+ 需要时 `fiber.update`」。
+/// 发点两处（同一份语义，对齐设计 §8.1 第 6 步 / 上游 `entry.ts` 的 `_init` 与 `_patchContext`）：
+/// - **重挂路径**：`Entry::update` 第 6 步（`loader/partial-dispose` 之后）包住「换覆盖表
+///   （ScopeCell 的 isolate / intercept）+ 需要时 `fiber.update`」；
+/// - **新建路径**：`Entry::init` 里 **import 成功之后、spawn 之前**（`patch_context` 的
+///   `alive = false` 终端：换父指针 + 换两张表）；**import 失败不发事件、也不换表**（直接
+///   `_report_import` 返回）。
+///
 /// hook 不调 `next` 即否决（该步不跑）；默认终端就是那一步本身。
 pub fn patch_context() -> Event<PatchContextEvent> {
     Event::new("loader/patch-context")

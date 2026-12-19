@@ -370,7 +370,17 @@ impl EntryTree {
     ///
     /// 给 [`crate::loader::Loader`] 的 await 拦截快路径用：`loader_check` 在**每次依赖 epoch
     /// 重算**里都要问「树里还有没有在飞任务」，只要一个是 / 否，不需要 `Vec<TaskHandle>`。
-    /// `predicate` 只该做读（借用 `store` 期间不许改树）。
+    ///
+    /// ## `predicate` 只许做读（踩上去的后果很难看出来）
+    ///
+    /// 调 `predicate` 时 **`store` 的 `RefCell` 正被借用着**（`store.borrow()` 没放），所以在里面
+    /// 改树（`create` / `update` / `remove` 会走到 `store_insert` / `store_remove`，同理别碰别的
+    /// 可变借用）会 `BorrowMutError` panic。**而这条路径上的 panic 不会被看见**：`any_entry` 只从
+    /// `loader_check`（`loader` 服务的可用性谓词）里被调，那条谓词在 `cordis-core` 的
+    /// `service.rs` 里被 `check_ok` 的 `catch_unwind` 包着 —— panic 收口成「服务不可用」（只在
+    /// `cordis.services` 记一条 `plugin.panicked` warn，没有 loader 侧的提示），依赖方停在
+    /// `Pending`、每次 epoch 重算都再撞一次同样的 panic，永远起不来。
+    /// 需要改树的调用方走 [`EntryTree::entries`] 先取列表（本方法只给「有没有」的纯判断用）。
     pub(crate) fn any_entry(&self, mut predicate: impl FnMut(&Rc<Entry>) -> bool) -> bool {
         self.any_entry_in(&mut predicate)
     }
