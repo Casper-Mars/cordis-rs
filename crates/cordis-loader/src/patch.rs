@@ -1,10 +1,10 @@
-//! patch 组合算法与归属索引（设计 `6.5 / `8.5、API-23、D-M2-21；账本 L7、L13、P5）。
+//! patch 组合算法与归属索引（设计 §6.5 / §8.5、API-23、D-M2-21；账本 L7、L13、P5）。
 //!
 //! 这个模块是 **patch 组合算法的唯一一份实现**（D-M2-21）：输入一份 entry 列表和一份 patch 列表，
 //! 输出组合后的 `data` 与每个条目 / 每个键的归属索引 `PatchIndex`（[`PatchResult`]）。
 //! [`apply_entry_patches`] 只是 [`apply_patches`] 的再导出（L13 的组合导出），不是第二份算法。
 //!
-//! **顺序即行为**（`8.5、S-PATCH-01 / 02）：
+//! **顺序即行为**（§8.5、S-PATCH-01 / 02）：
 //!
 //! 1. 先深克隆 `data`（保共享：同一 `Rc` 节点在两处出现，克隆后仍是同一个新节点），再
 //!    `mount(data, File)` 记下每个条目的归属与路径；
@@ -23,31 +23,34 @@
 //! 改动写进 `data`，patch 归属的写进 `patches`（两者就地改），返回是否碰了 patch。条目新增 /
 //! 移动 / 删除会改变后面记录的归属，所以改完要由调用方重新 [`apply_patches`] 重建索引；
 //! journal 的记录形状（[`JournalRecord`] / [`Journal`]）在这里只有一份，Include 卡接同一份。
+//! [`Journal`] 自己保证同 id 只有一条（[`Journal::insert`] 原位替换、保留首次插入序），
+//! 合并规则（上游 `mergeRecords`）仍归 Include 卡。
 //!
 //! **边界**：本模块不做 include 本体 / 文件持久化（Include 卡），不做「不启动树输出生效配置」的
 //! M3 库级接口（只交算法与索引），也不做 entry 树校验（`validate_options` 归 entry / tree）。
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::entry::{EntryOptions, InjectSpec};
 use crate::group::group_children;
-use crate::tree::next_random;
+use crate::util::next_random;
 use crate::value::{ConfigObject, ConfigValue};
 
-/// 告警回调：结构化 message + 字段（设计 `6.5 的 `Warn`；对应 dsh 的 `(format, ...args) => void`）。
+/// 告警回调：结构化 message + 字段（设计 §6.5 的 `Warn`；对应 dsh 的 `(format, ...args) => void`）。
 ///
 /// `message` 是英文句式（沿用 dsh 的文案，字段用 `%C` 占位），`fields` 是按占位顺序给出的
 /// 字段值。默认空实现见 [`no_warn`]。
 pub type Warn = Rc<dyn Fn(&str, &[&str])>;
 
-/// 默认告警实现：什么都不做（设计 `6.5 的「默认空实现」）。
+/// 默认告警实现：什么都不做（设计 §6.5 的「默认空实现」）。
 pub fn no_warn() -> Warn {
     Rc::new(|_, _| {})
 }
 
 /// patch 内嵌条目的位置：来自 `patches[index].insert` 还是 `patches[index].config`
-/// （设计 `6.5 的 `EntryOwner.Embedded.key`）。
+/// （设计 §6.5 的 `EntryOwner.Embedded.key`）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EmbeddedSlot {
     /// 写在 `insert` 里的条目。
@@ -66,7 +69,7 @@ impl EmbeddedSlot {
 }
 
 /// 一个条目（或某个 key）的归属：来自文件、来自某个 patch 的覆盖、还是来自 patch 里的
-/// `insert` / `config` 内嵌（设计 `6.5 的 `EntryOwner`）。
+/// `insert` / `config` 内嵌（设计 §6.5 的 `EntryOwner`）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EntryOwner {
     /// 来自文件（`data`）。
@@ -85,7 +88,7 @@ pub enum EntryOwner {
     },
 }
 
-/// 组合后每个条目与 key 的归属索引（设计 `6.5 的 `PatchIndex`）。
+/// 组合后每个条目与 key 的归属索引（设计 §6.5 的 `PatchIndex`）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PatchIndex {
     owners: HashMap<String, EntryOwner>,
@@ -118,7 +121,7 @@ impl PatchIndex {
     }
 }
 
-/// 组合算法的唯一产出（设计 `6.5 的 `PatchResult`；L13 要带的就是它）。
+/// 组合算法的唯一产出（设计 §6.5 的 `PatchResult`；L13 要带的就是它）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct PatchResult {
     /// 组合后的 entry 列表（新克隆；输入 `data` 不被修改）。
@@ -127,7 +130,7 @@ pub struct PatchResult {
     pub index: PatchIndex,
 }
 
-/// 一行 patch 选项（设计 `6.5 的 `PatchOptions`）：与 [`EntryOptions`] 同名的档位同义
+/// 一行 patch 选项（设计 §6.5 的 `PatchOptions`）：与 [`EntryOptions`] 同名的档位同义
 /// （`id` / `name` / `config` / `group` / `disabled` / `inject` / `isolate` / `intercept` /
 /// 未知字段原样保留的 `extra`）+ `insert`（插入若干条目）。
 ///
@@ -345,19 +348,96 @@ pub enum JournalRecord {
     },
 }
 
-/// 待落盘的 tree 侧改动表：`(entry id, 记录)` 的有序列表（对齐上游 `Map<string, JournalRecord>`
-/// 的插入序遍历；同一条目合并后只留一条）。
-pub type Journal = Vec<(String, JournalRecord)>;
+/// 待落盘的 tree 侧改动表（对齐上游 `Map<string, JournalRecord>`）：**同 id 只存一条**，
+/// 遍历按首次插入序。
+///
+/// 内部是记录的有序列表，但唯一性由类型自身保证：[`Journal::insert`] 对已存在的 id
+/// **原地替换内容、保留原位置**（像 `Map.set`），新 id 追加到末尾；[`Journal::iter`] 是
+/// [`route_journal`] 的遍历顺序。合并规则（上游 `mergeRecords`：同 id 保原位、created 后
+/// 即删不留痕、旧 remove + 新 upsert → created=false）**归 Include 卡**，本类型只兜住
+/// 「同 id 不会出现两条」——`route_journal` 因此不会对同一条目处理两遍。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Journal {
+    records: Vec<(String, JournalRecord)>,
+}
+
+impl Journal {
+    /// 空 journal。
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 写入一条记录：已存在的 id 原地替换内容并保留原位置（像 `Map.set`），否则追加到末尾。
+    pub fn insert(&mut self, id: impl Into<String>, record: JournalRecord) {
+        let id = id.into();
+        if let Some((_, slot)) = self
+            .records
+            .iter_mut()
+            .find(|(existing, _)| *existing == id)
+        {
+            *slot = record;
+        } else {
+            self.records.push((id, record));
+        }
+    }
+
+    /// 按 id 读记录。
+    pub fn get(&self, id: &str) -> Option<&JournalRecord> {
+        self.records
+            .iter()
+            .find(|(existing, _)| existing == id)
+            .map(|(_, record)| record)
+    }
+
+    /// 按 id 删除记录并返回被删的那条；没有这条 id 返回 `None`。
+    pub fn remove(&mut self, id: &str) -> Option<JournalRecord> {
+        let position = self
+            .records
+            .iter()
+            .position(|(existing, _)| existing == id)?;
+        Some(self.records.remove(position).1)
+    }
+
+    /// 按首次插入序遍历 `(id, 记录)`（`route_journal` 用同一个顺序）。
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &JournalRecord)> + '_ {
+        self.records
+            .iter()
+            .map(|(id, record)| (id.as_str(), record))
+    }
+
+    /// 记录条数（同 id 只算一条）。
+    pub fn len(&self) -> usize {
+        self.records.len()
+    }
+
+    /// 是否没有任何记录。
+    pub fn is_empty(&self) -> bool {
+        self.records.is_empty()
+    }
+}
+
+impl FromIterator<(String, JournalRecord)> for Journal {
+    fn from_iter<T: IntoIterator<Item = (String, JournalRecord)>>(iter: T) -> Self {
+        let mut journal = Self::new();
+        for (id, record) in iter {
+            journal.insert(id, record);
+        }
+        journal
+    }
+}
 
 /// 给每个条目（含嵌套 group 子条目）原地分配 id（上游 `ensureIds`）。
 ///
 /// 只给缺 id（`None` 或空串）的条目分配；已有显式 id 不动。`group: true` 且 `config` 是数组
 /// 时递归子条目（父组先拿到 id 再下钻）。`used` 是外部占用判定（比如已挂载条目的 id 集合）；
 /// 本轮已分配的 id 与列表里已有的显式 id 也会避开，保证结果互不冲突。id 是 8 位十六进制。
+///
+/// 种子混入进程内调用计数与本切片的地址（`fresh_seed`），两次独立调用不会从同一串 id
+/// 起步（对齐上游 `Math.random()` 的效果）；同一次调用内仍是确定的伪随机序列。
 pub fn ensure_ids(entries: &mut [EntryOptions], used: &dyn Fn(&str) -> bool) {
     let mut used_set = HashSet::new();
     collect_explicit_ids(entries, &mut used_set);
-    let mut seed = ID_SEED;
+    let mut seed = fresh_seed(entries.as_ptr() as usize);
     let _ = ensure_ids_list(entries, used, &mut used_set, &mut seed);
 }
 
@@ -365,6 +445,8 @@ pub fn ensure_ids(entries: &mut [EntryOptions], used: &dyn Fn(&str) -> bool) {
 ///
 /// 运行时改动要按 id 路由回被插入的条目，所以每个 `insert` 条目都必须带 id。`used` 是外部
 /// 占用判定（比如树的 store / 已存在条目）；跨 patch 的显式 id 与本轮分配的 id 也会避开。
+/// 与 [`ensure_ids`] 一样，种子混入进程内调用计数与切片地址（`fresh_seed`），独立调用不会
+/// 得到同一串 id。
 pub fn ensure_insert_ids(patches: &mut [PatchOptions], used: &dyn Fn(&str) -> bool) {
     let mut used_set = HashSet::new();
     for patch in patches.iter() {
@@ -372,7 +454,7 @@ pub fn ensure_insert_ids(patches: &mut [PatchOptions], used: &dyn Fn(&str) -> bo
             collect_explicit_ids(&entries, &mut used_set);
         }
     }
-    let mut seed = ID_SEED;
+    let mut seed = fresh_seed(patches.as_ptr() as usize);
     for patch in patches.iter_mut() {
         if let Some(mut entries) = patch.insert() {
             let changed = ensure_ids_list(&mut entries, used, &mut used_set, &mut seed);
@@ -384,7 +466,7 @@ pub fn ensure_insert_ids(patches: &mut [PatchOptions], used: &dyn Fn(&str) -> bo
     }
 }
 
-/// 把 `patches` 组合到 `data` 的深克隆上，并建立归属索引（设计 `6.5 / `8.5 的
+/// 把 `patches` 组合到 `data` 的深克隆上，并建立归属索引（设计 §6.5 / §8.5 的
 /// `apply_patches(data, patches, warn)`；算法唯一一份实现）。
 ///
 /// `data` 不被修改；`patches` 会被修改一处 —— `config` 覆盖时 `ensure_ids` 生成的 id 落在
@@ -566,12 +648,17 @@ pub fn apply_patches(
 /// L13 的组合导出：[`apply_patches`] 的再导出（同一份实现，不写第二份；D-M2-21）。
 pub use apply_patches as apply_entry_patches;
 
-/// 把 journal 的记录按归属分流（设计 `6.5 的 `route_journal` / S-PATCH-04）。
+/// 把 journal 的记录按归属分流（设计 §6.5 的 `route_journal` / S-PATCH-04）。
 ///
 /// file 归属的记录改 `data`、patch 归属的记录改 `patches`（两者都就地改）。返回「是否改了
-/// patch」。条目新增 / 移动 / 删除会改变后面记录的归属，所以本函数每处理完一条会重算索引；
-/// **函数返回后调用方还要重新 [`apply_patches`] 重建对外的索引**（`route_journal` 用的内部索引
-/// 不回传，调用方原来那份索引已经过期）。
+/// patch」。记录按 [`Journal`] 的首次插入序逐条处理（同 id 只有一条，见 [`Journal::insert`]）。
+/// **只有拓扑变化会重算内部索引**：`Remove`、新增条目、以及记录带 `parent` 的搬迁；同位置的
+/// 逐键改动不改条目位置 / 归属拓扑，不重算。
+///
+/// 内部在开头与每次重算时调用 [`apply_patches`]（告警传 [`no_warn`]，不重复输出 patch 告警）；
+/// 与 `apply_patches` 一样，`config` 覆盖触发的 `ensure_ids` 会把生成的 id **顺带写进调用方的
+/// `patches`**。**函数返回后调用方还要重新 [`apply_patches`] 重建对外的索引**（内部索引不回传，
+/// 调用方原来那份已经过期）。`warn` 只用于搬运时找不到父组的告警。
 pub fn route_journal(
     journal: &Journal,
     data: &mut Vec<EntryOptions>,
@@ -586,17 +673,23 @@ pub fn route_journal(
     };
     let mut patched = false;
 
-    for (id, record) in journal {
+    for (id, record) in journal.iter() {
         match record {
             JournalRecord::Remove => {
                 let owner = state.index.entry(id);
                 let embedded = matches!(owner, EntryOwner::Embedded { .. });
                 match owner {
                     EntryOwner::Embedded { index, key: slot } => {
-                        if let Some(mut list) = read_patch_slot(&state.patches[index], slot) {
+                        let list = state
+                            .patches
+                            .get(index)
+                            .and_then(|patch| read_patch_slot(patch, slot));
+                        if let Some(mut list) = list {
                             if let Some(meta) = flatten_meta(&list).remove(id) {
                                 detach_entry_at(&mut list, &meta.path);
-                                write_patch_slot(&mut state.patches[index], slot, list);
+                                if let Some(patch) = state.patches.get_mut(index) {
+                                    write_patch_slot(patch, slot, list);
+                                }
                             }
                         }
                     }
@@ -627,10 +720,11 @@ pub fn route_journal(
                     _ => None,
                 };
                 let current = match owner {
-                    EntryOwner::Embedded { index, key: slot } => {
-                        read_patch_slot(&state.patches[index], slot)
-                            .and_then(|list| flatten_meta(&list).remove(id))
-                    }
+                    EntryOwner::Embedded { index, key: slot } => state
+                        .patches
+                        .get(index)
+                        .and_then(|patch| read_patch_slot(patch, slot))
+                        .and_then(|list| flatten_meta(&list).remove(id)),
                     _ => flatten_meta(&state.data).remove(id),
                 };
 
@@ -644,10 +738,16 @@ pub fn route_journal(
                         if relocated {
                             let mut options = match owner {
                                 EntryOwner::Embedded { index, key: slot } => {
-                                    match read_patch_slot(&state.patches[index], slot) {
+                                    match state
+                                        .patches
+                                        .get(index)
+                                        .and_then(|patch| read_patch_slot(patch, slot))
+                                    {
                                         Some(mut list) => {
                                             let removed = detach_entry_at(&mut list, &meta.path);
-                                            write_patch_slot(&mut state.patches[index], slot, list);
+                                            if let Some(patch) = state.patches.get_mut(index) {
+                                                write_patch_slot(patch, slot, list);
+                                            }
                                             removed.unwrap_or(meta.options)
                                         }
                                         None => meta.options,
@@ -690,11 +790,15 @@ pub fn route_journal(
                             }
                             match owner {
                                 EntryOwner::Embedded { index, key: slot } => {
-                                    if let Some(mut list) =
-                                        read_patch_slot(&state.patches[index], slot)
-                                    {
+                                    let list = state
+                                        .patches
+                                        .get(index)
+                                        .and_then(|patch| read_patch_slot(patch, slot));
+                                    if let Some(mut list) = list {
                                         replace_entry_at(&mut list, &meta.path, current_options);
-                                        write_patch_slot(&mut state.patches[index], slot, list);
+                                        if let Some(patch) = state.patches.get_mut(index) {
+                                            write_patch_slot(patch, slot, list);
+                                        }
                                     }
                                     patched = true;
                                 }
@@ -744,6 +848,23 @@ pub fn route_journal(
 }
 
 const ID_SEED: u64 = 0x9E37_79B9_7F4A_7C15;
+
+/// 进程内递增的种子计数：让 `ensure_ids` / `ensure_insert_ids` 的独立调用（哪怕切片地址相同）
+/// 也从不同起点开始，不出现两串一模一样的匿名 id。
+static SEED_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// 把调用上下文混进随机种子：常量底 × 进程内调用计数 × 切片地址（都是公开可得的上下文，不碰
+/// 外部熵源）。
+fn fresh_seed(context: usize) -> u64 {
+    let turn = SEED_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let mixed =
+        ID_SEED ^ turn.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (context as u64).rotate_left(17);
+    if mixed == 0 {
+        ID_SEED
+    } else {
+        mixed
+    }
+}
 
 fn emit_warn(warn: &Warn, message: &str, fields: &[&str]) {
     (warn)(message, fields);
@@ -883,14 +1004,30 @@ fn find_entry_path(entries: &[EntryOptions], id: &str) -> Option<Vec<usize>> {
     None
 }
 
+/// 打平一条 entry 的归属 / 位置（上游 `journal.ts` 的 `flatten` 等价物，S-FS-02 的
+/// record / merge / reconcile 接同一份形状）。
+///
+/// - `parent`：条目所在组的 id；顶层条目为 `None`（对齐上游 `flatten(list, null)`）。
+/// - `options`：该条目当前的选项克隆（`ConfigValue` 仍共享节点）。
+/// - `path`：从容器列表根到该条目的下标路径；最后一段就是它在所属列表里的位置
+///   （`position`），前面几段是外层 group 的下标。
 #[derive(Clone, Debug)]
-struct FlatMeta {
-    parent: Option<String>,
-    options: EntryOptions,
-    path: Vec<usize>,
+pub(crate) struct FlatMeta {
+    /// 条目所在组的 id（顶层为 `None`）。
+    pub(crate) parent: Option<String>,
+    /// 该条目当前的选项克隆。
+    pub(crate) options: EntryOptions,
+    /// 从容器列表根到该条目的下标路径（最后一段是所属列表里的位置）。
+    pub(crate) path: Vec<usize>,
 }
 
-fn flatten_meta(entries: &[EntryOptions]) -> HashMap<String, FlatMeta> {
+/// 把一份 entry 列表（含 `group: true` 且 `config` 是数组的嵌套子项）按 id 打平（上游
+/// `journal.ts` 的 `flatten`）。
+///
+/// 只收有非空显式 id 的条目（对齐上游 `if (options.id)`）；同 id 出现多次时后遍历到的覆盖先
+/// 遍历到的（上游也按 Map.set 覆盖）。Include 卡的 record / merge / reconcile 应复用这里的
+/// 形状与遍历口径，不另写一份。
+pub(crate) fn flatten_meta(entries: &[EntryOptions]) -> HashMap<String, FlatMeta> {
     let mut result = HashMap::new();
     let mut path = Vec::new();
     flatten_meta_into(entries, None, &mut path, &mut result);

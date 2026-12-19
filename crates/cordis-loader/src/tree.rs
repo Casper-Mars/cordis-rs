@@ -61,6 +61,7 @@ use crate::resolve::{
     resolve_name, BuiltinKind, Builtins, PluginFactory, PluginResolver, ResolveError,
     ResolvedModule,
 };
+use crate::util::next_random;
 use crate::value::ConfigValue;
 
 /// 一次树侧变更（设计 §6.3、U1）：在 `entry.options` / `group.data` 已经改完之后同步交给
@@ -1253,21 +1254,6 @@ fn collect_explicit_ids(entries: &[EntryOptions], used_set: &mut HashSet<String>
             }
         }
     }
-}
-
-/// xorshift64* 的一步：给匿名 id 一个不依赖外部 crate 的伪随机 32 位值。
-///
-/// `patch` 模块的 `ensure_ids` / `ensure_insert_ids` 用同一份随机源（匿名 id 口径只有一种）。
-pub(crate) fn next_random(seed: &mut u64) -> u32 {
-    let mut state = *seed;
-    if state == 0 {
-        state = 0x9E37_79B9_7F4A_7C15;
-    }
-    state ^= state >> 12;
-    state ^= state << 25;
-    state ^= state >> 27;
-    *seed = state;
-    ((state.wrapping_mul(0x2545_F491_4F6C_DD1D)) >> 32) as u32
 }
 
 /// 在树上下文上注册 `internal/plugin` 的 Pending 接缝：entry 根 fiber 建好（未激活）时把

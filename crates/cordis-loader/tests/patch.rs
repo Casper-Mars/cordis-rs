@@ -447,13 +447,12 @@ fn patch_fixture() -> (Vec<EntryOptions>, Vec<PatchOptions>) {
 
 #[test]
 fn apply_entry_patches_is_the_same_implementation_as_apply_patches() {
-    // S-PATCH-03：再导出的名字走同一份实现，结果一致。
-    let (data, mut patches_direct) = patch_fixture();
-    let (_, mut patches_alias) = patch_fixture();
-    let direct: PatchResult = apply_patches(&data, &mut patches_direct, &no_warn());
-    let alias: PatchResult = apply_entry_patches(&data, &mut patches_alias, &no_warn());
+    // S-PATCH-03：再导出的名字走同一份实现，同一输入结果一致（匿名 config 子项的 id 在第一次
+    // 调用写进 patches 自身，第二次调用拿到同一串 id）。
+    let (data, mut patches_list) = patch_fixture();
+    let direct: PatchResult = apply_patches(&data, &mut patches_list, &no_warn());
+    let alias: PatchResult = apply_entry_patches(&data, &mut patches_list, &no_warn());
     assert_eq!(direct, alias);
-    assert_eq!(patches_direct, patches_alias);
 }
 
 #[test]
@@ -645,7 +644,7 @@ fn route_journal_routes_file_owned_changes_to_data_and_patch_owned_keys_to_patch
     let mut patches_list = patches(json!([
         {"id": "x", "disabled": true}
     ]));
-    let journal: Journal = vec![(
+    let journal = Journal::from_iter(vec![(
         "x".to_owned(),
         JournalRecord::Upsert {
             created: false,
@@ -659,7 +658,7 @@ fn route_journal_routes_file_owned_changes_to_data_and_patch_owned_keys_to_patch
                 ),
             ],
         },
-    )];
+    )]);
     let patched = route_journal(&journal, &mut data, &mut patches_list, &no_warn());
 
     assert!(patched);
@@ -695,7 +694,7 @@ fn route_journal_returns_false_when_only_file_owned_keys_change() {
         {"id": "x", "disabled": true}
     ]));
     let patches_before = patches_list.clone();
-    let journal: Journal = vec![(
+    let journal = Journal::from_iter(vec![(
         "x".to_owned(),
         JournalRecord::Upsert {
             created: false,
@@ -706,7 +705,7 @@ fn route_journal_returns_false_when_only_file_owned_keys_change() {
                 Some(ConfigValue::from_json(&json!({"v": 2}))),
             )],
         },
-    )];
+    )]);
     let patched = route_journal(&journal, &mut data, &mut patches_list, &no_warn());
     assert!(!patched);
     assert_eq!(data[0].config().unwrap().to_json(), json!({"v": 2}));
@@ -719,7 +718,7 @@ fn route_journal_mutates_embedded_entries_in_patches() {
     let mut patches_list = patches(json!([
         {"insert": [{"id": "y", "name": "example", "config": {"v": 1}}]}
     ]));
-    let journal: Journal = vec![(
+    let journal = Journal::from_iter(vec![(
         "y".to_owned(),
         JournalRecord::Upsert {
             created: false,
@@ -730,7 +729,7 @@ fn route_journal_mutates_embedded_entries_in_patches() {
                 Some(ConfigValue::from_json(&json!({"v": 2}))),
             )],
         },
-    )];
+    )]);
     let patched = route_journal(&journal, &mut data, &mut patches_list, &no_warn());
 
     assert!(patched);
@@ -753,10 +752,10 @@ fn route_journal_removes_file_owned_entries_from_data_and_embedded_entries_from_
     let mut patches_list = patches(json!([
         {"insert": [{"id": "y", "name": "example"}]}
     ]));
-    let journal: Journal = vec![
+    let journal = Journal::from_iter(vec![
         ("x".to_owned(), JournalRecord::Remove),
         ("y".to_owned(), JournalRecord::Remove),
-    ];
+    ]);
     let patched = route_journal(&journal, &mut data, &mut patches_list, &no_warn());
 
     assert!(patched);
@@ -784,7 +783,7 @@ fn route_journal_needs_a_fresh_apply_patches_to_rebuild_the_index() {
     );
     assert_eq!(before.index.entry("x"), EntryOwner::File);
 
-    let journal: Journal = vec![(
+    let journal = Journal::from_iter(vec![(
         "x".to_owned(),
         JournalRecord::Upsert {
             created: true,
@@ -792,7 +791,7 @@ fn route_journal_needs_a_fresh_apply_patches_to_rebuild_the_index() {
             position: 0,
             changes: vec![("name".to_owned(), Some(ConfigValue::str("example")))],
         },
-    )];
+    )]);
     let patched = route_journal(&journal, &mut data, &mut patches_list, &no_warn());
     assert!(patched);
     assert!(data.is_empty());
@@ -892,7 +891,7 @@ fn route_journal_moves_a_file_entry_between_groups_in_data() {
         {"id": "g", "name": "group", "group": true, "config": []}
     ]));
     let mut patches_list: Vec<PatchOptions> = Vec::new();
-    let journal: Journal = vec![(
+    let journal = Journal::from_iter(vec![(
         "x".to_owned(),
         JournalRecord::Upsert {
             created: false,
@@ -900,7 +899,7 @@ fn route_journal_moves_a_file_entry_between_groups_in_data() {
             position: 0,
             changes: vec![("disabled".to_owned(), Some(ConfigValue::Bool(true)))],
         },
-    )];
+    )]);
     let patched = route_journal(&journal, &mut data, &mut patches_list, &no_warn());
 
     assert!(!patched);
@@ -913,4 +912,50 @@ fn route_journal_moves_a_file_entry_between_groups_in_data() {
     let refreshed = apply_patches(&data, &mut patches_list, &no_warn());
     assert_eq!(refreshed.index.entry("x"), EntryOwner::File);
     assert_eq!(children(&refreshed.data[0])[0].id(), Some("x"));
+}
+
+#[test]
+fn journal_keeps_one_record_per_id_and_preserves_first_position() {
+    let mut journal = Journal::new();
+    assert!(journal.is_empty());
+    journal.insert("a", JournalRecord::Remove);
+    journal.insert("b", JournalRecord::Remove);
+    journal.insert(
+        "a",
+        JournalRecord::Upsert {
+            created: false,
+            parent: None,
+            position: 1,
+            changes: vec![("disabled".to_owned(), Some(ConfigValue::Bool(true)))],
+        },
+    );
+    // 同 id 只有一条：后写替换内容，位置保留（a 仍在 b 前面）。
+    assert_eq!(journal.len(), 2);
+    let ids: Vec<&str> = journal.iter().map(|(id, _)| id).collect();
+    assert_eq!(ids, vec!["a", "b"]);
+    assert!(matches!(
+        journal.get("a"),
+        Some(JournalRecord::Upsert { position: 1, .. })
+    ));
+    assert!(matches!(journal.get("b"), Some(JournalRecord::Remove)));
+    assert!(matches!(
+        journal.remove("a"),
+        Some(JournalRecord::Upsert { .. })
+    ));
+    assert!(journal.get("a").is_none());
+    assert_eq!(journal.len(), 1);
+}
+
+#[test]
+fn ensure_ids_uses_a_fresh_sequence_for_each_independent_call() {
+    let mut first = entries(json!([{"name": "example"}]));
+    let mut second = entries(json!([{"name": "example"}]));
+    ensure_ids(&mut first, &|_| false);
+    ensure_ids(&mut second, &|_| false);
+    let first_id = first[0].id().expect("id assigned by first call");
+    let second_id = second[0].id().expect("id assigned by second call");
+    assert!(is_hex8(first_id));
+    assert!(is_hex8(second_id));
+    // 两次独立调用不共用同一串 id（种子混入调用计数与本切片地址）。
+    assert_ne!(first_id, second_id);
 }
