@@ -366,6 +366,29 @@ impl EntryTree {
         entries
     }
 
+    /// 递归找第一个满足 `predicate` 的 entry（含嵌套子树；**命中即返回**，不为整棵树分配列表）。
+    ///
+    /// 给 [`crate::loader::Loader`] 的 await 拦截快路径用：`loader_check` 在**每次依赖 epoch
+    /// 重算**里都要问「树里还有没有在飞任务」，只要一个是 / 否，不需要 `Vec<TaskHandle>`。
+    /// `predicate` 只该做读（借用 `store` 期间不许改树）。
+    pub(crate) fn any_entry(&self, mut predicate: impl FnMut(&Rc<Entry>) -> bool) -> bool {
+        self.any_entry_in(&mut predicate)
+    }
+
+    fn any_entry_in(&self, predicate: &mut dyn FnMut(&Rc<Entry>) -> bool) -> bool {
+        for entry in self.inner.store.borrow().values() {
+            if predicate(entry) {
+                return true;
+            }
+            if let Some(subtree) = entry.subtree() {
+                if subtree.any_entry_in(predicate) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     fn collect_entries(&self, entries: &mut Vec<Rc<Entry>>) {
         let values: Vec<Rc<Entry>> = self.inner.store.borrow().values().cloned().collect();
         for entry in values {

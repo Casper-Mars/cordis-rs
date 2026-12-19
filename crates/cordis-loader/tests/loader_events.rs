@@ -22,6 +22,7 @@ use cordis_core::{
 };
 use cordis_loader::entry::{entry_of, Entry, EntryOptions};
 use cordis_loader::events::{self, PartialDisposeEvent, PatchContextEvent};
+use cordis_loader::observer::EntryPhase;
 use cordis_loader::resolve::{plugin_factory, PluginFactory, StaticResolver};
 use cordis_loader::tree::{EntryChange, EntryCommit, EntryTree, TreeDeps, TreeError};
 use serde_json::{json, Value};
@@ -248,7 +249,8 @@ fn patch_context_wraps_the_scope_table_swap() {
     )
     .expect("监听 patch-context");
 
-    // create：没有 fiber 也走 patch-context（_patch_context([]) 包住换表，然后 init）
+    // create：`Entry::init` 里 import 成功之后走一次 `_patch_context([])`（换表 → apply 日志 →
+    // spawn；设计 §8.1 第 6 步 / 上游 `_init`）。import 失败时不走，见下一条用例。
     block_on(tree.create(
         opts(json!({"id": "iso", "name": "example", "isolate": {"demo": true}})),
         None,
@@ -269,6 +271,66 @@ fn patch_context_wraps_the_scope_table_swap() {
         .expect("update");
     assert_eq!(seen.borrow().len(), 2, "update 也走 patch-context");
     assert!(seen.borrow()[1].2, "update 之后覆盖表仍在");
+}
+
+/// 设计 §8.1 第 6 步 / 上游 `entry.ts` 的 `_init`：**import 失败时不发 `loader/patch-context`、
+/// 不换 isolate / intercept 表**（`patch-context` 在 import 成功之后、spawn 之前）。
+#[test]
+fn patch_context_is_skipped_when_the_import_fails() {
+    let root = Context::root();
+    let resolver = resolver_with(&[("example", noop_factory("example"))]);
+    let tree = EntryTree::new(
+        root.clone(),
+        TreeDeps::new(resolver.clone(), "/proj/cordis.yml"),
+    )
+    .expect("tree");
+
+    let fired: Rc<Cell<usize>> = Rc::new(Cell::new(0));
+    let fired_in = fired.clone();
+    root.on(
+        events::patch_context(),
+        Hook::waterfall::<(), _>(move |_event: &PatchContextEvent, next: Next<()>| {
+            fired_in.set(fired_in.get() + 1);
+            next.call()
+        }),
+    )
+    .expect("监听 patch-context");
+
+    // name 解析不到：entry 记 Failed（loader.module_not_found），但事件不发、表不换
+    block_on(tree.create(
+        opts(json!({"id": "iso", "name": "nope", "isolate": {"demo": true}})),
+        None,
+        None,
+    ))
+    .expect("create 本身不报错（entry 记 Failed，其余 entry 继续）");
+    let entry = tree.resolve("iso").expect("iso");
+    assert_eq!(entry.phase(), EntryPhase::Failed);
+    assert!(
+        entry
+            .error()
+            .is_some_and(|error| error.contains("loader.module_not_found")),
+        "import 失败记在 entry 上：{:?}",
+        entry.error()
+    );
+    assert_eq!(fired.get(), 0, "import 失败：不发 loader/patch-context");
+    assert!(
+        entry.ctx().scope_label("demo").is_none(),
+        "import 失败：isolate 覆盖表不换（上游此时直接 _report_import 返回）"
+    );
+
+    // 换成能解析的 name 重试：这时才走 patch-context、换表、建 fiber
+    block_on(entry.update(opts(json!({"name": "example"})), false, true)).expect("fix name");
+    settle_all(&tree);
+    assert_eq!(fired.get(), 1, "import 成功之后才走 patch-context");
+    assert!(
+        entry.ctx().scope_label("demo").is_some(),
+        "import 成功之后才把 isolate 覆盖表换上去"
+    );
+    assert_eq!(
+        entry.fiber().expect("fiber").state(),
+        FiberState::Active,
+        "fiber 建出来并激活"
+    );
 }
 
 #[test]

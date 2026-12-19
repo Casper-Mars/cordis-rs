@@ -343,8 +343,11 @@ fn reload_log(fiber: &Fiber) {
 
 /// `loader` 服务的可用性谓词（L11 的 await 拦截；对齐 dsh 的 `[Service.check]`）。
 ///
-/// 依赖方没声明 `await: true` → 就绪（`true`）。声明了：`tasks()` 非空 → 不入就绪，并把这条
-/// 依赖方记进 `waiters`（等 [`Loader::await_ready`] 任务清空后唤醒它重校验）；空 → 就绪。
+/// 依赖方没声明 `await: true` → 就绪（`true`）。声明了：树里还有在飞任务 → 不入就绪，并把这条
+/// 依赖方记进 `waiters`（等 [`Loader::await_ready`] 任务清空后唤醒它重校验）；没有 → 就绪。
+///
+/// 这里只问「有没有任务」（[`Loader::has_tasks`]：命中第一条就返回、**不分配** `TaskHandle`
+/// 列表）：本函数在**每次依赖 epoch 重算**里被问，别按 `tasks()` 那样遍历整棵树再分配。
 fn loader_check(
     loader: &Loader,
     check: CheckContext<'_>,
@@ -354,19 +357,31 @@ fn loader_check(
     if !intercept.r#await {
         return true;
     }
-    if loader.tasks().is_empty() {
+    if !loader.has_tasks() {
         return true;
     }
     record_waiter(waiters, check.ctx());
     false
 }
 
+/// 丢掉已经 dispose 的等待者（`uid` 为空）。
+///
+/// 等待名单里存的是 `Fiber` 强句柄：被 dispose 的依赖方不该一直由 loader 强持。`tasks()`
+/// （`await_ready` 的循环也走它）与 `record_waiter` 都先清一遍，所以不靠「下一次 check」。
+fn prune_waiters(waiters: &Rc<RefCell<Vec<Fiber>>>) {
+    let mut list = waiters.borrow_mut();
+    if list.is_empty() {
+        return;
+    }
+    list.retain(|item| item.uid().is_some());
+}
+
 /// 记下一个被任务挡住的依赖方（按 fiber uid 去重；顺手清掉已经 dispose 的）。
 fn record_waiter(waiters: &Rc<RefCell<Vec<Fiber>>>, ctx: &Context) {
     let fiber = ctx.fiber();
     let uid = fiber.uid();
+    prune_waiters(waiters);
     let mut list = waiters.borrow_mut();
-    list.retain(|item| item.uid().is_some());
     if list.iter().any(|item| item.uid() == uid) {
         return;
     }
@@ -442,6 +457,8 @@ impl Loader {
     /// （`Loading` / `Unloading`；没有执行器且没人驱动时 `Loading` 会一直停着，这正是「还没就绪」）。
     /// 已经 dispose 的 fiber 不算任务。
     pub fn tasks(&self) -> Vec<TaskHandle> {
+        // 顺手清掉已经 dispose 的等待者：它们的句柄不该一直由 loader 强持。
+        prune_waiters(&self.waiters);
         let mut tasks = Vec::new();
         for entry in self.tree.entries() {
             let Some(fiber) = entry.fiber() else {
@@ -460,6 +477,20 @@ impl Loader {
             });
         }
         tasks
+    }
+
+    /// 树里有没有在飞的生命周期任务（await 拦截的快路径）。
+    ///
+    /// 与 [`Loader::tasks`] 同一判据（entry 的 fiber `uid` 在、状态是 `Loading` / `Unloading`），
+    /// 但**命中第一条就返回**、不分配 `TaskHandle` 列表：`loader_check` 在每次依赖 epoch 重算里
+    /// 都问它，不该按 [`Loader::tasks`] 那样遍历整棵树再分配。
+    fn has_tasks(&self) -> bool {
+        self.tree.any_entry(|entry| {
+            entry.fiber().is_some_and(|fiber| {
+                fiber.uid().is_some()
+                    && matches!(fiber.state(), FiberState::Loading | FiberState::Unloading)
+            })
+        })
     }
 
     /// 等到树里没有未完成任务（[`Loader::tasks`] 空），并**唤醒**因 await 拦截停在 `Pending` 的依赖方。

@@ -824,7 +824,9 @@ impl Entry {
     ///    waterfall（默认终端：换父指针 + 换 [`ScopeCell`] 的 isolate / intercept + 按需刷依赖）；
     ///    waterfall 没被否决时再按需重挂 fiber（`fiber.update(config, no_save)`：`config` 在
     ///    pending 里且不是 group entry），group entry 重排子项；
-    /// 7. 没有存活 fiber → `patch_context` 包住换覆盖表，然后 `Entry::init` 启动插件。
+    /// 7. 没有存活 fiber → `Entry::init`：**import 成功之后**才 `loader/patch-context`（换父指针 +
+    ///    换覆盖表，`alive = false`）、打 `apply` 日志、建 fiber；import 失败直接返回
+    ///    （不发事件、不换表；设计 §8.1 第 6 步）。
     pub async fn update(
         self: &Rc<Self>,
         options: EntryOptions,
@@ -890,8 +892,9 @@ impl Entry {
             }
             return Ok(());
         }
-        // 7. 没有存活 fiber（还没启动 / 已停用）：`patch_context` 包住换覆盖表，然后启动插件。
-        self.patch_context(&next, false, &[])?;
+        // 7. 没有存活 fiber（还没启动 / 已停用）：`init` 的 **import 成功之后**才跑
+        //    `loader/patch-context`（换父指针 + 换覆盖表）、打 `apply` 日志、建 fiber。
+        //    import 失败直接返回：不发事件、不换表（设计 §8.1 第 6 步；上游 `_init` 同序）。
         self.init()
     }
 
@@ -1239,10 +1242,15 @@ impl Entry {
 
     /// 启动插件：按 `resolve_name` 的优先级解析 `name` → [`PluginFactory::spawn`] 建 fiber。
     ///
-    /// 导入失败（`name` 解析不到 / 内置载体未注册）记错误 + `loader` 日志，entry 保持无 fiber
-    /// （其余 entry 继续）；`name` 解析不到是设计 §7.3 的 `loader.module_not_found`（报在
-    /// `name` 位置：`details` 带 `specifier` 与 `at name`；源位置归 `Entry::get_location` 接线）。
-    /// `PluginFactory::spawn` 失败原样上抛并记错。
+    /// 顺序照设计 §8.1 第 6 步与上游 `entry.ts` 的 `_init`（**顺序即行为**）：
+    /// 1. `import(name)` —— 失败就 `_report_import`（记错误 + `loader` 日志）后**直接返回**：
+    ///    不发 `loader/patch-context`、不换覆盖表、不打 `apply` 日志、entry 保持无 fiber
+    ///    （其余 entry 继续）；`name` 解析不到是设计 §7.3 的 `loader.module_not_found`（报在
+    ///    `name` 位置：`details` 带 `specifier` 与 `at name`；源位置归 `Entry::get_location` 接线）；
+    /// 2. import 成功后才 `loader/patch-context`（[`Entry::patch_context`]，`alive = false`：
+    ///    默认终端换父指针 + 换 isolate / intercept 两张表）；
+    /// 3. `show_log("apply")`；
+    /// 4. `PluginFactory::spawn` 建 fiber —— 失败原样上抛并记错。
     fn init(self: &Rc<Self>) -> Result<(), TreeError> {
         if self
             .fiber
@@ -1273,6 +1281,9 @@ impl Entry {
                 return Ok(());
             }
         };
+        // import 成功之后才跑 patch-context（上游 `_init`：`await this._patchContext([])` 在
+        // `this.parent.tree.import(...)` 之后、`registry.plugin(...)` 之前）。
+        self.patch_context(&options, false, &[])?;
         let config = config_json(&options);
         show_log(self, "apply");
         match factory.spawn(&self.ctx, config) {
