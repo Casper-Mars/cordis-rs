@@ -458,7 +458,7 @@ impl FiberCell {
     }
 
     /// 依赖 epoch（K3）：`revision` + 每个依赖当前解析到的 impl uid；任一缺失即 `Inactive`。
-    fn compute_epoch(&self) -> Epoch {
+    fn compute_epoch(self: &Rc<Self>) -> Epoch {
         // 先把名字克隆出来再循环：`dependency → check_ok` 会调用户的可用性谓词，**不能**在
         // `inject` 借用里跑对外回调（设计 §11.3 D-1；谓词重入 `Fiber::add_inject` 会 RefCell panic）。
         let names: Vec<ServiceName> = self.inject.borrow().names().map(Rc::from).collect();
@@ -487,13 +487,20 @@ impl FiberCell {
     }
 
     /// 一个依赖当前解析到的实现（K3 的 `_checkImpl`）：严格查询 + 可用性谓词。
-    fn dependency(&self, name: &str) -> Option<Rc<Impl>> {
+    ///
+    /// 谓词拿到 [`crate::CheckContext`]：**依赖方自己的上下文** + 它在这个依赖上声明的 intercept
+    /// 配置（`Inject::with_intercept`；M2 的 loader 拦截靠它区分「要不要等」）。
+    fn dependency(self: &Rc<Self>, name: &str) -> Option<Rc<Impl>> {
         let label = self.label_for(name)?;
         let impl_ = self.kernel.services.store_get(label)?;
         if impl_.provider_state() != Some(FiberState::Active) {
             return None;
         }
-        if !impl_.check_ok(&self.kernel) {
+        // 借用先收起来再调用户的谓词：谓词重入 `add_inject` 会 RefCell panic（同 compute_epoch 的注释）。
+        let intercept = self.inject.borrow().intercept(name);
+        let dependent = Fiber { cell: self.clone() }.ctx();
+        let check = crate::CheckContext::new(intercept.as_ref(), &dependent);
+        if !impl_.check_ok(&self.kernel, check) {
             return None;
         }
         Some(impl_)
@@ -1322,6 +1329,13 @@ impl Fiber {
     /// 就在 epoch 重算时停在 `Pending`，有实现则重挂整个 fiber。
     pub fn add_inject(&self, name: &str) {
         self.cell.inject.borrow_mut().push(name);
+    }
+
+    /// 追加一个带 intercept 配置的依赖（`internal/plugin` 监听者的接缝；M2 的 loader 拦截）：
+    /// 名字不在依赖表里时一并加进去，配置记在这条依赖上供提供方的 check 读
+    /// （`Inject::with_intercept` 的同一份语义；entry 的 `inject: { loader: { await: true } }` 走这里）。
+    pub fn add_inject_intercept(&self, name: &str, value: crate::InterceptValue) {
+        self.cell.inject.borrow_mut().set_intercept(name, value);
     }
 
     /// 激活轮次（`restart()` 递增，进 epoch）。

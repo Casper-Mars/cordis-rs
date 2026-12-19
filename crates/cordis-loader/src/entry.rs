@@ -34,10 +34,12 @@ use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 
 use cordis_core::{
-    Context, ContextKey, CordisError, ErrorCode, Fiber, Label, ScopeCell, ServiceName,
+    ConfigPath, Context, ContextKey, CordisError, ErrorCode, EventScope, Fiber, Label, ScopeCell,
+    ServiceName,
 };
 use serde_json::Value;
 
+use crate::events;
 use crate::group::group_children;
 use crate::isolation::{self, RealmSlot, Realms};
 use crate::locate::Locate;
@@ -674,7 +676,7 @@ impl Entry {
         // `annotate` 自己造一个挂在组上下文下的新节点；不用再 extend 一层（父就是组的上下文）。
         let base_ctx = parent.ctx();
         let parent_slot = parent.clone();
-        Rc::new_cyclic(move |weak| {
+        let entry = Rc::new_cyclic(move |weak| {
             // 板子挂在带注解的那个节点上（入口节点）：`ctx.parent()` 与父覆盖都从这个节点算。
             let ctx = base_ctx
                 .annotate(ENTRY_KEY, Rc::new(weak.clone()))
@@ -691,7 +693,10 @@ impl Entry {
                 realm_slots: RefCell::new(BTreeMap::new()),
                 error: RefCell::new(None),
             }
-        })
+        });
+        // `loader/entry-init`（§7.2）：Entry 构造、fiber 未建时 emit（全上下文）。
+        events::emit_entry_init(&entry.ctx(), entry.clone());
+        entry
     }
 
     /// entry 自己的上下文（带 [`ENTRY_KEY`] 注解；父链沿 [`ScopeCell`] 的父覆盖走）。
@@ -813,7 +818,7 @@ impl Entry {
         let mut next = if create {
             options
         } else {
-            let mut merged = legacy;
+            let mut merged = legacy.clone();
             merged.merge(&options);
             merged
         };
@@ -836,8 +841,12 @@ impl Entry {
             .borrow()
             .as_ref()
             .is_some_and(|fiber| fiber.uid().is_some());
-        self.apply_scope_tables(&next, alive);
         if alive {
+            // 重挂前：`loader/partial-dispose(entry, legacy, active = true)` → `loader/patch-context`
+            // waterfall 包住「换覆盖表（+ L3 卡接上来的 fiber.update）」（§8.2 第 6 步；dsh 的顺序：
+            // 先 emit 再 waterfall）。
+            events::emit_partial_dispose(&self.ctx(), self.clone(), legacy, true);
+            self.patch_context(&next, true)?;
             if next.group() {
                 // group 的选项变了就按新配置重排 children（dsh 把这一步挂在 `internal/update` 上；
                 // M1 的 hook 链是同步的，这里直接调）。父组 disabled 时子项在这一步一起停。
@@ -846,7 +855,44 @@ impl Entry {
             // 存活 fiber 的配置 / volatile 重挂是后续 L3 卡。
             return Ok(());
         }
+        // 还没有 fiber（init 在飞）：`_patch_context([])` 包住换覆盖表，然后启动插件（§8.1 第 6 步）。
+        self.patch_context(&next, false)?;
         self.init()
+    }
+
+    /// `loader/patch-context` 的 waterfall（§7.2）：包住「换覆盖表（+ 需要时 `fiber.update`）」。
+    ///
+    /// 默认终端就是「按新选项换 [`ScopeCell`] 的两张表」（[`Entry::apply_scope_tables`]）；hook 不调
+    /// `next` 即否决这一步，hook 报错按 waterfall 的语义上抛为 [`TreeError::Plugin`]。
+    fn patch_context(
+        self: &Rc<Self>,
+        options: &EntryOptions,
+        alive: bool,
+    ) -> Result<(), TreeError> {
+        let entry = self.clone();
+        let options = options.clone();
+        let event = events::PatchContextEvent::new(self.clone());
+        self.ctx().waterfall(
+            &events::patch_context(),
+            event,
+            EventScope::Unfiltered,
+            move || {
+                entry.apply_scope_tables(&options, alive);
+            },
+        )?;
+        Ok(())
+    }
+
+    /// 发 `loader/volatile-update(paths)`（K11 三条硬规则；§7.2）：**只投所属 fiber**
+    /// （`EventScope::Filtered`），监听者抛错只 warn 不上抛；路径为空不发。
+    ///
+    /// **调用方先把所有引用提交完再调**（规则 ①：监听者读到的是新值）。第 2 段的 volatile 提交
+    /// 路径（`_commit_volatile`）调它；没有 fiber 时是 no-op。
+    pub fn notify_volatile_update(&self, paths: Vec<ConfigPath>) {
+        let Some(fiber) = self.fiber() else {
+            return;
+        };
+        events::emit_volatile_update(&self.ctx(), &fiber, paths);
     }
 
     /// 按 `options` 换 isolate / intercept 两张表（S-LD-09；[`crate::isolation`] 的换表）。

@@ -29,7 +29,7 @@ use crate::inject::Inject;
 use crate::kernel::{KernelState, LocalSpawner};
 use crate::logger::{LogSink, Logger};
 use crate::plugin::{InjectPlugin, Plugin};
-use crate::service::{self, CheckFn, ServiceKey, ServiceRegistry};
+use crate::service::{self, CheckContext, CheckFn, ServiceKey, ServiceRegistry};
 use crate::LocalBoxFuture;
 
 /// 服务名：作用域覆盖与服务注册表的键。
@@ -638,8 +638,38 @@ impl Context {
         value: Rc<T>,
         check: impl Fn(&T) -> bool + 'static,
     ) -> Result<Disposer, CordisError> {
-        let predicate: CheckFn =
-            Rc::new(move |value: &dyn Any| value.downcast_ref::<T>().is_some_and(&check));
+        let predicate: CheckFn = Rc::new(move |value: &dyn Any, _ctx: CheckContext<'_>| {
+            value.downcast_ref::<T>().is_some_and(&check)
+        });
+        service::provide(self, &Rc::from(key.name()), value, Some(predicate))
+    }
+
+    /// 带「看得到依赖方声明」的可用性谓词的 provide（K3 的 `impl.check`；M2 的 loader 拦截，设计
+    /// §7.1.2 / S-LD-08）。
+    ///
+    /// 与 [`Context::provide_with_check`] 同一条判定口径（谓词 false → 依赖方停在 `Pending`，
+    /// panic 收口成「不可用」并记一条 `plugin.panicked` 日志），唯一的差别是谓词**多拿一份
+    /// [`CheckContext`]**：依赖方的上下文 + 依赖方在 `Inject` 里为这个服务声明的 intercept 配置
+    /// （`Inject::with_intercept` / entry 的 `inject` 对象值）。
+    ///
+    /// 对齐 dsh 的 `[Service.check]`（以依赖方 ctx 为 this 调，服务在里面
+    /// `Service.resolveIntercept()` 读自己那份拦截配置）：loader 据此让声明了
+    /// `{ loader: { await: true } }` 的依赖方在 `Loader::tasks()` 非空时保持 `Pending`。
+    ///
+    /// # Errors
+    ///
+    /// 同 [`Context::provide`]。
+    pub fn provide_with_intercept_check<T: 'static>(
+        &self,
+        key: ServiceKey<T>,
+        value: Rc<T>,
+        check: impl Fn(&T, CheckContext<'_>) -> bool + 'static,
+    ) -> Result<Disposer, CordisError> {
+        let predicate: CheckFn = Rc::new(move |value: &dyn Any, ctx: CheckContext<'_>| {
+            value
+                .downcast_ref::<T>()
+                .is_some_and(|typed| check(typed, ctx))
+        });
         service::provide(self, &Rc::from(key.name()), value, Some(predicate))
     }
 

@@ -53,8 +53,9 @@ use cordis_core::{Context, CordisError, ErrorCode, Hook};
 
 use crate::entry::{
     direct_entry_of, entry_of, validate_options, Entry, EntryOptions, EntryValidationError,
-    BASE_URL_KEY,
+    InjectSpec, BASE_URL_KEY,
 };
+use crate::events;
 use crate::group::{group_children, group_factory};
 use crate::isolation::Realms;
 use crate::resolve::{
@@ -62,6 +63,7 @@ use crate::resolve::{
     ResolvedModule,
 };
 use crate::value::ConfigValue;
+use crate::yaml::SourceLocation;
 
 /// 一次树侧变更（设计 §6.3、U1）：在 `entry.options` / `group.data` 已经改完之后同步交给
 /// `commit` 的报告。
@@ -160,6 +162,11 @@ impl fmt::Debug for TreeDeps {
     }
 }
 
+/// 一条 entry 的源位置查询（Include 的 `getLocation` 接缝）：树内局部 id → 源位置。
+///
+/// 没有装这个接缝的树（内存树、根树）快照里的 `source` 一律是 `None`。
+pub type EntrySourceLocate = Rc<dyn Fn(&str) -> Option<SourceLocation>>;
+
 /// 树的核心状态（`Rc` 共享；组与 entry 经弱引用回指）。
 pub(crate) struct TreeInner {
     ctx: Context,
@@ -171,6 +178,10 @@ pub(crate) struct TreeInner {
     carriers: RefCell<HashMap<BuiltinKind, Rc<dyn PluginFactory>>>,
     realms: Rc<Realms>,
     commit: Rc<dyn EntryCommit>,
+    /// 带持久化的树（`with_commit`）：`commit` 前发 `loader/config-update`（根树 `new` 不发）。
+    observes_commit: bool,
+    /// entry 源位置查询（`set_entry_source` 装；默认没有）。
+    entry_source: RefCell<Option<EntrySourceLocate>>,
     seed: Cell<u64>,
 }
 
@@ -203,11 +214,15 @@ impl EntryTree {
     /// `internal/plugin` 的 inject 接缝注册失败时返回 core 错误（ctx 所属 fiber 已 dispose /
     /// 正在卸载）。
     pub fn new(ctx: Context, deps: TreeDeps) -> Result<Self, CordisError> {
-        Self::with_commit(ctx, deps, Rc::new(NoopCommit))
+        Self::build(ctx, deps, Rc::new(NoopCommit), false)
     }
 
     /// 造一棵带变更上报接收方的树（`EntryTree.commit` 的「子类实现」在 Rust 侧就是注入
     /// [`EntryCommit`]）。
+    ///
+    /// 带接收方的树（Include 的形状）与根树（[EntryTree::new]）的区别之一：树侧变更进入接收方
+    /// **之前**会发一次 `loader/config-update`（[crate::events::config_update]）；根树不发（内存树
+    /// 没有 journal，对齐 dsh 的 `Loader.commit` 空实现）。
     ///
     /// # Errors
     ///
@@ -216,6 +231,15 @@ impl EntryTree {
         ctx: Context,
         deps: TreeDeps,
         commit: Rc<dyn EntryCommit>,
+    ) -> Result<Self, CordisError> {
+        Self::build(ctx, deps, commit, true)
+    }
+
+    fn build(
+        ctx: Context,
+        deps: TreeDeps,
+        commit: Rc<dyn EntryCommit>,
+        observes_commit: bool,
     ) -> Result<Self, CordisError> {
         let ctx = ctx
             .extend()
@@ -249,6 +273,8 @@ impl EntryTree {
                 carriers: RefCell::new(HashMap::from([(BuiltinKind::Group, group_factory())])),
                 realms,
                 commit,
+                observes_commit,
+                entry_source: RefCell::new(None),
                 seed: Cell::new(0),
             }
         });
@@ -279,6 +305,25 @@ impl EntryTree {
     /// 诊断 / 断言用（[`Realms::shared_label`] / [`Realms::shared_count`]）；换表本身由 entry 做。
     pub fn realms(&self) -> Rc<Realms> {
         self.inner.realms.clone()
+    }
+
+    /// 本树的内置名表（`cordis:` 内置名是数据契约；[`crate::loader::Loader::builtins`] 读它）。
+    pub fn builtins(&self) -> &Builtins {
+        &self.inner.builtins
+    }
+
+    /// 给树装一条 entry 源位置查询（Include 的 `getLocation` 接缝；`None` 卸掉）。
+    ///
+    /// 装上之后 [`crate::observer::EntrySnapshot::source`]（`Entry::source()`）按 entry 的局部 id
+    /// 问它；没装就是 `None`（内存树 / 根树的默认）。
+    pub fn set_entry_source(&self, locate: Option<EntrySourceLocate>) {
+        *self.inner.entry_source.borrow_mut() = locate;
+    }
+
+    /// 按局部 id 查源位置（`set_entry_source` 装的那个；没装 / 查不到就是 `None`）。
+    pub fn entry_source(&self, id: &str) -> Option<SourceLocation> {
+        let locate = self.inner.entry_source.borrow().clone();
+        locate.and_then(|locate| locate(id))
     }
 
     /// 根组句柄。
@@ -410,7 +455,13 @@ impl EntryTree {
     }
 
     /// 上报一次树侧变更（`EntryTree.commit` 的入口；根树空实现、子类经 [`EntryTree::with_commit`]）。
+    ///
+    /// 带接收方的树（`with_commit`）在进入接收方（Include 的 journal）**之前**发一次
+    /// `loader/config-update`（设计 §7.2：树侧变更进入 journal 前）；根树不发。
     pub fn commit(&self, change: EntryChange) {
+        if self.inner.observes_commit {
+            events::emit_config_update(&self.inner.ctx);
+        }
         self.inner.commit.commit(&change);
     }
 
@@ -719,7 +770,10 @@ impl EntryGroup {
                         tree.store_remove(id);
                         entry.dispose_fiber().await;
                         entry.release_realms();
-                        // TODO(loader/partial-dispose)：后续 L11 卡在这里发 (entry, options, false)。
+                        // 被拒的条目：fiber 已经 dispose、entry 已经反注册 → active = false。
+                        // （legacy 取被移除前的选项快照，对齐 dsh 的 `_reject`。）
+                        let legacy = entry.options();
+                        events::emit_partial_dispose(&self.ctx(), entry.clone(), legacy, false);
                     }
                 }
             }
@@ -788,7 +842,9 @@ impl EntryGroup {
         if !is_dispose {
             self.unlink(id);
         }
-        // TODO(loader/partial-dispose)：后续 L11 卡在这里发 (entry, options, false)。
+        // 移除 / 销毁路径：先反注册、再 dispose、再发（L11 的判据是「先反注册」那一步）。
+        let legacy = entry.options();
+        events::emit_partial_dispose(&self.ctx(), entry, legacy, false);
     }
 
     /// 按 id 做组内对账（对齐 dsh 的 `EntryGroup.update`）：`config` 整份替换 `data`，然后
@@ -1291,6 +1347,14 @@ fn register_entry_inject_hook(ctx: &Context) -> Result<(), CordisError> {
             let options = entry.options();
             for name in options.inject_names() {
                 fiber.add_inject(name);
+            }
+            // `inject` 的对象形态是「服务名 → intercept 配置」（`{ loader: { await: true } }`）：
+            // 名字进依赖表（上面那行），配置原样（转成 JSON 值）记在这条依赖上，供服务提供方的
+            // check 读（S-LD-08；M1 卡只合并名字，配置归本卡）。
+            if let Some(InjectSpec::Map(object)) = options.inject() {
+                for (name, value) in object.iter() {
+                    fiber.add_inject_intercept(name, Rc::new(value.to_json()));
+                }
             }
             Ok(())
         }),

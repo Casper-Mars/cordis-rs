@@ -1,7 +1,7 @@
 //! # cordis-loader
 //!
 //! Cordis V4 的**装载层**（M2）：entry 树 / patch / include / YAML / 解析 / 观察，以及宿主注入的
-//! 两个接缝 —— 文件访问（API-21）与模块解析（API-22）。已落地六面：
+//! 两个接缝 —— 文件访问（API-21）与模块解析（API-22）。已落地各面（按模块列）：
 //!
 //! - [`fs`]（API-21）：文件访问接缝 [`fs::FileStore`] 与 [`fs::MemoryFileStore`]；
 //! - [`resolve`]（API-22）：模块解析接缝 [`resolve::PluginResolver`] / [`resolve::StaticResolver`]、
@@ -24,7 +24,18 @@
 //!   `PluginFactory::spawn` 建 fiber）；
 //! - [`tree`]（API-15）：[`tree::EntryTree`] / [`tree::EntryGroup`] / [`entry::Entry`] 的 create / update /
 //!   remove 与跨树移动（先查目标占用再动两棵树、报两次）、[`tree::EntryChange`] 报告形状、`ensure_id` 与
-//!   [`tree::AnonymousIds`] 的匿名 id 复用（S-LD-02）。
+//!   [`tree::AnonymousIds`] 的匿名 id 复用（S-LD-02）；
+//! - [`events`]（§7.2 / API-16）：`loader/*` 的 **5 个**事件描述符与发点（`loader/entry-init`、
+//!   `loader/patch-context`、`loader/partial-dispose`、`loader/config-update`、`loader/volatile-update`；
+//!   设计 §7.2 标题的「六个」是计数口误——表里第 6 行是「同上，不重复计」，上游也只有这 5 个）；
+//! - [`observer`]（API-16 / L11）：只读观察面 [`observer::EntryPhase`]（五态）与
+//!   [`observer::EntrySnapshot`]（id / name / group / phase / error / source / fiber；`error` 不抹旧值
+//!   直到成功、`source` 是源位置）；
+//! - [`loader`]（API-15 / API-16）：Loader 服务与插件 —— [`loader::LoaderPlugin`]（`store` / `resolver` /
+//!   `builtins`，配置 `{"base_url": "…"}` 解析成 [`loader::LoaderOptions`]）装上后提供 `loader` 服务
+//!   （[`loader::LOADER_KEY`]），观察面 `snapshot / entry / locate / tasks / await_ready`，以及
+//!   **await 拦截**（`inject: { loader: { await: true } }` → [`loader::LoaderIntercept`]：`tasks()` 非空时
+//!   依赖方保持 `Pending`，`await_ready()` 等空后唤醒并收敛）。
 //!
 //! ## 定位与边界
 //!
@@ -47,9 +58,9 @@
 //!   位置）、`name` 解析不到走 `loader.module_not_found`（[`entry::Entry::last_error`]）、
 //!   `!!js` / 解析失败走 `config.expression_unsupported` / `loader.config_file`
 //!   （[`yaml::YamlError::error_code`]）；树操作错误经 `From<TreeError> for CordisError` 上抛。
-//! - **还没做的**：配置重挂 / volatile（L3）、`loader/*` 六个事件与 8 分支自 dispose（L11）、
-//!   `cordis:include` 载体插件本体（Include 卡）、patch / include / 观察与 `Loader` 服务（同一里程碑的
-//!   后续卡，`Entry::get_location` 会拿 [`locate::Locator`] 接上）。
+//! - **还没做的**：配置重挂 / volatile 提交（第 2 段）、`internal/plugin` 的 8 分支自 dispose（第 3 段）、
+//!   `cordis:include` 载体插件本体与 journal / patch（后续 Include / patch 卡）、`Entry::get_location`
+//!   接 [`locate::Locator`]（源位置接缝 `EntryTree::set_entry_source` 本卡已留）。
 
 #![deny(missing_docs)]
 #![deny(missing_debug_implementations)]
@@ -59,10 +70,13 @@
 
 pub mod emit;
 pub mod entry;
+pub mod events;
 pub mod fs;
 pub mod group;
 pub mod isolation;
+pub mod loader;
 pub mod locate;
+pub mod observer;
 pub mod resolve;
 pub mod tree;
 pub mod value;
