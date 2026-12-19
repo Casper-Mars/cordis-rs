@@ -277,7 +277,8 @@ impl EntryTree {
                 resolver: deps.resolver,
                 builtins: deps.builtins,
                 base: deps.base,
-                // M2 只带 `cordis:group` 一个载体（Include 的载体随 Include 卡）；`register_builtin` 可换。
+                // 树默认只带 `cordis:group` 载体；`cordis:include` 的载体由 Loader 与 include 子树各自
+                // 登记（它要 `loader` 服务与注入的 `FileStore`）；`register_builtin` 可换。
                 carriers: RefCell::new(HashMap::from([(BuiltinKind::Group, group_factory())])),
                 realms,
                 commit,
@@ -307,6 +308,19 @@ impl EntryTree {
     /// base 路径（相对路径解析与 scope 的锚点）。
     pub fn base(&self) -> &Path {
         &self.inner.base
+    }
+
+    /// 给子树（`cordis:include` 的文件树）造一份注入物：沿用本树的解析器与内置名表，base 换成
+    /// 子树自己的（include 文件路径，设计 §8.4「`base_url` 改成 include 文件自身」）。
+    ///
+    /// 载体工厂（`carriers`）**不**跟着复制：`cordis:group` 是每棵树的默认载体，
+    /// `cordis:include` 由 Loader / include 子树各自登记（它需要 `loader` 服务与注入的 `FileStore`）。
+    pub fn deps_with_base(&self, base: impl Into<PathBuf>) -> TreeDeps {
+        TreeDeps {
+            resolver: self.inner.resolver.clone(),
+            builtins: self.inner.builtins.clone(),
+            base: base.into(),
+        }
     }
 
     /// 本树的共享 realm 登记表（`GlobalRealm` 的引用与回收；子树与父树是同一张）。
@@ -1179,8 +1193,10 @@ impl From<CordisError> for TreeError {
 /// 一轮分配后保留「匿名记录」（id、父组 id、当时选项形状）。下一轮再 `assign`：
 ///
 /// - 一条匿名条目在上一轮分配过 id、且**形状相同 + 同父**时复用旧 id（改邻居不会把它重挂）；
-/// - 其余匿名条目分配新 id（8 位十六进制；不在 `used` 里、不与本轮已用 id 冲突）；
-/// - 显式 id 不动；`used` 回调由调用方答「这个 id 是否已被外部占用」（比如树的 `store`）；
+/// - 其余匿名条目分配新 id（8 位十六进制；不在 `used` / `reserved` 里、不与本轮已用 id 冲突）；
+/// - 显式 id 不动；`used` 回调由调用方答「这个 id 是否被显式占用」（显式 id、patch 的 `insert`；
+///   复用与新分配都避开它）；`reserved`（[`AnonymousIds::assign_avoiding`]）只管**新**分配的 id
+///   （已挂载的 entry id 要避开，但旧匿名条目自己的 id 可以复用）；
 /// - `group: true` 且 `config` 是数组时递归分配子条目，父组 id 是这条的（新 / 旧）id。
 ///
 /// 这个结构只看选项列表，不碰树；Include 卡读文件后直接调用（`previous` 状态跨轮保留）。
@@ -1216,6 +1232,22 @@ impl AnonymousIds {
         parent: Option<&str>,
         used: &dyn Fn(&str) -> bool,
     ) {
+        self.assign_avoiding(entries, parent, used, &|_| false);
+    }
+
+    /// 同 [`AnonymousIds::assign`]，但新分配的 id 还要避开 `reserved`（**只在生成新 id 时**问）。
+    ///
+    /// 为什么分开：file 树里「上一轮匿名条目分配过的 id」本来就在子树的 `store` 里 —— 复用旧 id
+    /// 不能因为它在 `store` 里就被拒（那样改邻居就会把它重挂，S-LD-02 / S-LD-10 失效）；而**新**
+    /// 分配的 id 才要避开已挂载的 entry。`used` 仍同时管「复用」与「新分配」（显式 id、patch 的
+    /// `insert` 占用），`reserved` 只管新分配。
+    pub fn assign_avoiding(
+        &mut self,
+        entries: &mut [EntryOptions],
+        parent: Option<&str>,
+        used: &dyn Fn(&str) -> bool,
+        reserved: &dyn Fn(&str) -> bool,
+    ) {
         let mut used_set = HashSet::new();
         collect_explicit_ids(entries, &mut used_set);
         let mut previous = std::mem::take(&mut self.previous);
@@ -1225,6 +1257,7 @@ impl AnonymousIds {
             entries,
             parent,
             used,
+            reserved,
             &mut used_set,
             &mut previous,
             &mut assigned,
@@ -1239,6 +1272,7 @@ impl AnonymousIds {
         entries: &mut [EntryOptions],
         parent: Option<&str>,
         used: &dyn Fn(&str) -> bool,
+        reserved: &dyn Fn(&str) -> bool,
         used_set: &mut HashSet<String>,
         previous: &mut Vec<AnonymousRecord>,
         assigned: &mut Vec<AnonymousRecord>,
@@ -1260,7 +1294,8 @@ impl AnonymousIds {
                 }
                 let id = chosen.unwrap_or_else(|| loop {
                     let candidate = format!("{:08x}", next_random(seed));
-                    if !used_set.contains(&candidate) && !used(&candidate) {
+                    if !used_set.contains(&candidate) && !used(&candidate) && !reserved(&candidate)
+                    {
                         break candidate;
                     }
                 });
@@ -1279,6 +1314,7 @@ impl AnonymousIds {
                         &mut children,
                         Some(&parent_id),
                         used,
+                        reserved,
                         used_set,
                         previous,
                         assigned,
