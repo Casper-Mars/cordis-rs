@@ -20,7 +20,7 @@ use futures_util::future::{join_all, LocalBoxFuture};
 use serde_json::Value;
 
 use crate::config::Config;
-use crate::context::{Context, ContextNode, InterceptOverlay, Label, ScopeOverlay, ServiceName};
+use crate::context::{Context, ContextNode, Label, ScopeNode, ServiceName};
 use crate::effect::{
     rollback_registered_effect, snapshot, Disposer, EffectCleanupWait, EffectNode, EffectSnapshot,
 };
@@ -121,8 +121,8 @@ pub(crate) struct FiberCell {
     is_root: bool,
     name: Rc<str>,
     parent_node: Weak<ContextNode>,
-    scope: Option<Rc<ScopeOverlay>>,
-    intercept: Option<Rc<InterceptOverlay>>,
+    /// 本 fiber 的只读作用域解析链（父链上的不可变覆盖 + 覆盖板；不含任何 fiber 引用）。
+    scope_node: Rc<ScopeNode>,
     pub(crate) kernel: Rc<KernelState>,
     /// 顶层 effect（注册序），清理完成或回滚后移除（§6.5）。
     pub(crate) effects: RefCell<Vec<Rc<EffectNode>>>,
@@ -195,8 +195,7 @@ impl FiberCell {
             is_root: false,
             name,
             parent_node: Rc::downgrade(&parent.node),
-            scope: parent.node.scope.clone(),
-            intercept: parent.node.intercept.clone(),
+            scope_node: ScopeNode::child_of(&parent.node.scope, None, None),
             kernel,
             effects: RefCell::new(Vec::new()),
             pending_cleanups: RefCell::new(Vec::new()),
@@ -233,6 +232,7 @@ impl FiberCell {
         kernel: Rc<KernelState>,
         parent_node: Weak<ContextNode>,
         ctx_id: u64,
+        scope_node: Rc<ScopeNode>,
     ) -> Rc<Self> {
         let ready = Epoch::Active {
             revision: 0,
@@ -244,8 +244,7 @@ impl FiberCell {
             is_root: true,
             name: Rc::from("root"),
             parent_node,
-            scope: None,
-            intercept: None,
+            scope_node,
             kernel,
             effects: RefCell::new(Vec::new()),
             pending_cleanups: RefCell::new(Vec::new()),
@@ -436,7 +435,7 @@ impl FiberCell {
 
     /// 本 fiber 上下文上某个服务名解析到的标签（与 `Context::label_for` 共用一份实现）。
     pub(crate) fn label_for(&self, name: &str) -> Option<Label> {
-        crate::context::resolve_label(self.scope.as_ref(), &self.kernel.services, name)
+        crate::context::resolve_label(&self.scope_node, &self.kernel.services, name)
     }
 
     /// 本 fiber 是否声明了这个依赖（服务通知的过滤条件之一，K2）。
@@ -1182,8 +1181,7 @@ impl Fiber {
             self.cell.ctx_id,
             self.cell.parent_node.upgrade(),
             self.cell.clone(),
-            self.cell.scope.clone(),
-            self.cell.intercept.clone(),
+            self.cell.scope_node.clone(),
             self.cell.kernel.clone(),
         )
     }
