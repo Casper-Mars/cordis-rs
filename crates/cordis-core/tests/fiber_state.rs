@@ -1266,6 +1266,7 @@ fn config_access_resolve_config_runs_only_the_config_hook() {
 struct GatedConfigPlugin {
     applied: Rc<RefCell<Vec<Value>>>,
     gate: Gate,
+    inject: Inject,
 }
 
 impl Plugin for GatedConfigPlugin {
@@ -1273,6 +1274,10 @@ impl Plugin for GatedConfigPlugin {
 
     fn name(&self) -> &str {
         "config-access-gated"
+    }
+
+    fn inject(&self) -> Inject {
+        self.inject.clone()
     }
 
     fn apply(
@@ -1349,6 +1354,7 @@ fn config_access_config_failure_superseded_by_dispose_reports_no_failed() {
             GatedConfigPlugin {
                 applied: applied.clone(),
                 gate: gate.clone(),
+                inject: Inject::none(),
             },
             json!({ "value": 0 }),
         )
@@ -1423,6 +1429,7 @@ fn config_access_config_failure_superseded_by_a_new_update_reports_no_failed() {
             GatedConfigPlugin {
                 applied: applied.clone(),
                 gate: gate.clone(),
+                inject: Inject::none(),
             },
             json!({ "value": 0 }),
         )
@@ -1472,4 +1479,125 @@ fn config_access_config_failure_superseded_by_a_new_update_reports_no_failed() {
         "没有 panic 收口：{:?}",
         sink.records()
     );
+}
+
+/// Major 修复的回归网（K10）：清理挂起期间发生**纯依赖变化**（provider 被替换，epoch 变、非 dispose），
+/// 旧 snapshot 那一轮激活的配置解析失败**不得**写 error / 报 Failed；循环按新依赖重新解析，
+/// 最终 Active、有效值是每次解析 merge 进来的新 provider 值，只有最终那一轮跑 apply。
+#[test]
+fn config_access_config_failure_superseded_by_a_provider_replacement_reports_no_failed() {
+    let driver = TestDriver::new();
+    let root = driver.context();
+    let sink = RecordingSink::new();
+    root.install_log_sink(Rc::new(sink.clone()));
+    let transitions = status_states(&root);
+    let key: ServiceKey<u32> = ServiceKey::new("config-access-provider-cfg");
+    // 解析期可读依赖：把当前 provider 的值并进候选；第 2 次调用（被取代那一轮的解析）失败
+    let hook_calls = Rc::new(Cell::new(0usize));
+    {
+        let hook_calls = hook_calls.clone();
+        root.on(
+            internal::config(),
+            Hook::waterfall::<Value, _>(move |event: &ConfigEvent, next: Next<Value>| {
+                hook_calls.set(hook_calls.get() + 1);
+                if hook_calls.get() == 2 {
+                    return Err(CordisError::new(
+                        ErrorCode::PluginInvalid,
+                        "config hook rejected the old round",
+                    ));
+                }
+                let mut raw = next.call()?;
+                raw["provider"] = json!(event.fiber().ctx().get(&key).map(|value| *value));
+                Ok(raw)
+            }),
+        )
+        .unwrap();
+    }
+    let gate = Gate::new();
+    let applied = Rc::new(RefCell::new(Vec::<Value>::new()));
+    let fiber = root
+        .plugin(
+            GatedConfigPlugin {
+                applied: applied.clone(),
+                gate: gate.clone(),
+                inject: Inject::of(&["config-access-provider-cfg"]),
+            },
+            Value::Null,
+        )
+        .unwrap();
+    assert_eq!(fiber.state(), FiberState::Pending);
+    // 未激活时给 raw（不解析：hook 不跑）→ 第一个 provider 就绪 → 激活解析（hook #1）
+    let raw = json!({ "value": 1 });
+    assert!(driver.block_on(fiber.update(raw.clone())).is_ok());
+    assert_eq!(hook_calls.get(), 0, "未激活更新不解析");
+    let first = root.provide(key, Rc::new(10u32)).unwrap();
+    assert!(driver.block_on(fiber.await_settled()).is_ok());
+    assert_eq!(fiber.state(), FiberState::Active);
+    assert_eq!(hook_calls.get(), 1);
+    assert_eq!(
+        applied.borrow().as_slice(),
+        &[json!({ "value": 1, "provider": 10 })]
+    );
+    assert_eq!(
+        fiber.config_effective(),
+        Some(json!({ "value": 1, "provider": 10 }))
+    );
+
+    // restart：revision+1 → 重挂；先等上一代的清理（闸关着）→ 挂起
+    let mut restart = driver.spin(fiber.restart());
+    restart.step();
+    assert_eq!(fiber.revision(), 1);
+    assert_eq!(
+        fiber.state(),
+        FiberState::Unloading,
+        "重挂先等上一代的清理（挂起在 Unloading）"
+    );
+
+    // 挂起期间换 provider：撤下旧的一份（等依赖方清完，先挂起）→ 立刻提供新的一份
+    let mut first_dispose = driver.spin(first.dispose());
+    first_dispose.step();
+    assert!(!first_dispose.is_done(), "旧 provider 还在等依赖方卸载");
+    let second = root.provide(key, Rc::new(20u32)).unwrap();
+
+    // 开闸：旧 snapshot（dep uid = 第一份）那一轮激活解析失败（hook #2）→ 代际复检发现 epoch
+    // 已被纯依赖变化取代 → 不写 error、不报 Failed；循环按新 provider 重新解析（hook #3）→ Active。
+    gate.open();
+    assert!(restart.run().is_ok(), "被取代的 restart 不报错");
+    first_dispose.run();
+
+    assert_eq!(fiber.state(), FiberState::Active);
+    assert_eq!(fiber.error(), None, "被取代的配置解析失败不写 error");
+    assert_eq!(fiber.config_raw(), raw, "raw 不变（还是同一份原始输入）");
+    assert_eq!(
+        fiber.config_effective(),
+        Some(json!({ "value": 1, "provider": 20 })),
+        "按新 provider 重新解析并发布"
+    );
+    assert_eq!(fiber.config_revision(), 1);
+    assert_eq!(fiber.revision(), 1);
+    assert_eq!(
+        applied.borrow().as_slice(),
+        &[
+            json!({ "value": 1, "provider": 10 }),
+            json!({ "value": 1, "provider": 20 })
+        ],
+        "只有最终那一轮按新依赖跑了 apply"
+    );
+    assert_eq!(
+        hook_calls.get(),
+        3,
+        "初次激活 + 被取代旧轮解析 1 次（拒绝）+ 新依赖激活解析 1 次"
+    );
+    assert!(
+        !transitions.borrow().contains(&FiberState::Failed),
+        "被取代的失败不报 Failed：{:?}",
+        transitions.borrow()
+    );
+    assert_eq!(
+        sink.count_code(ErrorCode::PluginPanicked),
+        0,
+        "没有 panic 收口：{:?}",
+        sink.records()
+    );
+    let _second = second;
 }

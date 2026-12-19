@@ -120,7 +120,7 @@
 | --- | --- | --- |
 | `cordis-core/src/schema/` | 新增模块：`SchemaNode` / `SchemaMeta` / `resolve` / `simplify` / `ValidationError` / `Volatile<T>` / `VolatileHandle` / `ConfigPath`；re-export `cordis_core_macros::Config` 与 `ConfigOps`（类型擦除接缝，定义在 `config.rs`，见 §5.4） | 新增 |
 | `cordis-core/src/config.rs` | `Config` trait 扩 `schema()` / `simplify()` / `volatile_refs()`（**都有默认实现**，M1 的 `Value` 与手写 impl 不改也能编）；新增 `ConfigOps`（类型擦除接缝：`schema` / `resolve` / `export` / `simplify` / `volatile_refs`；**放这里而不是 `schema/`**：`ConfigOps` 委托 `Config` trait，而 `schema` 模块不反向依赖 `Config`（单层依赖），由 `schema` 模块 re-export） | 加性改 |
-| `cordis-core/src/fiber.rs` | 两段式：raw 保留、未激活 fiber 的 `update` 只落 raw（惰性）、激活时解析、`resolve_config` 纯函数、`config_effective` 带 volatile 引用、发布点唯一；fiber 创建时构造 `ConfigOps` | 语义改（K10） |
+| `cordis-core/src/fiber.rs` | 两段式：raw 保留、未激活 fiber 的 `update` 只落 raw（惰性）、激活时解析、`resolve_config` 纯函数、`config_effective` 是有效值的可序列化形状（volatile 字段落快照值，引用由 `ConfigOps::volatile_refs` 枚举）、发布点唯一；fiber 创建时构造 `ConfigOps` | 语义改（K10） |
 | `cordis-core/src/context.rs` | 上下文注解（`ContextKey<T>`）+ entry 节点的可变覆盖板（`ScopeCell`）+ `mint_label()` | 新增 |
 | `cordis-core/src/error.rs` | `ErrorCode` 新增 loader 族错误码（§7.3）；`ConfigError` 兼容保留 | 加性 |
 | `cordis-core-macros/` | 新 crate：`#[derive(Config)]` | 新增 |
