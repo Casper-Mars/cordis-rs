@@ -7,6 +7,18 @@
 //! **epoch 与 config_revision 分开**（§6.4）：`epoch = Active{revision, 依赖的 impl uid}` 是「依赖是否
 //! 就绪且未变」的判定值；`config_revision` 只表示配置被更新过（`update()` 递增），用于
 //! 「被取代的更新不覆盖缓存」与「配置变了要重挂」。两者任一变化都要重新激活。
+//!
+//! **配置两段式**（K10；设计 §6.2 / §8.1；API-19）：
+//!
+//! - `config_raw` 是原始输入：`update()` 落它（`internal/commit` 也是落原始值）；`ctx.plugin`
+//!   直接给的类型化配置在还没有 raw 输入时作为初始配置直通（M1 形态；loader 用 raw 装插件）。
+//! - 解析推迟到**激活**（inject 就绪后；此刻 `internal/config` 可读依赖）或**活跃 fiber 的
+//!   `update` 候选解析**；未激活 fiber 上的 `update` 只落 raw + `config_revision`，不解析、不报错。
+//! - `resolve_config` 是纯函数：走 `internal/config` waterfall → 解析 → `ResolvedConfig`，
+//!   不发布、不换 raw、不提交 volatile 引用、不动任何可观察字段。
+//! - 有效值（`config_effective`）的**发布点只有两个**：激活成功、`update` 成功且走「重挂」分支
+//!   （`Retain` 分支不写，M1 语义保留）；候选解析失败不污染旧有效值。
+//! - 解析 / 导出 / 引用枚举都经 `ConfigOps`（`spawn_plugin` 时由 `P::Config` 构造，D-M2-13）。
 
 use std::any::Any;
 use std::cell::{Cell as StdCell, RefCell};
@@ -19,7 +31,7 @@ use std::task::{Context as TaskContext, Poll};
 use futures_util::future::{join_all, LocalBoxFuture};
 use serde_json::Value;
 
-use crate::config::Config;
+use crate::config::ConfigOps;
 use crate::context::{Context, ContextNode, InterceptOverlay, Label, ScopeOverlay, ServiceName};
 use crate::effect::{
     rollback_registered_effect, snapshot, Disposer, EffectCleanupWait, EffectNode, EffectSnapshot,
@@ -33,6 +45,7 @@ use crate::internal::{
 };
 use crate::kernel::{guard_result, guard_unit, KernelState, PluginKey, Signal};
 use crate::logger::{LogLevel, Logger};
+use crate::schema::{ResolveOptions, ResolvedConfig, ValidationError};
 use crate::service::Impl;
 
 /// Fiber 的六态（K4 / §6.4）。
@@ -57,12 +70,6 @@ pub enum FiberState {
 /// 插件体：类型擦除后的 apply。
 pub(crate) type ApplyFn =
     Rc<dyn Fn(Context, Rc<dyn Any>) -> LocalBoxFuture<'static, Result<(), CordisError>>>;
-
-/// 配置构造：把配置原文校验成类型化配置（类型擦除）。
-pub(crate) type ConfigBuilder = Rc<dyn Fn(&Value) -> Result<Rc<dyn Any>, CordisError>>;
-
-/// 配置导出：把类型化配置导回配置原文（写 `Fiber::config_effective`，§6.4）。
-pub(crate) type ConfigExporter = Rc<dyn Fn(&Rc<dyn Any>) -> Value>;
 
 /// 插件运行记录（K7）：按插件身份复用，多个 fiber 共用名字与 Config。
 pub(crate) struct PluginRuntime {
@@ -114,6 +121,36 @@ impl Epoch {
     }
 }
 
+/// 候选解析的错误（`internal/config` hook 报错 vs 配置值校验失败）。
+///
+/// 两处调用方的错误形状不同：`Fiber::resolve_config` 的契约（API-19）只给 `ValidationError`
+/// （要保留 issues / 路径）；`update` 与激活收口要 `CordisError`（保留 hook 的稳定码，校验
+/// 失败转 `config.invalid`）。统一由 `FiberCell::resolve_candidate` 产出，这里各给一个映射。
+enum CandidateError {
+    /// `internal/config` waterfall 的 hook 报错（保留原 `CordisError` 的码与消息）。
+    Hook(CordisError),
+    /// 配置值校验 / 解析失败（带路径的 `ValidationError`；转 `CordisError` 即 `config.invalid`）。
+    Validation(ValidationError),
+}
+
+impl CandidateError {
+    /// 变成 `update` / 激活收口用的 `CordisError`。
+    fn into_cordis(self) -> CordisError {
+        match self {
+            CandidateError::Hook(error) => error,
+            CandidateError::Validation(error) => CordisError::from(error),
+        }
+    }
+
+    /// 变成 `resolve_config` 的 `ValidationError`（hook 错误折叠成一条 issue，码与消息进正文）。
+    fn into_validation(self) -> ValidationError {
+        match self {
+            CandidateError::Hook(error) => ValidationError::new(error.to_string()),
+            CandidateError::Validation(error) => error,
+        }
+    }
+}
+
 /// Fiber 的内部状态（`Rc<RefCell>`，`!Send`）。
 pub(crate) struct FiberCell {
     uid: StdCell<Option<u64>>,
@@ -138,11 +175,20 @@ pub(crate) struct FiberCell {
     committed: RefCell<Option<HashMap<ServiceName, Rc<Impl>>>>,
     inject: RefCell<Inject>,
     apply: Option<ApplyFn>,
-    builder: Option<ConfigBuilder>,
-    exporter: Option<ConfigExporter>,
-    config: RefCell<Option<Rc<dyn Any>>>,
+    /// 配置适配器（D-M2-13）：类型擦除的 schema 驱动操作；根 fiber 没有。
+    ops: Option<Rc<ConfigOps>>,
+    /// `ctx.plugin(plugin, config)` 直接给的类型化配置（M1 形态）。
+    ///
+    /// 还没有 raw 输入时激活用它、不解析；一旦有 raw（`update` 落了原始值）就清掉，此后
+    /// 每次激活都按 raw 解析（K10 的惰性；`update` 只换 raw）。
+    initial_config: RefCell<Option<Rc<dyn Any>>>,
+    /// 原始配置输入（不求值不校验）：`update` 写；`ctx.plugin` 直接给的类型化配置没有 raw，保持
+    /// `Value::Null`（loader 才拿得到 entry 的 options.config）。
     config_raw: RefCell<Value>,
-    config_effective: RefCell<Option<Value>>,
+    /// 最近一次发布的有效配置（激活成功 / `update` 走重挂分支时才写；`Retain` 分支不写）。
+    ///
+    /// `config_effective()` 直接从它读——发布点只有这两个，所以不另存一份。
+    resolved: RefCell<Option<ResolvedConfig>>,
     runtime: Option<Rc<PluginRuntime>>,
     revision: StdCell<u64>,
     config_revision: StdCell<u64>,
@@ -173,7 +219,7 @@ pub(crate) struct FiberCell {
 impl FiberCell {
     /// 新建一个插件 fiber（内部）。
     // 理由：这是 fiber 的内部构造器，参数就是「擦除后的插件部件」逐项（uid / ctx / 名字 /
-    // 父上下文 / 内核 / inject / apply / builder / exporter / config / runtime）；收成
+    // 父上下文 / 内核 / inject / apply / ConfigOps / 初始类型化配置 / runtime）；收成
     // `PluginParts` 结构体会让 `create_plugin_fiber` 多一层没有语义的搬运。
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new_plugin(
@@ -184,8 +230,7 @@ impl FiberCell {
         kernel: Rc<KernelState>,
         inject: Inject,
         apply: ApplyFn,
-        builder: ConfigBuilder,
-        exporter: ConfigExporter,
+        ops: Rc<ConfigOps>,
         config: Rc<dyn Any>,
         runtime: Rc<PluginRuntime>,
     ) -> Rc<Self> {
@@ -204,11 +249,10 @@ impl FiberCell {
             committed: RefCell::new(None),
             inject: RefCell::new(inject),
             apply: Some(apply),
-            builder: Some(builder),
-            exporter: Some(exporter),
-            config: RefCell::new(Some(config)),
+            ops: Some(ops),
+            initial_config: RefCell::new(Some(config)),
             config_raw: RefCell::new(Value::Null),
-            config_effective: RefCell::new(None),
+            resolved: RefCell::new(None),
             runtime: Some(runtime),
             revision: StdCell::new(0),
             config_revision: StdCell::new(0),
@@ -253,11 +297,10 @@ impl FiberCell {
             committed: RefCell::new(None),
             inject: RefCell::new(Inject::none()),
             apply: None,
-            builder: None,
-            exporter: None,
-            config: RefCell::new(None),
+            ops: None,
+            initial_config: RefCell::new(None),
             config_raw: RefCell::new(Value::Null),
-            config_effective: RefCell::new(None),
+            resolved: RefCell::new(None),
             runtime: None,
             revision: StdCell::new(0),
             config_revision: StdCell::new(0),
@@ -718,6 +761,53 @@ impl FiberCell {
         self.applied_config_revision.set(config_revision);
     }
 
+    /// 候选解析（K10 的「候选 → 解析」两步）：`internal/config` waterfall → 解析 / 校验。
+    ///
+    /// `update`、激活（`prepare_config`）与 `Fiber::resolve_config` 三处共用这一份实现与错误
+    /// 映射（[`CandidateError`] 把 hook 报错与配置值校验失败分开，调用方各自摊成 API 要求的
+    /// 形态）。返回 `(候选原文（waterfall 后、解析前）, ResolvedConfig)`：`update` 的
+    /// `internal/update` payload 用前者；`resolve_config` 与激活只用后者。**纯**：不写任何
+    /// fiber 字段、不发布、不提交 volatile 引用。
+    ///
+    /// 只在有插件体的 fiber 上调用（`ops` 在 `spawn_plugin` 时构造）；根 fiber 会得到一条
+    /// `internal` 错误（不会 panic）。
+    fn resolve_candidate(
+        self: &Rc<Self>,
+        raw: &Value,
+    ) -> Result<(Value, ResolvedConfig), CandidateError> {
+        let Some(ops) = self.ops.clone() else {
+            return Err(CandidateError::Hook(CordisError::new(
+                ErrorCode::Internal,
+                "fiber has no plugin configuration to resolve",
+            )));
+        };
+        let fiber = Fiber { cell: self.clone() };
+        let candidate = fiber.config_candidate(raw).map_err(CandidateError::Hook)?;
+        let resolved = ops
+            .resolve_resolved(&candidate, &ResolveOptions::default())
+            .map_err(CandidateError::Validation)?;
+        Ok((candidate, resolved))
+    }
+
+    /// 激活时取这一轮要交给 `apply` 的配置（K10 的惰性解析落点）。
+    ///
+    /// - 有 raw 输入（`update` 落过）：走 `internal/config` waterfall → 解析 / 校验（此刻 inject
+    ///   就绪，hook 可读依赖）→ `ResolvedConfig`；失败给 `Failed`（旧有效值不动）。
+    /// - 没有 raw（`ctx.plugin` 直接给的类型化配置）：M1 形态，直通、不解析；导出 / 指纹 / 引用
+    ///   在 apply 成功后补（见 `run_load`）。
+    ///
+    /// 只由 `run_load` 在 `apply` 不是 `None` 时调用（根 fiber 走 `Prepared::Root`，不到这里）。
+    fn prepare_config(self: &Rc<Self>) -> PreparedConfig {
+        if let Some(initial) = self.initial_config.borrow().clone() {
+            return PreparedConfig::Typed(initial);
+        }
+        let raw = self.config_raw.borrow().clone();
+        match self.resolve_candidate(&raw) {
+            Ok((_, resolved)) => PreparedConfig::Resolved(resolved),
+            Err(error) => PreparedConfig::Failed(error.into_cordis()),
+        }
+    }
+
     /// 转移循环：把 fiber 收敛到当前 epoch + 配置轮次对应的状态。
     ///
     /// 全程只持 `Weak<FiberCell>`：每一步在短作用域里 upgrade 出来做完同步判断就丢掉，
@@ -781,7 +871,56 @@ impl FiberCell {
         }
     }
 
-    /// 加载：`Loading` → apply →（`Active` / `Failed` / 被取代的 `Unloading`）。
+    /// 激活失败收口（apply 报错 / 配置解析失败共用；§8.4、D-M1-16、K10）。
+    ///
+    /// 先清本轮 effect（`Unloading`），再记 error + 报 `Failed`。**写 error 之前要再查一次代际**：
+    /// `run_unload` 会 await（清理 / 依赖方收敛），期间 `dispose()`（清 uid）、`update`（推进
+    /// `config_revision`）或依赖变化（epoch 变）都可能取代这一轮；被取代时不写 error、不报
+    /// `Failed`（终态之后不再上报，D-M1-29），只把 `applied_epoch` 置 `Inactive` 并返回，
+    /// 让转移循环按新目标继续。
+    async fn fail_activation(
+        weak: &Weak<FiberCell>,
+        snapshot_epoch: Epoch,
+        snapshot_config_revision: u64,
+        error: CordisError,
+    ) {
+        let Some(cell) = weak.upgrade() else {
+            return;
+        };
+        cell.set_transient(FiberState::Unloading);
+        let name = cell.name.clone();
+        drop(cell);
+        run_unload(weak).await;
+        let Some(cell) = weak.upgrade() else {
+            return;
+        };
+        if *cell.epoch.borrow() != snapshot_epoch
+            || cell.config_revision.get() != snapshot_config_revision
+        {
+            // 这一轮已被取代（dispose / update / 依赖变化）：清理已经做了，不写 error、不报 Failed；
+            // 与 apply 分支的被取代收口同形——`applied_epoch = Inactive`，循环按新目标重算。
+            *cell.applied_epoch.borrow_mut() = Epoch::Inactive;
+            return;
+        }
+        fiber_logger(&cell).log_error_code(
+            LogLevel::Error,
+            error.code,
+            format!("plugin {name} failed: {message}", message = error.message),
+        );
+        *cell.error.borrow_mut() = Some(error);
+        cell.accept_activation(&snapshot_epoch, snapshot_config_revision);
+        // 失败可观察（§8.4 的异常路径表）：状态真的到了 Failed 才发 internal/status。
+        //
+        // **先清转移中态**：`run_unload` 在没有清理工作时早退（不走到它自己的
+        // `clear_transient`），这里不补一刀的话 `transient` 还停在 `Unloading`——
+        // 事件里的新状态是 Failed、观察者读 `state()` 却是 Unloading（自转），而且
+        // `last_status` 已被推到 Failed，收口处那次报 Failed 会被去重吃掉，最终
+        // Failed 一条事件都发不出去。
+        cell.clear_transient();
+        cell.notify_status(FiberState::Failed);
+    }
+
+    /// 加载：`Loading` →（解析配置）→ apply →（`Active` / `Failed` / 被取代的 `Unloading`）。
     async fn run_load(
         weak: &Weak<FiberCell>,
         snapshot_epoch: Epoch,
@@ -806,21 +945,47 @@ impl FiberCell {
                     {
                         cell.accept_activation(&snapshot_epoch, snapshot_config_revision);
                     }
-                    None
+                    Prepared::Root
                 }
-                Some(apply) => {
-                    let config = cell
-                        .config
-                        .borrow()
-                        .clone()
-                        .unwrap_or_else(|| Rc::new(Value::Null) as Rc<dyn Any>);
-                    let ctx = Fiber { cell: cell.clone() }.ctx();
-                    Some((apply, config, ctx))
-                }
+                Some(apply) => match cell.prepare_config() {
+                    PreparedConfig::Typed(typed) => {
+                        let ctx = Fiber { cell: cell.clone() }.ctx();
+                        Prepared::Applied {
+                            apply,
+                            config: typed,
+                            resolved: None,
+                            ctx,
+                        }
+                    }
+                    PreparedConfig::Resolved(resolved) => {
+                        let config = resolved.typed_any();
+                        let ctx = Fiber { cell: cell.clone() }.ctx();
+                        Prepared::Applied {
+                            apply,
+                            config,
+                            resolved: Some(resolved),
+                            ctx,
+                        }
+                    }
+                    PreparedConfig::Failed(error) => Prepared::ConfigFailed(error),
+                },
             }
         };
-        let Some((apply, config, ctx)) = prepared else {
-            return;
+        let (apply, config, resolved, ctx) = match prepared {
+            Prepared::Root => return,
+            Prepared::ConfigFailed(error) => {
+                // 配置解析失败（K10）：走与 apply 失败同一条收口（`fail_activation`）——写 error 前
+                // 会再查一次代际，被 dispose / 新 update / 依赖变化取代时不写 error、不报 Failed；
+                // **旧有效值不动**（`resolved` 不写），不自动重试。
+                Self::fail_activation(weak, snapshot_epoch, snapshot_config_revision, error).await;
+                return;
+            }
+            Prepared::Applied {
+                apply,
+                config,
+                resolved,
+                ctx,
+            } => (apply, config, resolved, ctx),
         };
         // 激活期间：apply 拿到的 `Context` 持有它自己的 fiber（在飞行的工作，不是停放任务）。
         let outcome = guard_result(apply(ctx, config.clone())).await;
@@ -843,36 +1008,23 @@ impl FiberCell {
         match outcome {
             Ok(()) => {
                 cell.accept_activation(&snapshot_epoch, snapshot_config_revision);
-                // config_effective：本次激活实际用的配置（§6.4）。
-                if let Some(exporter) = &cell.exporter {
-                    *cell.config_effective.borrow_mut() = Some(exporter(&config));
+                // 发布点 1（激活成功）：写有效配置（`config_effective` 从 `resolved` 读）。
+                //
+                // 类型化配置直通这一路没有解析：导出 / 普通值指纹 / volatile 引用在收尾这里补
+                // （`to_raw` 的 panic 落在转移任务里，收口与 apply 失败同一条）。
+                let resolved = match resolved {
+                    Some(resolved) => Some(resolved),
+                    None => cell.ops.clone().map(|ops| ops.resolved_from_typed(config)),
+                };
+                if let Some(resolved) = resolved {
+                    *cell.resolved.borrow_mut() = Some(resolved);
                 }
             }
             Err(error) => {
                 // 失败回滚：清本轮 effect，记 error，不自动重试（§8.4 异常路径表）。
-                cell.set_transient(FiberState::Unloading);
-                let name = cell.name.clone();
+                // 与配置解析失败共用 `fail_activation`（含清理挂起期间的代际复检）。
                 drop(cell);
-                run_unload(weak).await;
-                let Some(cell) = weak.upgrade() else {
-                    return;
-                };
-                fiber_logger(&cell).log_error_code(
-                    LogLevel::Error,
-                    error.code,
-                    format!("plugin {name} failed: {message}", message = error.message),
-                );
-                *cell.error.borrow_mut() = Some(error);
-                cell.accept_activation(&snapshot_epoch, snapshot_config_revision);
-                // 失败可观察（§8.4 的异常路径表）：状态真的到了 Failed 才发 internal/status。
-                //
-                // **先清转移中态**：`run_unload` 在没有清理工作时早退（不走到它自己的
-                // `clear_transient`），这里不补一刀的话 `transient` 还停在 `Unloading`——
-                // 事件里的新状态是 Failed、观察者读 `state()` 却是 Unloading（自转），而且
-                // `last_status` 已被推到 Failed，收口处那次报 Failed 会被去重吃掉，最终
-                // Failed 一条事件都发不出去。
-                cell.clear_transient();
-                cell.notify_status(FiberState::Failed);
+                Self::fail_activation(weak, snapshot_epoch, snapshot_config_revision, error).await;
             }
         }
     }
@@ -916,6 +1068,33 @@ enum Step {
     Deactivate,
     /// 需要（重新）激活。
     Activate { epoch: Epoch, config_revision: u64 },
+}
+
+/// 激活时配置的来源与结果（`FiberCell::prepare_config` 的产物；K10 的惰性解析）。
+enum PreparedConfig {
+    /// `ctx.plugin` 直接给的类型化配置（还没有 raw 输入）：不解析，直接交给 `apply`。
+    Typed(Rc<dyn Any>),
+    /// 按 raw 解析出来的配置（`internal/config` waterfall → 解析 / 校验）。
+    Resolved(ResolvedConfig),
+    /// 配置解析失败（waterfall 报错或校验不过）：激活失败，旧有效值不动。
+    Failed(CordisError),
+}
+
+/// `run_load` 准备好的这一轮要做什么。
+enum Prepared {
+    /// 根 fiber（没有插件体）：直接就绪。
+    Root,
+    /// 解析配置失败：直接走失败收口。
+    ConfigFailed(CordisError),
+    /// 有插件体：拿解析好的配置去 `apply`。
+    Applied {
+        apply: ApplyFn,
+        /// 交给 `apply` 的类型化配置（类型擦除）。
+        config: Rc<dyn Any>,
+        /// raw 解析出来的结果（`None` = 类型化配置直通，收尾时再导出 / 算指纹 / 枚举引用）。
+        resolved: Option<ResolvedConfig>,
+        ctx: Context,
+    },
 }
 
 /// 卸载：顶层 effect 并发（各自内部逆序串行），并 join 快照前启动的子清理（§8.3）。
@@ -1156,14 +1335,68 @@ impl Fiber {
         self.cell.config_revision.get()
     }
 
-    /// 原始配置文本（M1 只有写入点：`update()` 写；`ctx.plugin` 的原文由 M2 的 loader 提供）。
+    /// 原始配置文本（API-19）：不求值不校验的原始输入，保留到下次激活。
+    ///
+    /// 写入点：`update()` 落它（`internal/commit` 也落原始值）；`ctx.plugin(plugin, config)`
+    /// 直接给的**类型化**配置没有 raw 输入（Loader 才拿得到 entry 的 `options.config`），
+    /// 在 `update` 之前这里保持 `Value::Null`。
     pub fn config_raw(&self) -> Value {
         self.cell.config_raw.borrow().clone()
     }
 
-    /// 最近一次激活或保留实例的更新实际用的配置（§6.4）：激活成功时与 `update()` 都写。
+    /// 最近一次激活实际用的配置（API-19）：**有效值的可序列化形状**（`to_raw()` 导出，
+    /// volatile 字段是当时快照的内容值）。
+    ///
+    /// 发布点只有两个：激活成功、`update` 成功且走「重挂」分支；**保留实例的更新（`Retain`）不写它**
+    /// （M1 语义保留；这是对 dsh K10 的有意分歧：上游 `fiber.ts` 的 publish 在 veto / 保留实例
+    /// 分支也发布 `_effectiveConfig`，见设计 §7.1.1 与 `tests/events.rs` 的 `s_evt_06`）。
+    /// 还没发布过（未激活 / 激活失败且从未成功过）是 `None`。候选解析失败不污染它。
     pub fn config_effective(&self) -> Option<Value> {
-        self.cell.config_effective.borrow().clone()
+        self.cell
+            .resolved
+            .borrow()
+            .as_ref()
+            .map(|resolved| resolved.effective_raw().clone())
+    }
+
+    /// 配置适配器（D-M2-13）：类型擦除的 schema 驱动操作接缝（`spawn_plugin` 时由 `P::Config`
+    /// 构造）。根 fiber 没有插件体 → `None`。
+    pub fn config_ops(&self) -> Option<Rc<ConfigOps>> {
+        self.cell.ops.clone()
+    }
+
+    /// 候选解析（API-19）：走 `internal/config` waterfall → 解析 → 返回 `ResolvedConfig`。
+    ///
+    /// **纯函数**：不发布结果、不换 raw、不提交 volatile 引用、不动 `state` / `error` /
+    /// `config_revision` 等任何可观察字段；连续调用两次结果相同。loader 的 volatile 提交与
+    /// diff 都建立在它上面（T-VOL-06、T-LV-12）。
+    ///
+    /// # Errors
+    ///
+    /// - 配置不合法：`Config::validate` / schema 拒绝时返回 `ValidationError`（带路径的 issues）。
+    /// - `internal/config` 的 hook 报错：折叠成一条 `ValidationError`（API-19 只给这一个错误
+    ///   形态；hook 错误的 `code` 与消息进消息正文）。
+    /// - 根 fiber（没有配置类型）：返回一条 `ValidationError`（消息带 `internal:` 码）。
+    ///
+    /// 与 `update` / 激活共用 `FiberCell::resolve_candidate` 这一份「候选 → 解析」实现。
+    pub fn resolve_config(&self, candidate: &Value) -> Result<ResolvedConfig, ValidationError> {
+        let (_, resolved) = self
+            .cell
+            .resolve_candidate(candidate)
+            .map_err(CandidateError::into_validation)?;
+        Ok(resolved)
+    }
+
+    /// 走 `internal/config` waterfall（K10）：返回解析前的候选原文。失败把 hook 的错误上抛。
+    fn config_candidate(&self, raw: &Value) -> Result<Value, CordisError> {
+        let fallback = raw.clone();
+        dispatch_waterfall(
+            &self.cell.kernel,
+            &internal::config(),
+            ConfigEvent::new(self.clone(), raw.clone()),
+            &DispatchScope::Unfiltered,
+            move || fallback,
+        )
     }
 
     /// effect 诊断树（顶层条目，对应 dsh 的 `getEffects()`）。
@@ -1241,10 +1474,19 @@ impl Fiber {
         }
     }
 
-    /// 换配置：校验 → 写 `config_raw` / `config_effective` → 清 error → `config_revision + 1` → 等收敛。
+    /// 换配置（K10 两段式）：**未激活的 fiber 上只落 raw + `config_revision`**（不解析、不报错，
+    /// 解析推迟到激活）；**已挂上依赖的 fiber 上**先解析候选（`internal/config` waterfall → 校验），
+    /// 再 `internal/commit` 落原始值、走 `internal/update` waterfall，按结果落字段。
+    ///
+    /// 两条路都派发 `internal/commit`（落原始输入）：观察者报错就让整次更新失败、**一个字段都不写**
+    /// （对 loader 卡的回写监听有实际影响：pending fiber 上也会收到 commit）。未激活那一路**不走**
+    /// `internal/update` waterfall（没有实例可保留；与上游 `fiber.ts` 的 `update` 一致）。
     ///
     /// `update()` 是唯一清 error 的入口（K4 边界），所以它也把 `Failed` 的 fiber 救回来：
     /// 清 error 之后配置轮次变了，驱动会真的重新走一次激活。
+    ///
+    /// 有效值（`config_effective`）的发布：`update` 成功且走「重挂」分支时写；`Retain` 分支
+    /// （`internal/update` 跳过 `next`）**不写**（M1 语义保留：不重挂、不清 error、不推进轮次）。
     ///
     /// # Cancel safety
     ///
@@ -1252,14 +1494,16 @@ impl Fiber {
     /// 那部分**不回滚**（`config_raw` / `config_effective` / `error` 保持写入后的状态）。
     ///
     /// 失败时的字段口径：`internal/config` / `internal/commit` / `internal/update` 三条链上
-    /// 任一观察者报错都让这次更新整体失败，**一个字段都不写**（`config` / `config_raw` /
-    /// `config_effective` / `config_revision` / `error` 全保持原值，连续失败也不漂）。
+    /// 任一观察者报错、或候选校验不过，都让这次更新整体失败，**一个字段都不写**
+    /// （`config_raw` / `config_effective` / `config_revision` / `error` 全保持原值，连续失败也不漂）。
     ///
     /// # Errors
     ///
     /// - `lifecycle.inactive_context`：fiber 已 dispose。
-    /// - `config.invalid`：`Config::validate` 拒绝这份配置（此时不改任何状态）。
-    /// - `internal`：根 fiber 没有插件体、也就没有可校验的配置。
+    /// - `config.invalid`：候选被拒绝（只在已挂上依赖的 fiber 上解析；此时不改任何状态）。
+    /// - `internal`：根 fiber 没有插件体、也就没有可校验的配置；或 `internal/commit` 的观察者报错
+    ///   （聚合后的 `internal` 码，`details` 每条是 `<code>: <message>`）与 `internal/update` 的
+    ///   hook 报错（保留 hook 自己的码）。
     /// - 重新激活失败时返回该次激活的错误。
     pub fn update(&self, config: Value) -> impl Future<Output = Result<(), CordisError>> + 'static {
         let cell = self.cell.clone();
@@ -1267,7 +1511,7 @@ impl Fiber {
             if cell.uid.get().is_none() {
                 return Err(inactive_context("update"));
             }
-            let Some(builder) = cell.builder.clone() else {
+            if cell.ops.is_none() {
                 // 根 fiber 没有插件体，也就没有可校验的配置（不用 plugin.invalid，
                 // 那是「插件形态非法」，与这里语义不符）。
                 return Err(CordisError::new(
@@ -1276,65 +1520,79 @@ impl Fiber {
                 ));
             };
             let fiber = Fiber { cell: cell.clone() };
-            // 1) internal/config waterfall：解析并校验候选（K10；M1 的配置解析入口就是 update）。
-            let candidate = dispatch_waterfall(
-                &cell.kernel,
-                &internal::config(),
-                ConfigEvent::new(fiber.clone(), config.clone()),
-                &DispatchScope::Unfiltered,
-                move || config,
-            )?;
-            // 2) 校验解析后的候选：不合法就停在这里，一个字段都不改。
-            let typed = builder(&candidate)?;
-            // 3) internal/commit：落原始值。**这一条**的观察者失败就中止更新——此刻还一个字段
-            // 都没写，所以中止之后状态确实不变。
+            // 「已挂上依赖」判定：epoch 不是 Active（缺依赖 / 依赖已失）的 fiber 不解析，只落 raw。
+            let loaded = cell.epoch.borrow().is_active();
+            // 1) 解析候选（只在已挂上依赖时）：`internal/config` waterfall → 校验 / 解析，与激活 /
+            //    `resolve_config` 共用 `resolve_candidate`。
+            //    这一步是纯的：校验不过 / hook 报错就返回，一个字段都不改（K10 的「候选失败不污染」）。
+            //    未激活的 fiber 推迟到激活时再解析（D-M2-12 的惰性）。
+            let resolved = if loaded {
+                Some(
+                    cell.resolve_candidate(&config)
+                        .map_err(CandidateError::into_cordis)?,
+                )
+            } else {
+                None
+            };
+            // 2) internal/commit：落**原始值**（原始输入，不是 waterfall 的输出；K10 的 raw 保留）。
+            //    观察者失败就中止更新——此刻还一个字段都没写，所以中止之后状态确实不变。
             if let Err(error) = dispatch_emit(
                 &cell.kernel,
                 &internal::commit(),
-                CommitEvent::new(fiber.clone(), candidate.clone()),
+                CommitEvent::new(fiber.clone(), config.clone()),
                 &DispatchScope::Unfiltered,
             ) {
                 return Err(CordisError::from(error));
             }
-            // 4) internal/update waterfall：这条 fiber 自己的 hook 链（K9），不调 next 即保留实例。
-            // **三次写入都在它之后**：hook 返回 Err 就整条链上抛，一个字段都不改（不会留
-            // 「config 是新值、config_effective 还是旧值」那种半截状态）。
-            let decision = dispatch_waterfall(
-                &cell.kernel,
-                &internal::update(),
-                UpdateEvent::new(fiber, candidate.clone()),
-                &DispatchScope::Filtered {
-                    ctx: Fiber { cell: cell.clone() }.ctx(),
-                },
-                || UpdateDecision::Apply,
-            )?;
-            // 5) 落字段：commit 已过，类型化配置与原始值总归要落（K10 的「commit 落原始值」）。
-            *cell.config.borrow_mut() = Some(typed);
-            *cell.config_raw.borrow_mut() = candidate.clone();
-            if decision == UpdateDecision::Retain {
-                // 保留实例：不重挂、不清 error、不推进配置轮次、不写 effective（它还是上次激活值）。
-                return Ok(());
+            if let Some((candidate, resolved)) = resolved {
+                // 3) internal/update waterfall：这条 fiber 自己的 hook 链（K9），不调 next 即保留实例。
+                //    **写入都在它之后**：hook 返回 Err 就整条链上抛，一个字段都不改（不会留
+                //    「config_raw 是新值、config_effective 还是旧值」那种半截状态）。
+                let decision = dispatch_waterfall(
+                    &cell.kernel,
+                    &internal::update(),
+                    UpdateEvent::new(fiber, candidate),
+                    &DispatchScope::Filtered {
+                        ctx: Fiber { cell: cell.clone() }.ctx(),
+                    },
+                    || UpdateDecision::Apply,
+                )?;
+                // 4) 落字段：commit 已过，原始值总归要落（K10 的「commit 落原始值」）。
+                //    原始值一落，`ctx.plugin` 给的初始类型化配置就退场（此后激活按 raw 解析）。
+                *cell.config_raw.borrow_mut() = config;
+                cell.initial_config.borrow_mut().take();
+                if decision == UpdateDecision::Retain {
+                    // 保留实例：不重挂、不清 error、不推进配置轮次、不写 effective（还是上次激活值）。
+                    return Ok(());
+                }
+                // 发布点 2（update 成功且走「重挂」分支）：写有效配置，再清 error、推进轮次、重挂。
+                *cell.resolved.borrow_mut() = Some(resolved);
+                cell.config_revision.set(cell.config_revision.get() + 1);
+                *cell.error.borrow_mut() = None;
+                // 配置轮次变了就要重挂，而 epoch 可能没变：只有 refresh 没排转移时才补排一次，
+                // 免得每次 update 都多起一条空转移。
+                if !cell.refresh() {
+                    cell.schedule();
+                }
+                // 状态观测点放在这里：清 error 之后要去哪一态由 refresh / schedule → note_loading
+                // 决定（Failed → Loading），所以不在这里抢报一个还没到的状态——此刻的 state() 已是
+                // 真实落点（要么是 note_loading 置的 Loading，要么是派生出来的 Pending）。
+                let settled = cell.state();
+                cell.notify_status(settled);
+                cell.settled().await;
+                cell.error.borrow().clone().map_or(Ok(()), Err)
+            } else {
+                // 未激活（依赖未就绪）：只落 raw + `config_revision`，不解析、不报错（D-M2-12）。
+                // 不排转移：没有激活可做（依赖就绪时 `refresh` 会按新 raw 解析）。
+                *cell.config_raw.borrow_mut() = config;
+                cell.initial_config.borrow_mut().take();
+                cell.config_revision.set(cell.config_revision.get() + 1);
+                *cell.error.borrow_mut() = None;
+                // 清 error 之后状态可能从 Failed 回到 Pending：按真实落点报一条。
+                let settled = cell.state();
+                cell.notify_status(settled);
+                cell.error.borrow().clone().map_or(Ok(()), Err)
             }
-            *cell.config_effective.borrow_mut() = Some(candidate);
-            cell.config_revision.set(cell.config_revision.get() + 1);
-            *cell.error.borrow_mut() = None;
-            // 配置轮次变了就要重挂，而 epoch 可能没变：只有 refresh 没排转移时才补排一次，
-            // 免得每次 update 都多起一条空转移。
-            if !cell.refresh() {
-                cell.schedule();
-            }
-            // 状态观测点放在这里：清 error 之后要去哪一态由 refresh / schedule → note_loading
-            // 决定（Failed → Loading），所以不在这里抢报一个还没到的状态——此刻的 state() 已是
-            // 真实落点（要么是 note_loading 置的 Loading，要么是派生出来的 Pending）。
-            //
-            // 前提：这里的 `state()` 靠 `schedule() → note_loading()` 已经置了 `Loading`。
-            // M1 没有「配置轮次变了却不重挂」的分支（`needs_load` 对配置轮次恒为真），所以它一定
-            // 落到 Loading；将来若改了 `needs_load`，这条观测点会静默退化成报 `Active`——那时
-            // 要连同这里一起改（`notify_status` 的 debug_assert 会在测试里立刻戳穿）。
-            let settled = cell.state();
-            cell.notify_status(settled);
-            cell.settled().await;
-            cell.error.borrow().clone().map_or(Ok(()), Err)
         }
     }
 
@@ -1407,8 +1665,7 @@ pub(crate) fn create_plugin_fiber(
     name: Rc<str>,
     inject: Inject,
     apply: ApplyFn,
-    builder: ConfigBuilder,
-    exporter: ConfigExporter,
+    ops: Rc<ConfigOps>,
     config: Rc<dyn Any>,
     key: PluginKey,
 ) -> Result<Fiber, CordisError> {
@@ -1428,8 +1685,7 @@ pub(crate) fn create_plugin_fiber(
         kernel.clone(),
         inject,
         apply,
-        builder,
-        exporter,
+        ops,
         config,
         runtime.clone(),
     );
@@ -1508,23 +1764,9 @@ pub(crate) fn spawn_plugin<P: crate::plugin::Plugin>(
                 }) as LocalBoxFuture<'static, Result<(), CordisError>>,
             },
         );
-    let builder: ConfigBuilder = Rc::new(move |raw: &Value| {
-        let typed = P::Config::validate(raw).map_err(CordisError::from)?;
-        Ok(Rc::new(typed) as Rc<dyn Any>)
-    });
-    let exporter: ConfigExporter = Rc::new(|raw: &Rc<dyn Any>| {
-        raw.downcast_ref::<P::Config>()
-            .map_or(Value::Null, |config| config.to_raw())
-    });
+    // 类型擦除接缝（D-M2-13）：五个 schema 驱动操作由 `P::Config` 构造一次，fiber 只经它做
+    // 解析 / 导出 / 回写形状 / volatile 引用枚举（替掉 M1 的 `ConfigBuilder` / `ConfigExporter`）。
+    let ops = ConfigOps::new::<P::Config>();
     let key: PluginKey = (std::any::TypeId::of::<P>(), name.clone());
-    create_plugin_fiber(
-        parent,
-        name,
-        inject,
-        apply,
-        builder,
-        exporter,
-        Rc::new(config),
-        key,
-    )
+    create_plugin_fiber(parent, name, inject, apply, ops, Rc::new(config), key)
 }

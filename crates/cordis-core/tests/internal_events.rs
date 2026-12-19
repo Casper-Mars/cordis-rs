@@ -2,7 +2,8 @@
 //!
 //! 本文件覆盖四件事：
 //! - 十个描述符都在、都能按各自的形态派发（S-EVT 之外的结构面）；
-//! - `internal/config` 与 `internal/commit` 接进了配置解析（`Fiber::update`）；
+//! - `internal/config` 与 `internal/commit` 接进了配置解析（激活路径与已挂上依赖的 `Fiber::update`：
+//!   `internal/config` 走 waterfall 得候选、`internal/commit` 落原始输入）；
 //! - `internal/status` 带 fiber 与旧状态；
 //! - `internal/*` 不触发 `internal/dispatch`，非 internal 事件才触发。
 
@@ -662,8 +663,10 @@ fn update_hooks_are_per_fiber_while_config_and_commit_hooks_are_global() {
 
     assert_eq!(
         config_hits.get(),
-        1,
-        "internal/config 是全局的：root 上注册的解析 hook 参与子 fiber 的候选解析"
+        2,
+        "internal/config 是全局的：root 上注册的解析 hook 参与子 fiber 的候选解析——\
+         活跃 fiber 的 update 先解析候选一次，随后重挂的激活按 raw 再解析一次（K10 两段式：\
+         每次激活都解析）"
     );
     assert_eq!(
         commit_hits.get(),
@@ -792,9 +795,19 @@ fn internal_config_and_commit_are_wired_into_config_resolution() {
         Some(json!({ "v": 1, "resolved": true })),
         "internal/config 的返回进了有效配置"
     );
-    assert_eq!(fiber.config_raw(), json!({ "v": 1, "resolved": true }));
+    // K10 的 raw 保留：config_raw 与 internal/commit 落的是**原始输入**（不是 waterfall 的输出）；
+    // waterfall 的输出只进解析结果（config_effective / 类型化配置）。
+    assert_eq!(
+        fiber.config_raw(),
+        json!({ "v": 1 }),
+        "config_raw 是原始输入，internal/config 不改它"
+    );
     assert_eq!(committed.borrow().len(), 1);
-    assert_eq!(committed.borrow()[0], json!({ "v": 1, "resolved": true }));
+    assert_eq!(
+        committed.borrow()[0],
+        json!({ "v": 1 }),
+        "internal/commit 收到的是原始输入"
+    );
 }
 
 /// §8.1 / §10.2：`internal/status` 带 fiber 与旧状态。

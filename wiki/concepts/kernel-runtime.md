@@ -29,7 +29,7 @@
 - 边界（M1 只做内核，Host Ports 与协议 facade 不在 M1）：`docs/tech/m1-kernel-design-v1.1.md#范围修正`；回滚见 `docs/tech/m1-kernel-design-v1.1.md#回滚路径`。
 - 已落地的 crate 切分：`cordis-core`（对象模型 + 服务表 + 事件总线：Context / Fiber / Effect / ServiceRegistry / EventBus / 十个 `internal/*` 事件 / Logger 门面）与 `cordis-runtime`（tokio current_thread + LocalSet 的执行器、`Runtime` / `RuntimeHandle`、Logger sink 接线与阈值）；依赖方向单向 `runtime → core`，**core 不依赖 tokio**（D-M1-41）。
 - 执行器：`Context::root_with_spawner` 是执行器注入点，内核只持 `Weak` 执行器，没有执行器时转移由等待点驱动；`RuntimeHandle` 是 `Send + Sync + Clone + Copy` 的纯数据句柄（错线程回 `lifecycle.wrong_thread`、`Runtime` 丢掉后回 `internal`、嵌套 `block_on` 回 `internal`）；`shutdown` 是手写 Future，错线程静默 no-op、`shutdown_timeout` 到点返回但不关执行器（D-M1-42 – D-M1-45）。
-- 事件：hook 全同步（异步入口保留）、`EventScope` 公开两形态且无谓词、签名冲突永久记账；`internal/status` 只在真实转移点报、`internal/config` 只进 `Fiber::update`、`internal/get` / `set` / `listener` 仍只留派发点（D-M1-21 – D-M1-31）。
+- 事件：hook 全同步（异步入口保留）、`EventScope` 公开两形态且无谓词、签名冲突永久记账；`internal/status` 只在真实转移点报、`internal/config` 的触发点按 K10 改准（激活路径与已挂依赖的 `Fiber::update` 候选解析；未激活 update 只落 raw、不触发解析，D-M1-28 2026-12-18 修订）、`internal/get` / `set` / `listener` 仍只留派发点（D-M1-21 – D-M1-31）。
 - 服务表：`Impl` 只持提供方 fiber 的 `Weak`、`provide_with_check` 的可用性谓词只在依赖就绪判断里被问（`get` / `service` 不看它）、`notify` 是同步级联、A↔B 交叉依赖无环检测（D-M1-32 – D-M1-40）。
 - 状态与 effect：`Loading` 从激活转移排好起算（含已排队未驱动）；`Fiber::error()` 返回克隆值、`effect_async` 返回 `Result`、`Config` 带 `Clone + to_raw`；Context 的 `filter` 字段不建（过滤走 `EventScope`），`scope` 查不到回落 `root_labels` 已落地，`Fiber::name()` 的祖先推导仍未做（§6.2 / §6.4 已注明）。
 - hello plugin 示例（`crates/cordis-runtime/examples/hello.rs` + `crates/cordis-runtime/tests/hello.rs`，3 条用例）把「声明依赖 / 提供服务 / 监听事件 / 卸载清理」端到端走通；M1 全量回归计数见设计文档附录 A。
