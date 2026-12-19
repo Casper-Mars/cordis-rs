@@ -6,7 +6,10 @@
 //! - 观察面 `snapshot` / `entry` / `locate` / `tasks` / `await_ready`：`EntryPhase` 五态、`EntrySnapshot` 的
 //!   `error`（不抹旧值直到成功）与 `source`（有 `Locate` 时）；
 //! - await 拦截：`inject: { loader: { await: true } }` 的依赖方在 `tasks()` 非空时保持 `Pending`、
-//!   `tasks()` 空后收敛；不声明 / `await: false` 的依赖方不等。
+//!   `tasks()` 空后收敛；不声明 / `await: false` 的依赖方不等；
+//! - S-LD-06 的失败面：import 失败（`loader.module_not_found`）、options 校验失败
+//!   （`loader.entry_invalid`）、配置校验失败（`config.invalid` + `invalid config:` + 源位置）、
+//!   激活失败（`plugin.invalid` / `plugin.panicked`）与恢复后（错误清掉 / 不抹旧值直到成功）。
 
 use std::cell::{Cell, RefCell};
 use std::future::Future;
@@ -15,7 +18,10 @@ use std::pin::pin;
 use std::rc::Rc;
 use std::task::{Context as TaskContext, Poll, Waker};
 
-use cordis_core::{Context, CordisError, Fiber, FiberState, Inject, LocalBoxFuture, Plugin};
+use cordis_core::schema::{resolve, ResolveOptions, SchemaNode, ValidationError};
+use cordis_core::{
+    Config, Context, CordisError, ErrorCode, Fiber, FiberState, Inject, LocalBoxFuture, Plugin,
+};
 use cordis_loader::entry::EntryOptions;
 use cordis_loader::fs::MemoryFileStore;
 use cordis_loader::loader::{
@@ -574,4 +580,183 @@ fn snapshot_reports_phase_error_source_and_fiber() {
         .expect("snapshot")
         .source()
         .is_none());
+}
+/// 插件配置类型（`count` 最小 0、缺省 1）：给「配置校验失败」的快照用例用（S-LD-06）。
+///
+/// 手写 `impl Config`：`cordis-loader` 的依赖边界里没有 serde（设计 §9.1），`#[derive(Config)]`
+/// 对「不含 volatile 字段」的配置要求类型自己实现 `Serialize / Deserialize`，这里手写四个方法。
+#[derive(Clone, Debug)]
+struct CountConfig {
+    count: u32,
+}
+
+impl Config for CountConfig {
+    fn schema() -> SchemaNode {
+        SchemaNode::object([(
+            "count",
+            SchemaNode::number().min(0.0).default_value(json!(1)),
+        )])
+    }
+
+    fn validate(raw: &Value) -> Result<Self, ValidationError> {
+        let resolved = resolve(&Self::schema(), raw, &ResolveOptions::default())?;
+        Ok(Self {
+            count: resolved
+                .get("count")
+                .and_then(Value::as_u64)
+                .unwrap_or_default() as u32,
+        })
+    }
+
+    fn to_raw(&self) -> Value {
+        json!({"count": self.count})
+    }
+}
+
+/// 一个带 schema 校验的插件（配置非法时 `spawn` 阶段就报 `config.invalid`）。
+struct CountPlugin;
+
+impl Plugin for CountPlugin {
+    type Config = CountConfig;
+
+    fn name(&self) -> &str {
+        "counted"
+    }
+
+    fn apply(
+        self: Rc<Self>,
+        _ctx: Context,
+        _config: CountConfig,
+    ) -> LocalBoxFuture<'static, Result<(), CordisError>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+/// `apply` 里直接 panic 的插件（激活失败的一种：内核收口成 `plugin.panicked`）。
+struct PanicPlugin;
+
+impl Plugin for PanicPlugin {
+    type Config = Value;
+
+    fn name(&self) -> &str {
+        "panics"
+    }
+
+    fn apply(
+        self: Rc<Self>,
+        _ctx: Context,
+        _config: Value,
+    ) -> LocalBoxFuture<'static, Result<(), CordisError>> {
+        Box::pin(async { panic!("boom inside apply") })
+    }
+}
+
+/// S-LD-06：`snapshot` 的 phase / error / source 在 options 校验失败（`loader.entry_invalid`）、
+/// 配置校验失败（`config.invalid`，带 `invalid config:` 与源位置）、激活失败
+/// （`plugin.panicked`）与恢复后的取值。
+///
+/// import 失败（`loader.module_not_found`）与激活失败（`plugin.invalid`）的另一半在
+/// `snapshot_reports_phase_error_source_and_fiber`。
+#[test]
+fn snapshot_reports_validation_config_and_panic_failures() {
+    let root = Context::root();
+    let resolver = resolver_with(&[
+        ("example", noop_factory("example")),
+        ("counted", plugin_factory(|| CountPlugin)),
+        ("panics", plugin_factory(|| PanicPlugin)),
+    ]);
+    let (loader, _fiber) = mount_loader(&root, &resolver, json!({"base_url": "/proj/cordis.yml"}));
+    let tree = loader.entry_tree().clone();
+    let source = SourceLocation {
+        filename: "cordis.yml".to_owned(),
+        line: 4,
+        column: 7,
+    };
+    let source_in = source.clone();
+    tree.set_entry_source(Some(Rc::new(move |id: &str| {
+        (id == "bad-config").then(|| source_in.clone())
+    })));
+
+    // options 校验失败（create）：`loader.entry_invalid`，树不变、没有新 entry
+    let error = block_on(tree.create(
+        opts(json!({"id": "invalid", "name": "example", "disabled": "yes"})),
+        None,
+        None,
+    ))
+    .expect_err("invalid options");
+    assert_eq!(error.code(), ErrorCode::LoaderEntryInvalid);
+    assert!(loader.entry("invalid").is_none(), "校验失败树不变");
+    assert!(loader.snapshot().is_empty());
+
+    // options 校验失败（update）：原有 entry 的快照一点不变（phase / error / source 都照旧）
+    block_on(tree.create(opts(json!({"id": "kept", "name": "example"})), None, None))
+        .expect("create kept");
+    block_on(loader.await_ready());
+    let before = loader.entry("kept").expect("snapshot");
+    let error = block_on(tree.update("kept", opts(json!({"disabled": "yes"})), None, None))
+        .expect_err("invalid options");
+    assert_eq!(error.code(), ErrorCode::LoaderEntryInvalid);
+    let after = loader.entry("kept").expect("snapshot");
+    assert_eq!(after, before, "校验失败不改快照的 phase / error / source");
+
+    // 配置校验失败（`config.invalid`）：Failed，error 带 `invalid config:` 与源位置
+    let error = block_on(tree.create(
+        opts(json!({"id": "bad-config", "name": "counted", "config": {"count": -1}})),
+        None,
+        None,
+    ))
+    .expect_err("invalid config");
+    assert_eq!(error.code(), ErrorCode::ConfigInvalid);
+    let snapshot = loader.entry("bad-config").expect("snapshot");
+    assert_eq!(
+        snapshot.phase(),
+        EntryPhase::Failed,
+        "配置校验失败 → Failed"
+    );
+    assert_eq!(
+        snapshot.fiber(),
+        None,
+        "校验发生在 spawn 之前：还没有 fiber"
+    );
+    assert_eq!(snapshot.source(), Some(&source), "source 来自树的 Locate");
+    let message = snapshot.error().expect("error").to_owned();
+    assert!(
+        message.contains("config.invalid"),
+        "错误码进快照：{message}"
+    );
+    assert!(message.contains("invalid config:"), "带标题：{message}");
+    assert!(
+        message.contains("(at count, cordis.yml:4:7)"),
+        "带源位置：{message}"
+    );
+
+    // 恢复：配置改合法 → 重新 init 成功 → error 清掉、phase Active
+    let entry = tree.resolve("bad-config").expect("entry");
+    block_on(entry.update(opts(json!({"config": {"count": 2}})), false, true)).expect("fix config");
+    block_on(loader.await_ready());
+    let snapshot = loader.entry("bad-config").expect("snapshot");
+    assert_eq!(snapshot.phase(), EntryPhase::Active);
+    assert!(snapshot.error().is_none(), "成功之后旧错误清掉");
+    assert_eq!(snapshot.fiber(), Some(FiberState::Active));
+
+    // 激活失败（apply panic → `plugin.panicked`）：Failed，error 带码，且不抹旧值
+    block_on(tree.create(opts(json!({"id": "boom", "name": "panics"})), None, None))
+        .expect("create boom");
+    block_on(loader.await_ready());
+    let snapshot = loader.entry("boom").expect("snapshot");
+    assert_eq!(snapshot.phase(), EntryPhase::Failed);
+    assert_eq!(snapshot.fiber(), Some(FiberState::Failed));
+    let message = snapshot.error().expect("error").to_owned();
+    assert!(
+        message.contains("plugin.panicked"),
+        "激活 panic 收口成 plugin.panicked：{message}"
+    );
+    assert!(
+        loader
+            .entry("boom")
+            .expect("snapshot")
+            .error()
+            .is_some_and(|error| error.contains("plugin.panicked")),
+        "失败原因不抹掉，读到下一次"
+    );
 }

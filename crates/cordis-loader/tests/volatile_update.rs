@@ -27,7 +27,8 @@
 //! | T-LV-20 | 不适用：同 T-LV-07（没有类实例身份；普通字段解析出不同值 → 普通指纹不等 → 重挂，由 ordinary 指纹用例覆盖） |
 //!
 //! 其余用例名自解释：判定顺序（没变就返回 / disabled 沿父链 / volatile-only 四个条件 / patch-context
-//! 被否决 / 混更顺序）、回写（`internal/commit` → `entry.options.config` → `tree.commit`）、
+//! 被否决 / 混更顺序）、回写（`internal/commit` → `entry.options.config` → `tree.commit`；简化结果
+//! 与现状相同的幂等跳过见 `write_back_skips_when_the_simplified_config_is_unchanged`，账本 S29）、
 //! reload 日志（`internal/update` + show_log）、`trace_validation` 的 `file:line:col`。
 
 use std::cell::{Cell, RefCell};
@@ -1795,6 +1796,67 @@ fn commit_writeback_simplifies_the_runtime_config_and_reports_the_change() {
             "legacy 是回写前的 options"
         );
     }
+}
+
+/// 回写幂等（S29）：简化后的 config 与 `entry.options.config` 相同 → 不重写、不 `commit`
+/// （多个 Loader 同时挂着时也只落一次）。
+#[test]
+fn write_back_skips_when_the_simplified_config_is_unchanged() {
+    let root = Context::root();
+    let configs: Rc<RefCell<Vec<LiveConfig>>> = Rc::new(RefCell::new(Vec::new()));
+    let applies = Rc::new(Cell::new(0usize));
+    let resolver = resolver();
+    resolver.register(
+        "live",
+        capture_factory("live", configs.clone(), applies.clone()),
+    );
+    let loader_fiber = root
+        .plugin(
+            LoaderPlugin::new(Rc::new(MemoryFileStore::new()), resolver.clone()),
+            json!({"base_url": "/proj/loader.yml"}),
+        )
+        .expect("mount loader");
+    block_on(loader_fiber.await_settled()).expect("loader active");
+    // 两个带提交接收方的树都挂在同一个 kernel 上：回写监听只有一份，但落盘形状要保持幂等。
+    let changes: Rc<RefCell<Vec<EntryChange>>> = Rc::new(RefCell::new(Vec::new()));
+    let changes_in = changes.clone();
+    let sink: Rc<dyn EntryCommit> = Rc::new(move |change: &EntryChange| {
+        changes_in.borrow_mut().push(change.clone());
+    });
+    let tree = EntryTree::with_commit(
+        root.clone(),
+        TreeDeps::new(resolver.clone(), "/proj/cordis.yml"),
+        sink,
+    )
+    .expect("tree");
+    create(&tree, json!({"id": "a", "name": "live", "config": {}}));
+    let entry = tree.resolve("a").expect("a");
+    settle_entry(&entry);
+    changes.borrow_mut().clear();
+
+    // 第一份会改回写形状的配置：简化成 {"title": "direct"} 并报一条。
+    let fiber = entry.fiber().expect("fiber");
+    block_on(fiber.update(json!({"title": "direct", "fixed": "fixed", "count": 1})))
+        .expect("fiber update");
+    assert_eq!(
+        entry.options().config().map(ConfigValue::to_json),
+        Some(json!({"title": "direct"})),
+        "简化结果写进 entry.options.config"
+    );
+    assert_eq!(changes.borrow().len(), 1, "值变了才报一条");
+    changes.borrow_mut().clear();
+
+    // 再更新一份【简化后与现状相同】的配置：不重写、不产报告（幂等跳过）。
+    block_on(fiber.update(json!({"title": "direct"}))).expect("fiber update");
+    assert_eq!(
+        entry.options().config().map(ConfigValue::to_json),
+        Some(json!({"title": "direct"})),
+        "options 照旧"
+    );
+    assert!(
+        changes.borrow().is_empty(),
+        "简化结果与现状相同：不重写、不产报告（S29 的幂等跳过）"
+    );
 }
 
 /// reload 日志（`internal/update` + show_log）：只在 entry 根 fiber 上打、只在非 group entry 且树

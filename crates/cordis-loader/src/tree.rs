@@ -41,8 +41,10 @@
 //!   `EntryGroup` 的 `data` 与组 entry 的 `options.config` 保持镜像（dsh 里它们是同一个数组对象）。
 //! - **错误码**（设计 §7.3）：[`TreeError::code`] 与 `From<TreeError> for CordisError` 把树操作
 //!   错误接到 `loader.entry_invalid` / 插件自己的码上。
-//! - **不在这张卡**：`loader/*` 六个事件、8 分支自 dispose、`snapshot` / 观察面（L11 卡）；
-//!   `cordis:include` 的载体插件本体（Include 卡）。
+//! - **`internal/plugin` 的两个视图**（§8.1 第 7 步 / §8.9）：Pending 视图把 entry 的 `inject` 合并进
+//!   entry 根 fiber 的依赖表（S-LD-08）；Disposed 视图是 **8 分支自 dispose 判定**（`self_dispose`，
+//!   顺序即行为）与 `unload` 日志。两个视图都由树自己注册（不依赖 Loader 插件本体）；
+//! - **不在这张卡**：`cordis:include` 的载体插件本体（Include 卡）。
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -51,11 +53,11 @@ use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 
 use cordis_core::internal::{self, PluginEvent, PluginPhase};
-use cordis_core::{Context, CordisError, ErrorCode, Hook};
+use cordis_core::{Context, CordisError, ErrorCode, Fiber, FiberState, Hook};
 
 use crate::entry::{
-    direct_entry_of, entry_of, validate_options, Entry, EntryOptions, EntryValidationError,
-    InjectSpec, BASE_URL_KEY,
+    direct_entry_of, entry_of, show_log, validate_options, Entry, EntryOptions,
+    EntryValidationError, InjectSpec, BASE_URL_KEY,
 };
 use crate::events;
 use crate::group::{group_children, group_factory};
@@ -249,7 +251,7 @@ impl EntryTree {
         let ctx = ctx
             .extend()
             .annotate(BASE_URL_KEY, Rc::new(deps.base.clone()));
-        register_entry_inject_hook(&ctx)?;
+        register_entry_plugin_hook(&ctx)?;
         // 子树（Include 的 ctx 挂在某个 entry 下）继承父树的共享 realm 登记表：同一张表里的 entry
         // 用同一个 label 拿到同一枚 `Label`；独立构造的树各自一张（不做模块级全局状态）。
         let realms = entry_of(&ctx)
@@ -1343,40 +1345,147 @@ fn next_random(seed: &mut u64) -> u32 {
     ((state.wrapping_mul(0x2545_F491_4F6C_DD1D)) >> 32) as u32
 }
 
-/// 在树上下文上注册 `internal/plugin` 的 Pending 接缝：entry 根 fiber 建好（未激活）时把
-/// `entry.options.inject` 的服务名合并进 fiber 的依赖表（S-LD-08；dsh 在 Loader 构造里注册的
-/// 同一个监听，本卡由树自己注册，不依赖 Loader 插件本体）。
+/// 在树上下文上注册 `internal/plugin` 的监听（设计 §8.1 第 7 步 / §8.9；D-M2-24）：两个视图
+/// 各做一件事，都写在树构造里注册（不依赖 Loader 插件本体，只建树的调用方也拿得到）。
 ///
-/// 只认「fiber 的直接父上下文就是 entry 上下文」：用 `direct_entry_of` 与祖父上下文比较注解
-/// 指针，子插件 fiber（沿父链继承同一个 entry 注解）不会被误当成 entry 根 fiber。
-fn register_entry_inject_hook(ctx: &Context) -> Result<(), CordisError> {
+/// - **Pending 视图**（子 fiber 已建、未激活；§8.1 第 7 步「挂 fiber 的 entry 归属 + 合并
+///   inject」）：把 `entry.options.inject` 的服务名与 intercept 配置合并进 fiber 的依赖表
+///   （S-LD-08）。只认「fiber 的直接父上下文就是 entry 上下文」：用 `direct_entry_of` 与祖父
+///   上下文比较注解指针，子插件 fiber（沿父链继承同一个 entry 注解）不会被误当成 entry 根 fiber；
+/// - **Disposed 视图**（fiber 已 dispose）：**8 分支自 dispose 判定**（[`self_dispose`]，顺序
+///   即行为）；全不命中才把 `entry.options.disabled` 写成 `true` 并按 [`EntryChange`] 的形状
+///   `commit` 一次。
+///
+/// 「fiber 的 entry 归属」不另存一份：entry 上下文上挂着 [`ENTRY_KEY`](crate::entry::ENTRY_KEY)
+/// 注解（[`entry_of`] 沿父链最近的赢）；entry 根 fiber 的父上下文就是 entry 自己的上下文
+/// （[`direct_entry_of`] 认它），两个视图读的是同一份归属。
+fn register_entry_plugin_hook(ctx: &Context) -> Result<(), CordisError> {
     ctx.on(
         internal::plugin(),
         Hook::plain(|event: &PluginEvent| {
-            if event.phase() != PluginPhase::Pending {
-                return Ok(());
-            }
             let fiber = event.fiber();
-            let Some(parent) = fiber.ctx().parent() else {
-                return Ok(());
-            };
-            let Some(entry) = direct_entry_of(&parent) else {
-                return Ok(());
-            };
-            let options = entry.options();
-            for name in options.inject_names() {
-                fiber.add_inject(name);
-            }
-            // `inject` 的对象形态是「服务名 → intercept 配置」（`{ loader: { await: true } }`）：
-            // 名字进依赖表（上面那行），配置原样（转成 JSON 值）记在这条依赖上，供服务提供方的
-            // check 读（S-LD-08；M1 卡只合并名字，配置归本卡）。
-            if let Some(InjectSpec::Map(object)) = options.inject() {
-                for (name, value) in object.iter() {
-                    fiber.add_inject_intercept(name, Rc::new(value.to_json()));
-                }
+            match event.phase() {
+                PluginPhase::Pending => merge_entry_inject(&fiber),
+                PluginPhase::Disposed => self_dispose(&fiber),
             }
             Ok(())
         }),
     )?;
     Ok(())
+}
+
+/// `internal/plugin` 的 Pending 视图：把 entry 的 `inject` 合并进 entry 根 fiber 的依赖表
+/// （S-LD-08；`{ loader: { await: true } }` 的名字与 intercept 配置一起落）。
+fn merge_entry_inject(fiber: &Fiber) {
+    let Some(parent) = fiber.ctx().parent() else {
+        return;
+    };
+    let Some(entry) = direct_entry_of(&parent) else {
+        return;
+    };
+    let options = entry.options();
+    for name in options.inject_names() {
+        fiber.add_inject(name);
+    }
+    // `inject` 的对象形态是「服务名 → intercept 配置」（`{ loader: { await: true } }`）：
+    // 名字进依赖表（上面那行），配置原样（转成 JSON 值）记在这条依赖上，供服务提供方的
+    // check 读（S-LD-08）。
+    if let Some(InjectSpec::Map(object)) = options.inject() {
+        for (name, value) in object.iter() {
+            fiber.add_inject_intercept(name, Rc::new(value.to_json()));
+        }
+    }
+}
+
+/// `internal/plugin` 的 teardown 视图：**8 分支自 dispose 判定**（设计 §8.9；D-M2-24：
+/// **顺序即行为，不能重排**）。
+///
+/// 8 条是「用户手动 dispose 一个插件会不会被写成 `disabled`」的全部判据，逐条写成显式条件，
+/// 任一命中即返回（**不写** disabled）：
+///
+/// 1. `fiber.uid().is_some()` —— 这是「创建」视图（fiber 还在），不看；teardown 发射时 uid
+///    已经清空，这一条照上游顺序留成显式防线；
+/// 2. `entry` 为空 —— fiber 不被 loader 跟踪（直接挂在某个上下文上的普通插件）；
+/// 3. 不是 entry 的根 fiber（entry 记着那条根 fiber 的句柄）—— 是 entry 的子插件 fiber；
+/// 4. 插件身份已经不在内核的运行记录里（[`Fiber::plugin_registered`]）—— 由插件被删
+///    （hmr / 动态后端）引起，不是用户手动（M2 没有删除插件身份的入口，这一条今天恒不命中）；
+/// 5. entry 所属树的上下文所属 fiber 已经 dispose（`uid` 为 `None`）—— 树正在被销毁
+///    （Loader 插件或父插件卸载时把整棵树的 entry 一起带走）；
+/// 6. 父 fiber 状态是 `Unloading` —— 父正在卸载，把子一起带走（父可能还登在运行记录里）；
+/// 7. `store` 里那个 id 已经不是本 entry —— loader 的 `remove` 走这条（先反注册再 dispose，
+///    设计 §8.4）；
+/// 8. `entry.disabled()` 沿父链为真 —— loader 行为导致的 dispose（依赖检查、文件更新、祖先
+///    group 被禁）。
+///
+/// **全不命中**（用户手动 `fiber.dispose()` 一个未被停用的 entry 的根 fiber）→ 写
+/// `entry.options.disabled = true`（连父组 `data` 的那一行一起改），并把 [`EntryChange`] 交给
+/// `tree.commit`（根树的 `commit` 是空实现：内存树不落盘）。
+///
+/// `unload` 日志（[`show_log`]）打在 **第 5 条之后、第 6 条之前**（照上游的位置：6 / 7 / 8 也会
+/// 先记一条 unload，只有「树正在被销毁」把它一起带走时不记）。
+fn self_dispose(fiber: &Fiber) {
+    let ctx = fiber.ctx();
+    // 1. 创建视图（fiber 还在）。
+    if fiber.uid().is_some() {
+        return;
+    }
+    // 2. fiber 不被 loader 跟踪。
+    let Some(entry) = entry_of(&ctx) else {
+        return;
+    };
+    // 3. 是 entry 的子插件 fiber，不是 entry 的根 fiber（entry 记着自己那条根 fiber 的句柄：
+    //    上下文节点的父指针是弱引用、子插件 fiber 的父节点在 apply 之后可能已经释放，
+    //    所以按「与 entry 记的根 fiber 是不同一条」判，而不是回头沿父上下文找）。
+    if !entry.fiber().is_some_and(|root| root.same_fiber(fiber)) {
+        return;
+    }
+    let parent_fiber = ctx.parent().map(|parent| parent.fiber());
+    // 4. 插件身份已经不在内核的运行记录里（hmr / 动态后端删除）。
+    if !fiber.plugin_registered() {
+        return;
+    }
+    // 5. entry 所属的树正在被销毁。
+    let Some(tree) = entry.parent().tree() else {
+        return;
+    };
+    if tree.ctx().fiber().uid().is_none() {
+        return;
+    }
+    show_log(&entry, "unload");
+    // 6. 父正在卸载，把子一起带走。
+    if let Some(parent_fiber) = &parent_fiber {
+        if parent_fiber.state() == FiberState::Unloading {
+            return;
+        }
+    }
+    // 7. entry 已经不在树里（loader 的 remove 先反注册再 dispose）。
+    let Some(id) = entry
+        .options()
+        .id()
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+    else {
+        return;
+    };
+    let live = tree.store_get(&id);
+    if !live.is_some_and(|current| Rc::ptr_eq(&current, &entry)) {
+        return;
+    }
+    // 8. loader 行为导致的 dispose（entry 或祖先 group 被禁）。
+    if entry.disabled() {
+        return;
+    }
+    // 全不命中：用户手动 dispose → 写回 disabled = true 并上报一条变更。
+    let legacy = entry.options();
+    let mut options = legacy.clone();
+    options.set_key("disabled", ConfigValue::Bool(true));
+    entry.set_options(options.clone());
+    entry.parent().replace_options(&id, &options);
+    tree.commit(EntryChange {
+        id,
+        group: entry.parent(),
+        from: None,
+        options: Some(options),
+        legacy: Some(legacy),
+    });
 }

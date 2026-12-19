@@ -1,6 +1,6 @@
 # 模块页：配置与 Loader
 
-> `cordis-core::schema` 与 `derive(Config)` 派生宏已落地（M2 schema 实施段）；`cordis-loader` 已落地 `fs`（文件注入，API-21）、`resolve`（模块解析 / 项目 scope，API-22）、`value` / `yaml` / `emit` / `locate`（配置值与 YAML 方言 / 位置）、`entry` / `tree` / `group` / `isolation`（entry 树、`cordis:group` 载体、entry 级 isolate / intercept）；patch / include / 观察与 `Loader` 服务仍在规划中。
+> `cordis-core::schema` 与 `derive(Config)` 派生宏已落地（M2 schema 实施段）；`cordis-loader` 已落地 `fs`（文件注入，API-21）、`resolve`（模块解析 / 项目 scope，API-22）、`value` / `yaml` / `emit` / `locate`（配置值与 YAML 方言 / 位置）、`entry` / `tree` / `group` / `isolation`（entry 树、`cordis:group` 载体、entry 级 isolate / intercept）、`entry` 的更新判定与 volatile 提交、`Loader` 服务 / 观察面 / 5 个 `loader/*` 事件、`internal/plugin` 的 8 分支自 dispose 判定；patch / include（`cordis:include` 载体、journal、`Include::refresh`）仍在规划中。
 
 ## 配置两段式
 
@@ -30,6 +30,20 @@
 - **Patch**：按顺序应用；`insert` 条目立即建索引，同一 patch 列表后续项可覆盖；未命中告警跳过（`docs/technical-design.md#边插入边索引`）。
 - 配置热重读：diff → 最小化重挂载；观察 entry 初始化/状态/错误。
 - **文件赢**：include 文件与内存改冲突时文件赢（冲突键从 journal 删掉、记 error 日志）；**volatile 提交引用先于一次事件**（所有引用先提交、再发一次 `loader/volatile-update`，监听者抛错只 warn）。
+
+## 更新判定、volatile 提交与回写（L3 / L11 / L12）
+
+- **判定顺序即行为**（设计 §8.2 第 1–7 步，`crates/cordis-loader/src/entry.rs#Entry::update`）：记 `legacy` 并合并 / 排序键 → `disabled` 沿父链（停 fiber 即返回）→ 有存活 fiber 时算 `changes` 与 `volatile_only`（`changes` 恰为 `["config"]`、fiber `Active`、ctx 父指针没换过、`equal_except_volatile`）→ volatile-only 只落 raw（`Fiber::set_config_raw`，**不动 effective**）并 `crates/cordis-loader/src/entry.rs#commit_volatile`（无引用 / 非法候选两条 warn 保留旧引用 / 普通值指纹不等退回重挂 / 按 path `assign` 引用 / 一次 `loader/volatile-update` 只投所属 fiber）→ `pending` 空且 `!force` 早退 → `loader/partial-dispose` + `loader/patch-context` waterfall（默认终端换父指针 + 换 `ScopeCell` 两张表 + 按需 `Fiber::refresh_dependencies`；被否决就不重挂）→ `fiber.update(config, no_save)`；没有存活 fiber 就走 `Entry::init`。**父指针是 loader 侧的 `ctx_parent_synced` 标记**（换组清、patch-context 终端置回），不读 `ScopeCell`（差异见 `docs/parity-schema.md` S28）。
+- **回写与 reload 日志挂在 Loader 上**（只建树不装 Loader 就没有这两条，与 dsh 同形）：`crates/cordis-loader/src/loader.rs#write_back` 听 `internal/commit`，取 `ConfigOps::simplify(typed)`（**不是原始 inputs**；等于默认的字段不落盘、volatile 落普通值）写回 `entry.options.config` 连父组 `data` 那一行再 `commit`，**与现状相同时不重写 / 不 commit**（S29）；`crates/cordis-loader/src/loader.rs#reload_log` 听 `internal/update`（带 `global`：这条事件按所属 fiber 过滤派发），只在 entry 根 fiber 上、按 `show_log` 条件（非 group entry 且树 `enable_logs` 为真）打一条 `reload plugin <name>`。`apply` 日志在 `Entry::init` 里打。
+- **配置值校验错误的源位置**：标题 `invalid config:` + 点分路径 + `file:line:col`，位置经树的 `set_entry_source` 接缝按 entry 局部 id 查（没有源位置就原样返回 —— 运行时改过还没写盘的值没有位置）；spawn 校验、volatile 候选失败日志、重挂失败路径各接一处（`crates/cordis-loader/src/entry.rs#trace_validation`）。
+
+## 自 dispose 的 8 分支与观察面（L11）
+
+- **监听挂在树上、两个视图各做一件事**（`crates/cordis-loader/src/tree.rs#register_entry_plugin_hook`，树构造时注册；不依赖 Loader 插件本体）：`internal/plugin` 的 **Pending 视图**把 `entry.options.inject` 的服务名与 intercept 配置合并进 entry 根 fiber 的依赖表（只认「fiber 的直接父上下文就是 entry 上下文」）；**Disposed 视图**做下面的 8 分支判定。「fiber 的 entry 归属」不另存一份，读的就是 entry 上下文上的 `ENTRY_KEY` 注解。
+- **8 分支顺序即行为**（`crates/cordis-loader/src/tree.rs#self_dispose`，照设计 §8.9 的表）：1 `fiber.uid().is_some()`（创建视图）→ 2 没有 entry（fiber 不被 loader 跟踪）→ 3 **不是 entry 记着的那条根 fiber**（子插件 fiber；判据是 `crates/cordis-core/src/fiber.rs#same_fiber`，因为上下文的 `ContextNode` 父指针是弱引用、apply 之后可能已经释放，沿父链找父 fiber 不可靠 → S31）→ 4 插件身份已从内核运行记录里注销（`crates/cordis-core/src/fiber.rs#plugin_registered`；**M2 没有删除插件身份的入口，恒不命中**）→ 5 entry 所属树的 `ctx.fiber().uid().is_none()`（树在销毁）→ 6 父 fiber 状态 `Unloading`（父卸载把子带走）→ 7 `store[id]` 已经不是本 entry（loader 的 `remove` 先反注册再 dispose）→ 8 `entry.disabled()` 沿父链为真（loader 行为导致的 dispose）。**任一命中即返回、不写**；**全不命中**（用户手动 dispose 一个未被停用的 entry 根 fiber）才写 `entry.options.disabled = true`（连父组 `data` 那一行）并 `commit` 一条 `EntryChange`（根树的 `commit` 是空实现）。
+- **`unload` 日志在第 5 条之后、第 6 条之前**（`crates/cordis-loader/src/entry.rs#show_log`）：手动 dispose 与 loader remove 都记一条 `unload plugin <name>`，条件同 `apply` / `reload`（非 group entry 且树 `enable_logs` 为真）；树被销毁把它一起带走时不记。
+- **观察面只读**（D-M2-25）：`crates/cordis-loader/src/loader.rs#Loader` 的 `snapshot / entry / locate / tasks / await_ready` 与 `crates/cordis-loader/src/observer.rs#EntrySnapshot`（`phase` / `error` / `source` / `fiber`；`error` 不抹旧值直到成功、`source` 走 `set_entry_source` 的 `Locate`）；写入口只有 `EntryTree` 与 Include。
+- **别把「写回 disabled」当成状态 API**：它是自 dispose 判定的副作用（把用户停用落到配置文件）；loader / 树的 API 里没有「让某 entry 变成某状态」的入口。
 
 ## 文件读写与模块解析：注入接口、错误位置指到 name
 

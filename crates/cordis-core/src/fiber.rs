@@ -326,6 +326,22 @@ impl FiberCell {
         self.uid.get()
     }
 
+    /// 这条 fiber 的插件身份是否还在内核的运行记录里（K7：`runtimes` 按插件身份复用）。
+    ///
+    /// 根 fiber 没有插件体（`runtime = None`）→ `true`（根 fiber 不会被当作「插件被删」）。
+    /// M2 没有删除插件身份的入口（hmr / 动态后端删除在 M3），所以今天恒为 `true`；loader 的
+    /// 「自 dispose 判定」第 4 支（设计 §8.9）拿它区分「插件被删」与「用户手动 dispose」。
+    pub(crate) fn plugin_registered(&self) -> bool {
+        let Some(runtime) = &self.runtime else {
+            return true;
+        };
+        self.kernel
+            .runtimes
+            .borrow()
+            .values()
+            .any(|registered| Rc::ptr_eq(registered, runtime))
+    }
+
     /// 注册门（T-LIFE-05）：`uid` 非空且 state 不是 `Unloading`。
     pub(crate) fn assert_can_register_effect(&self) -> Result<(), CordisError> {
         if self.uid.get().is_none() {
@@ -1336,6 +1352,27 @@ impl Fiber {
     /// （`Inject::with_intercept` 的同一份语义；entry 的 `inject: { loader: { await: true } }` 走这里）。
     pub fn add_inject_intercept(&self, name: &str, value: crate::InterceptValue) {
         self.cell.inject.borrow_mut().set_intercept(name, value);
+    }
+
+    /// 两个句柄是不是同一条 fiber（`Rc` 指针相等；`Clone` 出来的句柄相等，不同 fiber 不等）。
+    ///
+    /// loader 的「自 dispose 判定」第 3 条（设计 §8.9）靠它区分「entry 的根 fiber」与「entry 的
+    /// 子插件 fiber」：entry 记着自己那条根 fiber 的句柄（`Entry::fiber`），子插件 fiber 不是它。
+    pub fn same_fiber(&self, other: &Fiber) -> bool {
+        Rc::ptr_eq(&self.cell, &other.cell)
+    }
+
+    /// 这条 fiber 的插件身份是否还在内核的运行记录里（K7）。
+    ///
+    /// `false` 表示插件身份已经被删掉（上游是 `!ctx.registry.has(fiber.runtime.callback)`：
+    /// hmr / 动态后端删除走「先删插件身份、再 dispose fiber」，用户手动 `dispose` 是相反的
+    /// 顺序）。loader 的「自 dispose 判定」第 4 支（设计 §8.9）用它在 teardown 视图里跳过
+    /// 「插件被删」引起的 dispose——那种 dispose 不是用户手动停用，不该把 entry 写成 disabled。
+    ///
+    /// M2 没有删除插件身份的入口（hmr / 动态后端删除在 M3），所以今天对任何 fiber 都返回
+    /// `true`（根 fiber 也是：它没有插件体）。
+    pub fn plugin_registered(&self) -> bool {
+        self.cell.plugin_registered()
     }
 
     /// 激活轮次（`restart()` 递增，进 epoch）。

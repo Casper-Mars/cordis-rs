@@ -24,7 +24,8 @@
 //!   `PluginFactory::spawn` 建 fiber）；
 //! - [`tree`]（API-15）：[`tree::EntryTree`] / [`tree::EntryGroup`] / [`entry::Entry`] 的 create / update /
 //!   remove 与跨树移动（先查目标占用再动两棵树、报两次）、[`tree::EntryChange`] 报告形状、`ensure_id` 与
-//!   [`tree::AnonymousIds`] 的匿名 id 复用（S-LD-02）；
+//!   [`tree::AnonymousIds`] 的匿名 id 复用（S-LD-02）、`internal/plugin` 的 inject 合并（Pending 视图）
+//!   与 **8 分支自 dispose 判定**（Disposed 视图，§8.9 / S-LD-05）；
 //! - [`events`]（§7.2 / API-16）：`loader/*` 的 **5 个**事件描述符与发点（`loader/entry-init`、
 //!   `loader/patch-context`、`loader/partial-dispose`、`loader/config-update`、`loader/volatile-update`；
 //!   设计 §7.2 标题的「六个」是计数口误——表里第 6 行是「同上，不重复计」，上游也只有这 5 个）；
@@ -62,9 +63,13 @@
 //!   在 [`entry::Entry::update`] / `entry::Entry::commit_volatile`；回写（`internal/commit`）与
 //!   reload 日志（`internal/update`）是 [`loader`] 装上时注册的两组监听。值校验错误的源位置由
 //!   [`entry::Entry::trace_validation`] 补（位置经 `EntryTree::set_entry_source` 接缝）。
-//! - **还没做的**：`internal/plugin` 的 8 分支自 dispose 与 `unload` 日志（第 3 段）、
-//!   `cordis:include` 载体插件本体与 journal / patch（后续 Include / patch 卡）、`Entry::get_location`
-//!   接 [`locate::Locator`]（源位置接缝 `EntryTree::set_entry_source` 已留）。
+//! - **`internal/plugin` 的 8 分支自 dispose 与 `unload` 日志**（§8.9 / D-M2-24 / L11）：树构造时注册
+//!   的同一个监听里，Pending 视图合并 entry 的 `inject`、Disposed 视图做 **8 分支自 dispose 判定**
+//!   （`crate::tree::register_entry_plugin_hook` / `crate::tree::self_dispose`：顺序即行为，任一命中
+//!   即不写；全不命中才把 `entry.options.disabled` 写成 `true` 并 `commit` 一条 `EntryChange`）。
+//!   `unload` 日志（`show_log`）打在第 5 条（树在销毁）之后、第 6 条之前，与 `apply` / `reload` 同一条件；
+//! - **还没做的**：`cordis:include` 载体插件本体与 journal / patch（后续 Include / patch 卡）、
+//!   `Entry::get_location` 接 [`locate::Locator`]（源位置接缝 `EntryTree::set_entry_source` 已留）。
 
 #![deny(missing_docs)]
 #![deny(missing_debug_implementations)]

@@ -33,7 +33,8 @@
 //! - **`internal/update` → `reload` 日志**（`reload_log`）：只在 entry 根 fiber 上、按 `show_log`
 //!   条件（非 group entry 且树 `enable_logs` 为真）打一条 `reload plugin <name>`；这条事件按所属
 //!   fiber 过滤派发，所以监听带 `global`。`apply` 日志在 [`crate::entry::Entry`] 的 `init` 里打，
-//!   `unload` 归自 dispose 判定的那一卡。
+//!   `unload` 日志在树构造时注册的 `internal/plugin` teardown 监听里（[`crate::tree`] 的
+//!   `self_dispose`：第 5 条「树在销毁」之后、第 6 / 7 / 8 条之前）。
 //!
 //! 为什么「唤醒」要在这里做：内核的 check 只在依赖 epoch 重算时被问（服务表变化 / 依赖方 restart），
 //! 谓词本身变成 `true` 不会自动通知（dsh 由 `Entry.init` 在任务清空后 `ctx.reflect.notify(['loader'])`）；

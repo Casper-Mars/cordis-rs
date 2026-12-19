@@ -33,7 +33,8 @@
 //!
 //! 边界：本模块不做配置值校验本身（那是 `cordis_core::schema` 的 `ValidationError`），也不做
 //! `internal/commit` 的回写与 `internal/update` 的 reload 日志（那两件挂在 Loader 侧，
-//! [`crate::loader`]）；8 分支自 dispose 与 `unload` 日志归后续卡。
+//! [`crate::loader`]）；8 分支自 dispose 与 `unload` 日志在 [`crate::tree`] 的 `internal/plugin`
+//! teardown 监听里（`register_entry_plugin_hook` / `self_dispose`）。
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
@@ -1298,7 +1299,8 @@ impl Entry {
 /// `enable_logs` 为真时**记一条 `<kind> plugin <name>` 的 info 日志（走 `loader` 门面）。
 ///
 /// 发点：`apply`（`Entry::init` 导入成功、建 fiber 之前）、`reload`（`internal/update` 的 entry
-/// 根 fiber，见 [`crate::loader`]）；`unload` 归自 dispose 判定的那一卡。
+/// 根 fiber，见 [`crate::loader`]）、`unload`（`internal/plugin` 的 teardown 监听：第 5 条「树在
+/// 销毁」之后、第 6 / 7 / 8 条之前，见 [`crate::tree`] 的 `self_dispose`）。
 pub fn show_log(entry: &Entry, kind: &str) {
     if entry.options().group() {
         return;
