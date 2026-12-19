@@ -288,6 +288,29 @@
 **口径（D-M2-15 / 设计 §6.3 的 M2 等价物）**：两张表都写 entry 节点的 `ScopeCell`（换表后已存在的子上下文 / fiber 立刻看见，不重挂 fiber）；`true` 是 entry 私有 `Label`、字符串是 `(label 文本, 服务名)` 的共享 `Label`（引用归零回收、旧 `Label` 不再被解析到）；`intercept` 层的值是 `Rc<serde_json::Value>`。**差异**：core 的实现在 `provide` 时钉住标签（K2），没有换键的接缝，所以 dsh 的「搬运实现」在 M2 只落成「搬运判定 + `expected service <name> to be implemented` 的 warn」，判据按上游 `isolate.ts:110-117` 收窄成**旧覆盖标签上确有实现、且换表后标签变了**（上游是「符号在 store 里有实现但 impl 的 fiber 缺失」，Rust 没有 fiber 缺失这一态）；**没人 provide 过的服务不告警**、**首次建表不告警**、没有旧覆盖（原本落在根回落标签）不算搬运。共享 realm 登记表按树共享（子树继承父树），独立构造的两棵树之间不共享；跨树移动时归属随 entry 转到目标树的登记表（父树 ↔ 子树本就是同一张表，是空操作，用例钉住共享关系与引用回收）；group 的 `data` ↔ 组 entry `options.config` 镜像逐层向上走（嵌套组的匿名子行 id 不丢，S-LD-02 在嵌套组下同样成立）。
 
 
+### 3.8 patch 组合算法与归属索引（S-PATCH-01–04；上游 2 条直接映射）
+
+**状态（2026-12-19，m2_dev_patch）**：S-PATCH-01–04 已落齐，落点 `crates/cordis-loader/src/patch.rs`（API-23）与 `crates/cordis-loader/tests/patch.rs`（24 条）。`apply_entry_patches` 是 `apply_patches` 的再导出（D-M2-21，不写第二份实现）；include 本体 / 文件持久化 / 观察面归后续卡，这里只交算法与索引。
+
+上游 Include patch data ownership 两条（`scripts/cordis-entry-commit.spec.ts`）：
+
+| 上游用例 | 本仓库落点 | 状态 |
+| --- | --- | --- |
+| `detaches file entries even with no patches` | `crates/cordis-loader/tests/patch.rs`：`file_entries_are_deep_cloned_and_detached_even_with_no_patches` | 已移植（Rust 值不可原地改，断言换成：结果与输入的 `ConfigValue` 节点身份不同、克隆内部保共享、改结果不影响输入 `data`） |
+| `clones inserted groups and lets later patches address their descendants` | 同文件：`inserted_groups_are_cloned_and_later_patches_reach_their_descendants`（另配 `insert_into_an_existing_group_is_addressable_by_the_next_patch`） | 已移植（插入组子项被深克隆；后续 patch 命中被插入组的后代；`patch.insert` 原文不被改；无告警） |
+
+**行为断言状态与落点**（设计 §10.1；账本 L7、L13、P5）：
+
+| 编号 | 状态 | 落点 |
+| --- | --- | --- |
+| S-PATCH-01 | 已移植 | `crates/cordis-loader/tests/patch.rs`：`patches_override_in_order_and_the_later_patch_owns_the_key`（顺序覆盖 + owner 跟到后者）、`insert_into_an_existing_group_is_addressable_by_the_next_patch`、`inserted_groups_are_cloned_and_later_patches_reach_their_descendants`、`later_patch_reaches_a_grandchild_of_an_inserted_group`（边插入边索引，含被插入组的后代与孙项）、`skipped_patches_warn_structured_messages_and_leave_no_keys`（insert 目标不存在 / 非 group、非 insert 缺 id / 目标缺失 / name 不符 → 告警跳过且不落键；没命中的 patch 不拥有条目）、`a_matching_name_still_applies_the_patch` |
+| S-PATCH-02 | 已移植 | 同文件：`replacing_group_config_unmounts_old_children_before_later_patches`（先 unmount 旧子项，后续 patch 命中不到）、`replacing_group_config_drops_the_old_childs_key_overrides`（旧子项的逐键归属随 unmount 清掉）、`patches_do_not_cross_include_boundaries`（patch 不跨 include 边界：include 不是 group，其子树里的条目不在索引里） |
+| S-PATCH-03 | 已移植 | 同文件：`index_owners_cover_file_patch_and_embedded_slots`（File / Patch{index} / Embedded{index, config} / Embedded{index, insert} 各一例 + `entry` / `key` / `file_owned`）、`apply_entry_patches_is_the_same_implementation_as_apply_patches`（同一实现、结果一致）、`ensure_ids_assigns_nested_ids_and_lands_them_on_the_patch_config`、`ensure_ids_keeps_explicit_ids_and_respects_the_used_callback`、`ensure_ids_uses_a_fresh_sequence_for_each_independent_call`（种子混入调用计数 + 切片地址，独立调用不共用一串 id）、`ensure_insert_ids_gives_every_insert_entry_an_id`、`patch_options_accessors_mirror_entry_options_and_keep_extra` |
+| S-PATCH-04 | 已移植 | 同文件：`route_journal_routes_file_owned_changes_to_data_and_patch_owned_keys_to_patches`（file 归属改 data、patch 归属改 patches，返回 true；改完重跑 `apply_patches` 重建索引）、`route_journal_returns_false_when_only_file_owned_keys_change`、`route_journal_mutates_embedded_entries_in_patches`、`route_journal_removes_file_owned_entries_from_data_and_embedded_entries_from_patches`、`route_journal_moves_a_file_entry_between_groups_in_data`（记录带 parent 时把条目搬到 data 里的组）、`route_journal_needs_a_fresh_apply_patches_to_rebuild_the_index`（钉住「改完的索引重算」）、`journal_keeps_one_record_per_id_and_preserves_first_position`（Journal newtype 唯一性：同 id `insert` 原位替换、保首次序、`get` / `get_mut` 就地改 / `remove` / `len`） |
+
+**Rust 侧口径**（API-23 的落地形状，详见 `docs/embedding-contract.md`）：`PatchOptions` 与 `EntryOptions` 一样以原始对象形状承载（`id` / `name` / `config` / `group` / `disabled` / `inject` / `isolate` / `intercept` / `extra` + `insert`）；`Warn = Rc<dyn Fn(&str, &[&str])>`（结构化 message + 字段，默认空实现 `no_warn()`）；`apply_patches` 不修改输入 `data`，但 `config` 覆盖时 `ensure_ids` 生成的 id 落在 `patches` 自身（对齐上游）；`PatchIndex::file_owned(id, Option<&str>)` 的 `None` 对应上游的 `null` key（条目整体）。`Journal` 是**保序唯一表 newtype**（内部有序 Vec，`insert` 同 id 原位替换内容、保留首次插入序；`get` / `get_mut`（就地改一条记录：对账删冲突键、改 `parent` / `created` 用）/ `remove` / `iter` / `len` / `is_empty`；合并规则 `mergeRecords` 仍归 Include 卡），`JournalRecord` / `JournalChanges` / `EntryParent` 与它一起在 `cordis_loader::patch` 里只有一份，Include 卡接同一份（本卡不写 journal 的文件读写）。上游 `flatten` 的等价物 `pub(crate) flatten_meta` / `FlatMeta`（`parent` / `options` / `path`，`path` 最后一段是所属列表里的位置）也留在 patch 模块，供 Include 的 record / merge / reconcile 复用，不另写一份。`ensure_ids` / `ensure_insert_ids` 的种子混入进程内调用计数与本切片地址（独立调用不得到同一串 id）；`next_random` 放进 crate 内部 `util` 模块，由 entry 树与 patch 共用（匿名 id 随机源只有一份）。
+
+
 ## 4. HMR 与配置监听（M3）
 
 ### 4.1 `packages/boot/hmr/tests/modules.spec.ts`（16 个用例）

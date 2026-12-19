@@ -36,7 +36,11 @@
 //!   `builtins`，配置 `{"base_url": "…"}` 解析成 [`loader::LoaderOptions`]）装上后提供 `loader` 服务
 //!   （[`loader::LOADER_KEY`]），观察面 `snapshot / entry / locate / tasks / await_ready`，以及
 //!   **await 拦截**（`inject: { loader: { await: true } }` → [`loader::LoaderIntercept`]：`tasks()` 非空时
-//!   依赖方保持 `Pending`，`await_ready()` 等空后唤醒并收敛）。
+//!   依赖方保持 `Pending`，`await_ready()` 等空后唤醒并收敛）；
+//! - [`patch`]（API-23）：patch 组合算法唯一一份实现——[`patch::apply_patches`]（L13 的
+//!   [`patch::apply_entry_patches`] 是它的再导出）、归属索引 [`patch::PatchIndex`] / [`patch::EntryOwner`]、
+//!   [`patch::PatchResult`] 唯一产出、[`patch::ensure_ids`] / [`patch::ensure_insert_ids`] 与
+//!   [`patch::route_journal`]；顺序敏感、边插入边索引、替换 group 的 config 前先 unmount（S-PATCH-01–04）。
 //!
 //! ## 定位与边界
 //!
@@ -68,7 +72,7 @@
 //!   （`crate::tree::register_entry_plugin_hook` / `crate::tree::self_dispose`：顺序即行为，任一命中
 //!   即不写；全不命中才把 `entry.options.disabled` 写成 `true` 并 `commit` 一条 `EntryChange`）。
 //!   `unload` 日志（`show_log`）打在第 5 条（树在销毁）之后、第 6 条之前，与 `apply` / `reload` 同一条件；
-//! - **还没做的**：`cordis:include` 载体插件本体与 journal / patch（后续 Include / patch 卡）、
+//! - **还没做的**：`cordis:include` 载体插件本体与 journal / 文件持久化（Include 卡）、
 //!   `Entry::get_location` 接 [`locate::Locator`]（源位置接缝 `EntryTree::set_entry_source` 已留）。
 
 #![deny(missing_docs)]
@@ -86,7 +90,10 @@ pub mod isolation;
 pub mod loader;
 pub mod locate;
 pub mod observer;
+pub mod patch;
 pub mod resolve;
 pub mod tree;
 pub mod value;
+
+mod util;
 pub mod yaml;
