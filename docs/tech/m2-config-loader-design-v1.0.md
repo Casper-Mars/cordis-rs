@@ -118,8 +118,8 @@
 
 | 位置 | 改什么 | 性质 |
 | --- | --- | --- |
-| `cordis-core/src/schema/` | 新增模块：`SchemaNode` / `SchemaMeta` / `resolve` / `simplify` / `ValidationError` / `Volatile<T>` / `VolatileHandle` / `ConfigPath` / `ConfigOps`（类型擦除接缝）；re-export `cordis_core_macros::Config` | 新增 |
-| `cordis-core/src/config.rs` | `Config` trait 扩 `schema()` / `simplify()` / `volatile_refs()`（**都有默认实现**，M1 的 `Value` 与手写 impl 不改也能编） | 加性改 |
+| `cordis-core/src/schema/` | 新增模块：`SchemaNode` / `SchemaMeta` / `resolve` / `simplify` / `ValidationError` / `Volatile<T>` / `VolatileHandle` / `ConfigPath`；re-export `cordis_core_macros::Config` 与 `ConfigOps`（类型擦除接缝，定义在 `config.rs`，见 §5.4） | 新增 |
+| `cordis-core/src/config.rs` | `Config` trait 扩 `schema()` / `simplify()` / `volatile_refs()`（**都有默认实现**，M1 的 `Value` 与手写 impl 不改也能编）；新增 `ConfigOps`（类型擦除接缝：`schema` / `resolve` / `export` / `simplify` / `volatile_refs`；**放这里而不是 `schema/`**：`ConfigOps` 委托 `Config` trait，而 `schema` 模块不反向依赖 `Config`（单层依赖），由 `schema` 模块 re-export） | 加性改 |
 | `cordis-core/src/fiber.rs` | 两段式：raw 保留、未激活 fiber 的 `update` 只落 raw（惰性）、激活时解析、`resolve_config` 纯函数、`config_effective` 带 volatile 引用、发布点唯一；fiber 创建时构造 `ConfigOps` | 语义改（K10） |
 | `cordis-core/src/context.rs` | 上下文注解（`ContextKey<T>`）+ entry 节点的可变覆盖板（`ScopeCell`）+ `mint_label()` | 新增 |
 | `cordis-core/src/error.rs` | `ErrorCode` 新增 loader 族错误码（§7.3）；`ConfigError` 兼容保留 | 加性 |
@@ -174,13 +174,15 @@ cordis-core-macros  #[derive(Config)]（proc-macro，core re-export）
 
 M1 已经有 `ConfigBuilder` / `ConfigExporter` 两个类型擦除函数（`fiber.rs`）。M2 把它们收成一份 `ConfigOps`（`Rc<ConfigOps>`，在 `spawn_plugin` 时由 `P::Config` 构造），fiber 与 loader 都只经它做 schema 驱动的操作：
 
-| 操作 | 签名（示意） | 谁用 |
+| 操作 | 签名（按实现） | 谁用 |
 | --- | --- | --- |
-| `schema()` | `fn() -> &'static SchemaNode`（`OnceLock` 缓存） | loader 的 diff / 回写 / 追溯 |
-| `resolve(raw, opts)` | `Fn(&Value, ResolveOptions) -> Result<Rc<dyn Any>, ValidationError>`（类型化配置） | fiber 激活与更新；loader 的纯候选解析 |
-| `export(typed)` | `Fn(&Rc<dyn Any>) -> Value`（`to_raw`） | `config_effective`、回写 |
-| `simplify(typed)` | `Fn(&Rc<dyn Any>) -> Value` | L12 回写 |
-| `volatile_refs(typed)` | `Fn(&Rc<dyn Any>) -> Vec<(ConfigPath, VolatileHandle)>` | K11 引用提交、T-LV 的按路径比较 |
+| `schema()` | `fn schema(&self) -> &SchemaNode`（每实例 `OnceCell` 缓存，首次访问时由 `C::schema` 构造） | loader 的 diff / 回写 / 追溯 |
+| `resolve(raw, opts)` | `fn resolve(&self, raw: &Value, options: &ResolveOptions) -> Result<Rc<dyn Any>, ValidationError>`（经 `C::validate` 得类型化配置；`options` 只经 `resolve_resolved` 进 schema 侧指纹，`C::validate` 不带选项，D-M2-03） | fiber 激活与更新；loader 的纯候选解析 |
+| `export(typed)` | `fn export(&self, typed: &Rc<dyn Any>) -> Value`（`C::to_raw`） | `config_effective`、回写 |
+| `simplify(typed)` | `fn simplify(&self, typed: &Rc<dyn Any>) -> Value`（`C::simplify`） | L12 回写 |
+| `volatile_refs(typed)` | `fn volatile_refs(&self, typed: &Rc<dyn Any>) -> Vec<(ConfigPath, VolatileHandle)>`（`C::volatile_refs`） | K11 引用提交、T-LV 的按路径比较 |
+
+`ConfigOps` 定义在 `cordis-core/src/config.rs`（`cordis_core::ConfigOps` 与 `cordis_core::schema::ConfigOps` 两处可用）：它委托 `Config` trait 的五个方法，而 `schema` 模块不反向依赖 `Config`（单层依赖），所以不放 `schema/`、只由 `schema` re-export；`ConfigOps::new::<C>()` 在 `spawn_plugin` 时构造一次、由 fiber 持有（`Fiber::config_ops()` 可读）。类型擦除后的类型化配置是 `Rc<dyn Any>`（`ResolvedConfig::typed_any()` 给句柄）。
 
 **为什么不让 loader 直接拿着 `P::Config`**：loader 不认识插件类型（边界 3），fiber 的配置也是类型擦除存的（M1 的 `Rc<dyn Any>`）。这份接缝是 M2 唯一能同时满足「schema 驱动」与「类型擦除」的接口，代价是配置类型要多实现 `Schema`（derive 生成）与 `Serialize / Deserialize`。
 
@@ -353,16 +355,16 @@ ConfigValue = Null | Bool | Int | Float | Str(Rc<str>) | Array(Rc<Vec<ConfigValu
 | --- | --- | --- | --- | --- |
 | API-7（改） | `trait Config: Sized + Clone + 'static { fn schema() -> SchemaNode; fn validate(raw: &Value) -> Result<Self, ValidationError>; fn to_raw(&self) -> Value; fn simplify(&self) -> Value; fn volatile_refs(&self) -> Vec<(ConfigPath, VolatileHandle)> }` | 配置的 schema 与两段式入口。**五个方法都有默认实现**（`schema()` 缺省 `Any`、`simplify()` 缺省 = `simplify(&schema(), &to_raw())`、`volatile_refs()` 缺省空）⇒ M1 的 `impl Config for Value` 与手写 impl 不改也能编 | K10、K11、L12 | M1（最小）/ M2（schema） |
 | API-18 | `schema::{SchemaNode, SchemaMeta, ResolveOptions, resolve, simplify, ValidationError, Issue, Volatile<T>, VolatileHandle, ConfigPath, ResolvedConfig}`；`pub use cordis_core_macros::Config`（derive） | schema 的数据模型、解析、简化、错误与引用类型；`#[derive(Config)]` 生成 `Schema` 与 `Config` 实现 | K10、K11、L1、L3、L12（S1–S12） | M2 |
-| API-19 | `Fiber::resolve_config(&self, candidate: &Value) -> Result<ResolvedConfig, ValidationError>`（纯函数）、`Fiber::effective_config(&self) -> Option<Value>`（已存在；M2 语义：**有效值的可序列化形状**，volatile 字段是当时快照的内容值；引用本身在 fiber 内部，由 `ConfigOps::volatile_refs` 枚举，比较不走它）、`Fiber::config_raw(&self) -> Value`（已存在）、`Fiber::update(config)`（M2 语义：未激活只落 raw） | 两段式：raw 保留 / 候选解析纯 / 发布点唯一 / 惰性解析；loader 靠 `resolve_config` 做 volatile 提交与 diff | K10 | M1（面）/ M2（两段式） |
+| API-19 | `Fiber::resolve_config(&self, candidate: &Value) -> Result<ResolvedConfig, ValidationError>`（纯函数）、`Fiber::config_effective(&self) -> Option<Value>`（已存在，M1 里的 `config_effective`；M2 语义：**有效值的可序列化形状**，volatile 字段是当时快照的内容值；引用本身在 fiber 内部，由 `ConfigOps::volatile_refs` 枚举，比较不走它）、`Fiber::config_raw(&self) -> Value`（已存在）、`Fiber::config_ops(&self) -> Option<Rc<ConfigOps>>`（M2 新增；§5.4 的接缝）、`Fiber::update(config)`（M2 语义：未激活只落 raw） | 两段式：raw 保留 / 候选解析纯 / 发布点唯一 / 惰性解析；loader 靠 `resolve_config` 做 volatile 提交与 diff | K10 | M1（面）/ M2（两段式） |
 | API-20 | `ContextKey<T>`、`ctx.annotate(key, value) -> Context`、`ctx.annotation(key) -> Option<Rc<T>>`；`ScopeCell`（`replace_isolate / replace_intercept / replace_parent`）、`ctx.with_scope_cell(cell) -> Context`、`Context::mint_label() -> Label` | entry 标记与 `base_url` 的承载（注解）；entry 节点上唯一可变的覆盖板与父指针（L4）；祖先覆盖链仍不可变；loader 铸造 realm label | K1、K2、K12、L4 | M2 |
 
 说明（API-19 的语义，逐条对齐 K10 的落点）：
 
-- `raw`：`config_raw()` 是原始输入（不求值不校验）；`internal/commit` 落它。
+- `raw`：`config_raw()` 是原始输入（不求值不校验）；`internal/commit` 落它（落原始输入，不是 `internal/config` waterfall 的输出）。
 - `candidate` 解析：`resolve_config` 走 `internal/config` waterfall、解析、校验；**纯**（不发布结果、不换 raw、不提交 volatile 引用）；失败时一个字段都不改。
-- `effective`：`effective_config()` 是「最近一次激活，或保留实例的更新」实际使用的值；volatile 字段在它里面是**引用值**（不是快照）。
-- 发布点：激活成功、更新成功且走「重挂」分支（`Retain` 分支不写 effective，**M1 的语义保留**）。
-- 惰性：`update` 在未激活 fiber 上只写 raw + `config_revision`，解析推迟到激活（此刻 inject 就绪）；**这是对 M1 行为的改准**，理由与兼容性见 §11.1 A-4。
+- `effective`：`config_effective()` 是**最近一次激活实际用的值**（保留实例的更新不写它）；值是有效值的可序列化形状（`to_raw()` 导出），volatile 字段是当时快照的内容值；引用本身在 fiber 内部，由 `ConfigOps::volatile_refs` 枚举，比较不走它。
+- 发布点：激活成功、更新成功且走「重挂」分支（`Retain` 分支不写 effective，**M1 的语义保留**；**这是对 dsh K10 的有意分歧**：上游 `fiber.ts` 的 publish 在 veto / 保留实例分支也发布 `_effectiveConfig`，本实现按 M1 语义不写，用例 `tests/events.rs` 的 `s_evt_06_internal_update_chain_continues_past_a_removed_hook` 钉着）。
+- 惰性：`update` 在未激活 fiber 上只写 raw + `config_revision`（仍派发 `internal/commit`：观察者报错则整次更新失败、一个字段都不写；**不走** `internal/update` waterfall），解析推迟到激活（此刻 inject 就绪）；**这是对 M1 行为的改准**，理由与兼容性见 §11.1 A-4。
 - 依赖替换后重解析：`loader/patch-context` 里先刷依赖（`check impl`）再 `update(config, no_save)`，于是新的 `internal/plugin` 注入与新的 provider 参与解析（P10 的语义）。
 
 #### 7.1.2 装配面（`cordis-loader`）
@@ -476,7 +478,7 @@ ConfigValue = Null | Bool | Int | Float | Str(Rc<str>) | Array(Rc<Vec<ConfigValu
 
 - fiber 建好时 `config_raw = options.config`，`config_effective = None`；**此时不解析**。
 - 激活时（inject 就绪，`internal/config` 可读依赖）：走 waterfall → `resolve`（带 `trace_validation`，把 `ValidationError` 的位置补进源文件）→ 成功：写 `config`（类型化）/ `config_effective`（值）/ 引用表；失败：fiber 记错（`ConfigInvalid`）、状态 `Failed`，**旧值不变**。
-- `update` 落在一个未激活的 fiber 上：只写 `config_raw` + `config_revision`，不解析、不报错（除非 fiber 已 dispose → `lifecycle.inactive_context`）。
+- `update` 落在一个未激活的 fiber 上：只写 `config_raw` + `config_revision`，不解析、不报错（除非 fiber 已 dispose → `lifecycle.inactive_context`）。**仍会派发 `internal/commit`**（落原始输入；观察者报错 → 整次更新失败、一个字段都不写——写回监听挂它，所以 pending fiber 也会收到），**不走 `internal/update` waterfall**（没有实例可保留；与上游 `fiber.ts` 的 `update` 一致；挂 update 的 reload 日志不会在 pending 更新上触发）。
 - `resolve_config(candidate)` 永远不写任何字段：loader 的 volatile 提交与 diff 都建立在它上面（T-VOL-06、T-LV-12）。
 - **依赖替换后的重解析**：provider 退役 / 替换 → 依赖方 fiber 收敛 → `loader/patch-context` 的 `next()` 里 `check_impl` 刷依赖 + `fiber.update(config, no_save)` → 新 `config_raw` 在同一份 `options.config` 上重新解析（P10）。
 
@@ -732,7 +734,7 @@ ConfigValue = Null | Bool | Int | Float | Str(Rc<str>) | Array(Rc<Vec<ConfigValu
 | fiber → entry | `Loader::locate(fiber) -> Option<EntryId>` | 沿 fiber 的父链找 entry 标记（对齐 dsh `locate`） |
 | 未完成任务 | `Loader::tasks()` / `Loader::await_ready()` | import 与生命周期任务（`await` 拦截与关停前等待用） |
 | 变更事件 | `loader/entry-init`、`loader/config-update`、`loader/partial-dispose`、`loader/volatile-update`、`loader/patch-context` | 见 §7.2 |
-| 配置结果 | `Fiber::config_raw()`、`Fiber::effective_config()`、`Fiber::config_revision()` | 两段式的两个值与轮次（M1 已有三处，M2 语义收紧） |
+| 配置结果 | `Fiber::config_raw()`、`Fiber::config_effective()`、`Fiber::config_revision()` | 两段式的两个值与轮次（M1 已有三处，M2 语义收紧） |
 | 错误 | `Fiber::error()` + `ErrorCode`（§7.3） | 五类失败都能在快照与错误里对上 |
 
 **不做**：指标 / metrics 名字、trace span、exporter（M3 与 K13 的 exporter 一起谈）。M2 的「可观测」= 快照 + 事件 + 错误码 + 日志四件。

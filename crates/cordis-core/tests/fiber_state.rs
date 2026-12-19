@@ -20,7 +20,7 @@ mod support;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use cordis_core::internal::{self, ConfigEvent, UpdateDecision, UpdateEvent};
+use cordis_core::internal::{self, ConfigEvent, StatusEvent, UpdateDecision, UpdateEvent};
 use cordis_core::schema::{
     resolve, ConfigPath, PathSeg, ResolveOptions, SchemaNode, Volatile, VolatileHandle,
 };
@@ -29,7 +29,7 @@ use cordis_core::{
     LocalBoxFuture, Next, Plugin, ServiceKey, ValidationError,
 };
 use serde_json::{json, Value};
-use support::{spin_until, TestDriver, TestPlugin};
+use support::{flag_waker, poll_once, spin_until, Gate, RecordingSink, TestDriver, TestPlugin};
 
 /// 带探针 effect 的测试插件：apply 里记录状态、清理里也记录状态。
 fn probe_plugin(
@@ -1260,4 +1260,216 @@ fn config_access_resolve_config_runs_only_the_config_hook() {
         Some(json!({ "value": 3, "resolved": true }))
     );
     assert_eq!(applied.borrow().len(), 2);
+}
+
+/// 每次激活注册一个带闸的异步清理 effect：给「重挂的清理挂起期间目标被取代」造窗口。
+struct GatedConfigPlugin {
+    applied: Rc<RefCell<Vec<Value>>>,
+    gate: Gate,
+}
+
+impl Plugin for GatedConfigPlugin {
+    type Config = Value;
+
+    fn name(&self) -> &str {
+        "config-access-gated"
+    }
+
+    fn apply(
+        self: Rc<Self>,
+        ctx: Context,
+        config: Value,
+    ) -> LocalBoxFuture<'static, Result<(), CordisError>> {
+        let applied = self.applied.clone();
+        let gate = self.gate.clone();
+        Box::pin(async move {
+            applied.borrow_mut().push(config);
+            ctx.effect("gated-cleanup", move |_scope| {
+                Ok(Disposer::from_future(async move {
+                    gate.wait().await;
+                }))
+            })?;
+            Ok(())
+        })
+    }
+}
+
+/// 一个只记状态的 internal/status 观察者：返回「每次事件时观察到的 fiber 状态」列表。
+fn status_states(root: &Context) -> Rc<RefCell<Vec<FiberState>>> {
+    let states = Rc::new(RefCell::new(Vec::new()));
+    let sink = states.clone();
+    root.on(
+        internal::status(),
+        Hook::plain(move |event: &StatusEvent| {
+            sink.borrow_mut().push(event.fiber().state());
+            Ok(())
+        }),
+    )
+    .unwrap();
+    states
+}
+
+/// 配置解析钩子：第 `fail_at` 次调用报错（其余让过），返回调用计数。
+fn failing_config_hook(root: &Context, fail_at: usize) -> Rc<Cell<usize>> {
+    let calls = Rc::new(Cell::new(0usize));
+    let counter = calls.clone();
+    root.on(
+        internal::config(),
+        Hook::waterfall::<Value, _>(move |_event: &ConfigEvent, next: Next<Value>| {
+            counter.set(counter.get() + 1);
+            if counter.get() == fail_at {
+                return Err(CordisError::new(
+                    ErrorCode::PluginInvalid,
+                    "config hook rejected the candidate",
+                ));
+            }
+            next.call()
+        }),
+    )
+    .unwrap();
+    calls
+}
+
+/// Major 修复的回归网（K10、D-M1-29）：重挂的清理挂起（`run_unload` await）期间 fiber 被 dispose，
+/// 被取代那一轮的激活配置解析失败**不得**写 error / 报 Failed（debug 下也不得触发
+/// `notify_status` 的自检 panic）；状态收敛为 Disposed、`applied_epoch` 不记成过期快照。
+#[test]
+fn config_access_config_failure_superseded_by_dispose_reports_no_failed() {
+    let driver = TestDriver::new();
+    let root = driver.context();
+    let sink = RecordingSink::new();
+    root.install_log_sink(Rc::new(sink.clone()));
+    let transitions = status_states(&root);
+    // 第 2 次调用（被取代那一轮激活的解析）失败
+    let hook_calls = failing_config_hook(&root, 2);
+    let gate = Gate::new();
+    let applied = Rc::new(RefCell::new(Vec::<Value>::new()));
+    let fiber = root
+        .plugin(
+            GatedConfigPlugin {
+                applied: applied.clone(),
+                gate: gate.clone(),
+            },
+            json!({ "value": 0 }),
+        )
+        .unwrap();
+    assert!(driver.block_on(fiber.await_settled()).is_ok());
+    assert_eq!(fiber.state(), FiberState::Active);
+    assert_eq!(applied.borrow().len(), 1);
+    assert_eq!(hook_calls.get(), 0, "初始激活用类型化配置直通，不解析");
+
+    // 第一次 update：解析候选（hook #1）→ 排重挂；重挂先等上一代的清理（闸关着）→ 挂起
+    let mut update = driver.spin(fiber.update(json!({ "value": 1 })));
+    update.step();
+    assert_eq!(hook_calls.get(), 1);
+    assert_eq!(fiber.config_revision(), 1);
+
+    // 清理挂起期间 dispose：uid 清空、epoch 变 Inactive
+    let (waker, _) = flag_waker();
+    let mut dispose = Box::pin(fiber.dispose());
+    assert!(
+        poll_once(&mut dispose, &waker).is_pending(),
+        "dispose 还在等清理收尾"
+    );
+    assert_eq!(fiber.uid(), None);
+
+    // 开闸：被取代那一轮的激活继续 → 解析失败（hook #2），但 fiber 已经 dispose
+    gate.open();
+    driver.run_until_stalled();
+    driver.block_on(dispose);
+    assert!(update.run().is_ok(), "被取代的更新本身不报错");
+
+    assert_eq!(fiber.state(), FiberState::Disposed);
+    assert_eq!(fiber.error(), None, "被取代的配置解析失败不写 error");
+    assert_eq!(
+        hook_calls.get(),
+        2,
+        "update 解析 1 次 + 被取代的激活解析 1 次"
+    );
+    assert_eq!(applied.borrow().len(), 1, "被取代的激活不跑 apply");
+    assert!(
+        !transitions.borrow().contains(&FiberState::Failed),
+        "被取代的失败不报 Failed：{:?}",
+        transitions.borrow()
+    );
+    assert_eq!(
+        transitions.borrow().last().copied(),
+        Some(FiberState::Disposed)
+    );
+    assert_eq!(
+        sink.count_code(ErrorCode::PluginPanicked),
+        0,
+        "没有 panic 收口：{:?}",
+        sink.records()
+    );
+}
+
+/// Major 修复的回归网（K10）：清理挂起期间来了一次**新的 update** 取代旧轮次；被取代那一轮的
+/// 激活按旧 snapshot 解析失败（hook 报错）时**不得**写 error / 报 Failed；循环按新 raw 再激活，
+/// 最终 Active、有效值是新值、只有最终那一轮跑 apply。
+#[test]
+fn config_access_config_failure_superseded_by_a_new_update_reports_no_failed() {
+    let driver = TestDriver::new();
+    let root = driver.context();
+    let sink = RecordingSink::new();
+    root.install_log_sink(Rc::new(sink.clone()));
+    let transitions = status_states(&root);
+    // 第 3 次调用（被取代那一轮激活的解析）失败
+    let hook_calls = failing_config_hook(&root, 3);
+    let gate = Gate::new();
+    let applied = Rc::new(RefCell::new(Vec::<Value>::new()));
+    let fiber = root
+        .plugin(
+            GatedConfigPlugin {
+                applied: applied.clone(),
+                gate: gate.clone(),
+            },
+            json!({ "value": 0 }),
+        )
+        .unwrap();
+    assert!(driver.block_on(fiber.await_settled()).is_ok());
+    assert_eq!(applied.borrow().len(), 1);
+
+    // 第一次 update：hook #1 → 重挂，卡在上一代的清理闸上
+    let mut first_update = driver.spin(fiber.update(json!({ "value": 1 })));
+    first_update.step();
+    assert_eq!(hook_calls.get(), 1);
+    assert_eq!(fiber.config_revision(), 1);
+
+    // 清理还挂着时再来一次 update：hook #2 → 写新 raw / 发布新有效值 / 配置轮次 2
+    let mut second_update = driver.spin(fiber.update(json!({ "value": 2 })));
+    second_update.step();
+    assert_eq!(hook_calls.get(), 2);
+    assert_eq!(fiber.config_revision(), 2);
+    assert_eq!(fiber.config_effective(), Some(json!({ "value": 2 })));
+
+    // 开闸：旧 snapshot（revision 1）那一轮激活解析失败（hook #3）→ 代际复检发现已被取代 →
+    // 不写 error、不报 Failed；循环按新 raw 再激活（hook #4）→ Active。
+    gate.open();
+    assert!(first_update.run().is_ok(), "被取代的更新本身不报错");
+    assert!(second_update.run().is_ok());
+
+    assert_eq!(fiber.state(), FiberState::Active);
+    assert_eq!(fiber.error(), None, "被取代的配置解析失败不写 error");
+    assert_eq!(fiber.config_raw(), json!({ "value": 2 }));
+    assert_eq!(fiber.config_effective(), Some(json!({ "value": 2 })));
+    assert_eq!(fiber.config_revision(), 2);
+    assert_eq!(applied.borrow().len(), 2, "只有最终那一轮激活跑了 apply");
+    assert_eq!(applied.borrow()[1], json!({ "value": 2 }));
+    assert_eq!(
+        hook_calls.get(),
+        4,
+        "update ×2 + 被取代的激活解析 1 次（拒绝）+ 最终激活解析 1 次"
+    );
+    assert!(
+        !transitions.borrow().contains(&FiberState::Failed),
+        "被取代的失败不报 Failed：{:?}",
+        transitions.borrow()
+    );
+    assert_eq!(
+        sink.count_code(ErrorCode::PluginPanicked),
+        0,
+        "没有 panic 收口：{:?}",
+        sink.records()
+    );
 }

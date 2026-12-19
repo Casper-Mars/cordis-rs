@@ -126,7 +126,8 @@
 | 新增（本卡）：激活时非法配置 → `Failed` + `config.invalid`，旧有效值不被污染 | 已落 | `config_access_invalid_config_at_activation_fails_with_config_invalid`、`config_access_failed_activation_keeps_the_old_effective_value` |
 | 新增（本卡）：依赖被替换后重挂时按新依赖重新解析 | 已落 | `config_access_dependency_replacement_resolves_against_the_new_provider`（inject 依赖替换 → 收敛 → 重解析） |
 | 新增（本卡）：`ConfigOps` 五操作（schema / resolve / export / simplify / volatile_refs） | 已落 | `crates/cordis-core/tests/fiber_state.rs` `config_ops_exposes_the_five_schema_driven_operations`；实现 `crates/cordis-core/src/config.rs#ConfigOps`，`spawn_plugin` 时由 `P::Config` 构造 |
-| 保留实例分支不写有效值（M1 语义保留） | 既有用例继续绿 | `crates/cordis-core/tests/events.rs` `s_evt_06_internal_update_chain_continues_past_a_removed_hook`；`s_state_03_failed_recovers_only_through_update` 仍绿 |
+| 保留实例分支不写有效值（M1 语义保留） | 既有用例继续绿 | `crates/cordis-core/tests/events.rs` `s_evt_06_internal_update_chain_continues_past_a_removed_hook`（Retain：effective 不变、config_revision 不推进、raw 照落） |
+| 新增（返工 #1）：配置解析失败被 dispose / 新 update 取代时不得写 error / 报 Failed | 已落 | `crates/cordis-core/tests/fiber_state.rs` `config_access_config_failure_superseded_by_dispose_reports_no_failed` / `config_access_config_failure_superseded_by_a_new_update_reports_no_failed`（清理挂起期间目标被取代；断言不 panic、不写 error、不发 Failed、状态正确） |
 
 ## 3. Loader / Include / Patch（M2）
 

@@ -99,18 +99,14 @@ pub struct ConfigOps {
     volatile_refs_fn: VolatileRefsOp,
 }
 
-/// 类型擦除后的类型化配置（`ConfigOps` 的操作入参 / 产出）。
-pub type TypedConfig = Rc<dyn Any>;
-/// `ConfigOps` 的解析结果（类型化配置或 `ValidationError`）。
-pub type ResolveResult = Result<TypedConfig, ValidationError>;
 /// `ConfigOps::resolve` 的函数指针形状（`raw` + 选项 → 类型化配置）。
-type ResolveOp = fn(&Value, &ResolveOptions) -> ResolveResult;
+type ResolveOp = fn(&Value, &ResolveOptions) -> Result<Rc<dyn Any>, ValidationError>;
 /// `ConfigOps::export` 的函数指针形状（类型化配置 → `to_raw` 形状）。
-type ExportOp = fn(&TypedConfig) -> Value;
+type ExportOp = fn(&Rc<dyn Any>) -> Value;
 /// `ConfigOps::simplify` 的函数指针形状（类型化配置 → 回写形状）。
-type SimplifyOp = fn(&TypedConfig) -> Value;
+type SimplifyOp = fn(&Rc<dyn Any>) -> Value;
 /// `ConfigOps::volatile_refs` 的函数指针形状（类型化配置 → volatile 引用枚举）。
-type VolatileRefsOp = fn(&TypedConfig) -> Vec<(ConfigPath, VolatileHandle)>;
+type VolatileRefsOp = fn(&Rc<dyn Any>) -> Vec<(ConfigPath, VolatileHandle)>;
 
 impl fmt::Debug for ConfigOps {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
