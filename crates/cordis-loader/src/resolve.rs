@@ -297,7 +297,17 @@ where
 {
     fn spawn(&self, ctx: &Context, config: Value) -> Result<Fiber, CordisError> {
         let plugin = (self.make)();
-        let typed = P::Config::validate(&config).map_err(CordisError::from)?;
+        let typed = P::Config::validate(&config).map_err(|error| {
+            // entry 驱动的那一路（`Entry::init` 把 entry 自己的 ctx 交进来）能指回源文件：配置值
+            // 校验失败经 `Entry::trace_validation` 补上 `file:line:col`（设计 §8.1「resolve 带
+            // trace_validation」；对齐 dsh 里 `internal/config` 的 trace 钩子）。没有 entry 注解的
+            // 调用方（宿主直接 `spawn` / 测试）原样拿到 `invalid config:` 列表。
+            let error = match crate::entry::entry_of(ctx) {
+                Some(entry) => entry.trace_validation(&error),
+                None => error,
+            };
+            CordisError::from(error)
+        })?;
         ctx.plugin(plugin, typed)
     }
 }

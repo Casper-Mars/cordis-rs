@@ -31,9 +31,11 @@
 //! - **树操作是 async 的**：涉及 fiber 生命周期的部分（`update` 的停用、`remove` 的 dispose）
 //!   等 fiber 收敛（`Fiber::dispose`）；没有执行器时由等待点驱动（core 的无执行器口径），测试用
 //!   本地 `block_on` 轮询即可。
-//! - **entry.update 不重挂配置**：存活 fiber 的配置 / volatile 更新（`loader/patch-context`、
-//!   最小重挂）归后续 L3 卡；这里只做选项合并、disabled 停机、isolate / intercept 换表
-//!   （[`crate::isolation`]）、group 子项重排（[`crate::group`]）与初次 fiber 建链。
+//! - **更新判定在 [`Entry::update`]**（§8.2 第 1–7 步）：树只把选项合并、移动与上报送到
+//!   entry，更新本身（没变就返回、disabled 停机、volatile-only 提交、`loader/patch-context`
+//!   重挂、group 子项重排）由 entry 做（[`crate::entry`]）。树的 [`EntryTree::update`] 与
+//!   组的 [`EntryGroup::create`] 传 `force = true`：移动 / 建条目即使选项没变也跑重挂钩子
+//!   （换父指针 + 换覆盖表）。
 //! - **group 载体与子树**（L5、S-LD-07）：树构造时默认把 [`group_factory`] 登记在
 //!   `BuiltinKind::Group` 上（`cordis:group` 直接可用；[`EntryTree::register_builtin`] 可换）；
 //!   `EntryGroup` 的 `data` 与组 entry 的 `options.config` 保持镜像（dsh 里它们是同一个数组对象）。
@@ -182,6 +184,9 @@ pub(crate) struct TreeInner {
     observes_commit: bool,
     /// entry 源位置查询（`set_entry_source` 装；默认没有）。
     entry_source: RefCell<Option<EntrySourceLocate>>,
+    /// 树级的 apply / reload / unload 日志开关（dsh 的 `EntryTree.enableLogs`；默认关，Include
+    /// 按配置打开）。`show_log` 只在它为真且 entry 不是 group 时打日志（§8.9）。
+    enable_logs: Cell<bool>,
     seed: Cell<u64>,
 }
 
@@ -275,6 +280,7 @@ impl EntryTree {
                 commit,
                 observes_commit,
                 entry_source: RefCell::new(None),
+                enable_logs: Cell::new(false),
                 seed: Cell::new(0),
             }
         });
@@ -324,6 +330,19 @@ impl EntryTree {
     pub fn entry_source(&self, id: &str) -> Option<SourceLocation> {
         let locate = self.inner.entry_source.borrow().clone();
         locate.and_then(|locate| locate(id))
+    }
+
+    /// 树级的 apply / reload / unload 日志开关（对齐 dsh 的 `EntryTree.enableLogs`；默认关）。
+    ///
+    /// 只有它（以及子树继承的那份）为真时 [`crate::entry::show_log`] 才打日志；Include 卡按自己的
+    /// `enable_logs` 配置打开（§9.3 / §8.9）。
+    pub fn enable_logs(&self) -> bool {
+        self.inner.enable_logs.get()
+    }
+
+    /// 设置树级日志开关（见 [`EntryTree::enable_logs`]）。
+    pub fn set_enable_logs(&self, enabled: bool) {
+        self.inner.enable_logs.set(enabled);
     }
 
     /// 根组句柄。

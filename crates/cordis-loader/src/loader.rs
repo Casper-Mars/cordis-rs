@@ -23,6 +23,18 @@
 //! 于是依赖方停在 `Pending`；[`Loader::await_ready`] 把任务等空后**唤醒**这些依赖方（重新校验一次），
 //! 它们收敛到 `Active`。不声明 `await` / `await: false` 的依赖方不等。
 //!
+//! ## 装 Loader 时注册的两组监听（§8.2 的回写条 / §8.9 的 show_log）
+//!
+//! - **`internal/commit` → 回写**（`write_back`，L12）：只认 entry 根 fiber；取 fiber 的 `ConfigOps`，
+//!   把运行时配置 `simplify` 成可写形状（volatile 引用落成普通值、等于默认的不落盘）写进
+//!   `entry.options.config`（连父组 `data` 的对应行），再 `tree.commit(EntryChange{id, group,
+//!   options, legacy})`。回写值来自类型化配置的反序列化（`ConfigOps::resolve` → `simplify`），
+//!   **不是原始 inputs**；简化结果与现状相同时不重写 / 不 commit。
+//! - **`internal/update` → `reload` 日志**（`reload_log`）：只在 entry 根 fiber 上、按 `show_log`
+//!   条件（非 group entry 且树 `enable_logs` 为真）打一条 `reload plugin <name>`；这条事件按所属
+//!   fiber 过滤派发，所以监听带 `global`。`apply` 日志在 [`crate::entry::Entry`] 的 `init` 里打，
+//!   `unload` 归自 dispose 判定的那一卡。
+//!
 //! 为什么「唤醒」要在这里做：内核的 check 只在依赖 epoch 重算时被问（服务表变化 / 依赖方 restart），
 //! 谓词本身变成 `true` 不会自动通知（dsh 由 `Entry.init` 在任务清空后 `ctx.reflect.notify(['loader'])`）；
 //! M2 没有公开的 notify 面，因此 check 把「因任务未清而被挡住」的依赖方记下来，由 `await_ready` 在任务
@@ -34,17 +46,20 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::rc::Rc;
 
+use cordis_core::internal::{self, CommitEvent, UpdateDecision, UpdateEvent};
+use cordis_core::schema::ResolveOptions;
 use cordis_core::{
-    CheckContext, Context, CordisError, ErrorCode, Fiber, FiberState, Inject, InterceptValue,
-    LocalBoxFuture, Plugin, ServiceKey,
+    CheckContext, Context, CordisError, ErrorCode, Fiber, FiberState, Hook, HookOptions, Inject,
+    InterceptValue, LocalBoxFuture, Plugin, ServiceKey,
 };
 use serde_json::Value;
 
-use crate::entry::base_url_of;
+use crate::entry::{base_url_of, direct_entry_of, show_log};
 use crate::fs::FileStore;
 use crate::observer::{EntryId, EntrySnapshot};
 use crate::resolve::{Builtins, PluginResolver};
-use crate::tree::{EntryTree, TreeDeps};
+use crate::tree::{EntryChange, EntryTree, TreeDeps};
+use crate::value::ConfigValue;
 
 /// `loader` 服务的键（API-2 / API-15：`ServiceKey<Loader>`，名字 `loader`）。
 pub const LOADER_KEY: ServiceKey<Loader> = ServiceKey::new("loader");
@@ -230,9 +245,99 @@ impl Plugin for LoaderPlugin {
                     loader_check(loader, check, &check_waiters)
                 },
             )?;
+            register_loader_hooks(&ctx)?;
             Ok(())
         })
     }
+}
+
+/// Loader 侧的监听（对齐 dsh 的 `Loader` 构造注册的两组；L12 / §8.2）：都挂在 Loader 插件的
+/// 上下文上（随插件 fiber 卸载自动摘）。
+///
+/// - `internal/commit`：`write_back`（回写：运行时 config 的 simplify 形状 → `entry.options.config`
+///   → `tree.commit`）。派发不过滤（`DispatchScope::Unfiltered`），所以普通监听就能收到。
+/// - `internal/update`：entry 根 fiber 上按 show_log 条件打一条 `reload` 日志（`reload_log`）。
+///   这条事件按所属 fiber 过滤派发（`EventScope::Filtered`），所以监听要带 `global` 选项。
+///
+/// 两件都**不住在** `Entry` / `EntryTree` 里：只建树不装 Loader 的调用方（程序化装配 / 树的单测）
+/// 不触发回写与 reload 日志 —— 与 dsh 里「监听挂在 Loader 上、`EntryTree` 本身不注册」同形。
+fn register_loader_hooks(ctx: &Context) -> Result<(), CordisError> {
+    ctx.on(
+        internal::commit(),
+        Hook::plain(|event: &CommitEvent| write_back(&event.fiber(), event.raw())),
+    )?;
+    ctx.on_with(
+        internal::update(),
+        Hook::waterfall::<UpdateDecision, _>(|event: &UpdateEvent, next| {
+            reload_log(&event.fiber());
+            next.call()
+        }),
+        HookOptions::new().global(),
+    )?;
+    Ok(())
+}
+
+/// `internal/commit` 的回写（L12；§8.2 回写条）：只认 **entry 的根 fiber**（它的父上下文上直接
+/// 挂着这条 entry；子插件 fiber 与不被 loader 跟踪的 fiber 跳过）。
+///
+/// 回写值 = 运行时配置的 **simplify 形状**：先经 `ConfigOps::resolve` 把候选解析回类型化配置，再
+/// 经 `ConfigOps::simplify` 导出（volatile 引用落成普通值、等于默认的字段不落盘）。**不是原始
+/// inputs**（L12 的边界）。写进 `entry.options.config`（连父组 `data` 的对应行），再
+/// `tree.commit(EntryChange{id, group, options, legacy})`。
+///
+/// 候选解析失败（pending fiber 上直接 `fiber.update` 一份非法配置）：整次更新失败、一个字段都不写
+/// （错误码 `config.invalid` 原样上抛，`internal/commit` 的聚合把这次更新挡在落字段之前）。
+/// 简化后的 config 与现有的一样时不重写 / 不 commit（幂等：多个 Loader 同时挂着也只落一次）。
+fn write_back(fiber: &Fiber, raw: &Value) -> Result<(), CordisError> {
+    let Some(parent) = fiber.ctx().parent() else {
+        return Ok(());
+    };
+    let Some(entry) = direct_entry_of(&parent) else {
+        return Ok(());
+    };
+    let Some(ops) = fiber.config_ops() else {
+        return Ok(());
+    };
+    // 候选 → 类型化配置只走配置类型自己的 `validate`（`ConfigOps::resolve`）：不重跑
+    // `internal/config` 的 hook（上游 `schema.simplify(config)` 也是直接过 schema；commit 事件
+    // 给的就是 update 的原始入参，不是 waterfall 之后的候选）。
+    let typed = match ops.resolve(raw, &ResolveOptions::default()) {
+        Ok(typed) => typed,
+        Err(error) => return Err(CordisError::from(error)),
+    };
+    let simplified = ops.simplify(&typed);
+    let config = ConfigValue::from_json(&simplified);
+    let mut options = entry.options();
+    if options.config() == Some(&config) {
+        return Ok(());
+    }
+    let legacy = entry.options();
+    options.set_key("config", config);
+    let id = options.id().unwrap_or_default().to_owned();
+    entry.set_options(options.clone());
+    entry.parent().replace_options(&id, &options);
+    if let Some(tree) = entry.tree() {
+        tree.commit(EntryChange {
+            id,
+            group: entry.parent(),
+            from: None,
+            options: Some(options),
+            legacy: Some(legacy),
+        });
+    }
+    Ok(())
+}
+
+/// `internal/update` 的 reload 日志（§8.9 的 show_log）：只有 **entry 根 fiber** 打（entry 的子插件
+/// fiber 跳过），并且受 `entry.options.group` 与所属树 `enable_logs` 管（`show_log`）。
+fn reload_log(fiber: &Fiber) {
+    let Some(parent) = fiber.ctx().parent() else {
+        return;
+    };
+    let Some(entry) = direct_entry_of(&parent) else {
+        return;
+    };
+    show_log(&entry, "reload");
 }
 
 /// `loader` 服务的可用性谓词（L11 的 await 拦截；对齐 dsh 的 `[Service.check]`）。

@@ -58,9 +58,13 @@
 //!   位置）、`name` 解析不到走 `loader.module_not_found`（[`entry::Entry::last_error`]）、
 //!   `!!js` / 解析失败走 `config.expression_unsupported` / `loader.config_file`
 //!   （[`yaml::YamlError::error_code`]）；树操作错误经 `From<TreeError> for CordisError` 上抛。
-//! - **还没做的**：配置重挂 / volatile 提交（第 2 段）、`internal/plugin` 的 8 分支自 dispose（第 3 段）、
+//! - **更新判定 / volatile 提交 / 回写 / reload 日志**（§8.2、K11、L12）：更新判定与 volatile 提交
+//!   在 [`entry::Entry::update`] / `entry::Entry::commit_volatile`；回写（`internal/commit`）与
+//!   reload 日志（`internal/update`）是 [`loader`] 装上时注册的两组监听。值校验错误的源位置由
+//!   [`entry::Entry::trace_validation`] 补（位置经 `EntryTree::set_entry_source` 接缝）。
+//! - **还没做的**：`internal/plugin` 的 8 分支自 dispose 与 `unload` 日志（第 3 段）、
 //!   `cordis:include` 载体插件本体与 journal / patch（后续 Include / patch 卡）、`Entry::get_location`
-//!   接 [`locate::Locator`]（源位置接缝 `EntryTree::set_entry_source` 本卡已留）。
+//!   接 [`locate::Locator`]（源位置接缝 `EntryTree::set_entry_source` 已留）。
 
 #![deny(missing_docs)]
 #![deny(missing_debug_implementations)]

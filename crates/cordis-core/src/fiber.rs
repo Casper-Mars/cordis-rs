@@ -45,7 +45,7 @@ use crate::internal::{
 };
 use crate::kernel::{guard_result, guard_unit, KernelState, PluginKey, Signal};
 use crate::logger::{LogLevel, Logger};
-use crate::schema::{ResolveOptions, ResolvedConfig, ValidationError};
+use crate::schema::{ConfigPath, ResolveOptions, ResolvedConfig, ValidationError, VolatileHandle};
 use crate::service::Impl;
 
 /// Fiber 的六态（K4 / §6.4）。
@@ -1378,6 +1378,54 @@ impl Fiber {
         self.cell.ops.clone()
     }
 
+    /// 运行中配置的普通值指纹（`ResolvedConfig::ordinary`：volatile 路径是固定哨兵）。
+    ///
+    /// 发布点只有两个（激活成功 / `update` 走重挂分支），所以还没发布过时是 `None`。
+    /// loader 的 volatile 提交用它与候选的 `ResolvedConfig::ordinary` 比「普通有效值是否变了」
+    /// （设计 §8.2 第 4 步）：普通值没变才走提交，变了退回普通重挂路径。
+    pub fn config_ordinary(&self) -> Option<Value> {
+        self.cell
+            .resolved
+            .borrow()
+            .as_ref()
+            .map(|resolved| resolved.ordinary().clone())
+    }
+
+    /// 运行中配置的 volatile 引用（`ResolvedConfig::refs`：`(路径, 类型擦除句柄)`）。
+    ///
+    /// 还没发布过时是空列表。loader 的 volatile 提交按路径找这枚旧引用、用候选的新值
+    /// `VolatileHandle::assign` 换掉快照（设计 §8.2 第 4 步；监听者先读到新值再收事件）。
+    pub fn config_refs(&self) -> Vec<(ConfigPath, VolatileHandle)> {
+        self.cell
+            .resolved
+            .borrow()
+            .as_ref()
+            .map(|resolved| resolved.refs().to_vec())
+            .unwrap_or_default()
+    }
+
+    /// 只落原始配置（+ `config_revision`）：不校验、不解析、不改有效值 / `error`、不发任何事件。
+    ///
+    /// 上游 `Fiber.rawConfig` 的 setter：loader 的 volatile-only 更新路径用它把新 raw 留下来等
+    /// 下次激活（设计 §8.2 第 4 步），此刻运行中的有效配置与引用都不动。`ctx.plugin` 直接给的
+    /// 初始类型化配置就此退场（此后激活按 raw 解析，与 `Fiber::update` 写 raw 时同一口径）。
+    pub fn set_config_raw(&self, raw: Value) {
+        *self.cell.config_raw.borrow_mut() = raw;
+        self.cell.initial_config.borrow_mut().take();
+        self.cell
+            .config_revision
+            .set(self.cell.config_revision.get() + 1);
+    }
+
+    /// 重算依赖 epoch（对齐 dsh 的 `_checkImpl` + `_refresh`）：按当前作用域 / 服务表重新解析
+    /// 本 fiber 的每个依赖，epoch 变了就排一轮转移（依赖变化 → 卸载 / 重载）。返回 epoch 是否变了。
+    ///
+    /// 作用域表（isolate / intercept）换过之后由 `loader/patch-context` 的默认终端调用（P10：
+    /// 先刷依赖再 `update(config, no_save)`，于是新的 provider 参与重解析；设计 §8.2 第 6 步）。
+    pub fn refresh_dependencies(&self) -> bool {
+        self.cell.refresh()
+    }
+
     /// 候选解析（API-19）：走 `internal/config` waterfall → 解析 → 返回 `ResolvedConfig`。
     ///
     /// **纯函数**：不发布结果、不换 raw、不提交 volatile 引用、不动 `state` / `error` /
@@ -1518,6 +1566,34 @@ impl Fiber {
     ///   hook 报错（保留 hook 自己的码）。
     /// - 重新激活失败时返回该次激活的错误。
     pub fn update(&self, config: Value) -> impl Future<Output = Result<(), CordisError>> + 'static {
+        self.update_with(config, false)
+    }
+
+    /// 同 [`Fiber::update`]，但**不派发 `internal/commit`**（上游 `update(config, noSave = true)`）。
+    ///
+    /// loader 的 `loader/patch-context` 默认终端用它重挂 entry 的 fiber：真正要落盘的回写由
+    /// 「谁发起的更新」负责（entry 侧的 `Entry::update` 已经改了 options，或者插件自己调的是
+    /// 带 commit 的 `update`），重挂这一步不该再触发一次回写（设计 §8.2 第 6 步；
+    /// `internal/commit` 的监听者是 loader 侧的 L12 回写）。
+    ///
+    /// 其余语义（候选解析、`internal/update` waterfall、字段口径与失败路径、发布点）与
+    /// [`Fiber::update`] 完全一致。
+    ///
+    /// # Errors
+    ///
+    /// 同 [`Fiber::update`]；唯一的差别是 `internal/commit` 的观察者不会有机会报错。
+    pub fn update_no_save(
+        &self,
+        config: Value,
+    ) -> impl Future<Output = Result<(), CordisError>> + 'static {
+        self.update_with(config, true)
+    }
+
+    fn update_with(
+        &self,
+        config: Value,
+        no_save: bool,
+    ) -> impl Future<Output = Result<(), CordisError>> + 'static {
         let cell = self.cell.clone();
         async move {
             if cell.uid.get().is_none() {
@@ -1548,13 +1624,16 @@ impl Fiber {
             };
             // 2) internal/commit：落**原始值**（原始输入，不是 waterfall 的输出；K10 的 raw 保留）。
             //    观察者失败就中止更新——此刻还一个字段都没写，所以中止之后状态确实不变。
-            if let Err(error) = dispatch_emit(
-                &cell.kernel,
-                &internal::commit(),
-                CommitEvent::new(fiber.clone(), config.clone()),
-                &DispatchScope::Unfiltered,
-            ) {
-                return Err(CordisError::from(error));
+            //    `no_save` 那一趟（`update_no_save`）跳过这一步：重挂不该再触发回写。
+            if !no_save {
+                if let Err(error) = dispatch_emit(
+                    &cell.kernel,
+                    &internal::commit(),
+                    CommitEvent::new(fiber.clone(), config.clone()),
+                    &DispatchScope::Unfiltered,
+                ) {
+                    return Err(CordisError::from(error));
+                }
             }
             if let Some((candidate, resolved)) = resolved {
                 // 3) internal/update waterfall：这条 fiber 自己的 hook 链（K9），不调 next 即保留实例。
