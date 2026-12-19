@@ -293,7 +293,7 @@ fn register_loader_hooks(ctx: &Context) -> Result<(), CordisError> {
 /// 候选解析失败（pending fiber 上直接 `fiber.update` 一份非法配置）：整次更新失败、一个字段都不写
 /// （错误码 `config.invalid` 原样上抛，`internal/commit` 的聚合把这次更新挡在落字段之前）。
 /// 简化后的 config 与现有的一样时不重写 / 不 commit（幂等：多个 Loader 同时挂着也只落一次）。
-fn write_back(fiber: &Fiber, raw: &Value) -> Result<(), CordisError> {
+pub(crate) fn write_back(fiber: &Fiber, raw: &Value) -> Result<(), CordisError> {
     let Some(parent) = fiber.ctx().parent() else {
         return Ok(());
     };

@@ -15,8 +15,9 @@
 //! - [`apply_journal`]：把 journal 的改动按 [`EntryParent`] 叠到一份 entry 列表上（根列表 / 某个
 //!   group 的 `config`：删除、新增、改键、搬父组）。
 //!
-//! **不在本模块**：`Include` 的读写循环 / drain / `flush` / `stop` / 持久化错误（第 3 段）；
-//! `route_journal`（写盘路径按归属分流 file / patch，归 [`crate::patch`]）；文件监听（M3）。
+//! **不在本模块**：`Include` 的读写循环 / drain / `flush` / `stop` / 持久化错误（接线在
+//! [`crate::include`] 本体）；`route_journal`（写盘路径按归属分流 file / patch，归
+//! [`crate::patch`]）；文件监听（M3）。
 
 use std::collections::HashMap;
 
