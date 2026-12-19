@@ -1,14 +1,16 @@
 # 给人用的 Makefile：agent 直接跑 cargo（项目开发容器里没有 make，也不需要它）。
 #
 #   make lint-wiki   wiki 自检（与仓库原有门一致）
+#   make check-deps  依赖边界门：§5.2 三条 tree（core / cordis-core-macros / loader 无 tokio 与 fs crate）
+#                    + §9.1 的 std::fs / std::process / std::net 只在 runtime
 #   make build / test / fmt / fmt-check / clippy / doc
 #   make lint        静态门合集：wiki + rustfmt + clippy + doc
-#   make ci          lint 之后再 build + test（与 .github/workflows/ci.yml 同序）
+#   make ci          lint + check-deps 之后再 build + test（与 .github/workflows/ci.yml 同序）
 #
 # 有 cargo 的环境都能用（工具链版本由 rust-toolchain.toml 固定）。要换 cargo 可覆盖 CARGO。
 CARGO ?= cargo
 
-.PHONY: build test fmt fmt-check clippy doc lint ci lint-wiki
+.PHONY: build test fmt fmt-check clippy doc lint ci lint-wiki check-deps
 
 ## build: 构建 workspace
 build:
@@ -38,8 +40,12 @@ doc:
 lint-wiki:
 	bash scripts/lint-wiki.sh
 
+## check-deps: 依赖边界断言（§5.2 三条 tree + §9.1 的 std::fs/std::process/std::net grep 一条）
+check-deps:
+	bash scripts/check-deps.sh
+
 ## lint: 静态门合集（wiki + rustfmt + clippy + doc）
 lint: lint-wiki fmt-check clippy doc
 
-## ci: 与 CI workflow 同序（lint 之后再 build + test）
-ci: lint build test
+## ci: 与 CI workflow 同序（lint + check-deps 之后再 build + test）
+ci: lint check-deps build test

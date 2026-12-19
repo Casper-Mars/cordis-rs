@@ -17,7 +17,7 @@ env:
 
 jobs:
   lint:
-    name: lint（rustfmt / clippy / doc / wiki）
+    name: lint（rustfmt / clippy / doc / wiki / 依赖边界）
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -40,6 +40,9 @@ jobs:
 
       - name: make lint-wiki
         run: make lint-wiki
+
+      - name: bash scripts/check-deps.sh
+        run: bash scripts/check-deps.sh
 
   test:
     name: build + test
