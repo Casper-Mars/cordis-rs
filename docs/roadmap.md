@@ -1,7 +1,8 @@
 # cordis-rs Roadmap
 
-> 状态：v0.5 · 2026-12-18（M2 工作项与 issue #3 对齐；group / include 的归属改准；里程碑与边界不变）
+> 状态：v0.6 · 2026-12-19（M2 完成状态同步：§4 工作项与退出条件、§10 补两行风险、§11 当前状态；里程碑与边界不变）
 > 配套文档：[technical-design.md](technical-design.md) · [parity.md](parity.md) · [parity-schema.md](parity-schema.md) · [test-baseline.md](test-baseline.md)
+> v0.6 修订：§4 工作项全部勾上（状态见 §11）、交付物补示例装配、两条退出条件各写判据落点；§10 风险表补 YAML 解析器能力与 `ScopeCell` 可变口子两行（设计附录 B8）；§11 把 M2 标为完成并指向 M3。
 > v0.5 修订：§4 工作项补 L8 / L10（静态）/ L12 三条并把组合导出单列（与 issue #3 一致）、交付物加 schema 语义对照账本（`docs/parity-schema.md`）、§5 的 group / include 改为「插件包形态」（载体在 M2）、§9 映射表相应拆行、§10 风险表与 §11 状态更新。
 > v0.4 修订：§3 工作项与退出条件、§11 当前状态按 2026-12-18 的 M1 实际改写（M1 已完成）；里程碑表与 §0 / §8 边界不变。
 > v0.3 修订：项目目标是**用 Rust 重写 dsh 所用的 Cordis V4**（`vendor/cordis` + `vendor/loader` + 自带插件 include / group / timer / hmr / logger-console），**不是重写 dsh**。v0.2 把 dsh 产品层（Host Ports、引擎协议 facade、session/turn、preset/profile、dsh 集成）混进了里程碑，本次全部移出。变更清单见 §12。
@@ -85,30 +86,31 @@
 
 **目标**：配置与装配语义对齐 dsh 的 loader 行为（对应 parity 的 K10 / K11 / L1–L13，去掉表达式）。
 
-**工作项**
-- [ ] `Config` derive / schema：默认值、校验、序列化往返、volatile 字段标记（含 `cordis-core-macros` 与 core 的 re-export）。
+**工作项**（2026-12-19：全部已实现，状态见 §11）
+- [x] `Config` derive / schema：默认值、校验、序列化往返、volatile 字段标记（含 `cordis-core-macros` 与 core 的 re-export）。
 - [x] 表达式：**不做**（D9，2026-12-17 人签认）；配置只放静态值，环境值走宿主注入，条件装载走 profile 组合。
-- [ ] 惰性配置解析：`raw config → 依赖就绪后 resolved config`；依赖替换时重解析（K10）。
-- [ ] volatile 更新路径：仅 volatile 字段变化时不 remount，提交引用并发出 `loader/volatile-update`（K11）。
-- [ ] Entry 树：id / name / config / group / disabled / inject / isolate / intercept / 未知字段保留（L1、L2、L4）。
-- [ ] group 嵌套子树；include 文件挂载与 subtree 生命周期（L5、L6）。
-- [ ] YAML 方言与源码位置：YAML 1.2 core 解析；`!!js` 只识别不求值、按解析错误报（带文件与行列）；两条写回路径的 alias 策略各自对齐（L8）。
-- [ ] 模块解析与项目 scope：`cordis:` 内置名、按项目 scope 缓存解析、找不到报在 name 位置（L10 的静态部分）。
-- [ ] Patch：按顺序应用、`insert` 边插入边索引、id 覆盖、不匹配告警跳过（L7）。
-- [ ] commit 回写与 schema simplify：运行时 config 反序列化成可写形状、volatile 引用落成普通值（L12）。
-- [ ] 配置热重读：文件变更触发差异比较与最小化重挂载（L3）。
-- [ ] Loader 观察：entry 初始化 / 状态 / 错误可查询；含 L11 的 8 分支自 dispose 判定（把 `disabled` 写回）。
-- [ ] Patch 组合算法导出：`applyEntryPatches` 等价物（带 `PatchResult`），与 L7 同一份实现（L13 的算法部分，不做 CLI）；「不启动树输出生效配置」的库级导出在 M3。
+- [x] 惰性配置解析：`raw config → 依赖就绪后 resolved config`；依赖替换时重解析（K10）。
+- [x] volatile 更新路径：仅 volatile 字段变化时不 remount，提交引用并发出 `loader/volatile-update`（K11）。
+- [x] Entry 树：id / name / config / group / disabled / inject / isolate / intercept / 未知字段保留（L1、L2、L4）。
+- [x] group 嵌套子树；include 文件挂载与 subtree 生命周期（L5、L6）。
+- [x] YAML 方言与源码位置：YAML 1.2 core 解析；`!!js` 只识别不求值、按解析错误报（带文件与行列）；两条写回路径的 alias 策略各自对齐（L8）。
+- [x] 模块解析与项目 scope：`cordis:` 内置名、按项目 scope 缓存解析、找不到报在 name 位置（L10 的静态部分）。
+- [x] Patch：按顺序应用、`insert` 边插入边索引、id 覆盖、不匹配告警跳过（L7）。
+- [x] commit 回写与 schema simplify：运行时 config 反序列化成可写形状、volatile 引用落成普通值（L12）。
+- [x] 配置热重读：文件变更触发差异比较与最小化重挂载（L3）。
+- [x] Loader 观察：entry 初始化 / 状态 / 错误可查询；含 L11 的 8 分支自 dispose 判定（把 `disabled` 写回）。
+- [x] Patch 组合算法导出：`applyEntryPatches` 等价物（带 `PatchResult`），与 L7 同一份实现（L13 的算法部分，不做 CLI）；「不启动树输出生效配置」的库级导出在 M3。
 
-**交付物**
+**交付物**（2026-12-19：已在仓库）
 - `crates/cordis-loader`
 - `crates/cordis-core::schema`（无表达式模块，D9）
-- 配置与 loader 行为测试
+- 配置与 loader 行为测试（`docs/test-baseline.md` §2 / §3 逐组列落点）
 - schema 语义对照账本（`docs/parity-schema.md`；起头版先行、M2 期间边做边补）
+- 示例装配 fixture + 一次性装配用例（`crates/cordis-runtime/tests/e2e.rs` + `tests/fixtures/m2-e2e/`；lib 内，不引 CLI，见 D14）
 
-**退出条件**
-- 一份包含 group / include / patch / isolate 的示例配置可正确装配。
-- volatile 与惰性解析用例通过。
+**退出条件**（2026-12-19：两条都已达成，判据组见 `docs/test-baseline.md` §3.9）
+- 一份包含 group / include / patch / isolate 的示例配置可正确装配 —— 判据：`crates/cordis-runtime/tests/e2e.rs`（fixture 含 `cordis:include` 行 + `group: true` 子树 + 两条 patch 覆盖 + `isolate` 行 + `disabled` 行）。
+- volatile 与惰性解析用例通过 —— 判据组：T-VOL-01–10、T-DIFF-01–11、T-LV 的 Rust 映射组（§2.3）、两段式 `config_access_*`、T-RELOAD-01–06；由 `cargo test --workspace` 全绿守。
 
 **Kill criteria**
 - （原表达式 kill criteria 已随 D9 失效）改为：若 profile 静态展开后配置行不可维护，评估构建期生成器 —— 放工具链，不把条件逻辑搬回内核。
@@ -202,6 +204,8 @@
 | WIT 契约覆盖不了对象 / Effect 语义 | 动态插件能力受限 | 可选 A 的 spike 先验；必要时补 resource / 回调协议或回退子进程 |
 | 范围再膨胀 | 里程碑目标被稀释 | 本文件 §0 / §8 是边界；新工作项先过边界，不进里程碑 |
 | 宿主语言（已定，D12） | 不再有摇摆 | Rust 内核 + wasmtime；Go 路线不在范围内 |
+| YAML 解析器的位置 / alias 能力不满足 L8 | 源码位置或两条写回路径的 alias 策略落不下来 | 判据写进设计 §9.1（四条）+ spike 先行（`yaml-rust2` 0.13.2 过 ①②③，④ 由 loader 自建 emitter 满足）+ 能力断言成用例（S-YML-01–04，`crates/cordis-loader/tests/{yaml,emit}.rs`） |
+| `ScopeCell` 给上下文开了可变口子 | 后人不小心把别的节点也改活 | 只挂 entry 节点、整表替换、父链与祖先覆盖链不可变（设计 §5.3 / D-M2-15）；入口只有 `loader/patch-context` 一处，换表对已存在的子上下文立即可见由 `crates/cordis-loader/tests/isolation.rs` 钉住 |
 
 ## 11 当前状态与下一步
 
@@ -210,7 +214,8 @@
 - [x] 路线图 v0.3（本文件）：目标收回到 cordis-v4，里程碑与 issue 重审（§12）。
 - [x] 路线图 v0.4（本文件，2026-12-18）：M1 完成状态同步（§3 / §11）；里程碑与边界不变。
 - [x] M1（issue #2）：对象模型 / 事件 / 服务表 / 执行器 / hello 示例与全量回归全部实现；技术方案 v1.3 已与实现对齐（`docs/tech/m1-kernel-design-v1.1.md`）。拆解见 `docs/plans/m1-tasks.md` v2。
-- [ ] M2（issue #3）：输入已就绪（工作项见 §4，已与 issue #3 对齐；schema 语义对照账本起头版在 `docs/parity-schema.md`）；技术方案 v1.0 已确认（`docs/tech/m2-config-loader-design-v1.0.md`）；**施工尚未开始**。
+- [x] M2（issue #3）：配置系统（`Config` derive / schema / 两段式惰性 / volatile 提交）+ `cordis-loader`（entry 树 / group / include / patch / YAML 方言与位置 / 模块解析与 scope / commit 回写 / 热重读 / Loader 观察与 8 分支自 dispose）全部实现；技术方案 v1.0 与实现对齐（`docs/tech/m2-config-loader-design-v1.0.md`）；两个退出条件各有可复现判据（示例装配 `crates/cordis-runtime/tests/e2e.rs`；volatile 与惰性解析用例组见 `docs/test-baseline.md` §3.9），文档收口（附录 B 的 B1–B8、`docs/test-baseline.md` 全表状态、契约 v1.4、`wiki/decisions.md` D17）已同批落盘。
+- [ ] M3（下一里程碑）：核心插件（timer / logger-console / hmr）的插件包形态 + 组合导出的库级出口；输入见 §5。
 
 ## 12 本次重审记录（2026-12-17）
 
@@ -230,3 +235,9 @@
 9. **§4 工作项与 issue #3 对齐**：issue 正文已补 L8（YAML 方言与源码位置）、L10 的静态部分（模块解析与项目 scope）、L12（commit 回写与 schema simplify），并把「Loader 观察」与「组合导出」拆成两条；本文件 §4 同步补齐，交付物加 schema 语义对照账本（`docs/parity-schema.md`）。
 10. **group / include 的归属改准**（负责人 2026-12-18 拍板）：M2 的退出条件（示例配置要能装配 group / include）与 L10 的 `cordis:` 内置名都要求它们在 M2 就有载体 —— M2 交载体（`cordis:group` / `cordis:include`），M3 只做插件包形态。§5 与 §9 同步改。
 11. **Loader 观察按 dsh 语义写全**（2026-12-18）：L11 不只是查询面，还包含 8 分支自 dispose 判定（把 `disabled` 写回）；§4 工作项已按两半写。
+
+### v0.6 补记（2026-12-19）
+
+12. **M2 完成**：§4 的 13 条工作项全部处置完（其中「表达式」是 D9 的**不做**决定，其余 12 条都已落地：`crates/cordis-core` 的 schema / 两段式、`cordis-core-macros`、`cordis-loader` 的 entry 树 / group / include / patch / YAML / 解析 / 观察 / 文件注入、`cordis-runtime` 的 `StdFileStore`），实现层选择记在设计 §7.4 的 D-M2-01–28。§4 / §11 同步改，边界与里程碑不变。
+13. **两个退出条件各有可复现判据**：① 示例装配（`crates/cordis-runtime/tests/e2e.rs` + `tests/fixtures/m2-e2e/`，库内 fixture，不引 CLI）；② volatile 与惰性解析用例组（`docs/test-baseline.md` §3.9 列组与命令）。清单全表状态同步（`docs/test-baseline.md` 的 T-USERP / T-DUMP 两组补齐处置、无遗留「待移植」M2 项）。
+14. **§10 补两行风险**（设计附录 B8）：YAML 解析器的位置 / alias 能力、`ScopeCell` 给上下文开的可变口子 —— 两行都写了已落的缓解与对应用例。
