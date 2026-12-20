@@ -834,7 +834,7 @@ ConfigValue = Null | Bool | Int | Float | Str(Rc<str>) | Array(Rc<Vec<ConfigValu
 
 ## 附录 B · 要同步的文档与改法
 
-> 2026-12-18 已落地：B1（roadmap §4 / §5 / §9 / §11，v0.5）、B7 的 wiki 模块页与 `docs/decisions.md`（D16）（路径与编号已在 2026-12-19 的更正里改为 `wiki/decisions.md` / D17，见下）；其余按本方案分配给对应实现任务同批落地。
+> 2026-12-18 已落地：B1（roadmap §4 / §5 / §9 / §11，v0.5）、B7 的 wiki 模块页与 `docs/decisions.md`（D16）（路径与编号已在 2026-12-19 的修订里改为 `wiki/decisions.md` / D17，见下）；其余按本方案分配给对应实现任务同批落地。
 >
 > **2026-12-19 落齐**：B1–B8 全部已落，逐条对账见本节末的「B1–B8 对账（2026-12-19）」。两处改正：① B7 说的「D16」在 `wiki/decisions.md` 已被 2026-12-18 的「M2 的范围归属」占用，M2 落地那条记为 **D17**；② 决策档案的文件是 `wiki/decisions.md`（`docs/decisions.md` 不存在）。
 

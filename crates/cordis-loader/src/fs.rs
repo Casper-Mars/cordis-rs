@@ -132,7 +132,7 @@ impl MemoryFileStore {
 
     /// 让下一次 `read` 失败并回 `error`。一次性：被消费后自动清除，之后照常读。
     ///
-    /// 优先于正常读：即使文件存在也回配置的错（给「读失败不把目录覆盖成配置」这一支用）。
+    /// 优先于正常读：即使文件存在也回配置的错（给 include 写回路径的「读失败不把目录覆盖成配置」那一支用）。
     pub fn fail_next_read(&self, error: FileError) {
         *self.next_read_error.borrow_mut() = Some(error);
     }
