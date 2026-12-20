@@ -177,7 +177,7 @@ plugins/        group, include, timer, logger-console, hmr
 2. **配置 schema 语义**：Schemastery 的 volatile、默认值推断、引用语义需要逐项对齐，避免出现「配置改了但没生效」或「不必要的重挂载」。
 3. **生命周期重入**：dsh 补丁 #6 的三类清理加固要转成 Rust 测试用例；单线程简化了并发，但重入（disposer 里再注册 effect 等）仍需显式拒绝。
 4. **动态插件的字段演进**：WIT / ABI 必须有版本策略与兼容测试；cdylib 要强制「字段只追加在末尾」。
-5. **preset 层归属（已决，D10）**：随项目边界收口**移出目标**（dsh 产品层，见 roadmap §8）；内核不感知 agent / preset。
+5. **preset 层归属（已决，D10）**：随项目边界调整**移出目标**（dsh 产品层，见 roadmap §8）；内核不感知 agent / preset。
 6. **与 dsh 并行期**：在 dsh 仍跑 TS 版的阶段，两套语义需要用 parity 测试共同约束，避免长期漂移。
 
 ## 10. 结论
@@ -207,4 +207,4 @@ plugins/        group, include, timer, logger-console, hmr
 - **只交付内核层**：Context / Service / Event / Fiber / Effect / Plugin + loader。内核 headless、不含 UI、不含协议、不含数据库。
 - **日志走门面**（`ctx.logger`），宿主自己装输出；内核不依赖具体日志后端。
 - 原 v0.1 的「外壳 - 协议 - 内核」三层与 Host Ports（LLM / Storage / Workspace / ToolExecutor / ApprovalPolicy / Secrets / Telemetry）、引擎协议、C ABI 属**产品层设想，已后置**（不属本项目目标，见 [roadmap.md](roadmap.md) §8 与 D14）；背景留在 [embedding-compatibility.md](embedding-compatibility.md)（标注后置）。
-- 内核库对外的最小接口见 [embedding-contract.md](embedding-contract.md) v1.3（只含内核库 API；M1 的实现形态已对齐）。
+- 内核库对外的最小接口见 [embedding-contract.md](embedding-contract.md) v1.4（只含内核库 API；M1 的实现形态已对齐）。

@@ -17,10 +17,11 @@ use std::rc::Rc;
 use std::any::Any;
 
 use cordis_core::internal;
+use cordis_core::schema::{ConfigPath, ResolveOptions, ResolvedConfig, SchemaNode, VolatileHandle};
 use cordis_core::{
-    Config, ConfigError, Context, CordisError, Disposer, EffectScope, EmitError, ErrorCode, Event,
+    Config, ConfigOps, Context, CordisError, Disposer, EffectScope, EmitError, ErrorCode, Event,
     EventScope, Fiber, FiberState, Hook, HookOptions, Inject, InterceptValue, Label,
-    LocalBoxFuture, LocalSpawner, LogLevel, Logger, Next, ServiceKey, ServiceName,
+    LocalBoxFuture, LocalSpawner, LogLevel, Logger, Next, ServiceKey, ServiceName, ValidationError,
 };
 use serde_json::Value;
 
@@ -32,10 +33,10 @@ struct DemoConfig {
 }
 
 impl Config for DemoConfig {
-    fn validate(raw: &Value) -> Result<Self, ConfigError> {
+    fn validate(raw: &Value) -> Result<Self, ValidationError> {
         match raw.get("enabled") {
             Some(Value::Bool(enabled)) => Ok(Self { enabled: *enabled }),
-            Some(_) => Err(ConfigError::new("enabled 必须是布尔")),
+            Some(_) => Err(ValidationError::new("enabled 必须是布尔")),
             None => Ok(Self { enabled: true }),
         }
     }
@@ -57,8 +58,12 @@ type PluginApply =
     fn(Rc<SignaturePlugin>, Context, Value) -> LocalBoxFuture<'static, Result<(), CordisError>>;
 
 fn assert_config_shape<C: Config>() {
-    // fn validate(raw: &Value) -> Result<Self, ConfigError>
-    let _: fn(&Value) -> Result<C, ConfigError> = C::validate;
+    // API-7（v1.4）：五个方法的 fn 指针形状（schema / validate / to_raw / simplify / volatile_refs）
+    let _: fn() -> SchemaNode = C::schema;
+    let _: fn(&Value) -> Result<C, ValidationError> = C::validate;
+    let _: fn(&C) -> Value = C::to_raw;
+    let _: fn(&C) -> Value = C::simplify;
+    let _: fn(&C) -> Vec<(ConfigPath, VolatileHandle)> = C::volatile_refs;
 }
 
 // ---------- API-3：Plugin trait 的签名 ----------
@@ -191,6 +196,30 @@ fn api_signatures_match_design_v1_1() {
     // API-7：Config trait
     assert_config_shape::<DemoConfig>();
     assert_config_shape::<Value>();
+
+    // API-19：配置两段式（M2）—— resolve_config / config_raw / config_effective / config_ops
+    // 与 ConfigOps 五操作（D-M2-13、设计 §5.4）。
+    let _: fn(&Fiber, &Value) -> Result<ResolvedConfig, ValidationError> = Fiber::resolve_config;
+    let _: fn(&Fiber) -> Value = Fiber::config_raw;
+    let _: fn(&Fiber) -> Option<Value> = Fiber::config_effective;
+    let _: fn(&Fiber) -> Option<Rc<ConfigOps>> = Fiber::config_ops;
+    fn assert_config_ops_shape(ops: &ConfigOps) {
+        let _: &SchemaNode = ops.schema();
+        let _: Result<Rc<dyn Any>, ValidationError> =
+            ops.resolve(&Value::Null, &ResolveOptions::default());
+        let typed: Rc<dyn Any> = Rc::new(0u32);
+        let _: Value = ops.export(&typed);
+        let _: Value = ops.simplify(&typed);
+        let _: Vec<(ConfigPath, VolatileHandle)> = ops.volatile_refs(&typed);
+    }
+    let _ = assert_config_ops_shape;
+    fn assert_resolved_config_shape(resolved: &ResolvedConfig) {
+        let _: Rc<dyn Any> = resolved.typed_any();
+        let _: &Value = resolved.ordinary();
+        let _: &[(ConfigPath, VolatileHandle)] = resolved.refs();
+        let _: &Value = resolved.effective_raw();
+    }
+    let _ = assert_resolved_config_shape;
 
     // API-8：ctx.logger(name) -> Logger（四级）
     let _: fn(&Context, &str) -> Logger = Context::logger;

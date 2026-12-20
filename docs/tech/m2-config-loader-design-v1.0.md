@@ -49,7 +49,7 @@
 
 #### 1.3.1 Config derive 落 `cordis-core-macros`，core 的 schema 模块 re-export
 
-- **接口**：用户侧只写 `#[derive(Config)]`（`use cordis_core::schema::Config;` 或 `cordis_core::Config` 的 re-export）。生成两件事：`impl cordis_core::schema::Schema`（给出该类型的 `SchemaNode` 描述）与 `impl cordis_core::Config`（`schema()` / `volatile_refs()` / `simplify()`；`validate` 与 `to_raw` 由 schema + serde 走默认实现）。proc-macro crate 只依赖 `syn` / `quote` / `proc-macro2`，**不依赖 core**（生成代码写 `::cordis_core::…` 路径，与 serde derive 同形），因此 `core → core-macros` 不成环。
+- **接口**：用户侧只写 `#[derive(Config)]`（`use cordis_core::schema::Config;` 或 `cordis_core::Config` 的 re-export）。生成两件事：`impl cordis_core::schema::Schema`（给出该类型的 `SchemaNode` 描述）与 `impl cordis_core::Config`（`schema()` / `validate()` / `to_raw()`：`validate` 走 `schema::resolve` + serde 反序列化、`to_raw` 走 serde 序列化；`volatile_refs()` 只在含 `Volatile<T>` 字段时生成（否则走 trait 默认的空列表）；`simplify()` 走 trait 的默认实现 = `schema::simplify(&Self::schema(), &self.to_raw())`）。trait 没有 `DeserializeOwned` 约束（M1 手写 impl 与 `Value` 不改也要编），所以 `Config::validate` 的默认实现只能返回「未实现」错误，真正的校验由 derive 或手写 impl 给出（修订改准，见 `docs/parity-schema.md` S25）。proc-macro crate 只依赖 `syn` / `quote` / `proc-macro2`，**不依赖 core**（生成代码写 `::cordis_core::…` 路径，与 serde derive 同形），因此 `core → core-macros` 不成环。
 - **代价**：workspace 多一个成员；`cordis-core` 的依赖表增加 `cordis-core-macros` 与 `serde`（`derive`），`docs/technical-design.md` §6 与 `AGENTS.md` §3 的依赖边界要改（附录 B）；`cordis-sdk` 推迟到 M3，插件作者面在 M2 只能通过 `cordis-core` 用到 derive。
 - **退出条件**：M3 的 `cordis-sdk` 若要把 derive 与插件作者 API 合并发布 → 把 `cordis-core-macros` 收进 `cordis-sdk`，只改 re-export 路径与包名，不改 API 语义。若「schema 描述数据化」被证明表达不了真实配置（A-3 失败）→ 退路是让 `impl Schema` 手写成为一等公民（现在就是设计前提：`Schema` 是公开 trait，derive 只是糖），不引入运行时类型注册表。
 
@@ -99,14 +99,14 @@
 
 | AC | 来源 | 判定方式 | 落点 |
 | --- | --- | --- | --- |
-| AC1 13 条工作项逐条有落点，且指得到 parity 条目号与参照用例 | 本卡验收第 2 条 | §2.1 表逐行核对 | §2.1 |
-| AC2 模块 / 数据 / 接口 / 流程 / 部署与接线 / 观测 / 回滚写全，工程师能照做 | 本卡验收第 1 条 | §5–§10 各章齐备；每条接口有形状，每条流程有失败路径 | §5–§10 |
-| AC3 两处 CTO 约定各给接口、代价、退出条件 | 本卡验收第 3 条 | §1.3 两条各三节齐全；退出条件可判定 | §1.3 |
-| AC4 至少给「维持现状 / 最小改动」对照 | 本卡验收第 4 条 | §1.1 四行对照，含不做会怎样 | §1.1 |
-| AC5 四处要同步的文档都给出改法 | 本卡验收第 5 条 | 附录 B 逐条给替换后的文字 | 附录 B |
-| AC6 不写排期与人日；不写实现代码 | 本卡验收第 6、7 条 | 全文自查：只有顺序、依赖、前置条件；接口是签名与语义，不是函数体 | 全文 |
+| AC1 13 条工作项逐条有落点，且指得到 parity 条目号与参照用例 | 验收第 2 条 | §2.1 表逐行核对 | §2.1 |
+| AC2 模块 / 数据 / 接口 / 流程 / 部署与接线 / 观测 / 回滚写全，工程师能照做 | 验收第 1 条 | §5–§10 各章齐备；每条接口有形状，每条流程有失败路径 | §5–§10 |
+| AC3 两处 CTO 约定各给接口、代价、退出条件 | 验收第 3 条 | §1.3 两条各三节齐全；退出条件可判定 | §1.3 |
+| AC4 至少给「维持现状 / 最小改动」对照 | 验收第 4 条 | §1.1 四行对照，含不做会怎样 | §1.1 |
+| AC5 四处要同步的文档都给出改法 | 验收第 5 条 | 附录 B 逐条给替换后的文字 | 附录 B |
+| AC6 不写排期与人日；不写实现代码 | 验收第 6、7 条 | 全文自查：只有顺序、依赖、前置条件；接口是签名与语义，不是函数体 | 全文 |
 | AC7 账本起头版落进 `docs/`，写清「施工时补齐」口径 | issue 工作项 13 | 附录 A 给落点、列结构、口径与待补四条 | 附录 A、§11.3 |
-| AC8 每条工作项有可指认的参照用例 | 本卡验收第 2 条 | §2.1 用例列 + §10.1 用例表（T-* / S-CFG-* / S-LD-*） | §10.1 |
+| AC8 每条工作项有可指认的参照用例 | 验收第 2 条 | §2.1 用例列 + §10.1 用例表（T-* / S-CFG-* / S-LD-*） | §10.1 |
 | AC9 边界不含 M3 / 可选 A / 分发 / dsh 产品层 | D9 / D14 / roadmap §8 | §2.2 逐条列明不做项 | §2.2 |
 | AC10 方案不改 M1 已定契约（单线程、Context 不可变、event 名） | D2 / K1 / K9 | §5.3、§6.2、§7.2：新增都是加性的；唯一例外是 entry 节点上的可变覆盖板（`ScopeCell`），写清范围与代价 | §5.3、§6.2 |
 
@@ -118,9 +118,9 @@
 
 | 位置 | 改什么 | 性质 |
 | --- | --- | --- |
-| `cordis-core/src/schema/` | 新增模块：`SchemaNode` / `SchemaMeta` / `resolve` / `simplify` / `ValidationError` / `Volatile<T>` / `VolatileHandle` / `ConfigPath` / `ConfigOps`（类型擦除接缝）；re-export `cordis_core_macros::Config` | 新增 |
-| `cordis-core/src/config.rs` | `Config` trait 扩 `schema()` / `simplify()` / `volatile_refs()`（**都有默认实现**，M1 的 `Value` 与手写 impl 不改也能编） | 加性改 |
-| `cordis-core/src/fiber.rs` | 两段式：raw 保留、未激活 fiber 的 `update` 只落 raw（惰性）、激活时解析、`resolve_config` 纯函数、`config_effective` 带 volatile 引用、发布点唯一；fiber 创建时构造 `ConfigOps` | 语义改（K10） |
+| `cordis-core/src/schema/` | 新增模块：`SchemaNode` / `SchemaMeta` / `resolve` / `simplify` / `ValidationError` / `Volatile<T>` / `VolatileHandle` / `ConfigPath`；re-export `cordis_core_macros::Config` 与 `ConfigOps`（类型擦除接缝，定义在 `config.rs`，见 §5.4） | 新增 |
+| `cordis-core/src/config.rs` | `Config` trait 扩 `schema()` / `simplify()` / `volatile_refs()`（**都有默认实现**，M1 的 `Value` 与手写 impl 不改也能编）；新增 `ConfigOps`（类型擦除接缝：`schema` / `resolve` / `export` / `simplify` / `volatile_refs`；**放这里而不是 `schema/`**：`ConfigOps` 委托 `Config` trait，而 `schema` 模块不反向依赖 `Config`（单层依赖），由 `schema` 模块 re-export） | 加性改 |
+| `cordis-core/src/fiber.rs` | 两段式：raw 保留、未激活 fiber 的 `update` 只落 raw（惰性）、激活时解析、`resolve_config` 纯函数、`config_effective` 是有效值的可序列化形状（volatile 字段落快照值，引用由 `ConfigOps::volatile_refs` 枚举）、发布点唯一；fiber 创建时构造 `ConfigOps` | 语义改（K10） |
 | `cordis-core/src/context.rs` | 上下文注解（`ContextKey<T>`）+ entry 节点的可变覆盖板（`ScopeCell`）+ `mint_label()` | 新增 |
 | `cordis-core/src/error.rs` | `ErrorCode` 新增 loader 族错误码（§7.3）；`ConfigError` 兼容保留 | 加性 |
 | `cordis-core-macros/` | 新 crate：`#[derive(Config)]` | 新增 |
@@ -130,7 +130,7 @@
 | `docs/` | 本方案、账本、roadmap §4、technical-design §6、AGENTS §3/§4、契约 API-15/16/7（附录 B） | 文档同步 |
 | `wiki/` | `modules/loader-config.md` 改写（现在第一行写着「代码未落地」）、`concepts/capabilities-parity.md` 补 M2 状态、`decisions.md` 加一条 M2 落地记录（AGENTS §5 要求） | 文档同步 |
 
-**不改的**：`cordis-core` 不依赖执行器 / tokio / fs / HTTP（B1：`cargo tree -p cordis-core -e normal` 只应出现 `futures-util` / `serde_json` / `serde` / `cordis-core-macros` 与传递的 `syn/quote/proc-macro2`）；fiber 六态与 effect / 事件语义不变；事件名不变（六个 `loader/*` 是新增，不是改名）。
+**不改的**：`cordis-core` 不依赖执行器 / tokio / fs / HTTP（B1：`cargo tree -p cordis-core -e normal` 只应出现 `futures-util` / `serde_json` / `serde` / `cordis-core-macros` 与传递的 `syn/quote/proc-macro2`）；fiber 六态与 effect / 事件语义不变；事件名不变（五个 `loader/*` 是新增，不是改名）。
 
 ## 5 总体设计
 
@@ -174,13 +174,15 @@ cordis-core-macros  #[derive(Config)]（proc-macro，core re-export）
 
 M1 已经有 `ConfigBuilder` / `ConfigExporter` 两个类型擦除函数（`fiber.rs`）。M2 把它们收成一份 `ConfigOps`（`Rc<ConfigOps>`，在 `spawn_plugin` 时由 `P::Config` 构造），fiber 与 loader 都只经它做 schema 驱动的操作：
 
-| 操作 | 签名（示意） | 谁用 |
+| 操作 | 签名（按实现） | 谁用 |
 | --- | --- | --- |
-| `schema()` | `fn() -> &'static SchemaNode`（`OnceLock` 缓存） | loader 的 diff / 回写 / 追溯 |
-| `resolve(raw, opts)` | `Fn(&Value, ResolveOptions) -> Result<Rc<dyn Any>, ValidationError>`（类型化配置） | fiber 激活与更新；loader 的纯候选解析 |
-| `export(typed)` | `Fn(&Rc<dyn Any>) -> Value`（`to_raw`） | `config_effective`、回写 |
-| `simplify(typed)` | `Fn(&Rc<dyn Any>) -> Value` | L12 回写 |
-| `volatile_refs(typed)` | `Fn(&Rc<dyn Any>) -> Vec<(ConfigPath, VolatileHandle)>` | K11 引用提交、T-LV 的按路径比较 |
+| `schema()` | `fn schema(&self) -> &SchemaNode`（每实例 `OnceCell` 缓存，首次访问时由 `C::schema` 构造） | loader 的 diff / 回写 / 追溯 |
+| `resolve(raw, opts)` | `fn resolve(&self, raw: &Value, options: &ResolveOptions) -> Result<Rc<dyn Any>, ValidationError>`（经 `C::validate` 得类型化配置；`options` 只经 `resolve_resolved` 进 schema 侧指纹，`C::validate` 不带选项，D-M2-03） | fiber 激活与更新；loader 的纯候选解析 |
+| `export(typed)` | `fn export(&self, typed: &Rc<dyn Any>) -> Value`（`C::to_raw`） | `config_effective`、回写 |
+| `simplify(typed)` | `fn simplify(&self, typed: &Rc<dyn Any>) -> Value`（`C::simplify`） | L12 回写 |
+| `volatile_refs(typed)` | `fn volatile_refs(&self, typed: &Rc<dyn Any>) -> Vec<(ConfigPath, VolatileHandle)>`（`C::volatile_refs`） | K11 引用提交、T-LV 的按路径比较 |
+
+`ConfigOps` 定义在 `cordis-core/src/config.rs`（`cordis_core::ConfigOps` 与 `cordis_core::schema::ConfigOps` 两处可用）：它委托 `Config` trait 的五个方法，而 `schema` 模块不反向依赖 `Config`（单层依赖），所以不放 `schema/`、只由 `schema` re-export；`ConfigOps::new::<C>()` 在 `spawn_plugin` 时构造一次、由 fiber 持有（`Fiber::config_ops()` 可读）。类型擦除后的类型化配置是 `Rc<dyn Any>`（`ResolvedConfig::typed_any()` 给句柄）。
 
 **为什么不让 loader 直接拿着 `P::Config`**：loader 不认识插件类型（边界 3），fiber 的配置也是类型擦除存的（M1 的 `Rc<dyn Any>`）。这份接缝是 M2 唯一能同时满足「schema 驱动」与「类型擦除」的接口，代价是配置类型要多实现 `Schema`（derive 生成）与 `Serialize / Deserialize`。
 
@@ -312,8 +314,8 @@ M1 已经有 `ConfigBuilder` / `ConfigExporter` 两个类型擦除函数（`fibe
 | 概念 | 形状 | 说明 |
 | --- | --- | --- |
 | `ScopeKey` | `{ root: PathBuf }`（由 config 的 base 目录向上找项目标记决定） | 项目 scope 的键；**缓存键**。标记由宿主给（默认：最近祖先里的 `.cordis/` 或 `cordis.toml`）；M2 不做 Node 的 `.cordis/resolve.mjs` 生成与 rename 重试（那是 Node 解析器的落地方式，不是语义） |
-| `PluginId` / `PluginFactory` | 工厂能造出 `Rc<dyn Plugin>` | 静态注册的插件产物（Tier 1）；M2 不引入动态后端 |
-| `PluginResolver` trait | `scope_of(base: &BaseLocation) -> ScopeKey`；`resolve(scope: &ScopeKey, name: &str) -> Result<Rc<dyn PluginFactory>, ResolveError>` | 宿主注入；`StaticResolver` 提供注册表实现 + 按 scope 缓存的解析结果（失败不缓存，可重试） |
+| `PluginId` / `PluginFactory` | 对象安全的工厂：`PluginFactory::spawn(&Context, Value) -> Result<Fiber, CordisError>`（`plugin_factory(|| P)` 适配任意 `Plugin`） | 静态注册的插件产物（Tier 1）；M2 不引入动态后端。`Plugin` 是 `Sized` 的（`apply(self: Rc<Self>, ..)`、关联 `Config`），`Rc<dyn Plugin>` 写不出来，于是把「造实例 + 校验配置 + `ctx.plugin`」压成一个对象安全方法；代价：拿不到 `Rc<dyn Plugin>` 本体、配置统一以 `Value` 进门（2026-12-18 按契约 API-22 改准） |
+| `PluginResolver` trait | `scope_of(base: &Path) -> ScopeKey`；`resolve(scope: &ScopeKey, name: &str) -> Result<Rc<dyn PluginFactory>, ResolveError>` | 宿主注入（`base` 是配置文件路径，即 base_url 的文件系统形态；全仓不引入 `BaseLocation` / URL 类型，2026-12-18 按契约 API-22 改准）；`StaticResolver` 提供注册表实现 + 按 scope 缓存的解析结果（失败不缓存，可重试） |
 | `ResolveError` | `ModuleNotFound { name }` / `Other(String)` | `ModuleNotFound` 报在 `name` 位置（§8.8） |
 
 **`EntryTree::import(name)` 的优先级**（L10）：`cordis:` 前缀 → loader 的 builtins（M2 预置 `cordis:group` / `cordis:include`，其余报 `ModuleNotFound`）→ 相对路径（`./`、`../`，以 `base_url` 解析成绝对路径后交给宿主解析器）→ 宿主解析器按 name 解析。**只有「这个 name 本身找不到」才包成 `ModuleNotFound`**（插件内部缺依赖不误报成 entry 的 name 找不到；Rust 侧表现为 `ResolveError` 的归属判定）。
@@ -353,16 +355,16 @@ ConfigValue = Null | Bool | Int | Float | Str(Rc<str>) | Array(Rc<Vec<ConfigValu
 | --- | --- | --- | --- | --- |
 | API-7（改） | `trait Config: Sized + Clone + 'static { fn schema() -> SchemaNode; fn validate(raw: &Value) -> Result<Self, ValidationError>; fn to_raw(&self) -> Value; fn simplify(&self) -> Value; fn volatile_refs(&self) -> Vec<(ConfigPath, VolatileHandle)> }` | 配置的 schema 与两段式入口。**五个方法都有默认实现**（`schema()` 缺省 `Any`、`simplify()` 缺省 = `simplify(&schema(), &to_raw())`、`volatile_refs()` 缺省空）⇒ M1 的 `impl Config for Value` 与手写 impl 不改也能编 | K10、K11、L12 | M1（最小）/ M2（schema） |
 | API-18 | `schema::{SchemaNode, SchemaMeta, ResolveOptions, resolve, simplify, ValidationError, Issue, Volatile<T>, VolatileHandle, ConfigPath, ResolvedConfig}`；`pub use cordis_core_macros::Config`（derive） | schema 的数据模型、解析、简化、错误与引用类型；`#[derive(Config)]` 生成 `Schema` 与 `Config` 实现 | K10、K11、L1、L3、L12（S1–S12） | M2 |
-| API-19 | `Fiber::resolve_config(&self, candidate: &Value) -> Result<ResolvedConfig, ValidationError>`（纯函数）、`Fiber::effective_config(&self) -> Option<Value>`（已存在；M2 语义：**有效值的可序列化形状**，volatile 字段是当时快照的内容值；引用本身在 fiber 内部，由 `ConfigOps::volatile_refs` 枚举，比较不走它）、`Fiber::config_raw(&self) -> Value`（已存在）、`Fiber::update(config)`（M2 语义：未激活只落 raw） | 两段式：raw 保留 / 候选解析纯 / 发布点唯一 / 惰性解析；loader 靠 `resolve_config` 做 volatile 提交与 diff | K10 | M1（面）/ M2（两段式） |
+| API-19 | `Fiber::resolve_config(&self, candidate: &Value) -> Result<ResolvedConfig, ValidationError>`（纯函数）、`Fiber::config_effective(&self) -> Option<Value>`（已存在，M1 里的 `config_effective`；M2 语义：**有效值的可序列化形状**，volatile 字段是当时快照的内容值；引用本身在 fiber 内部，由 `ConfigOps::volatile_refs` 枚举，比较不走它）、`Fiber::config_raw(&self) -> Value`（已存在）、`Fiber::config_ops(&self) -> Option<Rc<ConfigOps>>`（M2 新增；§5.4 的接缝）、`Fiber::update(config)`（M2 语义：未激活只落 raw） | 两段式：raw 保留 / 候选解析纯 / 发布点唯一 / 惰性解析；loader 靠 `resolve_config` 做 volatile 提交与 diff | K10 | M1（面）/ M2（两段式） |
 | API-20 | `ContextKey<T>`、`ctx.annotate(key, value) -> Context`、`ctx.annotation(key) -> Option<Rc<T>>`；`ScopeCell`（`replace_isolate / replace_intercept / replace_parent`）、`ctx.with_scope_cell(cell) -> Context`、`Context::mint_label() -> Label` | entry 标记与 `base_url` 的承载（注解）；entry 节点上唯一可变的覆盖板与父指针（L4）；祖先覆盖链仍不可变；loader 铸造 realm label | K1、K2、K12、L4 | M2 |
 
 说明（API-19 的语义，逐条对齐 K10 的落点）：
 
-- `raw`：`config_raw()` 是原始输入（不求值不校验）；`internal/commit` 落它。
+- `raw`：`config_raw()` 是原始输入（不求值不校验）；`internal/commit` 落它（落原始输入，不是 `internal/config` waterfall 的输出）。
 - `candidate` 解析：`resolve_config` 走 `internal/config` waterfall、解析、校验；**纯**（不发布结果、不换 raw、不提交 volatile 引用）；失败时一个字段都不改。
-- `effective`：`effective_config()` 是「最近一次激活，或保留实例的更新」实际使用的值；volatile 字段在它里面是**引用值**（不是快照）。
-- 发布点：激活成功、更新成功且走「重挂」分支（`Retain` 分支不写 effective，**M1 的语义保留**）。
-- 惰性：`update` 在未激活 fiber 上只写 raw + `config_revision`，解析推迟到激活（此刻 inject 就绪）；**这是对 M1 行为的改准**，理由与兼容性见 §11.1 A-4。
+- `effective`：`config_effective()` 是**最近一次激活实际用的值**（保留实例的更新不写它）；值是有效值的可序列化形状（`to_raw()` 导出），volatile 字段是当时快照的内容值；引用本身在 fiber 内部，由 `ConfigOps::volatile_refs` 枚举，比较不走它。
+- 发布点：激活成功、更新成功且走「重挂」分支（`Retain` 分支不写 effective，**M1 的语义保留**；**这是对 dsh K10 的有意分歧**：上游 `fiber.ts` 的 publish 在 veto / 保留实例分支也发布 `_effectiveConfig`，本实现按 M1 语义不写，用例 `tests/events.rs` 的 `s_evt_06_internal_update_chain_continues_past_a_removed_hook` 钉着）。
+- 惰性：`update` 在未激活 fiber 上只写 raw + `config_revision`（仍派发 `internal/commit`：观察者报错则整次更新失败、一个字段都不写；**不走** `internal/update` waterfall），解析推迟到激活（此刻 inject 就绪）；**这是对 M1 行为的改准**，理由与兼容性见 §11.1 A-4。
 - 依赖替换后重解析：`loader/patch-context` 里先刷依赖（`check impl`）再 `update(config, no_save)`，于是新的 `internal/plugin` 注入与新的 provider 参与解析（P10 的语义）。
 
 #### 7.1.2 装配面（`cordis-loader`）
@@ -370,7 +372,7 @@ ConfigValue = Null | Bool | Int | Float | Str(Rc<str>) | Array(Rc<Vec<ConfigValu
 | 编号 | 接口（最小签名，示意） | 语义 | 来源 | 最小里程碑 |
 | --- | --- | --- | --- | --- |
 | API-15（改准） | `Loader::entry_tree() -> &EntryTree`、`EntryTree::{create, update, remove}`、`EntryTree::{resolve, resolve_group, ensure_id, entries}`、`EntryGroup::{create, remove, update, stop}`、`Include::refresh() / flush() / stop()` | entry 树的宿主入口：**按 entry 的 id / 选项 / 位置操作**，不是「按插件对象装一个」（契约 v1.3 的 `handle.load_plugin(PluginSource, Value)` 与 entry 树模型不符，见 §11.3 U-3） | K7、L1、L2、L5、L6 | M2 |
-| API-16（改准） | `Loader::snapshot() -> Vec<EntrySnapshot>`、`Loader::entry(id) -> Option<EntrySnapshot>`、`Loader::locate(fiber) -> Option<EntryId>`、`Loader::tasks() -> Vec<TaskHandle>`、`Loader::await_ready()`；变更观察用既有事件面 `ctx.on(loader::*) ` | 配置热重读的触发点是 `Include::refresh()`（拉取式）；entry 的初始化 / 状态 / 错误可查询；变更以六个事件通知（§7.2） | L3、L6、L11 | M2 |
+| API-16（改准） | `Loader::snapshot() -> Vec<EntrySnapshot>`、`Loader::entry(id) -> Option<EntrySnapshot>`、`Loader::locate(fiber) -> Option<EntryId>`、`Loader::tasks() -> Vec<TaskHandle>`、`Loader::await_ready()`；变更观察用既有事件面 `ctx.on(loader::*) ` | 配置热重读的触发点是 `Include::refresh()`（拉取式）；entry 的初始化 / 状态 / 错误可查询；变更以五个事件通知（§7.2） | L3、L6、L11 | M2 |
 | API-21 | `fs::FileStore`、`fs::WriteOutcome`、`fs::FileError`、`fs::MemoryFileStore` | 文件访问注入（§1.3.2）；loader 唯一碰文件的方式 | L6、L8（读）/ L12 | M2 |
 | API-22 | `resolve::{PluginResolver, ScopeKey, PluginFactory, PluginId, ResolveError}`、`Loader::builtins()`（`cordis:group` / `cordis:include` 预置） | 模块解析与项目 scope（静态）；`cordis:` 内置名是数据契约 | L10（静态） | M2 |
 | API-23 | `patch::{PatchOptions, PatchResult, PatchIndex, EntryOwner, apply_patches, route_journal, ensure_ids, ensure_insert_ids}` + `patch::apply_entry_patches`（`apply_patches` 的再导出） | patch 组合算法唯一一份实现；L13 的算法部分 | L7、L13 | M2 |
@@ -387,7 +389,7 @@ ConfigValue = Null | Bool | Int | Float | Str(Rc<str>) | Array(Rc<Vec<ConfigValu
 - `loader` 服务带 `await` 拦截（L11）：`inject: { loader: { await: true } }` 的依赖方在「树里还有未完成的 import / 生命周期任务」时保持 `Pending`。M2 提供该 check（`Loader::tasks()` 非空即不就绪），拦截配置由依赖方在 `inject` 里声明 `{ "loader": { "await": true } }`，解析成 `LoaderIntercept { await: bool }`。
 - `Group` / `Include` 作为 `cordis:group` / `cordis:include` 两个内置载体：`Group` 是 `EntryGroup` 的插件壳（init 时挂 stop disposer + `update(config)`，`internal/update` 上按新配置重排）；`Include` 是 `EntryTree` 的插件壳（持久化 + 文件树）。M3 的 `plugins/group`、`plugins/include` 只是同一实现的插件包形态（§11.3 U-2）。
 
-### 7.2 事件（`loader/*` 六个，新增不是改名）
+### 7.2 事件（`loader/*` 五个，新增不是改名）
 
 | 事件 | 形态 | 参数 | 派发范围 | M2 触发点 |
 | --- | --- | --- | --- | --- |
@@ -396,7 +398,6 @@ ConfigValue = Null | Bool | Int | Float | Str(Rc<str>) | Array(Rc<Vec<ConfigValu
 | `loader/partial-dispose` | emit | `(entry, legacy, active)` | 全上下文 | entry 被 `update` 重挂前（`active = true`）、`remove` / `_reject` 时（`active = false`） |
 | `loader/config-update` | emit | 无 | 全上下文 | `Include::commit`（树侧变更进入文件 journal 前） |
 | `loader/volatile-update` | emit | `paths: Vec<ConfigPath>` | **只投给所属 fiber**（`EventScope::Filtered`） | `Entry::_commit_volatile` 提交完所有引用之后，**一次** |
-| `loader/patch-context`（同上，不重复计） | — | — | — | — |
 
 不实现：`exit`（Node 进程信号钩子，不适用）。`loader/entry-init` 的事件对象要能被监听者拿到 entry 的上下文（isolate 插件需要），因此 `Entry` 必须携带可读的 `ctx`；M2 不要求监听者能改 entry 的选项（改选项走 `EntryTree::update`）。
 
@@ -431,7 +432,7 @@ ConfigValue = Null | Bool | Int | Float | Str(Rc<str>) | Array(Rc<Vec<ConfigValu
 | --- | --- | --- |
 | D-M2-01 | schema 描述**数据化**（`SchemaNode`），derive 生成数据；resolve / diff / simplify 共用同一份数据 | 比 trait object 多一层间接；换来 derive 与手写并存、可打印可对账 |
 | D-M2-02 | derive 只生成 `Schema` + `Config`；`Serialize / Deserialize` 由用户自己 `#[derive]`（serde 是 core 的依赖，但不是 derive 的隐藏生成） | 用户写两行 derive；换来宏不替用户选类型映射 |
-| D-M2-03 | `Config` 的五个方法都有默认实现，M1 类型不改也能编；`Value` 的 `validate` 语义不变 | 默认实现让「忘写 schema」悄悄变成 `Any`；用 rustdoc 与 `#[deny(missing_docs)]` 提醒 + 用例覆盖 |
+| D-M2-03 | `Config` 的五个方法都有默认实现，M1 类型不改也能编；`Value` 的 `validate` 语义不变。缺省 `validate` 报「未实现」（trait 没有 `DeserializeOwned` 约束，通用校验写不出），真正的 `validate` / `to_raw` 由 `#[derive(Config)]`（`resolve` + serde）或手写 impl 给出（修订改准，账本 S25） | 默认实现让「忘写 schema」悄悄变成 `Any`；用 rustdoc 与 `#[deny(missing_docs)]` 提醒 + 用例覆盖 |
 | D-M2-04 | volatile 用 `Volatile<T>` 类型（快照不可变）+ `VolatileHandle` 类型擦除句柄；重复包在类型层写不出，运行期由 schema 校验兜底 | 字段类型从 `X` 变 `Volatile<X>`；插件侧读值走 `get()` |
 | D-M2-05 | 等值口径：volatile 内容按「序列化后的 JSON 值」比较；普通值按 `serde_json::Value` 深比较（对象键序无关、数组有序）；volatile 引用在「有效值比较」里一律视为相等（对齐 `deepEqual` 的 strict 语义） | JSON 比较对 Map 顺序不敏感；对 NaN / -0.0 等特殊数值按 serde_json 口径（与 JS 不同，记入账本） |
 | D-M2-06 | `simplify` 用 `Option<Value>` 表达「不落盘」（`None`），**不用 null**：null 是合法配置值 | 写回层要区分「键不存在」与「键为 null」；换来不用哨兵值 |
@@ -476,7 +477,7 @@ ConfigValue = Null | Bool | Int | Float | Str(Rc<str>) | Array(Rc<Vec<ConfigValu
 
 - fiber 建好时 `config_raw = options.config`，`config_effective = None`；**此时不解析**。
 - 激活时（inject 就绪，`internal/config` 可读依赖）：走 waterfall → `resolve`（带 `trace_validation`，把 `ValidationError` 的位置补进源文件）→ 成功：写 `config`（类型化）/ `config_effective`（值）/ 引用表；失败：fiber 记错（`ConfigInvalid`）、状态 `Failed`，**旧值不变**。
-- `update` 落在一个未激活的 fiber 上：只写 `config_raw` + `config_revision`，不解析、不报错（除非 fiber 已 dispose → `lifecycle.inactive_context`）。
+- `update` 落在一个未激活的 fiber 上：只写 `config_raw` + `config_revision`，不解析、不报错（除非 fiber 已 dispose → `lifecycle.inactive_context`）。**仍会派发 `internal/commit`**（落原始输入；观察者报错 → 整次更新失败、一个字段都不写——写回监听挂它，所以 pending fiber 也会收到），**不走 `internal/update` waterfall**（没有实例可保留；与上游 `fiber.ts` 的 `update` 一致；挂 update 的 reload 日志不会在 pending 更新上触发）。
 - `resolve_config(candidate)` 永远不写任何字段：loader 的 volatile 提交与 diff 都建立在它上面（T-VOL-06、T-LV-12）。
 - **依赖替换后的重解析**：provider 退役 / 替换 → 依赖方 fiber 收敛 → `loader/patch-context` 的 `next()` 里 `check_impl` 刷依赖 + `fiber.update(config, no_save)` → 新 `config_raw` 在同一份 `options.config` 上重新解析（P10）。
 
@@ -575,17 +576,32 @@ ConfigValue = Null | Bool | Int | Float | Str(Rc<str>) | Array(Rc<Vec<ConfigValu
 
 **两条写回路径**见 §6.7。**alias 的两条策略各自对齐**：`stringify_entries` 关闭 alias 输出；`Include::dump` 保留共享节点 → 输出 anchor / alias。**不做** `!!js` 的输出（D9；写回时不可能出现表达式节点）。
 
+**实现口径与差异（实测，2026-12-18；落点 `crates/cordis-loader/src/yaml.rs` / `emit.rs` / `locate.rs`）**：
+
+- **位置口径（唯一正文；其余各处只指到这里）**：对齐 dsh 的 `seek`——`vendor/include/src/index.ts:216` 的注释「A collection is represented by the key that holds it」、`:220` 循环头 `if (isAlias(node)) node = node.resolve(document)`、`:235` 收尾 `isScalar(node) ? node.range : anchor`。给一条选项路径，返回的位置按下面四条算：
+  1. **标量**节点取它自己的起点（带 tag 的标量取「值」的起点：`!!int 16` 落到 `16` 那一列）。
+  2. **非标量**节点（集合，或**路径停在别名上**时的别名节点——收尾 `isScalar(node)` 对 Alias 为假）不取自己的起点，取 `anchor`，也就是**持有它的位置**：被映射键持有 ⇒ 那个键的起点（`config:\n  value: 1` 的 `config` 集合是 `config` 那一列，不是集合体首行，`:225`）；序列项 ⇒ 该项的起点（`:230`）；根 ⇒ 根节点自己的 range（根集合走第 4 条、根标量走第 1 条）。
+  3. **别名**只在**循环头**解析一次（`:220` 的 `node = node.resolve(document)`），路径末段不再解：**路径停在别名上**（`config: *ref1` 就是问 `config`）⇒ 按第 2 条取持有它的位置——映射值取持有它的键、序列项 / 根取别名自己；**路径穿过别名**（`config: *ref1` 再问 `config.value`）⇒ 改在**锚点定义里**继续走，落到定义里的那个节点（别名链一路穿过去）。**跳过去之后下一段取不到**时回退到跳转**前**的持有位置（dsh 的 `anchor` 只在成功下降时更新，`:223` / `:235`）：`scoped: *shared` 再问 `scoped.missing` 落回 `scoped` 键那一列，不是锚点定义里的 `shared`；序列项上的集合别名缺段时落回 `*alias` 自己（`:230`）；只有跳过去那个定义节点自己是标量时才取那个标量的位置。**键上的锚点**（`&a key: 1` 后 `other: *a` 再问 `other.x`）在模型里没有键的节点路径：实现直接返回那个键的位置，结果与 dsh 一致（dsh 解析出来的是键那个标量，`:235` 返回它的 range）。
+  4. 集合节点自己的起点：块映射按**首个键**（yaml-rust2 的 `MappingStart` marker 落在首个键之后的冒号上，所以 `Builder` 记首个键位置、不直接用 marker）、块序列取首个 `-`、flow 集合取 `[` / `{`；根块映射因此起于首个键。
+  三支位置映射（文件 / patch 覆盖 / patch 内嵌）只是前缀不同，都落到 `Document::locate` 的同一个 `seek`；`Locator::runtime`（运行时改过、还没落盘）恒 `None`。**别名不复制子树**：`Builder` 只记「别名路径 → 锚点定义」，`Document::locate` 边走边跳（每步线性扫 `nodes` 与 `alias_sites`，成本 O(路径长 × (节点数 + 别名数))，跳数上限 `MAX_ALIAS_HOPS`），别名炸弹（链式锚点 / N 键 × N 别名）不会放大 `nodes`。实现：`yaml.rs` 的 `Builder::push_value` / `start_key` / `alias` + `Document::locate` + `locate.rs` 的 `Locator`；对照用例：`tests/locate.rs` 的 `collection_positions_follow_the_dsh_seek_rule` / `aliases_follow_the_dsh_seek_rules` / `aliases_in_sequence_items_point_at_the_alias` / `cross_line_anchors_resolve_through_the_alias` / `chained_aliases_resolve_to_the_final_definition` / `root_block_mapping_starts_at_its_first_key` / `alias_bombs_do_not_expand_nodes`。
+- **带 tag 的节点取「值」的起点**：`!!int 16` 落到 `16` 那一列、`!!js foo: bar` 也落到 `foo` 那一列（dsh 的 tag 起点与这里差几列，报错读起来仍指到那个值上）。**键位与值位走同一份 tag 校验**：`!!js foo: bar`、`!custom key: v` 都报错带位置，不会因为「它是个键」漏过去；键名取原文（`!!int 0x10: v` 的键是 `"0x10"`）。**键上的锚点登记的是 core 解出来的值**（`&a 1: v` 之后 `other: *a` 是数字 `1`，值位不丢类型，与 dsh 一致；`&a key: 1` 之后是字符串 `"key"`）。
+- **别名作键**：显式键写法（`? *a` + `: v`）可用，指向标量的别名拿它的文本当键名——文本按 **JS 的 `String()`** 口径（`1.0` → `"1"`、`NaN` → `"NaN"`、`Infinity` → `"Infinity"`、`-0.0` → `"0"`；有限值只在 `1e-6 ≤ |x| < 1e21` 与 JS 一致——`|x| ≥ 1e21` 或 `0 < |x| < 1e-6` 时这里是十进制全写、JS 给指数写法（`1e21` / `1e-7`），这一档是残余差异），指向集合的别名当键报 `NonScalarKey`（模型里键只有字符串）。**隐式写法 `*a: v` 被 yaml-rust2 的 scanner 拦下**（上游 YAML 库接受这一写法）：前面没有同名锚点时报 `Unresolved alias: *a:`（注意扫出来的名字带冒号）、定义过锚点时报 `Syntax`（`simple key expect ':'`）——用例 `tests/yaml.rs::implicit_alias_keys_are_a_parser_limitation` 钉住这两种真实结果。
+- **core tag 打在不相搭的集合上**（`!!seq {…}` / `!!str [...]`）报 `InvalidTagValue`（「Cannot resolve a collection with tag …」），不是 `UnknownTag`——tag 是认识的，只是解不出值。
+- **超大整数**：十进制溢出 `i64` 落成 `Float`（JS 只有一个 number），连 `i128` 都放不下的整数由 `core_plain` 落到 `core_float`（纯数字串是合法浮点字法），同样是 `Float`。
+- **形状错各报一条（带位置、取第一条）**：重复键（`Map keys must be unique: <key>`）、非标量键（`Map keys must be scalars`）、多文档（`Source contains multiple documents`）、自引用 / 循环 alias（`Alias refers to an anchor that has not finished parsing`）——上游 YAML 库同样拒这几类。
+- **写回形状**：字符串一律单引号（键也是），含控制字符（换行 / 制表符）的走双引号加转义；dsh 的 js-yaml 只在必要时加引号 ⇒ 写回字节不保证与 dsh 一致，读回语义一致（L8 的处置是「可改形态」）。浮点写成能往返的最短形态（`1.0` 不写 `1`，否则读回会变 `Int`）。
+
 ### 8.8 模块解析与项目 scope（L10 静态）
 
-1. `cordis:` 前缀 → `loader.builtins[name[7..]]`（M2 预置 `cordis:group`、`cordis:include`）；没有 → `ModuleNotFound`。
-2. 相对路径（`./`、`../`）→ 以 `ctx.base_url` 解析成绝对路径，交给宿主解析器的 `resolve`（静态注册表按「路径 → 工厂」查）。
+1. `cordis:` 前缀 → `loader.builtins[name[7..]]`（M2 预置 `cordis:group`、`cordis:include`）；没有 → `ModuleNotFound`。**差异注记（2026-12-18）**：Rust 实现 `resolve::Builtins` 的键是**完整 specifier**（`cordis:group` / `cordis:include`），不是 `name[7..]` 的 suffix —— 以 `docs/embedding-contract.md` API-22 为准；理由：内置名是数据契约，profile 里写的就是 `cordis:include`，键与配置字面量一致。
+2. 相对路径（`./`、`../`）→ 以 `ctx.base_url` 解析成绝对路径，交给宿主解析器的 `resolve`（静态注册表按「路径 → 工厂」查）。**差异注记（2026-12-18）**：loader 不钳制越出项目根的相对路径（`resolve_relative` / `normalize_path` 是纯词法归一，`../../../etc/x.yml` 原样交宿主）；包含性检查归宿主解析器。
 3. 其它 name → `PluginResolver::resolve(scope_of(base_url), name)`。
 4. **找不到时**：只有「这个 name 本身解析不到」才包成 `loader.module_not_found`；拿到 `ModuleNotFound` 后由 entry 补上 `(at name, file:line:col)` + 外层 frames（`_report_import` / `relocate`），**报在 `name` 位置**（L10 的落点）。
 5. **scope 缓存**：`scope_of(base_url)` → 最近祖先里的项目标记 → `ScopeKey{root}`；解析结果按 scope 缓存，**失败不缓存**（下一轮可重试，对应 dsh 的「写失败删缓存项」语义）；静态注册表意味着同一 scope 的 name → 工厂在 M2 运行期内是常量，缓存只是备忘。
 
 ### 8.9 Loader 观察与自 dispose 判定（L11）
 
-**事件与观察**：§7.2 的六个事件 + §7.1.2 的 `snapshot / entry / locate / tasks / await_ready`。`show_log`：只在 `entry.options.group == false` 且树的 `enable_logs` 为真时打 `apply` / `reload` / `unload` 日志（对齐 dsh 的 `showLog` 条件）。
+**事件与观察**：§7.2 的五个事件 + §7.1.2 的 `snapshot / entry / locate / tasks / await_ready`。`show_log`：只在 `entry.options.group == false` 且树的 `enable_logs` 为真时打 `apply` / `reload` / `unload` 日志（对齐 dsh 的 `showLog` 条件）。
 
 **自 dispose 的 8 分支**（`internal/plugin` 的 teardown 视图里执行；**顺序即行为**）：
 
@@ -617,7 +633,9 @@ ConfigValue = Null | Bool | Int | Float | Str(Rc<str>) | Array(Rc<Vec<ConfigValu
 
 **YAML 依赖的选型判据（四条都要满足，缺一条就换或自建薄解析层）**：① YAML 1.2 core；② 节点起始位置（行 / 列）与错误位置；③ tag / anchor / alias 可观察（区分 `!!js` 与未知 tag）；④ 序列化支持「关闭 alias 输出」与「保留共享节点输出 alias」两种模式。**候选**：`saphyr` / `saphyr-parser` 一族（YAML 1.2、事件带 marker）。M2 的第一步前置就是用它跑一个最小解析 spike 验证 ①–④（§11.1 A-1），不过就按 §11.4 的退出条件处置。
 
-**CI 增加**：`cargo test -p cordis-loader`（新）、`cargo tree` 三条断言（写进 `Makefile` 的 `ci` 目标或 `scripts/`，谁加都行，但必须有门禁）、`make lint-wiki` 仍跑。
+**选型已定（2026-12-18，YAML 解析器 spike）**：`yaml-rust2` **0.13.2**（只取解析面，MIT OR Apache-2.0，纯 Rust）。四条判据的实测：① **通过**——YAML 1.2 事件解析器（plain 标量原样给文本，core schema 由 loader 自己按 1.2 core 解：`yes` 是字符串、`0123` 是十进制 123、`0o17` = 15、`0x1F` = 31、`0b101` 是字符串）；② **通过**——`parser::MarkedEventReceiver` 给每个事件的 `Marker`（字符下标 + 行 / 列），`ScanError::marker()` 给错误位置（`- id: a\n  name: [\n` 报 3:0 → 1 基 `$file:3:1`）；列按 UTF-16 由 `yaml::LineMap` 从字符下标换算；③ **通过（且是选它的理由）**——`Event` 带 `Tag { handle, suffix }` 区分 `!!js` / `!!binary` / `!custom`，`scanner::Token` 额外给 `Anchor(名字)` / `Alias(名字)`：`saphyr-parser` 只给 anchor 编号、scanner 不公开，`Alias *x must follow its anchor` 与 `Unresolved alias: *x` 这两条文案就只能靠扫源码猜；④ **不通过**——两个候选的 `YamlEmitter` 都不输出 anchor / alias（`Yaml::Alias(_) => Ok(())` 静默丢掉；`saphyr` 只有双引号开关、没有行宽）。④ **已由 loader 自建的 emitter 满足**（2026-12-18 落地）：`crates/cordis-loader/src/emit.rs` 的 `stringify(value, options, policy)` 一个骨架，`AliasPolicy::Expand`（`stringify_entries`）**不输出 alias**、`AliasPolicy::Preserve`（`dump_include`）对共享节点输出 `&ref1` / `*ref1`，`lineWidth` 默认 80、`-1` 关折叠；④ 的可观察性由 `crates/cordis-loader/tests/emit.rs` 的 6 条断言守住（S-YML-04）。为什么自建而不是换 crate：D-M2-19 的 alias 策略依赖 `ConfigValue` 的 `Rc` 身份，第三方 emitter 的值模型装不下共享节点——解析侧一门标准（YAML 1.2 事件语法）交给 crate，写回侧 ~200 行的引号 / 折行 / alias 开关是我们自己的；`.json` 走同一条解析。
+
+**CI 增加**：`cargo test -p cordis-loader`（新；已被 `cargo test --workspace` 覆盖）、`cargo tree` 三条断言、`make lint-wiki` 仍跑。**门禁已落（2026-12-18，随 feature 分支合入时带上）**：`cargo tree` 三条断言（含 `cargo tree -p cordis-loader -e normal` 无 tokio / 无 fs crate）外加 §9.1 的代码面 grep 一条，都由 `scripts/check-deps.sh` 落；跑 `bash scripts/check-deps.sh` 即可（`yaml-rust2 0.13.2` 在允许面内）。
 
 ### 9.2 宿主接线顺序（只写顺序与前置条件）
 
@@ -625,10 +643,11 @@ ConfigValue = Null | Bool | Int | Float | Str(Rc<str>) | Array(Rc<Vec<ConfigValu
 2. **准备注入物**：`Rc<StdFileStore>`（或宿主自己的 `FileStore`）、`Rc<StaticResolver>`（注册项目内插件；`cordis:group` / `cordis:include` 由 loader 内置，不需注册）。**前置条件**：`base_url` 已知（它决定相对路径与 scope）。
 3. **装 Loader 插件**：`ctx.plugin(LoaderPlugin{store, resolver}, {"base_url": "..."})` → `loader` 服务就绪（有 `await` 拦截时依赖方等 `tasks()` 空）。**前置条件**：上一步的注入物都在，且 root ctx 还活着。
 4. **装配**：两条路任选 —— ① 在 loader 的树上 `create / update` entry（程序化装配）；② 挂一条 `cordis:include` 的 entry（文件装配，M2 退出条件走这条：一份含 group / include / patch / isolate 的配置）。
-5. **运行期**：更新靠 `EntryTree::update`（程序化）或 `Include::refresh`（拉取式）；观察靠 `Loader::snapshot()` + 六个事件。
+5. **运行期**：更新靠 `EntryTree::update`（程序化）或 `Include::refresh`（拉取式）；观察靠 `Loader::snapshot()` + 五个事件。
 6. **关停顺序**：`Include::stop`（最后一次 flush，未落盘的改动在这里报错）→ Loader 插件卸载（树释放、子 fiber dispose）→ 根 fiber 卸载 → `Runtime::shutdown`。**前置条件**：关停期间不要并发 `refresh()`（`stop` 置 `disposed` 后 `refresh` 是 no-op，但调用方不该依赖它）。
 
 **M2 退出条件的装配样例**（只列形状，不写文件内容以外的规范）：一份 `cordis.yaml`，含 `cordis:include` 行 + `group: true` 的子树 + 两条 `applyEntryPatches` 覆盖（一条 `insert`、一条按 id 覆盖）+ 一条 `isolate: {"demo.svc": true}` 的行 + 一条 `disabled: true` 的行；装配后断言 tree / fiber 状态 / 生效配置（T-RELOAD-01–06、T-LV-10 覆盖）。
+    **落地形态（2026-12-19）**：fixture 在 `crates/cordis-runtime/tests/fixtures/m2-e2e/`、用例在 `crates/cordis-runtime/tests/e2e.rs`；`isolate` 那一行落成**共享 label** 形态 `{"demo.svc": "demo-shared"}`（不是 `true`）——退出条件的判据要断言 `Realms` 台账，而只有共享 label 进表（entry 私有的 `Local` realm 走 `Context::scope_label` 读），理由与判据组见 `docs/test-baseline.md` §3.9；两条 patch 按样例的「一条 `insert` + 一条按 id 覆盖已有行」落，所以 T-RELOAD-04 的层叠形状（后一层命中前一层 `insert` 的行）仍由 `crates/cordis-loader/tests/include.rs` 覆盖（见 `docs/test-baseline.md` §3.9 的 ① 行）。
 
 ### 9.3 配置项与默认值
 
@@ -715,7 +734,7 @@ ConfigValue = Null | Bool | Int | Float | Str(Rc<str>) | Array(Rc<Vec<ConfigValu
 | fiber → entry | `Loader::locate(fiber) -> Option<EntryId>` | 沿 fiber 的父链找 entry 标记（对齐 dsh `locate`） |
 | 未完成任务 | `Loader::tasks()` / `Loader::await_ready()` | import 与生命周期任务（`await` 拦截与关停前等待用） |
 | 变更事件 | `loader/entry-init`、`loader/config-update`、`loader/partial-dispose`、`loader/volatile-update`、`loader/patch-context` | 见 §7.2 |
-| 配置结果 | `Fiber::config_raw()`、`Fiber::effective_config()`、`Fiber::config_revision()` | 两段式的两个值与轮次（M1 已有三处，M2 语义收紧） |
+| 配置结果 | `Fiber::config_raw()`、`Fiber::config_effective()`、`Fiber::config_revision()` | 两段式的两个值与轮次（M1 已有三处，M2 语义收紧） |
 | 错误 | `Fiber::error()` + `ErrorCode`（§7.3） | 五类失败都能在快照与错误里对上 |
 
 **不做**：指标 / metrics 名字、trace span、exporter（M3 与 K13 的 exporter 一起谈）。M2 的「可观测」= 快照 + 事件 + 错误码 + 日志四件。
@@ -756,7 +775,7 @@ ConfigValue = Null | Bool | Int | Float | Str(Rc<str>) | Array(Rc<Vec<ConfigValu
 | U-2 | `group` / `include` 的载体在 M2 落、插件包在 M3；roadmap §5 写的「group、include 插件」与 M2 工作项 5 有重叠 | **已决（负责人 2026-12-18）：归属 M2，M3 只做插件包形态**；roadmap v0.5 §5 / §9 已改 | 已落 roadmap v0.5 与 wiki D16 |
 | U-3 | 契约里 API-15 / API-16 的签名（`handle.load_plugin(PluginSource, Value)`）与 loader 的 entry 树模型对不上 | CTO 在契约 v1.4 里定稿 | 改用本方案 §7.1.2 的 entry 树面；建议措辞见附录 B 第 5 条 |
 | U-4 | 账本待补 S13–S19：本方案已把 S14 / S15 / S16 定掉（§6.1），**S13 / S17 / S18 / S19 要随实现补齐** | 实现者：`docs/parity-schema.md` 就地加行，且**必须与实现同批提交**（缺行不算完成） | 施工时补齐；已定的四条先落 v0.2 的行 |
-| U-5 | YAML crate 的具体选型（名字 + 版本） | 实现者按 §9.1 判据在 spike 之后定 | 判据写死；选型进 PR 描述与账本 |
+| U-5 | YAML crate 的具体选型（名字 + 版本） | **已决（2026-12-18，YAML 解析器 spike）：`yaml-rust2` 0.13.2，只取解析面**；①②③ 实测通过；④ 两个候选的 emitter 都不过（不输出 anchor / alias），改由 loader 自建的 emitter 满足——这一面（2026-12-18）已落地并实测可观察：`crates/cordis-loader/src/emit.rs` 的 `AliasPolicy` 一个开关，`tests/emit.rs` 6 条；四条判据的实测结论见 §9.1 | 判据写死；选型进 PR 描述与账本 |
 
 ### 11.4 退出条件（方案级 kill criteria）
 
@@ -815,7 +834,9 @@ ConfigValue = Null | Bool | Int | Float | Str(Rc<str>) | Array(Rc<Vec<ConfigValu
 
 ## 附录 B · 要同步的文档与改法
 
-> 2026-12-18 已落地：B1（roadmap §4 / §5 / §9 / §11，v0.5）、B7 的 wiki 模块页与 `docs/decisions.md`（D16）；其余按本方案分配给对应实现任务同批落地。
+> 2026-12-18 已落地：B1（roadmap §4 / §5 / §9 / §11，v0.5）、B7 的 wiki 模块页与 `docs/decisions.md`（D16）（路径与编号已在 2026-12-19 的修订里改为 `wiki/decisions.md` / D17，见下）；其余按本方案分配给对应实现任务同批落地。
+>
+> **2026-12-19 落齐**：B1–B8 全部已落，逐条对账见本节末的「B1–B8 对账（2026-12-19）」。两处改正：① B7 说的「D16」在 `wiki/decisions.md` 已被 2026-12-18 的「M2 的范围归属」占用，M2 落地那条记为 **D17**；② 决策档案的文件是 `wiki/decisions.md`（`docs/decisions.md` 不存在）。
 
 > 原则：改设计与路线图时同步改 `docs/*.md` 与 `wiki/`（`AGENTS.md` §5）；一个提交只做一件事（`AGENTS.md` §6）。下面每条给「改哪一句 → 改成什么」。
 
@@ -871,19 +892,34 @@ ConfigValue = Null | Bool | Int | Float | Str(Rc<str>) | Array(Rc<Vec<ConfigValu
 
 - 补两行：「YAML 解析器的位置 / alias 能力不满足 L8」→ 缓解：判据 + spike 先行 + S-YML 用例；「`ScopeCell` 给上下文开了可变口子」→ 缓解：只挂 entry 节点、整表替换、父链不可变（§5.3）。
 
+**B1–B8 对账（2026-12-19；逐条给「已落 + 落点」）**
+
+| 条 | 状态 | 落点 |
+| --- | --- | --- |
+| B1 `docs/roadmap.md` §4 / §5 / §9 / §11 | 已落 | `docs/roadmap.md`：§4 补了 L8 / L10（静态）/ L12 三条、把「Loader 观察」与「组合导出」拆成两条、交付物加 `docs/parity-schema.md`；§5 组合导出有补注；§11 状态行（v0.5 写「M2 已立项」，v0.6 已改为「M2 完成」并给两条退出条件各自的判据落点）；本次另按 B8 补 §10 两行 |
+| B2 `docs/technical-design.md` §6 crate 表 | 已落 | `docs/technical-design.md` §6：`cordis-core-macros` 一行（`Config` derive，不依赖运行时 crate）、`cordis-sdk` 行改 M3、`cordis-loader` 行补「YAML 方言与源码位置、patch 组合导出、注入的 FileStore / PluginResolver」（`cordis-runtime` 行另有 M2 的 `StdFileStore`） |
+| B3 `AGENTS.md` §3 依赖边界与目录表 | 已落 | `AGENTS.md`：§3 工作区一句写全四个成员与方向（`runtime → loader → core`、`core → core-macros`）；常用命令有 `cargo test -p cordis-loader`、`cargo tree -p cordis-loader -e normal`、`bash scripts/lint-wiki.sh`（本次加；容器里没有 make）；§2 目录表有 `crates/cordis-core-macros/`、`crates/cordis-loader/`、`docs/parity-schema.md`、`docs/tech/m2-config-loader-design-v1.0.md`，本次把 `crates/cordis-loader/` 行与 `crates/cordis-runtime/` 行从「2 个模块 / 后续实现落地」改准成实际落地面，并加 e2e 行 |
+| B4 `AGENTS.md` §4 不变式 6 | 已落 | `AGENTS.md` §4 第 6 条已含「loader 取文件走注入的 `FileStore` 接口（默认实现 `cordis-runtime::StdFileStore`，测试用内存实现）；`cordis-loader` 里不出现 `std::fs`；本不变式不为 loader 新增例外」 |
+| B5 `docs/embedding-contract.md` v1.4 | 已落 | 契约 v1.4：API-7 五方法、API-15 / API-16 改准为 entry 树面与观察面、§2 表补 API-18–API-24（最小里程碑 M2）、变更记录 v1.4 多条；本次复核 API-1–API-24 与实现签名（补了一条变更记录） |
+| B6 `docs/test-baseline.md` | 已落 | `docs/test-baseline.md`：§2 / §3 的每组都有「已移植 / 不适用 / 部分映射」状态与落点，§10.1 的 S-* 编号都在清单里；本次补齐 T-USERP / T-DUMP 两组的逐条处置，新增 §3.9（两个退出条件的判据组），并清掉「待移植」的遗留 |
+| B7 `wiki/` | 已落 | `wiki/modules/loader-config.md`（实际落点、volatile 的「引用先提交后一次事件」与「文件赢」两条红线、验收落点）、`wiki/concepts/capabilities-parity.md`（M1 / M2 已落地状态）、`wiki/decisions.md` 的 **D17**（实现层选择记 D-M2-01–28、两处 CTO 约定、可逆度）、`wiki/index.md` 的决策行改 D1–D17；没有新增 wiki 页 |
+| B8 `docs/roadmap.md` §10 风险表 | 已落 | `docs/roadmap.md` §10 补两行：YAML 解析器的位置 / alias 能力（缓解：判据写进 §9.1 + spike 先行 + S-YML-01–04 用例）、`ScopeCell` 给上下文开的可变口子（缓解：只挂 entry 节点、整表替换、父链不可变，用例钉住换表可见性） |
+
+**编号更正（B7）**：B7 原文写「加一条 D16 M2 落地（2026-12-18）」，但 `wiki/decisions.md` 的 D16 已被同日的「M2 的范围归属（负责人拍板）」占用；本次按 **D17** 落，内容即 B7 要求的那条（实现层选择记 §7.4 的 D-M2-01–28、两处 CTO 约定按拍板单、可逆度）。
+
 ## 附录 C · 交付物清单与落点
 
 | 交付物 | 落点 | 谁交 |
 | --- | --- | --- |
-| M2 技术方案（本文件） | `docs/tech/m2-config-loader-design-v1.0.md` | 本卡（设计） |
-| schema 语义对照账本 v0.2 | `docs/parity-schema.md` | 本卡给全文（附录 A）；交付段落盘并随实现补 S13 / S17 / S18 / S19 |
-| `crates/cordis-loader`（entry 树 / patch / include / YAML / 解析 / 观察 / 文件注入） | 仓库 | 实施段 |
-| `crates/cordis-core` 的 `schema` 模块 + 两段式 + `ScopeCell` / 注解 | 仓库 | 实施段 |
-| `crates/cordis-core-macros`（`#[derive(Config)]`） | 仓库 | 实施段 |
-| 配置与 loader 行为测试（T-VOL / T-DIFF / T-LV / T-RELOAD + S-SCH / S-LD / S-PATCH / S-YML / S-RES / S-FS） | `crates/cordis-loader/tests/`、`crates/cordis-core/tests/` | 实施段 |
-| 文档同步（附录 B 的 B1–B8） | `docs/`、`AGENTS.md`、`wiki/` | 实施段（与实现同批提交） |
+| M2 技术方案（本文件） | `docs/tech/m2-config-loader-design-v1.0.md` | 本次（设计） |
+| schema 语义对照账本 v0.2 | `docs/parity-schema.md` | 本次给全文（附录 A）；交付段落盘并随实现补 S13 / S17 / S18 / S19 |
+| `crates/cordis-loader`（entry 树 / patch / include / YAML / 解析 / 观察 / 文件注入） | 仓库 | 实现 |
+| `crates/cordis-core` 的 `schema` 模块 + 两段式 + `ScopeCell` / 注解 | 仓库 | 实现 |
+| `crates/cordis-core-macros`（`#[derive(Config)]`） | 仓库 | 实现 |
+| 配置与 loader 行为测试（T-VOL / T-DIFF / T-LV / T-RELOAD + S-SCH / S-LD / S-PATCH / S-YML / S-RES / S-FS） | `crates/cordis-loader/tests/`、`crates/cordis-core/tests/` | 实现 |
+| 文档同步（附录 B 的 B1–B8） | `docs/`、`AGENTS.md`、`wiki/` | 实现（与实现同批提交） |
 
-## 附录 D · 一页决策简报
+## 附录 D · 一页摘要
 
 **结论**：M2 做两件事 —— ① 配置系统：`Config` derive + schema（默认值 / 校验 / 往返 / volatile 标记）、两段式解析（raw → 依赖就绪后 resolved，依赖替换重解析）、volatile 只提交引用不重挂；② `cordis-loader`：entry 树（含 group / include / isolate / intercept / 未知字段保留）、patch（顺序 + 边插入边索引 + 组合算法唯一一份）、YAML 1.2 core + 源码位置、`cordis:` 内置名与按 scope 缓存解析、commit 回写（simplify）、拉取式热重读与最小重挂、entry 初始化 / 状态 / 错误可查询。不做：表达式与 `!!js` 求值（D9）、CLI / `--dump-config`（D14）、HMR（M3）、动态插件（可选 A）、插件分发。
 

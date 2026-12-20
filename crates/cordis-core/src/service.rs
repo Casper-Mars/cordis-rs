@@ -41,7 +41,7 @@ use std::rc::{Rc, Weak};
 
 use futures_util::future::join_all;
 
-use crate::context::{Context, Label, ServiceName};
+use crate::context::{Context, InterceptValue, Label, ServiceName};
 use crate::effect::Disposer;
 use crate::error::{CordisError, ErrorCode};
 use crate::fiber::{FiberCell, FiberState};
@@ -102,8 +102,46 @@ impl<T> fmt::Debug for ServiceKey<T> {
     }
 }
 
-/// 可用性谓词（K3）：拿到服务本体（类型擦除）判断「现在可用吗」。
-pub(crate) type CheckFn = Rc<dyn Fn(&dyn Any) -> bool>;
+/// 可用性谓词的上下文（K3 / M2 的 loader 拦截）：**谁**在依赖这个服务（依赖方上下文）以及它
+/// 在 `Inject` 里为这个服务声明的 intercept 配置。
+///
+/// 对齐 dsh 的 `[Service.check]`：谓词以「依赖方」为 this 调，所以服务能按依赖方声明的配置
+/// 决定「现在算不算就绪」（loader 的 `{ loader: { await: true } }` 就是这一支）。
+#[derive(Clone, Copy)]
+pub struct CheckContext<'a> {
+    intercept: Option<&'a InterceptValue>,
+    ctx: &'a Context,
+}
+
+impl<'a> CheckContext<'a> {
+    pub(crate) fn new(intercept: Option<&'a InterceptValue>, ctx: &'a Context) -> Self {
+        Self { intercept, ctx }
+    }
+
+    /// 依赖方为这个服务声明的 intercept 配置（`Inject::with_intercept` / entry 的 `inject` 对象值）；
+    /// 没声明时是 `None`。解释权归服务自己（内核只把声明原样递过来）。
+    pub fn intercept(&self) -> Option<&InterceptValue> {
+        self.intercept
+    }
+
+    /// 依赖方的上下文（`Fiber::ctx()`）：可以读它的状态 / 作用域。
+    pub fn ctx(&self) -> &Context {
+        self.ctx
+    }
+}
+
+impl fmt::Debug for CheckContext<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("CheckContext")
+            .field("has_intercept", &self.intercept.is_some())
+            .field("ctx", &self.ctx.id())
+            .finish()
+    }
+}
+
+/// 可用性谓词（K3）：拿到服务本体（类型擦除）与依赖方给的 [`CheckContext`] 判断「现在可用吗」。
+pub(crate) type CheckFn = Rc<dyn Fn(&dyn Any, CheckContext<'_>) -> bool>;
 
 /// 一次 provide 的产物（§6.3）：服务实现 + 它的依赖方与退役代际。
 pub(crate) struct Impl {
@@ -157,13 +195,15 @@ impl Impl {
     }
 
     /// 可用性谓词（K3）：没有谓词就算可用；谓词 panic 收口成「不可用」并记日志。
-    pub(crate) fn check_ok(&self, kernel: &Rc<KernelState>) -> bool {
+    ///
+    /// `ctx` 是依赖方给的上下文（谁在依赖 + 它声明的 intercept 配置，见 [`CheckContext`]）。
+    pub(crate) fn check_ok(&self, kernel: &Rc<KernelState>, ctx: CheckContext<'_>) -> bool {
         let Some(check) = &self.check else {
             return true;
         };
         // 为什么 AssertUnwindSafe 可靠：谓词是纯判断，unwind 之后我们只记一条日志并把它当成
         // 「不可用」，不会接着用任何可能半写的东西。
-        match catch_unwind(AssertUnwindSafe(|| check(&*self.value))) {
+        match catch_unwind(AssertUnwindSafe(|| check(&*self.value, ctx))) {
             Ok(ok) => ok,
             Err(payload) => {
                 kernel.logger("cordis.services").log_error_code(
@@ -278,7 +318,7 @@ impl ServiceRegistry {
     }
 }
 
-/// 提供一个服务（`Context::provide` / `Context::provide_with_check` 的实现）。
+/// 提供一个服务（`Context::provide` / `provide_with_check` / `provide_with_intercept_check` 的实现）。
 ///
 /// 注册是一次 effect（K2：provide 的 disposer 归 fiber 的 effect 树拥有），所以它也要过注册门。
 ///

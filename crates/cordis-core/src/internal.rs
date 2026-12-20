@@ -7,7 +7,7 @@
 //! | `internal/service` | plain | 服务表变化（provide / 退役）后的 notify，按隔离标签过滤监听者 —— 已接 |
 //! | `internal/update` | waterfall | `Fiber::update` 的 per-fiber hook 链（不调 `next` 即保留实例）—— 已接 |
 //! | `internal/commit` | plain | `Fiber::update` 落原始值之前 —— 已接 |
-//! | `internal/config` | waterfall | 配置解析（`Fiber::update` 的候选解析）—— 已接 |
+//! | `internal/config` | waterfall | 配置解析（K10：激活时按 raw 解析 + 已挂上依赖的 `Fiber::update` 候选解析；未激活 update 不解析）—— 已接 |
 //! | `internal/get` | waterfall | **只建派发点**（Proxy 形态不搬，见 K15） |
 //! | `internal/set` | waterfall | **只建派发点**（同上） |
 //! | `internal/listener` | bail | **只建派发点**（可替换注册的落地在 M2 的 loader） |

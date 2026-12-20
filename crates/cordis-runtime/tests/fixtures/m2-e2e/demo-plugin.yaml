@@ -1,0 +1,10 @@
+# `cordis:include` 行引用的那份文件：两条 patch 都落在这份文件的行上。
+# `demo` 的 config 被第二条 patch 按 id 覆盖；`keep` 不被任何 patch 命中（重读时只改它）。
+- id: demo
+  name: demo-worker
+  config:
+    value: base
+- id: keep
+  name: demo-worker
+  config:
+    value: 7

@@ -18,8 +18,14 @@ Context 树（isolate / intercept）· 依赖注入与收敛 · Fiber 生命周�
 ## M0 的产出（issue #1）
 
 - `docs/parity.md`（已产出）：能力/补丁 → 行为描述 → 来源与测试 → Rust 处置（必须/可改形态/不适用/不要）→ 里程碑；41 条能力、四类处置口径与基线标记见 `docs/parity.md#处置四类`。
-- `docs/test-baseline.md`：待移植的 dsh 行为用例清单（取数范围是 `docs/parity.md#行为基线` 的三组）。
+- `docs/test-baseline.md`：dsh 行为用例清单（取数范围是 `docs/parity.md#行为基线` 的三组）；M2 范围内每组都有「已移植 / 不适用 / 部分映射」的状态与落点（没有遗留的「待移植」M2 项）。
 - 确认：表达式（D9：不做）、动态插件/市场（按门槛，D11）、宿主语言/插件格式（Rust，D12）；preset 归属（D10）随 D14 移出目标（`docs/roadmap.md#M0`）。
+
+## 里程碑落地状态
+
+- **M1 已落地（2026-12-18）**：内核（Context / Service / Event / Fiber / Effect / Plugin）+ 单线程执行器；用例 T-LIFE-01–11 与 S-* 全绿（`docs/test-baseline.md` §1）。
+- **M2 已落地（2026-12-19）**：配置系统（schema / 两段式惰性 / volatile 提交）+ `cordis-loader`（entry 树 / group / include / patch / YAML 方言与位置 / 解析 / 回写 / 热重读 / 观察与 8 分支自 dispose）。两条退出条件的判据：示例装配在 `crates/cordis-runtime/tests/e2e.rs`；volatile 与惰性解析的用例组见 `docs/test-baseline.md` §3.9。
+- **M3 未开始**：核心插件（timer / logger-console / hmr）的插件包形态 + 组合导出的库级出口（`docs/roadmap.md` §5）。
 
 ## 表达式（已定：不做）
 

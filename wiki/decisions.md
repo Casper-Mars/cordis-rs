@@ -51,13 +51,13 @@
   - 依据：shipped bundle 里 92 处 `!!js`——49 处在 `disabled` 上、65 处读环境、32 处读 `ctx.*`（其中 22 处是 `ctx.get('profileContext')`）；三类需求分别有替代机制，不需要一门配置语言；Tier 1 插件静态链接后「避免 import」这条理由也不成立。
   - 代价：同形态的配置行变多（base 拆成每形态 patch）；失去算式表达力；dsh profile 要重写。
   - 可逆度：中——若日后必须原样运行 dsh profile，需另立转换器或在工具链侧展开，内核仍不动。退出条件：出现「必须原样运行现有 dsh profile 且无法重写」的硬需求。
-- **D10 preset 归属（已签认，2026-12-17；2026-12-17 随 D14 移出目标）**：preset 留在 **loader / profile 层**，内核不感知 agent / preset。项目边界收口后 preset / profile 不属本项目（dsh 产品层）。preset 就是 profile 里的一条普通 Loader 行 + 一棵内存 entry 树 + 会话侧记录；内核只提供 scope 这一层底座（`inject` / `intercept` / service 查询），不为 preset 增加语义。
+- **D10 preset 归属（已签认，2026-12-17；2026-12-17 随 D14 移出目标）**：preset 留在 **loader / profile 层**，内核不感知 agent / preset。项目边界划定后 preset / profile 不属本项目（dsh 产品层）。preset 就是 profile 里的一条普通 Loader 行 + 一棵内存 entry 树 + 会话侧记录；内核只提供 scope 这一层底座（`inject` / `intercept` / service 查询），不为 preset 增加语义。
   - 依据：dsh 现在的实现就是这个形状——`@deepseek-ai/dsh-agent-preset` 行声明（`config.plugins` 是子插件 entry 列表），`agentPresets` 服务把每份定义挂成内存 entry 树并按 revision 保留，会话头 `agentPreset` 与日志 `agent-preset/selected` 只是记录；内核（Context / Fiber / Effect / Event）没有 preset 概念。
   - 代价：preset 的「revision 绑定到会话、旧会话保留旧版本」依赖 session / agent 层的 scope；没有这一层就只能降级成一次性配置组合。
   - 可逆度：低——把 preset 提进内核会让 agent 概念污染内核的通用性。退出条件：出现「非 agent 场景也必须复用 preset 语义」的硬需求。
 - **D11 Tier 2（不是独立问题，按 roadmap）**：保留动态插件这条路，官方格式 Wasm Component（同 D4）；执行与否按 `docs/roadmap.md#M4` 与 `docs/roadmap.md#M5` 的门槛——M4 的触发条件是「确认需要运行期装插件」，M5 是「确认需要插件市场」。不另立决策。
 - **D12 宿主/插件格式（已定）**：Rust 内核 + wasmtime（同 D1 / D2 / D4，仓库名就是 cordis-rs）；Go 路线不在范围内。不是待决项。
-- **D13 协议兼容（已签认，2026-12-17；随后不适用）**：暂时不做 dsh Web UI / dsh-go 的协议兼容层；预留可选 facade。退出条件：出现「必须复用现有 dsh Web UI 或 dsh-go 客户端」的硬需求时再评估。**随 D14 收口：本项目没有协议面，问题不成立。**
+- **D13 协议兼容（已签认，2026-12-17；随后不适用）**：暂时不做 dsh Web UI / dsh-go 的协议兼容层；预留可选 facade。退出条件：出现「必须复用现有 dsh Web UI 或 dsh-go 客户端」的硬需求时再评估。**随 D14 定案：本项目没有协议面，问题不成立。**
 
 ## D14 项目边界：目标是重写 dsh 的 Cordis V4，不是整个 dsh
 
@@ -81,9 +81,17 @@
 - **M1 行为改准一处**：`Fiber::update` 在未激活 fiber 上改为只落原始配置、不校验（K10 的惰性），失败推迟到激活时报；契约 API-7 / API-19 的表述随之改。
 - 可逆度：高（归属与措辞；惰性解析改准属语义层，由 M1 用例的全量回归守）。
 
+## D17 M2 落地（2026-12-19）
+
+- M2 全部实现：配置系统（`Config` derive / schema / 两段式惰性解析 / volatile 提交）+ `cordis-loader`（entry 树 / group / include / patch / YAML 方言与源码位置 / 模块解析与 scope / commit 回写 / 热重读 / Loader 观察与 8 分支自 dispose）+ `cordis-runtime::StdFileStore`；两个退出条件各有可复现判据（示例装配 `crates/cordis-runtime/tests/e2e.rs`；volatile 与惰性解析用例组见 `docs/test-baseline.md#3.9 示例装配`）。
+- 实现层选择共 28 条（D-M2-01–D-M2-28）直接记在设计 `docs/tech/m2-config-loader-design-v1.0.md` §7.4，不另立 ADR；文档同步（该设计附录 B 的 B1–B8 对账、`docs/test-baseline.md` 全表状态、契约 v1.4、`docs/roadmap.md` §10 风险两行）与实现同批落盘。
+- 两处 CTO 约定按拍板单：`FileStore` 注入接口（读 / 写走宿主，`cordis-loader` 里不出现 `std::fs`，不变式 6 不开口子）与 `ScopeCell`（只挂 entry 节点、整表替换、父链与祖先覆盖链不可变）。
+- 可逆度：高（实现层；语义边界仍由 D14 / `docs/roadmap.md` §8 与 parity 条目约束）。除 `FileStore` / `ScopeCell` 两条要按设计 §1.3 / §11.4 的退出条件走（`FileStore` 长出 fs 细节 → 改 loader 内 `std::fs` + feature 并在不变式 6 写例外与代价；`ScopeCell` 无痛加入失败 → 退到「isolate / intercept 变化一律重挂」并重开一次设计）。
+- 编号说明：设计附录 B7 原本写的是「加 D16 M2 落地」，但 D16 已被 2026-12-18 的「M2 的范围归属」占用，故本条目记 D17（内容即附录 B7 要求的那条）。
+
 ## 未决问题（Open）
 
-> 2026-12-17 收口（D14）：宿主语言 / 表达式 / preset 归属 / 协议兼容均已结或移出目标；下面只留「现在真的没答案」的几条，每条写清缺什么、谁定、默认怎么走。
+> 2026-12-17 定案（D14）：宿主语言 / 表达式 / preset 归属 / 协议兼容均已结或移出目标；下面只留「现在真的没答案」的几条，每条写清缺什么、谁定、默认怎么走。
 
 1. **上游基线跟不跟、多久跟一次**：parity 与行为基线锁在 dsh `d87fa15`；上游还在修 bug（rc.12 / rc.9 之后仍有改动）。缺：跟随策略（跟 / 不跟 / 多久跟一次、跟的时候是照抄行为还是按处置重新判）。默认：基线不动，升级时重跑差异。谁定：项目负责人。
 2. **Schemastery / cosmokit 的 schema 语义没有对照**（parity §6 的 O5）：默认值、惰性、union、transform、volatile 的语义只有 P8 的摘要，没有逐符号账本。这是 M2 配置的地基。**2026-12-18：负责人定为「起头 + 边做边补」，账本已入库（`docs/parity-schema.md` v0.2：12 条已确认 + Rust 落法列；7 条待补里 S14 / S15 / S16 / S19 已定，S13 / S17 / S18 随实现同批补齐）。** 缺：剩余 7 条的实证（错误文案、内建类型取舍、元数据去留、开关交互矩阵等）。默认：M2 施工时就地补行。谁定：负责人。

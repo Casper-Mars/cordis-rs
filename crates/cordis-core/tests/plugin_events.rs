@@ -344,3 +344,62 @@ fn t_life_11_parent_dispose_during_internal_plugin_leaves_no_unpublished_child()
     }
     assert_eq!(parent.state(), FiberState::Disposed);
 }
+/// 插件身份是否还在内核的运行记录里（`Fiber::plugin_registered` —— loader 的「自 dispose
+/// 判定」第 4 支的判据，设计 §8.9 / 模块树 `tree.rs#self_dispose`）。
+///
+/// M2 没有删除插件身份的入口（hmr / 动态后端删除在 M3），所以：
+/// - 根 fiber（没有插件体）与普通插件 fiber 都返回 `true`；
+/// - teardown 通知发在 `runtime.detach` 之前、运行记录本身也没被摘，所以在
+///   `internal/plugin` 的 Disposed 视图里读到的还是 `true`；
+/// - fiber 已经 dispose 之后仍然是 `true`（`detach` 只把 fiber 从运行记录里摘掉，
+///   插件身份还在 `runtimes` 表里）。
+///
+/// 这一条钉住的是「判据在 M2 恒不命中（不误写）」，不是「删除路径已通」。
+#[test]
+fn plugin_registered_stays_true_without_a_removal_path() {
+    let driver = TestDriver::new();
+    let root = driver.context();
+    assert!(
+        root.fiber().plugin_registered(),
+        "根 fiber 没有插件体，不当作「插件被删」"
+    );
+    let teardown: Rc<RefCell<Vec<bool>>> = Rc::new(RefCell::new(Vec::new()));
+    {
+        let teardown = teardown.clone();
+        root.on(
+            internal::plugin(),
+            Hook::plain(move |event: &PluginEvent| {
+                if event.phase() == PluginPhase::Disposed {
+                    teardown
+                        .borrow_mut()
+                        .push(event.fiber().plugin_registered());
+                }
+                Ok(())
+            }),
+        )
+        .unwrap();
+    }
+    let fiber = root
+        .plugin(
+            TestPlugin::new("tracked", |_: Context| Box::pin(async { Ok(()) })),
+            Value::Null,
+        )
+        .unwrap();
+    driver.block_on(fiber.await_settled()).unwrap();
+    assert_eq!(fiber.state(), FiberState::Active);
+    assert!(
+        fiber.plugin_registered(),
+        "活着的插件 fiber 的插件身份在运行记录里"
+    );
+    driver.block_on(fiber.dispose());
+    assert_eq!(fiber.state(), FiberState::Disposed, "fiber 已经 dispose");
+    assert_eq!(
+        teardown.borrow().as_slice(),
+        [true],
+        "teardown 视图里插件身份还在（loader 的第 4 支不命中）"
+    );
+    assert!(
+        fiber.plugin_registered(),
+        "dispose 之后插件身份仍登记着（M2 不删运行记录）"
+    );
+}
