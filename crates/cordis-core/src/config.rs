@@ -2,7 +2,7 @@
 //! 回写形状 + volatile 引用枚举。
 //!
 //! 五个方法**都有默认实现**（D-M2-03）：M1 手写的 `validate / to_raw` 实现不用补新方法也能编。
-//! `#[derive(Config)]`（M2 第二段，`cordis-core-macros`）生成 `schema` / `validate` / `to_raw` /
+//! `#[derive(Config)]`（M2，`cordis-core-macros`）生成 `schema` / `validate` / `to_raw` /
 //! `volatile_refs`：`validate` = `schema::resolve` + serde 反序列化，`to_raw` = serde 序列化；
 //! `simplify` 走本 trait 的默认实现（`schema::simplify(&Self::schema(), &self.to_raw())`）。
 //!

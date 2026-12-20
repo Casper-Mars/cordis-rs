@@ -276,7 +276,7 @@ fn fail_next_write_with_permission_denied_surface() {
     assert_eq!(store.snapshot(&file), None);
 }
 
-// ---------- 一次性读失败（后续 Include / patch 卡的「读失败不把目录覆盖成配置」注入点） ----------
+// ---------- 一次性读失败（后续 Include / patch 的「读失败不把目录覆盖成配置」注入点） ----------
 
 #[test]
 fn fail_next_read_applies_once_and_keeps_content() {

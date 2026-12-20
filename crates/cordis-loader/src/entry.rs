@@ -15,7 +15,7 @@
 //! - **isolate / intercept 的 entry 级接线**（L4、S-LD-09；[`crate::isolation`]）：`update` 时按选项
 //!   换 [`ScopeCell`] 上的两张表（`isolate: true` 是 entry 私有 realm、字符串是共享 label，
 //!   `intercept` 是一层按服务名给的配置值）；换表后已存在的子上下文 / fiber 立刻看见新表；
-//!   **标签变了且旧标签上确有实现（本卡搬不走）** 时记一条 `expected service <name> to be
+//!   **标签变了且旧标签上确有实现（当前实现搬不走）** 时记一条 `expected service <name> to be
 //!   implemented` 的 warn（对上游 `isolate.ts:110-117` 的 M2 近似；没人 provide 过就不告警）。
 //!   entry 被移除时释放 realm 引用（共享 realm 没人引用就回收）；跨树移动时归属一起转移到目标树。
 //! - **group 子树**（L5；[`crate::group`]）：`update` 对 `group: true` 的 entry 按新选项重排子项
@@ -98,7 +98,7 @@ pub(crate) fn direct_entry_of(ctx: &Context) -> Option<Rc<Entry>> {
 /// `EntryOptions` 的 `inject` 形状（设计 §6.3）：服务名数组或「服务名 → 拦截配置」对象。
 ///
 /// M2 只把**服务名**合并进 fiber 的依赖表；对象里的配置（如 `{ loader: { await: true } }`）
-/// 由后续 Loader 卡的 `await` 拦截消费（S-LD-08 的等待语义归后续卡）。
+/// 由后续 Loader 的 `await` 拦截消费（S-LD-08 的等待语义归后续实现）。
 #[derive(Clone, Copy, Debug)]
 pub enum InjectSpec<'a> {
     /// 服务名数组（元素是字符串）。
@@ -1110,7 +1110,7 @@ impl Entry {
     /// 搬运判定（对上游 `isolate.ts:110-117` 的 M2 近似）：一条 entry 换表前在**某个覆盖标签**上
     /// 有实现（`ctx.service(name)` 解析得到）、换表后这个名字的有效标签变了，就记一条
     /// `expected service <name> to be implemented` 的 warn —— 那份实现被钉在旧标签上（K2），
-    /// 本卡搬不走。**没人 provide 过的服务不告警**（上游在 `!impl` 时直接 `continue`）；首次建表
+    /// 当前实现搬不走。**没人 provide 过的服务不告警**（上游在 `!impl` 时直接 `continue`）；首次建表
     /// （`alive = false`）也不告警：entry 自己的插件紧接着在 `init` 里启动，会在新标签上注册实现。
     fn apply_scope_tables(self: &Rc<Self>, options: &EntryOptions, alive: bool) {
         let ctx = self.ctx();

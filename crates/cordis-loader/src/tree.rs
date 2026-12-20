@@ -10,7 +10,7 @@
 //!   报告，L2 边界）。
 //! - [`EntryGroup`]：一个 `Context` + 树 + `data: Vec<EntryOptions>`（组员的选项表）；
 //!   `create / remove / unlink / update / stop`。`create` 的校验失败走 `_reject`（先反注册
-//!   已建的 entry 再 dispose 再抛；`loader/partial-dispose` 事件的接线归后续 L11 卡）。
+//!   已建的 entry 再 dispose 再抛；`loader/partial-dispose` 事件的接线归 L11 的实现）。
 //! - 跨树移动（U1）：`members` 收集同组同树成员 → 查目标树 `store` 占用（占用直接抛错，
 //!   两棵树都不变）→ 源树 `unlink` → 目标树 `splice` → 成员的 `store` 登记与
 //!   `subgroup.tree` 一起转移。跨树移动报两次（源树 remove + 目标树 create），同树移动报一次
@@ -18,9 +18,9 @@
 //! - `disabled` 语义：不在这里判（[`Entry::disabled`] 沿父链）；父链 disabled 让子项不启动。
 //! - `inject` 合并：树在构造时注册 `internal/plugin` 的 Pending 接缝——entry 根 fiber 的父
 //!   上下文正是 entry 自己的 ctx 时，把 `entry.options.inject` 的服务名追加进 fiber 依赖表
-//!   （对象里的 `{ await: true }` 等待语义归后续 Loader 卡，这里只合并名字；S-LD-08）。
+//!   （对象里的 `{ await: true }` 等待语义归后续 Loader 的实现，这里只合并名字；S-LD-08）。
 //! - 匿名 id：`ensure_id` 分配 8 位十六进制、树内唯一；[`AnonymousIds`] 是「形状相同 + 同父
-//!   时复用旧 id」的分配器（S-LD-02；Include 的 `_assignIds` 数据层，后续 Include 卡直接调用）。
+//!   时复用旧 id」的分配器（S-LD-02；Include 的 `_assignIds` 数据层，Include 的实现直接调用）。
 //!
 //! ## 边界
 //!
@@ -44,7 +44,7 @@
 //! - **`internal/plugin` 的两个视图**（§8.1 第 7 步 / §8.9）：Pending 视图把 entry 的 `inject` 合并进
 //!   entry 根 fiber 的依赖表（S-LD-08）；Disposed 视图是 **8 分支自 dispose 判定**（`self_dispose`，
 //!   顺序即行为）与 `unload` 日志。两个视图都由树自己注册（不依赖 Loader 插件本体）；
-//! - **不在这张卡**：`cordis:include` 的载体插件本体（Include 卡）。
+//! - **不在本模块**：`cordis:include` 的载体插件本体（归 Include 的实现）。
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -351,7 +351,7 @@ impl EntryTree {
 
     /// 树级的 apply / reload / unload 日志开关（对齐 dsh 的 `EntryTree.enableLogs`；默认关）。
     ///
-    /// 只有它（以及子树继承的那份）为真时 [`crate::entry::show_log`] 才打日志；Include 卡按自己的
+    /// 只有它（以及子树继承的那份）为真时 [`crate::entry::show_log`] 才打日志；Include 的实现按自己的
     /// `enable_logs` 配置打开（§9.3 / §8.9）。
     pub fn enable_logs(&self) -> bool {
         self.inner.enable_logs.get()
@@ -534,7 +534,7 @@ impl EntryTree {
         self.inner.commit.commit(&change);
     }
 
-    /// 在根组或某个嵌套组里创建一条 entry（设计 §8.1 的 create 步骤 1–7 本段可落的部分）。
+    /// 在根组或某个嵌套组里创建一条 entry（设计 §8.1 的 create 步骤 1–7 中已落地的部分）。
     ///
     /// 顺序即行为：`resolve_group(parent)` → `validate_options(deep = true)`（有 issue 即
     /// [`TreeError::InvalidOptions`]，**树不动**）→ `ensure_id` → **自引用 id 检查**（行 id 指向
@@ -817,7 +817,7 @@ impl EntryGroup {
 
     /// 创建或替换一条 entry（对齐 dsh 的 `EntryGroup.create`）：先校验（`deep = false`，组
     /// 内子项由各自的 `create` 校验），有 issue 走 `_reject`（若 `options.id` 指向已登记的
-    /// entry，先反注册再 dispose 再抛；`loader/partial-dispose` 事件归后续 L11 卡），然后
+    /// entry，先反注册再 dispose 再抛；`loader/partial-dispose` 事件归 L11 的实现），然后
     /// `ensure_id` → 取 / 建节点 → [`Entry::update(create = true)`]。
     ///
     /// 注意：本方法**不**改 `data`（调用方负责：`EntryTree::create` 先 splice、`update` 先换表，
@@ -887,7 +887,7 @@ impl EntryGroup {
     /// 停掉并移除本组的一条 entry（局部 id；对齐 dsh 的 `EntryGroup.remove`）。
     ///
     /// 顺序：`store` 删（**先反注册**）→ 等 fiber dispose 完成 → `data` 摘行（`isDispose`
-    /// 为真时不摘，`stop` 用）→ 后续卡补 `loader/partial-dispose` 事件。
+    /// 为真时不摘，`stop` 用）→ `loader/partial-dispose` 事件未接。
     /// 不在本组 / 不存在的 id 静默返回（对齐 dsh）。
     pub async fn remove(&self, id: &str) {
         self.remove_with_dispose(id, false).await;
@@ -1199,7 +1199,7 @@ impl From<CordisError> for TreeError {
 ///   （已挂载的 entry id 要避开，但旧匿名条目自己的 id 可以复用）；
 /// - `group: true` 且 `config` 是数组时递归分配子条目，父组 id 是这条的（新 / 旧）id。
 ///
-/// 这个结构只看选项列表，不碰树；Include 卡读文件后直接调用（`previous` 状态跨轮保留）。
+/// 这个结构只看选项列表，不碰树；Include 的实现读文件后直接调用（`previous` 状态跨轮保留）。
 #[derive(Debug)]
 pub struct AnonymousIds {
     previous: Vec<AnonymousRecord>,

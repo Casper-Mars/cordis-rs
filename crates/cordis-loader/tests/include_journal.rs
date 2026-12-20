@@ -4,28 +4,28 @@
 //! applyJournal / diffOptions 与 scripts/cordis-include-journal.spec.ts 的映射：
 //!
 //! - it.each(['refresh-first', 'update-first']) merges independent file and runtime edits →
-//!   本段覆盖数据面：merge_records 后到覆盖先到、reconcile 对「文件与内存改了不同键」不冲突并保留
+//!   这里覆盖数据面：merge_records 后到覆盖先到、reconcile 对「文件与内存改了不同键」不冲突并保留
 //!   （tests: merge_records_*、reconcile_keeps_edits_the_file_left_alone_or_agrees_with）；refresh /
-//!   update 的编排与 flush 归第 3 段；
+//!   update 的编排与 flush 归写回路径；
 //! - lets the file win a conflicting config edit and reports the conflict → reconcile 的键冲突 +
 //!   report_conflicts 的 error 日志（reconcile_lets_the_file_win_a_conflicting_key_and_reports_it）；
 //! - retains unsaved edits across a missing or invalid file and clears failure after recovery →
-//!   写失败保留 / flush 归第 3 段；本段覆盖 restore 的批合回数据面（restore_*）；
-//! - routes patch-owned fields and inserted rows into the parent file → route_journal 归 patch 卡
-//!   （S-PATCH-04 已覆）；本段覆盖 apply_journal 叠加面与它和 route_journal 的等价性，写回归第 3 段；
-//! - retains read-only file changes until a writable retry succeeds → 写回 / 重试归第 3 段；
+//!   写失败保留 / flush 归写回路径；这里覆盖 restore 的批合回数据面（restore_*）；
+//! - routes patch-owned fields and inserted rows into the parent file → route_journal 归 patch 模块
+//!   （S-PATCH-04 已覆）；这里覆盖 apply_journal 叠加面与它和 route_journal 的等价性，写回归写回路径；
+//! - retains read-only file changes until a writable retry succeeds → 写回 / 重试归写回路径；
 //! - preserves file text on file-driven removal and drains runtime edits before shutdown →
 //!   文件删条目的对账面由 reconcile 的 Remove 分支覆盖（reconcile_remove_records_follow_the_file）；
-//!   preserve 文件文本 / stop / drain 归第 3 段；
-//! - keeps persisted runtime edits when the Include config changes → 第 3 段；
+//!   preserve 文件文本 / stop / drain 归写回路径；
+//! - keeps persisted runtime edits when the Include config changes → 归写回路径；
 //! - keeps generated ids and fibers for anonymous file and inserted rows across updates → 匿名 id
-//!   复用归第 1 段（tests/include.rs 已覆）；写回 / flush 归第 3 段；
+//!   复用由 tests/include.rs 覆盖；写回 / flush 归写回路径；
 //! - persists a row moved into the Include from another tree as a complete creation → 跨树移动的
 //!   记录形状（created: true + 整份 changes）由 record 的 create 分支覆盖（record_*）；跨树移动本身
-//!   归 entry tree 卡（S-LD-03 已覆）；
-//! - rejects a cross-tree move onto an id the destination already holds → entry tree 卡已做
+//!   归 entry 树的实现（S-LD-03 已覆）；
+//! - rejects a cross-tree move onto an id the destination already holds → entry 树的实现已做
 //!   （tests/tree.rs::cross_tree_move_onto_an_occupied_id_leaves_both_trees_unchanged）；
-//! - transfers the members of a group moved into the Include → entry tree 卡已做
+//! - transfers the members of a group moved into the Include → entry 树的实现已做
 //!   （tests/tree.rs 的跨树移动用例）。
 
 use std::cell::RefCell;

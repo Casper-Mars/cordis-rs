@@ -22,7 +22,7 @@
 //! - `persists a row moved into the Include from another tree as a complete creation`：
 //!   `a_row_moved_into_the_include_is_persisted_as_a_complete_creation`；
 //! - 上游 `rejects a cross-tree move onto an id the destination already holds` 与
-//!   `transfers the members of a group moved into the Include` 的数据层已由 entry tree 卡覆盖
+//!   `transfers the members of a group moved into the Include` 的数据层已由 entry 树的实现覆盖
 //!   （`tests/tree.rs` 的 `cross_tree_move_onto_an_occupied_id_leaves_both_trees_unchanged` /
 //!   `moving_a_group_transfers_its_members_and_subgroup_tree`），这里不重复；
 //! - T-LV-09 / T-LV-10 / T-LV-12 的 include 面：

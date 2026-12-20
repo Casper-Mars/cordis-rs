@@ -593,7 +593,7 @@ D-M1-19 的完整清单以 rustdoc 为准，不逐一列在表里；对象模型
 3. 解析 inject（含 `internal/plugin` 期间追加的依赖，T-LIFE-07）；逐个校验依赖；重算 epoch。
 4. epoch 就绪 → `Loading`：记 committed 与 dependents → 解析配置（`config_raw` 走 `internal/config` waterfall → 校验；没有 raw 的 `ctx.plugin` 类型化配置直通）→ 调 `apply`。
 
-   > 注记（M2 按 K10 改准，2026-12-18，m2_dev_twostage）：M1 原写「`internal/config` 只接进 `Fiber::update`、不进激活路径」；K10 的两段式是**惰性解析**——未激活 fiber 上的 `update` 只落 raw（不解析、不报错），**激活时（inject 就绪）才走 `internal/config` waterfall → 解析 / 校验**；`Fiber::update` 只在已挂上依赖的 fiber 上解析候选（候选失败不污染运行值）。见 `docs/tech/m2-config-loader-design-v1.0.md` §6.2 / §8.1 与 parity K10。
+   > 注记（M2 按 K10 改准，2026-12-18）：M1 原写「`internal/config` 只接进 `Fiber::update`、不进激活路径」；K10 的两段式是**惰性解析**——未激活 fiber 上的 `update` 只落 raw（不解析、不报错），**激活时（inject 就绪）才走 `internal/config` waterfall → 解析 / 校验**；`Fiber::update` 只在已挂上依赖的 fiber 上解析候选（候选失败不污染运行值）。见 `docs/tech/m2-config-loader-design-v1.0.md` §6.2 / §8.1 与 parity K10。
 
 5. 成功且 epoch 仍是本轮 → `Active`；失败/panic 且 epoch 仍是本轮 → `Failed` + 记 error。
 6. epoch 在 apply 期间变了 → `Unloading`：清理被取代的激活，但**不覆盖**新目标（K4 边界）。

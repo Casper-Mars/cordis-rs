@@ -1,6 +1,6 @@
 # 模块页：preset 与 profile（dsh 层）
 
-> **后置（不在本项目目标内）**：2026-12-17 边界收口后，preset / profile 属 dsh 产品层，不属「重写 cordis-v4」（`wiki/decisions.md#D14 项目边界`）。本页保留为将来接 dsh 时的事实依据。
+> **后置（不在本项目目标内）**：2026-12-17 边界划定后，preset / profile 属 dsh 产品层，不属「重写 cordis-v4」（`wiki/decisions.md#D14 项目边界`）。本页保留为将来接 dsh 时的事实依据。
 >
 > 结论先看：**preset 不在内核**。它是 profile 里的一条普通 Loader 行 + 一个注册服务 + 会话侧记录；2026-12-17 人签认 D10，留在 loader / profile 层，落地在 M6（`wiki/decisions.md#D10 preset 归属`）。
 > 来源：deepseek-harness 的 `packages/preset/agent-preset`、`packages/preset/agent-preset-registry`、`packages/bundle/*/presets`（基线 commit `d87fa15`）。

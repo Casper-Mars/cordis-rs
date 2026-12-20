@@ -212,7 +212,7 @@ fn group_update_reconciles_children_by_id_through_the_carrier() {
     assert_eq!(
         b.options().config().map(ConfigValue::to_json),
         Some(json!({"value": 2})),
-        "b 原地改配置（本卡不重挂 fiber）"
+        "b 原地改配置（不重挂 fiber）"
     );
     assert_eq!(
         b.fiber().expect("b fiber").uid(),

@@ -1,6 +1,6 @@
 # 运维页：嵌入与外壳兼容
 
-> **后置（不在本项目目标内）**：外壳-协议-内核三层与 Host Ports 属 dsh 产品层；2026-12-17 边界收口后不属本项目（`wiki/decisions.md#D14 项目边界`）。内核仍是可嵌入的 Rust 库，见 `docs/embedding-contract.md#内核库 API 最小集`。
+> **后置（不在本项目目标内）**：外壳-协议-内核三层与 Host Ports 属 dsh 产品层；2026-12-17 边界划定后不属本项目（`wiki/decisions.md#D14 项目边界`）。内核仍是可嵌入的 Rust 库，见 `docs/embedding-contract.md#内核库 API 最小集`。
 
 ## 三层架构
 

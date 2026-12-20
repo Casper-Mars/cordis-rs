@@ -1576,7 +1576,7 @@ impl Fiber {
     /// 再 `internal/commit` 落原始值、走 `internal/update` waterfall，按结果落字段。
     ///
     /// 两条路都派发 `internal/commit`（落原始输入）：观察者报错就让整次更新失败、**一个字段都不写**
-    /// （对 loader 卡的回写监听有实际影响：pending fiber 上也会收到 commit）。未激活那一路**不走**
+    /// （对 loader 的回写监听有实际影响：pending fiber 上也会收到 commit）。未激活那一路**不走**
     /// `internal/update` waterfall（没有实例可保留；与上游 `fiber.ts` 的 `update` 一致）。
     ///
     /// `update()` 是唯一清 error 的入口（K4 边界），所以它也把 `Failed` 的 fiber 救回来：

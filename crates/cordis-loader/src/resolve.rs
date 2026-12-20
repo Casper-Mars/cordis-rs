@@ -94,7 +94,7 @@ use std::rc::Rc;
 use cordis_core::{Config, Context, CordisError, Fiber, Plugin};
 use serde_json::Value;
 
-/// `cordis:` 内置名：group 嵌套子树的载体（M2 的载体插件本体由后续卡落地）。
+/// `cordis:` 内置名：group 嵌套子树的载体（M2 的载体插件本体不在本模块）。
 pub const CORDIS_GROUP: &str = "cordis:group";
 
 /// `cordis:` 内置名：include 文件挂载的载体。
@@ -118,7 +118,7 @@ pub enum BuiltinKind {
 /// 键是**完整 specifier**（`cordis:group` / `cordis:include`），**不是去前缀的 suffix**（不是
 /// `group` / `include`）——内置名是数据契约，profile 里写的就是完整名字；口径以契约 API-22 为准
 /// （设计 §8.8 的 `loader.builtins[name[7..]]` 是 Node 侧的写法，已加差异注记）。
-/// [`Builtins::preinstalled`] 是 M2 预置的两个；`Loader::builtins()`（Loader 卡）返回的就是这张表。
+/// [`Builtins::preinstalled`] 是 M2 预置的两个；`Loader::builtins()`（Loader 服务）返回的就是这张表。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Builtins {
     entries: BTreeMap<String, BuiltinKind>,

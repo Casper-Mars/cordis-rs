@@ -820,7 +820,7 @@ fn config_access_update_publishes_through_the_canonical_fiber() {
 /// inject 就绪；`resolve_config` 只经 `internal/config` hook 解析、不发布任何结果。
 ///
 /// 不适用的一面：Rust 没有 registry wrapper，也没有不带重挂的 `rawConfig` 写口——raw 只经
-/// `Fiber::update` 进来（`rawConfig = …` 的等价写口归 loader 卡的 entry 更新路径）。
+/// `Fiber::update` 进来（`rawConfig = …` 的等价写口归 loader 的 entry 更新路径）。
 #[test]
 fn config_access_pending_raw_update_is_retained_until_injection() {
     let driver = TestDriver::new();
@@ -1173,7 +1173,7 @@ fn config_access_dependency_replacement_resolves_against_the_new_provider() {
 /// 不走 `internal/update`（不重挂、不保留实例），也不发布任何字段；对比一次真实 `update`
 /// 会走 `internal/update`。
 ///
-/// T-LV-12 的另一半（volatile 提交路径 / `loader/volatile-update` / 不 patch entry context）归 loader 卡。
+/// T-LV-12 的另一半（volatile 提交路径 / `loader/volatile-update` / 不 patch entry context）归 loader 的实现。
 #[test]
 fn config_access_resolve_config_runs_only_the_config_hook() {
     let driver = TestDriver::new();

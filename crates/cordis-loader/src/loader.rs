@@ -161,7 +161,7 @@ impl LoaderIntercept {
 /// 配置类型是 `serde_json::Value`（`{"base_url": "…"}`，解析成 [`LoaderOptions`]）；[`LoaderPlugin::new`]
 /// 的 `builtins` 默认 [`Builtins::preinstalled`]。
 pub struct LoaderPlugin {
-    /// 文件访问接缝（API-21；Include 卡接线用）。
+    /// 文件访问接缝（API-21；Include 的实现接线用）。
     pub store: Rc<dyn FileStore>,
     /// 模块解析接缝（API-22）。
     pub resolver: Rc<dyn PluginResolver>,
@@ -420,7 +420,7 @@ impl Loader {
         &self.tree
     }
 
-    /// 宿主注入的文件访问接缝（API-21；Include 卡 / 宿主读配置走它）。
+    /// 宿主注入的文件访问接缝（API-21；Include 的实现 / 宿主读配置走它）。
     pub fn store(&self) -> &Rc<dyn FileStore> {
         &self.store
     }

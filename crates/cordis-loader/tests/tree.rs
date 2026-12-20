@@ -640,7 +640,7 @@ fn moving_a_group_transfers_its_members_and_subgroup_tree() {
     assert!(ids.contains(&"inner:outer".to_owned()));
     assert!(ids.contains(&"inner:m".to_owned()));
 
-    // 成员 fiber 没被移动重挂（本卡不做配置重挂）：仍绑在原来的 entry 上。
+    // 成员 fiber 没被移动重挂（这里不做配置重挂）：仍绑在原来的 entry 上。
     assert!(outer.fiber().is_some());
     assert!(member.fiber().is_some());
 }
@@ -903,7 +903,7 @@ fn entry_inject_is_merged_into_the_fiber_dependency_table() {
     assert_eq!(fiber.state(), FiberState::Active);
     assert_eq!(applied.get(), 1);
 
-    // 对象形态：只合并服务名（{ await: true } 的等待语义归后续 Loader 卡）。
+    // 对象形态：只合并服务名（{ await: true } 的等待语义归后续 Loader 的实现）。
     block_on(tree.create(
         opts(json!({
             "id": "y",

@@ -484,7 +484,7 @@ fn rebinding_a_label_without_any_implementation_does_not_warn() {
     );
 }
 
-/// S-LD-09：**旧标签上确有实现、标签被改 → warn**（那份实现钉在旧标签上，本卡搬不走）。
+/// S-LD-09：**旧标签上确有实现、标签被改 → warn**（那份实现钉在旧标签上，当前实现搬不走）。
 #[test]
 fn rebinding_a_label_with_a_live_implementation_warns() {
     let fx = Fixture::new();

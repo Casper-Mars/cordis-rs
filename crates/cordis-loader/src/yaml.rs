@@ -72,7 +72,7 @@ pub fn format_location(location: &SourceLocation) -> String {
     location.to_string()
 }
 
-/// 解析失败的分类（`#[non_exhaustive]`：后续卡可能加）。
+/// 解析失败的分类（`#[non_exhaustive]`：后续实现可能加）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum YamlErrorKind {
@@ -204,7 +204,7 @@ impl LineMap {
 ///
 /// 位置链（设计 §8.7）：解析产出 `Document`（值 + 节点范围 + 行表），[`Document::locate`] 是
 /// 「路径 → 位置」的那一步（dsh 的 `seek`：**取最深的已存在祖先**）。patch 覆盖 / patch 内嵌
-/// 两支的 `get_location` 在 entry 树那张卡里，不在本模块。
+/// 两支的 `get_location` 在 entry 树的实现里，不在本模块。
 #[derive(Debug)]
 pub struct Document {
     filename: String,

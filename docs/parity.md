@@ -7,7 +7,7 @@
 > 关联：[roadmap.md](roadmap.md) §2 · [technical-design.md](technical-design.md) §3/§5 · [embedding-compatibility.md](embedding-compatibility.md) · [wiki/decisions.md](../wiki/decisions.md)
 >
 > 分工：本页登记「能力 → 行为 → 来源与测试 → 处置 → 里程碑」。用例级移植清单在 `docs/test-baseline.md`，内核库 API 最小契约在 `docs/embedding-contract.md`，四个关键决策的选项与代价在 `wiki/decisions.md` / `crs_m0_adr`。
-> **范围（2026-12-17 收口）**：本账本的取数范围 = dsh `vendor/` 的七个包（cordis / loader / include / group / timer / hmr / logger-console），即本项目的目标（roadmap v0.4 §0）。dsh 产品层（agent / session / preset / profile / Host Ports / 协议 facade）不登记，见 roadmap §8。
+> **范围（2026-12-17 定稿）**：本账本的取数范围 = dsh `vendor/` 的七个包（cordis / loader / include / group / timer / hmr / logger-console），即本项目的目标（roadmap v0.4 §0）。dsh 产品层（agent / session / preset / profile / Host Ports / 协议 facade）不登记，见 roadmap §8。
 
 ## 0. 结论
 
@@ -330,7 +330,7 @@
 - **来源**：`vendor/include/src/index.ts#JsExpr`、`vendor/include/src/index.ts#yamlOptions`、`vendor/include/src/index.ts#parseEntryYaml`、`vendor/include/src/index.ts#stringifyEntryYaml`、`vendor/include/src/index.ts#entryYamlErrorPosition`、`vendor/include/src/index.ts#unresolvedAliases`、`vendor/include/src/index.ts#Include.dump`、`vendor/README.md#U2`
 - **测试**：scripts/cordis-entry-yaml.spec.ts 6 条；scripts/cordis-loader-rc9.spec.ts「parses YAML 1.2 core scalars and locates syntax errors」「locates an unresolved alias as a parse error」
 - **处置**：可改形态——换成 YAML 1.2 core 加等价的自定义标签；!!js 仍认这个 tag，但只用来报错（带文件与行列，让用户先改写配置），不求值（D9）。
-- **边界**：未知 tag 在 parser 里只是 warning（这里当致命错误）；!!js 是认识的 tag 但拒绝求值（D9），两条都要带文件与行列；Include.dump() 与 stringifyEntryYaml() 的 alias 策略不同，两条回写路径要各自对齐。本仓库实现注记（m2_dev_yaml）：两条策略由同一个 serializer 骨架加一个 alias 开关给出（`crates/cordis-loader/src/emit.rs`）；写回字符串一律单引号（dsh 只在必要时加引号），写回字节不与 dsh 逐字节对齐、读回语义一致；位置口径对齐 dsh 的 `seek`（标量取自己的起点、非标量取「持有它的位置」；别名只在循环头解析——路径停在别名上取持有它的位置、穿过去才落到锚点定义，且是惰性改写不复制子树），规则正文只在设计 §8.7 的「位置口径」条、此处不重抄；键位与值位走同一份 tag 校验、键上的锚点登记的是 core 解出来的值；别名作键只支持显式键写法（隐式 `*a: v` 被 yaml-rust2 的 scanner 拦下，与上游有方言差异，用例钉在 `tests/yaml.rs`）。
+- **边界**：未知 tag 在 parser 里只是 warning（这里当致命错误）；!!js 是认识的 tag 但拒绝求值（D9），两条都要带文件与行列；Include.dump() 与 stringifyEntryYaml() 的 alias 策略不同，两条回写路径要各自对齐。本仓库实现注记（YAML 解析器）：两条策略由同一个 serializer 骨架加一个 alias 开关给出（`crates/cordis-loader/src/emit.rs`）；写回字符串一律单引号（dsh 只在必要时加引号），写回字节不与 dsh 逐字节对齐、读回语义一致；位置口径对齐 dsh 的 `seek`（标量取自己的起点、非标量取「持有它的位置」；别名只在循环头解析——路径停在别名上取持有它的位置、穿过去才落到锚点定义，且是惰性改写不复制子树），规则正文只在设计 §8.7 的「位置口径」条、此处不重抄；键位与值位走同一份 tag 校验、键上的锚点登记的是 core 解出来的值；别名作键只支持显式键写法（隐式 `*a: v` 被 yaml-rust2 的 scanner 拦下，与上游有方言差异，用例钉在 `tests/yaml.rs`）。
 - **基线 / 里程碑**：— / M2
 
 #### L9 · 配置表达式求值与求值位置（!!js）
@@ -348,7 +348,7 @@
 - **来源**：`vendor/loader/src/resolve.ts#createResolve`、`vendor/loader/src/resolve.ts#_createResolve`、`vendor/loader/src/resolve.ts#resolveScope`、`vendor/loader/src/resolve.ts#findScope`、`vendor/loader/src/config/tree.ts#EntryTree.import`、`vendor/loader/src/config/tree.ts#ModuleNotFoundError`、`vendor/loader/src/internal.ts#ModuleLoader.fromInternal`、`vendor/README.md#P13`
 - **测试**：scripts/cordis-loader-resolve.spec.ts 5 条
 - **处置**：可改形态——Node 解析器加生成 helper 文件换成 Rust 的 PluginResolver（静态注册加可选动态后端）；保留「按项目 scope 缓存解析、找不到报在 name 位置」。
-- **边界**：cordis: 内置名是数据契约（profile 里就写 cordis:include）；loader.internal 依赖 --expose-internals，见 §7。**差异注记（2026-12-18，m2_dev_seams）**：Rust 实现的 `Builtins` 键是完整 specifier（`cordis:group` / `cordis:include`），不是 `name[7..]` 的 suffix（以 `docs/embedding-contract.md` API-22 为准；理由：内置名是数据契约，profile 里就写完整名字）；相对路径只做词法归一，不钳制越出项目根的路径（包含性检查归宿主解析器）。
+- **边界**：cordis: 内置名是数据契约（profile 里就写 cordis:include）；loader.internal 依赖 --expose-internals，见 §7。**差异注记（2026-12-18）**：Rust 实现的 `Builtins` 键是完整 specifier（`cordis:group` / `cordis:include`），不是 `name[7..]` 的 suffix（以 `docs/embedding-contract.md` API-22 为准；理由：内置名是数据契约，profile 里就写完整名字）；相对路径只做词法归一，不钳制越出项目根的路径（包含性检查归宿主解析器）。
 - **基线 / 里程碑**：— / M2（静态）/ M4（动态）
 
 #### L11 · Loader 事件与自 dispose 判定
