@@ -45,7 +45,7 @@
 - [x] 通读 `vendor/{cordis,loader,include,group,timer,hmr,logger-console}` 源码与 `vendor/README.md` 的本地补丁日志。
 - [x] 逐条登记：能力 / dsh 行为描述 / 来源文件与测试 / Rust 处置（必须 / 可改形态 / 不适用 / 不要）/ 对应里程碑。
 - [x] 把生命周期、effect、配置热更新的 dsh 测试用例列入「行为基线」清单。
-- [x] 标出开放问题；四个关键决策已定：D9 / D10 / D11 / D12（其中 D10 随本次边界收口**移出目标**）。
+- [x] 标出开放问题；四个关键决策已定：D9 / D10 / D11 / D12（其中 D10 随本次边界调整**移出目标**）。
 
 **交付物**：`docs/parity.md`、`docs/test-baseline.md`。
 
@@ -209,12 +209,12 @@
 
 ## 11 当前状态与下一步
 
-- [x] 技术方案 v0.1 完成（`docs/technical-design.md`）；v0.2 已按本次边界收口调整。
+- [x] 技术方案 v0.1 完成（`docs/technical-design.md`）；v0.2 已按本次边界调整。
 - [x] M0 完成（2026-12-17，issue #1 关闭）：`docs/parity.md`、`docs/test-baseline.md`。
 - [x] 路线图 v0.3（本文件）：目标收回到 cordis-v4，里程碑与 issue 重审（§12）。
 - [x] 路线图 v0.4（本文件，2026-12-18）：M1 完成状态同步（§3 / §11）；里程碑与边界不变。
 - [x] M1（issue #2）：对象模型 / 事件 / 服务表 / 执行器 / hello 示例与全量回归全部实现；技术方案 v1.3 已与实现对齐（`docs/tech/m1-kernel-design-v1.1.md`）。拆解见 `docs/plans/m1-tasks.md` v2。
-- [x] M2（issue #3）：配置系统（`Config` derive / schema / 两段式惰性 / volatile 提交）+ `cordis-loader`（entry 树 / group / include / patch / YAML 方言与位置 / 模块解析与 scope / commit 回写 / 热重读 / Loader 观察与 8 分支自 dispose）全部实现；技术方案 v1.0 与实现对齐（`docs/tech/m2-config-loader-design-v1.0.md`）；两个退出条件各有可复现判据（示例装配 `crates/cordis-runtime/tests/e2e.rs`；volatile 与惰性解析用例组见 `docs/test-baseline.md` §3.9），文档收口（附录 B 的 B1–B8、`docs/test-baseline.md` 全表状态、契约 v1.4、`wiki/decisions.md` D17）已同批落盘。
+- [x] M2（issue #3）：配置系统（`Config` derive / schema / 两段式惰性 / volatile 提交）+ `cordis-loader`（entry 树 / group / include / patch / YAML 方言与位置 / 模块解析与 scope / commit 回写 / 热重读 / Loader 观察与 8 分支自 dispose）全部实现；技术方案 v1.0 与实现对齐（`docs/tech/m2-config-loader-design-v1.0.md`）；两个退出条件各有可复现判据（示例装配 `crates/cordis-runtime/tests/e2e.rs`；volatile 与惰性解析用例组见 `docs/test-baseline.md` §3.9），文档同步（附录 B 的 B1–B8、`docs/test-baseline.md` 全表状态、契约 v1.4、`wiki/decisions.md` D17）已同批落盘。
 - [ ] M3（下一里程碑）：核心插件（timer / logger-console / hmr）的插件包形态 + 组合导出的库级出口；输入见 §5。
 
 ## 12 本次重审记录（2026-12-17）

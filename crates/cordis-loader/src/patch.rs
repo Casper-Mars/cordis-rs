@@ -22,11 +22,11 @@
 //! **journal 路由**（S-PATCH-04）：[`route_journal`] 把运行时改动的记录按归属分流——file 归属的
 //! 改动写进 `data`，patch 归属的写进 `patches`（两者就地改），返回是否碰了 patch。条目新增 /
 //! 移动 / 删除会改变后面记录的归属，所以改完要由调用方重新 [`apply_patches`] 重建索引；
-//! journal 的记录形状（[`JournalRecord`] / [`Journal`]）在这里只有一份，Include 卡接同一份。
+//! journal 的记录形状（[`JournalRecord`] / [`Journal`]）在这里只有一份，Include 的实现接同一份。
 //! [`Journal`] 自己保证同 id 只有一条（[`Journal::insert`] 原位替换、保留首次插入序），
-//! 合并规则（上游 `mergeRecords`）仍归 Include 卡。
+//! 合并规则（上游 `mergeRecords`）仍归 Include 的实现。
 //!
-//! **边界**：本模块不做 include 本体 / 文件持久化（Include 卡），不做「不启动树输出生效配置」的
+//! **边界**：本模块不做 include 本体 / 文件持久化（归 Include 的实现），不做「不启动树输出生效配置」的
 //! M3 库级接口（只交算法与索引），也不做 entry 树校验（`validate_options` 归 entry / tree）。
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -329,7 +329,7 @@ pub type JournalChanges = Vec<(String, Option<ConfigValue>)>;
 
 /// 一条还没落到文件上的树侧改动的记录（上游 `journal.ts` 的 `JournalRecord` 最小形状）。
 ///
-/// 这个形状在 patch 模块里只有一份：Include 卡建 journal、[`route_journal`]、以及后续的文件
+/// 这个形状在 patch 模块里只有一份：Include 的实现建 journal、[`route_journal`]、以及后续的文件
 /// 赢对账都接它，不另写一份。
 #[derive(Clone, Debug, PartialEq)]
 pub enum JournalRecord {
@@ -354,7 +354,7 @@ pub enum JournalRecord {
 /// 内部是记录的有序列表，但唯一性由类型自身保证：[`Journal::insert`] 对已存在的 id
 /// **原地替换内容、保留原位置**（像 `Map.set`），新 id 追加到末尾；[`Journal::iter`] 是
 /// [`route_journal`] 的遍历顺序。合并规则（上游 `mergeRecords`：同 id 保原位、created 后
-/// 即删不留痕、旧 remove + 新 upsert → created=false）**归 Include 卡**，本类型只兜住
+/// 即删不留痕、旧 remove + 新 upsert → created=false）**归 Include 的实现**，本类型只兜住
 /// 「同 id 不会出现两条」——`route_journal` 因此不会对同一条目处理两遍。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Journal {
@@ -1050,7 +1050,7 @@ pub struct FlatMeta {
 /// `journal.ts` 的 `flatten`）。
 ///
 /// 只收有非空显式 id 的条目（对齐上游 `if (options.id)`）；同 id 出现多次时后遍历到的覆盖先
-/// 遍历到的（上游也按 Map.set 覆盖）。Include 卡的 record / merge / reconcile 应复用这里的
+/// 遍历到的（上游也按 Map.set 覆盖）。Include 的 record / merge / reconcile 应复用这里的
 /// 形状与遍历口径，不另写一份。
 pub fn flatten_meta(entries: &[EntryOptions]) -> HashMap<String, FlatMeta> {
     let mut result = HashMap::new();

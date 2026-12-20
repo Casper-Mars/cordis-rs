@@ -22,7 +22,7 @@
 //!
 //! 树构造时默认登记这个载体（[`group_factory`] 挂在 `BuiltinKind::Group` 上）；
 //! [`EntryTree::register_builtin`](crate::tree::EntryTree::register_builtin) 可以换掉它。
-//! `cordis:include` 的载体不在这里（Include 卡）。
+//! `cordis:include` 的载体不在这里（归 Include 的实现）。
 
 use std::rc::Rc;
 

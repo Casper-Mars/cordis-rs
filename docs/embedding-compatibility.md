@@ -1,6 +1,6 @@
 # 背景（后置）：外壳 - 协议 - 内核三层与 Host Ports
 
-> 状态：**后置背景，不在本项目目标内** · 2026-12-17（随 [roadmap.md](roadmap.md) v0.3 收口）
+> 状态：**后置背景，不在本项目目标内** · 2026-12-17（随 [roadmap.md](roadmap.md) v0.3 定稿）
 > 关联：[roadmap.md](roadmap.md) §8（不在范围）· [embedding-contract.md](embedding-contract.md)（内核库 API 最小契约）· [wiki/decisions.md](../wiki/decisions.md)（D6、D14）
 > 本文件原来的三层架构与 Host Ports 清单是「把 cordis-rs 做成 agent 产品」时的设想。**项目目标已收回到重写 dsh 的 Cordis V4**，本文件保留为将来产品化时的背景输入，不代表任何里程碑承诺；原文在 git 历史里。
 

@@ -1,6 +1,6 @@
 //! 选项路径 → 源位置（设计 §6.7 的 `Locate` / §8.7 的位置链三支、行为断言 S-YML-05）。
 //!
-//! `Entry::get_location(path)` 在 entry 树那张卡里；本模块给的是它能直接用的**数据层映射**：
+//! `Entry::get_location(path)` 在 entry 树的实现里；本模块给的是它能直接用的**数据层映射**：
 //! 三支各一个构造器加一档「没有位置」，[`Locator::locate`] 就是 `Locate` 的形状
 //! （[`Locate`] 类型别名：`&[PathSeg] -> Option<SourceLocation>`）。
 //!
@@ -11,7 +11,7 @@
 //! | ③ patch 内嵌 | [`Locator::patch_embedded`] | `insert` / `config` 的路径前缀下（`patch_path ++ tail ++ path`） |
 //! | — | [`Locator::runtime`] | **没有位置**：运行时改过、还没落盘的值（journal 里的改动一律无位置） |
 //!
-//! `base` / `parent_base` 都是「这份文档里那段路径」：entry 卡握着 entry 自己的位置前缀，
+//! `base` / `parent_base` 都是「这份文档里那段路径」：entry 树握着 entry 自己的位置前缀，
 //! 拼一次交给这里；三支最终都落到 [`Document::locate`] 的同一次 `seek` 上（口径只有一套）。
 //!
 //! **位置口径不在本文件**：规则正文只有一份，在设计 `docs/tech/m2-config-loader-design-v1.0.md`

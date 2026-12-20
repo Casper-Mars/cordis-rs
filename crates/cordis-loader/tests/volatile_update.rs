@@ -13,8 +13,8 @@
 //! | T-LV-06 | `t_lv_06_resolves_pending_updates_and_creates_fresh_references_after_dependency_replacement` |
 //! | T-LV-07 | 不适用：Rust 配置是 JSON 数据，没有「类实例 / 循环普通配置」的 transform 产物（上游靠 URL / 循环对象的类身份判重挂；对应的「普通值变了 → 重挂」由 T-LV-03 / T-LV-05 覆盖） |
 //! | T-LV-08 | 不适用：Rust 的配置值只有 `null`、没有 JS 的 `undefined`（`ConfigValue` / `serde_json::Value` 无 undefined；账本 S21 / D-M2-19 口径） |
-//! | T-LV-09 | 归后续 Include 卡（真实 YAML 重载 + 普通值持久化；本卡的回写形状经 `EntryChange` 与 `entry.options` 断言） |
-//! | T-LV-10 | `t_lv_10_group_reconcile_commits_volatile_children_without_remounting` 覆盖 Group 子项部分；Include 子项部分归后续 Include 卡 |
+//! | T-LV-09 | 归 Include 的实现（真实 YAML 重载 + 普通值持久化；本实现的回写形状经 `EntryChange` 与 `entry.options` 断言） |
+//! | T-LV-10 | `t_lv_10_group_reconcile_commits_volatile_children_without_remounting` 覆盖 Group 子项部分；Include 子项部分归 Include 的实现 |
 //! | T-LV-11 | `t_lv_11_commits_volatile_edits_in_place_and_retains_direct_fiber_updates` |
 //! | T-LV-12 | `t_lv_12_volatile_only_update_parses_through_the_config_hook_without_patching_the_entry_context` |
 //! | T-LV-13 | `t_lv_13_logs_an_invalid_candidate_and_keeps_references_while_other_entries_commit` |
@@ -840,7 +840,7 @@ fn t_lv_06_resolves_pending_updates_and_creates_fresh_references_after_dependenc
     assert_eq!(*before.get(), "live", "旧引用没被新提交动过");
 }
 
-/// T-LV-10（Group 子项部分；Include 子项部分归后续 Include 卡）：组 entry 的 options 更新按 id 对账
+/// T-LV-10（Group 子项部分；Include 子项部分归 Include 的实现）：组 entry 的 options 更新按 id 对账
 /// 子项 —— 只改 volatile 值的子项原地提交引用（不重挂、组行与子项同步）；普通字段变了才重挂。
 #[test]
 fn t_lv_10_group_reconcile_commits_volatile_children_without_remounting() {

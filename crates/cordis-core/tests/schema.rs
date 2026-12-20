@@ -772,7 +772,7 @@ fn s_sch_07_volatile_must_sit_on_a_fixed_object_path() {
     );
 }
 
-// ---------- S-SCH-08 derive 往返（本段没有宏 crate：手写 impl 走同一套默认方法） ----------
+// ---------- S-SCH-08 derive 往返（这里没有宏 crate：手写 impl 走同一套默认方法） ----------
 
 #[derive(Clone)]
 struct DemoConfig(Value);

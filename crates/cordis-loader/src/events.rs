@@ -9,7 +9,7 @@
 //! | `loader/patch-context` | waterfall | [`PatchContextEvent`] + `next` | 全上下文 | 重挂路径在 `Entry::update` 第 6 步（`loader/partial-dispose` 之后）包住「换覆盖表（+ 需要时 fiber.update）」；新建路径在 `Entry::init` 里 **import 成功之后、spawn 之前**（import 失败不发事件、不换表；设计 §8.1 第 6 步 / 上游 `_init`） |
 //! | `loader/partial-dispose` | emit | [`PartialDisposeEvent`] | 全上下文 | 重挂前 `active = true`；remove / `_reject` 时 `active = false` |
 //! | `loader/config-update` | emit | 无（`()`） | 全上下文 | `EntryTree::commit`（树侧变更进入 journal 前；根树不报） |
-//! | `loader/volatile-update` | emit | `Vec<ConfigPath>` | **只投所属 fiber**（`EventScope::Filtered`） | 值已提交后发一次（[`emit_volatile_update`]；第 2 段的 volatile 提交路径调它） |
+//! | `loader/volatile-update` | emit | `Vec<ConfigPath>` | **只投所属 fiber**（`EventScope::Filtered`） | 值已提交后发一次（[`emit_volatile_update`]；volatile 提交路径调它） |
 //!
 //! 三个发射约定的口径：
 //!

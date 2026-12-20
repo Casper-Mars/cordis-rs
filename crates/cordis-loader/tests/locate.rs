@@ -1,6 +1,6 @@
 //! S-YML-05：选项路径到源位置的三支（文件本身 / patch 覆盖 / patch 内嵌）+ 「运行时改过、还没落盘」无位置。
 //!
-//! Entry 树还没建（下一张卡），这里给的是 `Entry::get_location(path)` 能直接接上的数据层映射：
+//! Entry 树还没建（归 entry 树），这里给的是 `Entry::get_location(path)` 能直接接上的数据层映射：
 //! 三支各一个构造器（设计 §8.7 的位置链），`locate` 的形状就是 `Locate`，报错打 `file:line:column`。
 
 use std::rc::Rc;

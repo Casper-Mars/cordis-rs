@@ -17,7 +17,7 @@
 //! 2. **搬运只做判定、不做重挂**：dsh 的 `loader/patch-context` 在换表后把 `reflect.store` 里的
 //!    实现从旧 label 搬到新 label。Rust 的 `Impl` 在 `provide` 时钉住标签（K2），没有换键的
 //!    接缝，所以 M2 的等价物是「按 (旧 label, 新 label) 对每个服务名做一次搬运判定」：**旧标签上
-//!    确有实现（本卡搬不走）且标签变了** 时记一条 `expected service <name> to be implemented` 的
+//!    确有实现（当前实现搬不走）且标签变了** 时记一条 `expected service <name> to be implemented` 的
 //!    warn（dsh 的同一句文案）。上游 `isolate.ts:110-117` 的条件是「该符号在 store 里有实现、但
 //!    那条实现的 fiber 缺失（拿不到 delimiter、搬不了）」——Rust 没有 fiber 缺失这一态，M2 近似成
 //!    「旧标签上有实现、搬不走」；**没人 provide 过的服务不告警**（上游在 `!impl` 时直接

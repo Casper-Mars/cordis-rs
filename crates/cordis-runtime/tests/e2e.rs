@@ -17,7 +17,7 @@
 //! label 进 `Realms`）；T-RELOAD-04 的精确形状（后一层 patch 命中前一层 `insert` 的行）与「组内多行共享
 //! 同一个 realm」由 `crates/cordis-loader/tests/include.rs` 的既有用例覆盖
 //! （`a_later_patch_layer_can_configure_or_disable_a_row_an_earlier_layer_inserted` /
-//! `a_group_in_the_included_file_shares_one_isolate_realm_between_its_rows`）—— 本卡的两条 patch 按卡片
+//! `a_group_in_the_included_file_shares_one_isolate_realm_between_its_rows`）—— 本次的两条 patch 按验收
 //! 要求是「一条 insert + 一条按 id 覆盖已有行」，不把后一层指向前一层插入的行。
 
 use std::cell::{Cell, RefCell};
