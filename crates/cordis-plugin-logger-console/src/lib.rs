@@ -117,9 +117,9 @@ pub struct ConsoleConfig {
     pub colors: bool,
     /// 正文每一行的折断宽度（字符数）；缺省 10240。`0` 表示不折断。
     ///
-    /// 与内核的关系：`Message::content` 已由内核按 `DEFAULT_MAX_LENGTH`（10240）折断过（K13-B4），
-    /// 渲染器只在它之上再折小——**有效折宽 = `min(10240, max_length)`**，配比 10240 更大的值
-    /// 不会把已被内核折开的地方拼回去（不产生额外效果）。
+    /// 与内核的关系：`Message::content` 已由内核按 `DEFAULT_MAX_LENGTH`（10240）折断过（K13-B4）；
+    /// 渲染时实际折宽**夹到 `min(10240, max_length)`**（宿主手造的更长行也按这个有效折宽折），
+    /// 配比 10240 更大的值等价于 10240（不会把已被内核折开的地方拼回去）。
     pub max_length: usize,
     /// 该出口的级别阈值（`ExporterLevels{default, named}`）；缺省空表。
     pub levels: ExporterLevels,
@@ -362,8 +362,10 @@ impl ConsoleExporter {
     /// - 名字标签：`label.width` 对齐（`Left` 补尾空格、`Right` 补前空格）+ `label.margin` 个空格；
     /// - `show_diff = true` 且 `previous_ts_millis` 为 `Some` 时，正文前插 `+<间隔>ms`
     ///   （`message.ts_millis` 与上一时间之差，饱和到 0）；
-    /// - 正文：保留行结构，每行按 `min(DEFAULT_MAX_LENGTH, max_length)` 个字符折断（残留进续行）；
-    ///   第 2 行起缩进到正文起始列（空行不缩进）。
+    /// - 正文：保留行结构，每行按 `min(DEFAULT_MAX_LENGTH, max_length)` 个字符折断（残留进续行；
+    ///   有效折宽在实现里就是 `config.max_length.min(DEFAULT_MAX_LENGTH)`——内核产出的 `content`
+    ///   已按 10240 折过，宿主手造的更长行也按同一有效折宽折）；第 2 行起缩进到正文起始列
+    ///   （空行不缩进）。
     ///
     /// 每段以单个空格相接（名字标签自己的 `margin` 另算）；续行缩进的列数按可见字符算
     /// （ANSI 转义不计宽）。「上一条」的记账（`last_ts` 的读写）只在
@@ -426,9 +428,11 @@ impl ConsoleExporter {
             visible += 1;
         }
 
-        // 正文：保留行结构；每行按 max_length 折断；续行（非空）缩进到正文起始列。
+        // 正文：保留行结构；每行按 min(DEFAULT_MAX_LENGTH, max_length) 折断（与内核 content 的上限
+        // 一致：内核按 10240 折过，宿主手造的更长行也不超过这个有效折宽）；续行（非空）缩进到正文起始列。
         let indent = " ".repeat(visible);
-        let broken = break_lines(&message.content, config.max_length);
+        let fold = config.max_length.min(DEFAULT_MAX_LENGTH);
+        let broken = break_lines(&message.content, fold);
         for (index, line) in broken.split('\n').enumerate() {
             if index > 0 {
                 out.push('\n');

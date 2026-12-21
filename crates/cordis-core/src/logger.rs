@@ -428,10 +428,10 @@ impl Logger {
         let content = break_lines(&body_text(&body), DEFAULT_MAX_LENGTH);
         // 1) 宿主 sink（M1 路径）：固定投影成 LogRecord；sink 失败只丢这一条（设计 §5.1）。
         //
-        // 方案 §8.2 第 2 步把全局阈值门写在 sink 之前，但 §6.2 要求「宿主 sink 收到的记录条数
-        // 与今天相同（全局阈值仍是同一处判）」——M1/M2 的 loader debug 断言依赖直接装 sink
-        // 时不筛：所以这一路留在门之前，阈值仍由 Runtime 的 `threshold_sink` 判（Leader 已记
-        // 为方案勘误；代码口径以本注释与 §6.2 为准）。
+        // 口径依据方案 §6.2 的「M1 的兼容形状」：宿主 sink 收到的记录条数与今天相同（全局阈值
+        // 仍是同一处判，即 Runtime 装的 `threshold_sink`）——M1/M2 的 loader debug 断言依赖
+        // 「直接装 sink 时不过滤」。所以宿主 sink 这一路留在全局阈值门之前，门只作用于 exporter
+        // 扇出与环 buffer（方案 §8.2 第 2 步的文字顺序与此不同；实现按 §6.2 的兼容口径）。
         let sink = self.kernel.log_sink.borrow().clone();
         if let Some(sink) = &sink {
             let record = LogRecord {

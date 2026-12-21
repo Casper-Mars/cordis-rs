@@ -464,7 +464,7 @@
 | K13-B2 | `k13_b2_message_carries_fiber_uid` | 同上 |
 | K13-B3 | `k13_b3_named_level_beats_exporter_default` | 同上 |
 | K13-B4 | `k13_b4_content_is_truncated_per_line`、`k13_b4_error_body_carries_causes` | 同上 |
-| K13-B5 | `k13_b5_exporter_registration_is_an_effect`（AC-05 的同一判定） | 同上 |
+| K13-B5 | `k13_b5_exporter_registration_is_an_effect`、`exporter_registration_is_rejected_after_dispose`（AC-05 的同一判定 + 卸载期注册被拒） | 同上 |
 | K13-B6 | `k13_b6_history_keeps_the_last_1000_messages` | 同上 |
 | K13-B7 | `k13_b7_error_body_follows_the_source_chain` | 同上 |
 | O1-B1 | `o1_b1_console_exporter_registers_itself` | `crates/cordis-plugin-logger-console/tests/console.rs` |
