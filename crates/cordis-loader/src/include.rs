@@ -147,23 +147,26 @@ impl FileKind {
 }
 
 /// Include 的配置（设计 §9.3）：`path` 必填；`initial` / `patches` / `enable_logs` 可缺省。
+///
+/// `pub(crate)` 只给组合导出（[`crate::compose`]）用：它跟 `cordis:include` 行时读的就是这
+/// 一份解析结果（`path` 与 `patches`），不另写一份「include 配置长什么样」。
 #[derive(Clone, Debug)]
-struct IncludeConfig {
+pub(crate) struct IncludeConfig {
     /// 相对 `base_url` 解析的文件路径。
-    path: String,
-    /// 只在文件缺失时用的初始 entry 列表。
-    initial: Option<Vec<EntryOptions>>,
+    pub(crate) path: String,
+    /// 只在文件缺失时用的初始 entry 列表（组合导出不读：缺文件不写盘）。
+    pub(crate) initial: Option<Vec<EntryOptions>>,
     /// 叠在文件上的 patch 列表（构造时 `ensure_insert_ids`，每次切树都重放）。
-    patches: Vec<PatchOptions>,
+    pub(crate) patches: Vec<PatchOptions>,
     /// 子树日志开关（缺省继承父树）。
-    enable_logs: Option<bool>,
+    pub(crate) enable_logs: Option<bool>,
 }
 
 impl IncludeConfig {
     /// 从载体配置值解析（`path` 字符串、`initial` 数组、`patches` 数组、`enable_logs` 布尔）。
     ///
     /// `enable_logs` 缺省时认上游的 camelCase 写法 `enableLogs`（同一含义的别名）。
-    fn validate(raw: &Value) -> Result<Self, CordisError> {
+    pub(crate) fn validate(raw: &Value) -> Result<Self, CordisError> {
         let Value::Object(object) = raw else {
             return Err(CordisError::new(
                 ErrorCode::ConfigInvalid,
@@ -274,7 +277,10 @@ pub struct ConfigFileError {
 
 impl ConfigFileError {
     /// 读失败（`FileStore` 的错误；没有源位置，issues 为空）。
-    fn read(path: &Path, cause: Option<String>) -> Self {
+    ///
+    /// `pub(crate)`：组合导出（[`crate::compose`]）的读链复用同一条构造，读失败的形状与
+    /// include 插件完全一致。
+    pub(crate) fn read(path: &Path, cause: Option<String>) -> Self {
         Self {
             stage: ConfigStage::Read,
             path: path.display().to_string(),
@@ -768,55 +774,15 @@ impl Include {
     }
 
     /// 解析 + 形状校验（§8.3 的 `_read` 第 2 / 3 步）：顶层数组、条目对象（含 group 子条目）。
+    ///
+    /// 与组合导出（[`crate::compose`]，API-27）共用同一份外壳 [`parse_entry_file`]——「读一份
+    /// 配置」这件事只有一份实现（L13-B1；方案 §1.3.2 允许两处外壳，这里直接共用）。
     fn parse_content(
         &self,
         filename: &str,
         content: &str,
     ) -> Result<(Vec<EntryOptions>, Document), ConfigFileError> {
-        let document = match parse_entry_yaml(filename, content) {
-            Ok(Some(document)) => document,
-            Ok(None) => {
-                return Err(ConfigFileError::validate(
-                    filename,
-                    vec![ConfigIssue {
-                        message: "config file must be a top-level array".to_owned(),
-                        location: at(filename, 1, 1),
-                    }],
-                ));
-            }
-            Err(error) => return Err(ConfigFileError::parse(filename, &error)),
-        };
-        let ConfigValue::Array(items) = document.value() else {
-            let location = document.locate(&[]).unwrap_or_else(|| at(filename, 1, 1));
-            return Err(ConfigFileError::validate(
-                filename,
-                vec![ConfigIssue {
-                    message: "config file must be a top-level array".to_owned(),
-                    location,
-                }],
-            ));
-        };
-        let mut invalid = Vec::new();
-        find_invalid_entries(items, &mut Vec::new(), &mut invalid);
-        if !invalid.is_empty() {
-            let issues = invalid
-                .into_iter()
-                .map(|path| {
-                    let location = document.locate(&path).unwrap_or_else(|| at(filename, 1, 1));
-                    ConfigIssue {
-                        message: "entry must be an object".to_owned(),
-                        location,
-                    }
-                })
-                .collect();
-            return Err(ConfigFileError::validate(filename, issues));
-        }
-        let data = items
-            .iter()
-            .cloned()
-            .map(EntryOptions::from_value)
-            .collect();
-        Ok((data, document))
+        parse_entry_file(filename, content)
     }
 
     /// 给匿名条目分配 id（`_assignIds`）：显式 id（文件行 + patch 的 `insert`）与已挂载的 entry
@@ -1309,7 +1275,9 @@ fn loader_warn(ctx: &Context) -> Warn {
 }
 
 /// `Warn` 的 `%C` / `%s` / `%d` 占位按顺序填字段（dsh 的格式化文案沿用过来）。
-fn format_warn(message: &str, fields: &[&str]) -> String {
+///
+/// `pub(crate)`：组合导出把 `apply_patches` 的告警收进 `Composition.warnings` 时用同一条格式化。
+pub(crate) fn format_warn(message: &str, fields: &[&str]) -> String {
     let mut out = String::with_capacity(message.len());
     let mut fields = fields.iter();
     let mut chars = message.chars().peekable();
@@ -1334,6 +1302,62 @@ fn format_warn(message: &str, fields: &[&str]) -> String {
         }
     }
     out
+}
+
+/// 解析 + 形状校验一份配置文件（`parse_entry_yaml` → 顶层数组 → 条目对象，含 group 子条目）。
+///
+/// 两个调用方共用**这一份**外壳：Include 的读链（[`Include::parse_content`]）与组合导出
+/// （[`crate::compose::compose_entry`]，API-27 / L13）。`!!js` 走 `config.expression_unsupported`
+/// （错误码来自 [`crate::yaml::YamlError::error_code`]），其余解析 / 形状失败走
+/// `loader.config_file` 的 `parse` / `validate` 两支；每条 issue 都带 1 基行列。
+pub(crate) fn parse_entry_file(
+    filename: &str,
+    content: &str,
+) -> Result<(Vec<EntryOptions>, Document), ConfigFileError> {
+    let document = match parse_entry_yaml(filename, content) {
+        Ok(Some(document)) => document,
+        Ok(None) => {
+            return Err(ConfigFileError::validate(
+                filename,
+                vec![ConfigIssue {
+                    message: "config file must be a top-level array".to_owned(),
+                    location: at(filename, 1, 1),
+                }],
+            ));
+        }
+        Err(error) => return Err(ConfigFileError::parse(filename, &error)),
+    };
+    let ConfigValue::Array(items) = document.value() else {
+        let location = document.locate(&[]).unwrap_or_else(|| at(filename, 1, 1));
+        return Err(ConfigFileError::validate(
+            filename,
+            vec![ConfigIssue {
+                message: "config file must be a top-level array".to_owned(),
+                location,
+            }],
+        ));
+    };
+    let mut invalid = Vec::new();
+    find_invalid_entries(items, &mut Vec::new(), &mut invalid);
+    if !invalid.is_empty() {
+        let issues = invalid
+            .into_iter()
+            .map(|path| {
+                let location = document.locate(&path).unwrap_or_else(|| at(filename, 1, 1));
+                ConfigIssue {
+                    message: "entry must be an object".to_owned(),
+                    location,
+                }
+            })
+            .collect();
+        return Err(ConfigFileError::validate(filename, issues));
+    }
+    let data = items
+        .iter()
+        .cloned()
+        .map(EntryOptions::from_value)
+        .collect();
+    Ok((data, document))
 }
 
 /// 位置兜底（空文档 / 文档里查不到路径时用 1:1）。
@@ -1375,7 +1399,9 @@ fn find_invalid_entries(
 }
 
 /// 在文件行（含 group 子行）里按 id 找值路径（上游的 `findEntry`）：解析文档的 `locate` 用。
-fn find_entry_path(entries: &[EntryOptions], id: &str) -> Option<Vec<PathSeg>> {
+///
+/// `pub(crate)`：组合导出（[`crate::compose`]）给选项校验失败补 1 基行列时用同一份查法。
+pub(crate) fn find_entry_path(entries: &[EntryOptions], id: &str) -> Option<Vec<PathSeg>> {
     let mut prefix = Vec::new();
     walk_entries(entries, id, &mut prefix)
 }

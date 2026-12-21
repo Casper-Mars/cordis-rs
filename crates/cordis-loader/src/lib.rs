@@ -45,6 +45,14 @@
 //!   （[`loader::LOADER_KEY`]），观察面 `snapshot / entry / locate / tasks / await_ready`，以及
 //!   **await 拦截**（`inject: { loader: { await: true } }` → [`loader::LoaderIntercept`]：`tasks()` 非空时
 //!   依赖方保持 `Pending`，`await_ready()` 等空后唤醒并收敛）；
+//! - [`compose`]（API-27；L13 / AC-12 / AC-13）：库级组合导出 [`compose::compose_entry`]——吃一份根 entry
+//!   的选项 + 注入的 file store + base，吐一张打平的 [`compose::Composition`]（前序 entry 清单、
+//!   `config` 已叠完该 include 的 patch 层、`disabled` 沿父链算好、每行记 [`compose::EntryOrigin`]）。
+//!   **不启动树**（只调 [`fs::FileStore::read`]、不建 Context、不调 [`resolve::PluginResolver`]）；
+//!   解析 / 校验 / patch 层叠 / id 分配走 M2 已交付的同一批函数（读一份配置的外壳
+//!   `include::parse_entry_file` 与 Include 读链共用）；`!!js` 按 [`yaml::YamlError`] 的
+//!   `config.expression_unsupported` 报错带文件与 1 基行列，include 递归成环报
+//!   [`cordis_core::ErrorCode::LoaderComposeCycle`]（`loader.compose_cycle`，M3 的加性码）；
 //! - [`patch`]（API-23）：patch 组合算法唯一一份实现——[`patch::apply_patches`]（L13 的
 //!   [`patch::apply_entry_patches`] 是它的再导出）、归属索引 [`patch::PatchIndex`] / [`patch::EntryOwner`]、
 //!   [`patch::PatchResult`] 唯一产出、[`patch::ensure_ids`] / [`patch::ensure_insert_ids`] 与
@@ -71,6 +79,8 @@
 //!   位置）、`name` 解析不到走 `loader.module_not_found`（[`entry::Entry::last_error`]）、
 //!   `!!js` / 解析失败走 `config.expression_unsupported` / `loader.config_file`
 //!   （[`yaml::YamlError::error_code`]）；树操作错误经 `From<TreeError> for CordisError` 上抛。
+//!   组合导出（M3）另加**一个**码：`loader.compose_cycle`（include 递归成环，[`compose::ComposeError`]）；
+//!   既有的五个码与既有 `as_str()` 一个字不改。
 //! - **更新判定 / volatile 提交 / 回写 / reload 日志**（§8.2、K11、L12）：更新判定与 volatile 提交
 //!   在 [`entry::Entry::update`] / `entry::Entry::commit_volatile`；回写（`internal/commit`）与
 //!   reload 日志（`internal/update`）是 [`loader`] 装上时注册的两组监听。值校验错误的源位置由
@@ -89,6 +99,7 @@
 // 本 crate 只做纯数据与注入接缝，不碰裸指针。
 #![forbid(unsafe_code)]
 
+pub mod compose;
 pub mod emit;
 pub mod entry;
 pub mod events;
