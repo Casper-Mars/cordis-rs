@@ -51,6 +51,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "cordis-plugin-timer"
+version = "0.1.0"
+dependencies = [
+ "cordis-core",
+ "serde_json",
+]
+
+[[package]]
 name = "cordis-runtime"
 version = "0.1.0"
 dependencies = [

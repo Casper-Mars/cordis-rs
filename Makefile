@@ -1,9 +1,9 @@
 # 给人用的 Makefile：agent 直接跑 cargo（项目开发容器里没有 make，也不需要它）。
 #
 #   make lint-wiki   wiki 自检（与仓库原有门一致）
-#   make check-deps  依赖边界门：§5.2 三条 tree + M3 的 logger-console tree（core / cordis-core-macros /
-#                    loader / cordis-plugin-logger-console 无 tokio 与 fs crate）+ §9.1 的
-#                    std::fs / std::process / std::net 只在 runtime
+#   make check-deps  依赖边界门：§5.2 三条 tree + M3 的插件包 tree 两条（core / cordis-core-macros /
+#                    loader / cordis-plugin-logger-console / cordis-plugin-timer 无 tokio 与 fs crate）
+#                    + §9.1 的 std::fs / std::process / std::net 只在 runtime
 #   make build / test / fmt / fmt-check / clippy / doc
 #   make lint        静态门合集：wiki + rustfmt + clippy + doc
 #   make ci          lint + check-deps 之后再 build + test（与 .github/workflows/ci.yml 同序）
@@ -41,7 +41,7 @@ doc:
 lint-wiki:
 	bash scripts/lint-wiki.sh
 
-## check-deps: 依赖边界断言（§5.2 三条 tree + M3 的 logger-console tree + §9.1 的 std::fs/std::process/std::net grep 一条）
+## check-deps: 依赖边界断言（§5.2 三条 tree + M3 的 plugin tree 两条（logger-console / timer）+ §9.1 的 std::fs/std::process/std::net grep 一条）
 check-deps:
 	bash scripts/check-deps.sh
 

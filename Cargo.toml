@@ -6,6 +6,7 @@ members = [
     "crates/cordis-loader",
     "crates/cordis-plugin-logger-console",
     "crates/cordis-runtime",
+    "crates/cordis-plugin-timer",
 ]
 
 [workspace.package]
