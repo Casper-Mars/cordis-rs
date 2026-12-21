@@ -23,6 +23,10 @@
 //! ## 幂等与已知边界
 //!
 //! - 同一份 store 内容 + 同一份 root → 同一结果：除**匿名行**的 id 之外没有别的随机来源。
+//! - **生效 disabled 的 `cordis:include` 行不递归**：挂载侧该 entry 的载体插件不被装配
+//!   （`crate::entry::Entry::init` 先看 `disabled()`），所以它不读文件、不建子树；导出也不读、不展开 ——
+//!   这一行本身仍在表里（`disabled = true`），它文件里的行一行都不在。。「沿父链 disabled」同样适用
+//!   （include 行挂在一个被 disable 的 group 下面）。
 //! - **匿名行（配置里没写 `id`）的 id 是导出期分配的**（走 `ensure_ids`），与挂载期
 //!   （`AnonymousIds` 的复用表）不保证相同 —— 这是 D-M3-13 写进契约的已知边界：这类行在
 //!   [`Composition::warnings`] 里标成 `assigned at export time`，AC-12 的 fixture 只用显式 id。
@@ -449,6 +453,14 @@ impl Composer<'_> {
             )?;
         }
         if row.name() == Some(CORDIS_INCLUDE) {
+            // **生效 disabled 的 include 行不递归**：挂载侧 `Entry::init` 先看 `disabled()`，为真就
+            // 直接返回 —— 载体插件不装配，于是不读它的文件、不建子树（子行一行都不在表里，文件也不
+            // 被读）。导出照样不读、不展开，这样 `entries` / `files` / `warnings` 与挂载侧一并对齐
+            // （AC-12 的那一条形状）。这里的 `disabled` 是**沿父链算好的生效值**：include 行自己
+            // `disabled: true`、或者它挂在一个被 disable 的 group 下面，都走这一支。
+            if disabled {
+                return Ok(None);
+            }
             return self
                 .include_subtree(&scope.path, row, &scope.filename, full_id, inherited)
                 .map(Some);

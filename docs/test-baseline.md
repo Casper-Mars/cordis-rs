@@ -258,6 +258,8 @@
 | T-DUMP-06 | 已映射（M2 的 `include.rs` 用例）+ M3 侧的同一批失败路径：`compose_failure_paths_follow_the_table`（顶层不是数组 / 条目不是对象 → `loader.config_file` 带位置、选项非法 → `loader.entry_invalid` + `issues`、include 文件读不到 → `loader.config_file` 且 `issues[0]` 以 `stage=read:` 开头、没有 `location`）、一行的 id 撞上自己的祖先 group 行 → `loader.entry_invalid`（`compose_rejects_a_row_whose_id_is_its_own_ancestor`）、成环 → `loader.compose_cycle`（`compose_cycle_reports_the_additive_error_code_with_the_path_chain`） | 不移植（D14） |
 
 > 已知边界（D-M3-13）：匿名行的 id 是**导出期分配**的（与挂载期的 `AnonymousIds` 复用表不保证相同），这类行进 `Composition.warnings`；对拍的 fixture 只用显式 id 的行。
+>
+> 对拍 fixture 覆盖的形状（AC-12）：patch 插入的行、include 里的行、group 子行、沿父链 disabled 的行，以及**生效 disabled 的 include 行**（挂载侧载体不被装配 → 两侧都不读它的文件、都不展开它的子表：`compose_does_not_expand_a_disabled_include_row` + `l13_b2_composition_matches_the_mounted_tree`）。
 
 
 ### 3.4 Include 持久化与 patch 写出

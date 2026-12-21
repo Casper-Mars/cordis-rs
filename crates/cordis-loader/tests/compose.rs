@@ -33,6 +33,8 @@ use serde_json::{json, Value};
 const ROOT_FILE: &str = "/proj/cordis.yml";
 /// 被嵌套 include 的文件。
 const SUB_FILE: &str = "/proj/sub.yml";
+/// 被一条 **disabled 的 include 行**指着的文件（挂载侧不读它、导出也不读它）。
+const OFF_FILE: &str = "/proj/off.yml";
 
 /// 根配置文件的内容：一条插件行（带 isolate）、一个 group（两条子行，一条 disabled）、一个
 /// **被 disable 的 group**（一条子行：沿父链算 disabled 那一支）、一条嵌套 include 行（带两行
@@ -67,6 +69,15 @@ fn root_file() -> String {
         "      name: ./demo-plugin",
         "      config:",
         "        value: 4",
+        "- id: offinc",
+        "  name: cordis:include",
+        "  disabled: true",
+        "  config:",
+        "    path: ./off.yml",
+        "    patches:",
+        "      - id: ghost-in-off",
+        "        config:",
+        "          value: 99",
         "- id: child",
         "  name: cordis:include",
         "  config:",
@@ -101,6 +112,24 @@ fn sub_file() -> String {
         "      name: ./demo-plugin",
         "      config:",
         "        value: 11",
+        "",
+    ]
+    .join("\n")
+}
+
+/// disabled 的 include 行指着的文件：挂载侧不读它（载体插件不被装配），导出也不该读。
+fn off_file() -> String {
+    [
+        "- id: off-leaf",
+        "  name: ./demo-plugin",
+        "  config:",
+        "    value: 5",
+        "- id: off-grp",
+        "  name: cordis:group",
+        "  group: true",
+        "  config:",
+        "    - id: off-grp-inner",
+        "      name: ./demo-plugin",
         "",
     ]
     .join("\n")
@@ -255,6 +284,7 @@ impl FileStore for RecordingStore {
 fn with_fixture_files(store: &MemoryFileStore) {
     store.set_file(PathBuf::from(ROOT_FILE), root_file());
     store.set_file(PathBuf::from(SUB_FILE), sub_file());
+    store.set_file(PathBuf::from(OFF_FILE), off_file());
 }
 
 fn compose_fixture() -> (MemoryFileStore, Composition) {
@@ -420,6 +450,7 @@ fn l13_b2_composition_matches_the_mounted_tree() {
     fx.register("/proj/demo-plugin");
     fx.file(ROOT_FILE, &root_file());
     fx.file(SUB_FILE, &sub_file());
+    fx.file(OFF_FILE, &off_file());
     let root = EntryOptions::from_json(&root_options());
 
     // 一边：库级组合导出（不建 Context、不建树）
@@ -478,6 +509,7 @@ fn l13_b2_composition_matches_the_mounted_tree() {
         "loader:added-top",
         "loader:offgrp",
         "loader:offchild",
+        "loader:offinc",
         "loader:child",
         "loader:child:sub-a",
         "loader:child:sub-grp",
@@ -486,6 +518,29 @@ fn l13_b2_composition_matches_the_mounted_tree() {
     ] {
         assert!(composed.contains_key(id), "表里应有 {id}");
     }
+    // 生效 disabled 的 include 行不展开（第 3 轮 Tester 打回的那一条形状）：两侧都没有它文件里的行。
+    assert!(
+        !composed.keys().any(|id| id.starts_with("loader:offinc:")),
+        "disabled 的 include 行走文件里的行不该在表里：{composed_ids:?}"
+    );
+    assert!(
+        tree.resolve("loader:offinc:off-leaf").is_err(),
+        "挂载侧也没建那棵子树（载体不被装配）"
+    );
+    assert!(
+        !composition
+            .files
+            .iter()
+            .any(|path| path == Path::new(OFF_FILE)),
+        "那个文件两侧都没被读：{:?}",
+        composition.files
+    );
+    assert!(
+        mounted.len() == tree.entries().len(),
+        "tree.entries() 没有重复 id（{} 行 vs {} 个键），BTreeMap 比较不折叠",
+        tree.entries().len(),
+        mounted.len()
+    );
     // 挂载侧不是空转：没被 disable 的行真的起了 fiber（名称解析得到、插件 apply 过）。
     for id in [
         "loader:demo",
@@ -501,7 +556,7 @@ fn l13_b2_composition_matches_the_mounted_tree() {
         assert!(entry.fiber().is_some(), "{id} 应该起了 fiber");
         assert!(entry.error().is_none(), "{id} 不该有启动错误");
     }
-    for id in ["loader:off", "loader:offchild"] {
+    for id in ["loader:off", "loader:offchild", "loader:offinc"] {
         let disabled = tree.resolve(id).expect("disabled row is mounted");
         assert!(disabled.fiber().is_none(), "{id} 不起 fiber");
         assert!(disabled.disabled(), "{id} 在挂载树上也判 disabled");
@@ -922,6 +977,7 @@ fn compose_output_shape_matches_the_model() {
             "loader:added-top",
             "loader:offgrp",
             "loader:offchild",
+            "loader:offinc",
             "loader:child",
             "loader:child:sub-a",
             "loader:child:sub-grp",
@@ -954,6 +1010,10 @@ fn compose_output_shape_matches_the_model() {
     assert_eq!(
         row(&composition, "loader:offchild").parent.as_deref(),
         Some("loader:offgrp")
+    );
+    assert_eq!(
+        row(&composition, "loader:offinc").parent.as_deref(),
+        Some("loader")
     );
     assert_eq!(
         row(&composition, "loader:added-top").parent.as_deref(),
@@ -1015,6 +1075,25 @@ fn compose_output_shape_matches_the_model() {
     assert!(
         row(&composition, "loader:offchild").disabled,
         "group 的子行沿父链算成 disabled"
+    );
+    assert!(
+        row(&composition, "loader:offinc").disabled,
+        "disabled 的 include 行自己进表（disabled = true）"
+    );
+    assert!(
+        !composition
+            .entries
+            .iter()
+            .any(|row| row.id.starts_with("loader:offinc:")),
+        "但它的文件不展开（挂载侧载体不被装配）"
+    );
+    assert!(
+        !composition
+            .warnings
+            .iter()
+            .any(|warning| warning.message.contains("ghost-in-off")),
+        "它的 patch 也不跑（没读文件 → 不会有 patch 未命中的告警）：{:?}",
+        composition.warnings
     );
     assert!(!row(&composition, "loader:child:sub-a").disabled);
 
@@ -1152,37 +1231,81 @@ fn compose_rejects_a_row_whose_id_is_its_own_ancestor() {
     );
 }
 
-/// include 行自己被 disable 时，它文件里的行沿父链继承 disabled（与 `Entry::disabled` 同口径）。
+/// **生效 disabled 的 `cordis:include` 行不递归**：挂载侧那条 entry 的载体插件不被装配
+/// （\`Entry::init\` 先看 \`disabled()\`），于是它不读文件、不建子树；导出也照样不读、不展开——
+/// 这一行自己仍在表里（\`disabled = true\`），它文件里的行一行都不在表里，\`files\` 也不记那个文件。
+///
+/// 「生效」两字包括沿父链：include 行挂在一个被 disable 的 group 下面同样算。
+/// 两条支路都断言与挂载侧的行表逐项相等（AC-12 的那一条形状）。
 #[test]
-fn compose_inherits_disabled_from_a_disabled_include_row() {
+fn compose_does_not_expand_a_disabled_include_row() {
+    let source = [
+        "- id: off-inc",
+        "  name: cordis:include",
+        "  disabled: true",
+        "  config:",
+        "    path: ./sub.yml",
+        "- id: off-grp",
+        "  name: cordis:group",
+        "  group: true",
+        "  disabled: true",
+        "  config:",
+        "    - id: off-inc-in-grp",
+        "      name: cordis:include",
+        "      config:",
+        "        path: ./sub.yml",
+        "",
+    ]
+    .join("\n");
     let store = MemoryFileStore::new();
-    store.set_file(SUB_FILE, "- id: leaf\n  name: ./demo-plugin\n- id: sub-grp\n  name: cordis:group\n  group: true\n  config:\n    - id: sub-inner\n      name: ./demo-plugin\n");
-    let composition = compose_entry(
-        &store,
-        Path::new(ROOT_FILE),
-        &EntryOptions::from_json(&json!({
-            "id": "loader",
-            "name": "cordis:include",
-            "disabled": true,
-            "config": {"path": "./sub.yml"}
-        })),
-    )
-    .expect("compose");
+    store.set_file(ROOT_FILE, &source);
+    store.set_file(SUB_FILE, sub_file());
+    let composition = compose_entry(&store, Path::new(ROOT_FILE), &plain_root()).expect("compose");
+
+    let ids: Vec<&str> = composition
+        .entries
+        .iter()
+        .map(|row| row.id.as_str())
+        .collect();
+    assert_eq!(
+        ids,
+        vec![
+            "loader",
+            "loader:off-inc",
+            "loader:off-grp",
+            "loader:off-inc-in-grp"
+        ],
+        "两条 disabled 的 include 行都不展开（文件里的行一行都不在表里）"
+    );
+    assert!(row(&composition, "loader:off-inc").disabled);
     assert!(
-        row(&composition, "loader").disabled,
-        "include 行自己 disabled"
+        row(&composition, "loader:off-inc-in-grp").disabled,
+        "沿父链（被 disable 的 group）也算生效 disabled"
+    );
+    assert_eq!(
+        composition.files,
+        vec![PathBuf::from(ROOT_FILE)],
+        "两条 include 行都不读文件：sub.yml 一次都没被读"
+    );
+
+    // 挂载侧的表一致：只有那四行，两棵子树根本没建。
+    let fx = Fixture::new(ROOT_FILE);
+    fx.register("/proj/demo-plugin");
+    fx.file(ROOT_FILE, &source);
+    fx.file(SUB_FILE, &sub_file());
+    let tree = fx.mount(&plain_root_json());
+    let mut mounted: Vec<String> = tree.entries().iter().map(|entry| entry.id()).collect();
+    mounted.sort();
+    let mut composed: Vec<String> = ids.iter().map(|id| (*id).to_owned()).collect();
+    composed.sort();
+    assert_eq!(composed, mounted, "挂载侧的行表就是这四行");
+    assert!(
+        tree.resolve("loader:off-inc:sub-a").is_err(),
+        "子树没建（载体不被装配）"
     );
     assert!(
-        row(&composition, "loader:leaf").disabled,
-        "文件里的行沿父链继承"
-    );
-    assert!(
-        !row(&composition, "loader:sub-grp").disabled,
-        "group 行恒 false（即使父链上有 disabled）"
-    );
-    assert!(
-        row(&composition, "loader:sub-inner").disabled,
-        "group 的子行也沿父链继承（经过 group 行的 disabled 选项）"
+        tree.resolve("loader:off-inc-in-grp:sub-a").is_err(),
+        "沿父链 disabled 的那条也一样"
     );
 }
 
