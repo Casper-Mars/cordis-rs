@@ -16,6 +16,9 @@
 //! | 停用的行 → `to = Disabled`（不是错误） | `reload_entry_skips_a_disabled_entry`、`reload_entry_skips_an_entry_disabled_along_the_parent_chain` |
 //! | spawn 失败 → `current` 带错误、不留半卸载 | `reload_entry_records_a_spawn_failure_without_leaving_the_tree_half_unloaded` |
 //! | 子树（include）前缀 id 的重装与完整 id 记账 | `reload_entry_reports_the_full_id_of_a_subtree_entry` |
+//! | 重装期间的可观察面（`loader/partial-dispose` 的 `active` + `loader/patch-context` 的顺序） | `reload_entry_emits_partial_dispose_and_patch_context` |
+//! | 没卸就什么事件都不发（停用的行 / 取产物失败） | `reload_entry_emits_nothing_when_it_does_not_unload` |
+//! | group 载体行重装 = 重跑载体、子项重建（契约已知边界） | `reload_entry_remounts_a_group_carrier_and_rebuilds_its_children` |
 
 use std::cell::{Cell, RefCell};
 use std::future::Future;
@@ -24,8 +27,11 @@ use std::pin::pin;
 use std::rc::Rc;
 use std::task::{Context as TaskContext, Poll, Waker};
 
-use cordis_core::{Context, CordisError, ErrorCode, Fiber, FiberState, LocalBoxFuture, Plugin};
-use cordis_loader::entry::EntryOptions;
+use cordis_core::{
+    Context, CordisError, ErrorCode, Fiber, FiberState, Hook, LocalBoxFuture, Plugin,
+};
+use cordis_loader::entry::{Entry, EntryOptions};
+use cordis_loader::events::{self, PartialDisposeEvent, PatchContextEvent};
 use cordis_loader::observer::EntryPhase;
 use cordis_loader::resolve::{plugin_factory, PluginFactory, StaticResolver};
 use cordis_loader::tree::{
@@ -666,5 +672,227 @@ fn reload_entry_reports_the_full_id_of_a_subtree_entry() {
     assert_eq!(
         parent.resolve("inner").expect("owner").snapshot().phase(),
         EntryPhase::Active
+    );
+}
+
+// ---------- 重装期间的可观察面（M1 的回归网） ----------
+
+/// 一次 `loader/partial-dispose` 的记账：`(entry id, active, legacy 的 config)`。
+type PartialRecord = (String, bool, Option<Value>);
+
+/// 重装的可观察面：`loader/partial-dispose`（`active = true`、`legacy` = 当前选项）与
+/// `loader/patch-context` 各发一次、顺序是「先部分释放、再上下文补丁」，然后旧实例真被卸、新实例装
+/// 一次。`PartialDisposeEvent::active` 是「重挂前」的唯一取值口（`PatchContextEvent` 只带 entry；
+/// `alive = false` 是 `init` 那条路径内部给 `patch_context` 的参数）。
+#[test]
+fn reload_entry_emits_partial_dispose_and_patch_context() {
+    let root = Context::root();
+    let applies = Rc::new(Cell::new(0));
+    let resolver = resolver();
+    resolver.register("example", counted_factory("example", applies.clone()));
+    let tree = tree_in(&root, &resolver);
+    create(
+        &tree,
+        json!({"id": "a", "name": "example", "config": {"title": "hello"}}),
+    );
+    settle_entry(&tree, "a");
+    assert_eq!(applies.get(), 1);
+
+    // 事件顺序：把命中记进同一个表，再逐项断言。
+    let order: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+    let partials: Rc<RefCell<Vec<PartialRecord>>> = Rc::new(RefCell::new(Vec::new()));
+    let order_in = order.clone();
+    let partials_in = partials.clone();
+    root.on(
+        events::partial_dispose(),
+        Hook::plain(move |event: &PartialDisposeEvent| {
+            order_in.borrow_mut().push("partial-dispose".to_owned());
+            partials_in.borrow_mut().push((
+                event.entry().id(),
+                event.active(),
+                event.legacy().config().map(|config| config.to_json()),
+            ));
+            Ok(())
+        }),
+    )
+    .expect("partial-dispose listener");
+    let order_in = order.clone();
+    root.on(
+        events::patch_context(),
+        Hook::waterfall::<(), _>(move |_event: &PatchContextEvent, next| {
+            order_in.borrow_mut().push("patch-context".to_owned());
+            next.call()
+        }),
+    )
+    .expect("patch-context listener");
+
+    let outcome = block_on(tree.reload_entry("a")).expect("reload");
+    assert_outcome(&outcome, "a", EntryPhase::Active, EntryPhase::Active, false);
+    assert_eq!(applies.get(), 2, "旧实例真被卸、新实例装了一次");
+    assert_eq!(
+        *order.borrow(),
+        vec!["partial-dispose".to_owned(), "patch-context".to_owned()],
+        "先部分释放、再上下文补丁（顺序即行为）"
+    );
+    let partials = partials.borrow();
+    assert_eq!(partials.len(), 1, "重装只发一次 partial-dispose");
+    assert_eq!(partials[0].0, "a", "载荷是这一条 entry");
+    assert!(partials[0].1, "重挂前的部分释放：active = true");
+    assert_eq!(
+        partials[0].2,
+        Some(json!({"title": "hello"})),
+        "legacy 是变更前的选项快照（重装不改选项）"
+    );
+}
+
+/// 没卸旧实例的那两条路（停用的行 / 取产物失败）**什么事件都不发** —— 宿主不会收到「部分释放」却又
+/// 发现实例还活着。
+#[test]
+fn reload_entry_emits_nothing_when_it_does_not_unload() {
+    let root = Context::root();
+    let applies = Rc::new(Cell::new(0));
+    let resolver = resolver();
+    let factory = counted_factory("example", applies.clone());
+    resolver.register("example", factory.clone());
+    let tree = tree_in(&root, &resolver);
+    create(&tree, json!({"id": "live", "name": "example"}));
+    settle_entry(&tree, "live");
+    create(
+        &tree,
+        json!({"id": "off", "name": "example", "disabled": true}),
+    );
+
+    let hits = Rc::new(Cell::new(0usize));
+    let hits_in = hits.clone();
+    root.on(
+        events::partial_dispose(),
+        Hook::plain(move |_event: &PartialDisposeEvent| {
+            hits_in.set(hits_in.get() + 1);
+            Ok(())
+        }),
+    )
+    .expect("partial-dispose listener");
+
+    // 停用的行：什么都不做，也不发事件。
+    let outcome = block_on(tree.reload_entry("off")).expect("disabled reload");
+    assert_outcome(
+        &outcome,
+        "off",
+        EntryPhase::Disabled,
+        EntryPhase::Disabled,
+        false,
+    );
+    assert_eq!(hits.get(), 0, "停用的行不重挂、也不发 partial-dispose");
+    assert_eq!(applies.get(), 1, "只有 live 那一条装过");
+
+    // 取产物失败：旧实例还活着，不该收到「部分释放」。
+    resolver.unregister("example");
+    let outcome = block_on(tree.reload_entry("live")).expect("artifact failure outcome");
+    assert_eq!(
+        outcome.current.map(|error| error.code),
+        Some(ErrorCode::LoaderModuleNotFound)
+    );
+    assert_eq!(
+        hits.get(),
+        0,
+        "取产物失败不碰旧 fiber，也不发 partial-dispose"
+    );
+    assert_eq!(applies.get(), 1, "旧实例没被卸也没被重装");
+    assert_eq!(
+        tree.resolve("live").expect("live").snapshot().phase(),
+        EntryPhase::Active,
+        "旧实例仍 Active"
+    );
+}
+
+// ---------- group 载体行（契约 §2.7 的已知边界） ----------
+
+/// `group: true` 的载体行重装 = **重跑 group 载体插件**：`cordis:group/stop` 把子项逐个反注册 + dispose
+/// （子项发 `loader/partial-dispose(active = false)`），新 fiber 的 `apply` 再按 `config` 重建子项（子项
+/// 再发 `loader/entry-init`、句柄换新、装载次数各 +1）。**不是**停用 / 启用那一趟（那趟子项 `Entry`
+/// 保留、只停 / 起 fiber）。
+#[test]
+fn reload_entry_remounts_a_group_carrier_and_rebuilds_its_children() {
+    let root = Context::root();
+    let applies = Rc::new(Cell::new(0));
+    let resolver = resolver();
+    resolver.register("example", counted_factory("example", applies.clone()));
+    let tree = tree_in(&root, &resolver);
+    create(
+        &tree,
+        json!({
+            "id": "g",
+            "name": "cordis:group",
+            "group": true,
+            "config": [{"id": "c1", "name": "example"}, {"id": "c2", "name": "example"}]
+        }),
+    );
+    settle_entry(&tree, "g");
+    settle_entry(&tree, "c1");
+    settle_entry(&tree, "c2");
+    assert_eq!(applies.get(), 2, "两个子项各装一次");
+    let c1_before = tree.resolve("c1").expect("c1");
+    let c1_uid = c1_before.fiber().expect("c1 fiber").uid();
+
+    // 重装期间的事件：子项的 partial-dispose(active = false) 与 entry-init。
+    let child_partials = Rc::new(RefCell::new(Vec::new()));
+    let child_partials_in = child_partials.clone();
+    root.on(
+        events::partial_dispose(),
+        Hook::plain(move |event: &PartialDisposeEvent| {
+            if !event.active() {
+                child_partials_in.borrow_mut().push(event.entry().id());
+            }
+            Ok(())
+        }),
+    )
+    .expect("partial-dispose listener");
+    // `loader/entry-init` 的载荷在构造那一刻还没有选项（`id()` 是空串），所以只数条数。
+    let inits = Rc::new(Cell::new(0usize));
+    let inits_in = inits.clone();
+    root.on(
+        events::entry_init(),
+        Hook::plain(move |_entry: &Rc<Entry>| {
+            inits_in.set(inits_in.get() + 1);
+            Ok(())
+        }),
+    )
+    .expect("entry-init listener");
+
+    let outcome = block_on(tree.reload_entry("g")).expect("reload the group carrier");
+    assert_outcome(&outcome, "g", EntryPhase::Active, EntryPhase::Active, false);
+    // 新载体 fiber 的 apply 重建了子项（还没收敛）：逐条 settle 后都回到 Active。
+    settle_entry(&tree, "c1");
+    settle_entry(&tree, "c2");
+    assert_eq!(applies.get(), 4, "两个子项各自重挂一次（各 +1）");
+    assert_eq!(tree.entries().len(), 3, "树里的行数不变（g + 两个子项）");
+    {
+        let c1 = tree.resolve("c1").expect("c1");
+        let c2 = tree.resolve("c2").expect("c2");
+        assert!(
+            c1.fiber().expect("c1 fiber").uid().is_some(),
+            "子项也有新 fiber"
+        );
+        assert_ne!(c1.fiber().expect("c1 fiber").uid(), c1_uid, "子项句柄换新");
+        assert_eq!(c1.snapshot().phase(), EntryPhase::Active);
+        assert_eq!(c2.snapshot().phase(), EntryPhase::Active);
+        assert!(!c1.disabled());
+    }
+    {
+        let partials = child_partials.borrow();
+        assert_eq!(
+            *partials,
+            vec!["c1".to_owned(), "c2".to_owned()],
+            "子项逐个反注册 + dispose：partial-dispose(active = false)"
+        );
+    }
+    assert!(
+        !Rc::ptr_eq(&c1_before, &tree.resolve("c1").expect("c1")),
+        "子项是重建的 Entry（旧句柄失效）"
+    );
+    assert!(
+        inits.get() >= 2,
+        "子项被重建：loader/entry-init 至少再发两次（实际 {}）",
+        inits.get()
     );
 }

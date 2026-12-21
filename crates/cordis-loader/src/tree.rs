@@ -736,22 +736,27 @@ impl EntryTree {
     /// 按 entry id 把一条装配行用**当前选项**重挂一次（API-26；D-M3-07）。
     ///
     /// **只动这一条**：不碰别的 entry、不改选项、不报 [`EntryChange`]（选项没变就不是配置变更）。
-    /// **绕过「没变就返回」的差异比较**：选项一个字都没变也重装一次 —— 落地是把既有更新路径的
-    /// `force` 置真、转发 [`Entry::update`]（`create = false`、`force = true`），卸旧实例走
-    /// `Entry::dispose_fiber`、装新实例走 `Entry::update` 第 7 步的 `Entry::init`，不另写第二条
-    /// 卸载 / 装载路径（卸载是 `Entry::unload_instance`，装载是 `Entry::init`）。工厂按 entry 的
-    /// `name` **重新解析**（拿到解析器的新结果）；要装指定的工厂
+    /// **选项一个字都没变也重装一次**（既有「没变就返回」的语义一个字不改）：落地是
+    /// 取产物 → 发 `loader/partial-dispose`（`active = true`，与 [`Entry::update`] 第 6 步同一个发点）
+    /// → 摘掉根 fiber 句柄再停掉旧实例 → 走 [`Entry::update`] 第 7 步那同一个 `Entry::init`（既有的
+    /// `loader/patch-context` 的 `alive = false` 终端 + `apply` 日志 + spawn）→ 等新实例收敛，
+    /// 不另写第二条卸载 / 装载路径。没有存活 fiber ⇒ `Entry::update` 第 3 步（`changed_keys` 差异
+    /// 比较）**不成立**、必落到第 7 步 `init`，所以这里不经 `Entry::update` 的判定链，直接调那同一个
+    /// `init`（方案原文那句「置 `force = true`」在本路径上不产生行为差异，见 `entry::Entry::reload`）。
+    /// 工厂按 entry 的 `name` **重新解析**（拿到解析器的新结果）；要装指定的工厂
     /// （回滚装回旧产物）用 [`EntryTree::reload_entry_with`]。
     ///
-    /// 停用的行（`disabled` 自身或沿父链）**不重挂**、不解析产物、不碰 fiber，结果里 `to` 是
-    /// `Disabled`（不是错误）。取产物失败时旧实例**原样继续跑**（不卸、不记错），错误进
-    /// [`ReloadOutcome::current`]。
+    /// 停用的行（`disabled` 自身或沿父链）**不重挂**、不解析产物、不碰 fiber、**不发事件**，结果里
+    /// `to` 是 `Disabled`（不是错误）。取产物失败时旧实例**原样继续跑**（不卸、不记错、不换工厂、
+    /// 不发事件），错误进 [`ReloadOutcome::current`]。
     ///
     /// # Errors
     ///
     /// id 解析不到 → [`TreeError::NotFound`]（树不动）；树已释放 → [`TreeError::Detached`]。
     /// 插件装不上（spawn / 激活失败）**不是** `Err`：错误在 [`ReloadOutcome::current`] 里、`to` 是
-    /// `Failed`，树不留半卸载状态（entry 有 fiber 或 disabled）。
+    /// `Failed`。半卸载状态的口径：**重装前有 fiber** ⇒ 旧句柄放回原处（entry 仍有 fiber，状态
+    /// `Disposed`）；**重装前就无 fiber** 的 entry 保持无 fiber + `to = Failed`（与 M2 的 `Entry::init`
+    /// 失败同一形状）。
     pub async fn reload_entry(&self, id: &str) -> Result<ReloadOutcome, TreeError> {
         self.resolve(id)?.reload(None).await
     }
@@ -1547,6 +1552,10 @@ fn self_dispose(fiber: &Fiber) {
     // 3. 是 entry 的子插件 fiber，不是 entry 的根 fiber（entry 记着自己那条根 fiber 的句柄：
     //    上下文节点的父指针是弱引用、子插件 fiber 的父节点在 apply 之后可能已经释放，
     //    所以按「与 entry 记的根 fiber 是不同一条」判，而不是回头沿父上下文找）。
+    //    **重装（API-26 / `Entry::reload`）也命中这一条**：换实例的那一趟先把 entry 的根 fiber
+    //    句柄摘下来再停旧实例，此刻 `entry.fiber()` 是空的、自然 `is_some_and` 不成立 → 重装不写
+    //    `disabled`、不报 `EntryChange`（loader 行为，不是用户手动 dispose）。摘句柄只存在于重装
+    //    窗口内，别的路径不会在 dispose 期间把句柄摘空，所以第 4–8 条的判定不受影响。
     if !entry.fiber().is_some_and(|root| root.same_fiber(fiber)) {
         return;
     }

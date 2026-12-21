@@ -537,9 +537,13 @@ timer 组有上游的直接用例（`scripts/cordis-timer.spec.ts` 的 4 条）�
 | 停用的行 → `ReloadOutcome.to = Disabled`（不是错误；自身停用与父链停用各一条） | `reload_entry_skips_a_disabled_entry`、`reload_entry_skips_an_entry_disabled_along_the_parent_chain` | 同上 |
 | `spawn` 失败 → `current` 带错误、entry 仍有 fiber 句柄（不留半卸载） | `reload_entry_records_a_spawn_failure_without_leaving_the_tree_half_unloaded` | 同上 |
 | 子树（include）里的行：带前缀的完整 id 记账 | `reload_entry_reports_the_full_id_of_a_subtree_entry` | 同上 |
+| 重装的可观察面：`loader/partial-dispose`（`active = true`、`legacy` = 当前选项）与 `loader/patch-context` 各一次、顺序「先部分释放再上下文补丁」 | `reload_entry_emits_partial_dispose_and_patch_context` | 同上 |
+| 没卸旧实例就什么事件都不发（停用的行 / 取产物失败） | `reload_entry_emits_nothing_when_it_does_not_unload` | 同上 |
+| group 载体行重装 = 重跑载体、子项重建（子项 `loader/partial-dispose(active = false)` + 再发 `loader/entry-init` + 句柄换新 + 各 +1） | `reload_entry_remounts_a_group_carrier_and_rebuilds_its_children` | 同上 |
 
 - 三条「没变就返回 / 既有语义不变」的判据在 `reload_entry_remounts_even_when_the_options_did_not_change` 里就地断言（`force = false` 的 entry 更新与 `force = true` 的树更新都不重挂 fiber）；M2 的既有用例（`tests/volatile_update.rs` 的判定顺序组、`tests/tree.rs`、`tests/self_dispose.rs`）一个字未改，全绿。
 - 观察面判据照 API-16：失败态与「entry 有 fiber」用 `EntrySnapshot::phase()` 与 `entry.fiber().is_some()` 确认（`crates/cordis-loader/src/observer.rs`）；`ReloadOutcome.previous` 与 `EntrySnapshot::error` 同口径。
+- 重装的 `loader/*` 事件网（评审 M1 的回归保护）：`reload_entry_emits_partial_dispose_and_patch_context` 钉住 `loader/partial-dispose(active = true)` → `loader/patch-context` 的顺序与载荷，`reload_entry_emits_nothing_when_it_does_not_unload` 钉住「没卸就不发」，`reload_entry_remounts_a_group_carrier_and_rebuilds_its_children` 钉住 group 载体行重装的子项 observable（`partial-dispose(active = false)` + 再发 `loader/entry-init`）。**已知偏差**：重装不落 `unload` 日志（摘句柄后 `self_dispose` 第 3 条提前返回），契约 §2.7 已明写；`Unload` 日志相关的 M2 用例（`tests/self_dispose.rs` 的 `unload_logs_sit_between_the_tree_check_and_the_loader_branches`）断言一个字未改。
 
 ## 5. Schema / CLI / App-Boot 辅助基线（参考）
 
