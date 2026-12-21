@@ -9,6 +9,7 @@ members = [
     "crates/cordis-plugin-timer",
     "crates/cordis-plugin-group",
     "crates/cordis-plugin-include",
+    "crates/cordis-plugin-hmr",
 ]
 
 [workspace.package]

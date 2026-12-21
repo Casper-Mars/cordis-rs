@@ -51,6 +51,12 @@ pub enum ErrorCode {
     ///
     /// 是 M3 的**加性**码：M2 的 loader 族五码与既有 `as_str()` 一个字不改。
     LoaderComposeCycle,
+    /// `hmr.watch`：watcher 起不来 / 就绪前收到错误（谁抛：`cordis-plugin-hmr` 的 `HmrPlugin`）。
+    HmrWatch,
+    /// `hmr.artifact`：可替换产物取不到（`HmrPlugin`；带 name 与产物 id）。
+    HmrArtifact,
+    /// `hmr.reload`：替换激活失败（`HmrPlugin`；带 entry id 与 name）。
+    HmrReload,
     /// `internal`：未分类内部错误。
     Internal,
 }
@@ -75,6 +81,9 @@ impl ErrorCode {
             ErrorCode::LoaderPersistence => "loader.persistence",
             ErrorCode::TimerDisposed => "timer.disposed",
             ErrorCode::LoaderComposeCycle => "loader.compose_cycle",
+            ErrorCode::HmrWatch => "hmr.watch",
+            ErrorCode::HmrArtifact => "hmr.artifact",
+            ErrorCode::HmrReload => "hmr.reload",
             ErrorCode::Internal => "internal",
         }
     }
@@ -216,5 +225,25 @@ mod tests {
     fn timer_disposed_code_uses_the_design_string() {
         assert_eq!(ErrorCode::TimerDisposed.as_str(), "timer.disposed");
         assert_eq!(ErrorCode::TimerDisposed.to_string(), "timer.disposed");
+    }
+
+    /// M3 方案 §6.5 的 HMR 三码（`hmr.watch` / `hmr.artifact` / `hmr.reload`）是加性码，机读字符串与
+    /// `Display` 同步；前面卡的码一个不变。
+    #[test]
+    fn hmr_error_codes_use_the_design_strings() {
+        let cases = [
+            (ErrorCode::HmrWatch, "hmr.watch"),
+            (ErrorCode::HmrArtifact, "hmr.artifact"),
+            (ErrorCode::HmrReload, "hmr.reload"),
+        ];
+        for (code, text) in cases {
+            assert_eq!(code.as_str(), text, "as_str 是码表左列");
+            assert_eq!(code.to_string(), text, "Display 跟 as_str 走同一份字符串");
+        }
+        assert_eq!(ErrorCode::TimerDisposed.as_str(), "timer.disposed");
+        assert_eq!(
+            ErrorCode::LoaderComposeCycle.as_str(),
+            "loader.compose_cycle"
+        );
     }
 }

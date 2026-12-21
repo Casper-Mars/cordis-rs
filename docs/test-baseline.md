@@ -545,6 +545,34 @@ timer 组有上游的直接用例（`scripts/cordis-timer.spec.ts` 的 4 条）�
 - 观察面判据照 API-16：失败态与「entry 有 fiber」用 `EntrySnapshot::phase()` 与 `entry.fiber().is_some()` 确认（`crates/cordis-loader/src/observer.rs`）；`ReloadOutcome.previous` 与 `EntrySnapshot::error` 同口径。
 - 重装的 `loader/*` 事件网（评审 M1 的回归保护）：`reload_entry_emits_partial_dispose_and_patch_context` 钉住 `loader/partial-dispose(active = true)` → `loader/patch-context` 的顺序与载荷，`reload_entry_emits_nothing_when_it_does_not_unload` 钉住「没卸就不发」（三条路：停用、取产物失败、重装前无存活 fiber；最后一条顺带钉住「原本没 fiber 的行重装后被装起来」），`reload_entry_remounts_a_group_carrier_and_rebuilds_its_children` 钉住 group 载体行重装的子项 observable（`partial-dispose(active = false)` + 再发 `loader/entry-init`）。**已知偏差**：重装不落 `unload` 日志（摘句柄后 `self_dispose` 第 3 条提前返回），契约 §2.7 已明写；`Unload` 日志相关的 M2 用例（`tests/self_dispose.rs` 的 `unload_logs_sit_between_the_tree_check_and_the_loader_branches`）断言一个字未改。
 
+### 4.8 H1 / H2 / H3（hmr）的 Rust 落点（M3 行为项，编号用例）
+
+hmr 组的上游用例在 `packages/boot/hmr/tests/modules.spec.ts`（16 条），按 U1 口径拆成行为项（方案 §10.1 的 H1–H3 表）；行为项表在 `docs/parity.md` §9，实现在 `crates/cordis-plugin-hmr`（API-29）。用例全部走手控驱动（`ManualWatchDriver` + `ManualClock`），不靠真实 sleep / 真实文件系统；装配的执行器是测试侧的最小单线程驱动（`tests/support/mod.rs`，实现 `LocalSpawner`）。
+
+| 行为项 | 用例名 | 落点 |
+| --- | --- | --- |
+| H1-B1 | `h1_b1_hmr_stays_pending_without_loader`（缺 loader / 缺 timer 各判一次，补上后自动激活） | `crates/cordis-plugin-hmr/tests/h1.rs` |
+| H1-B2 | `h1_b2_events_are_debounced_through_the_timer`（`WatchRequest` 三字段 + 窗口内三次事件只处理一次） | 同上 |
+| H1-B3 | `h1_b3_errors_before_ready_fail_and_after_warn`（就绪前 `hmr.watch` 上抛；就绪后只 warn） | 同上 |
+| H1-B4 | `h1_b4_failed_reload_keeps_the_last_artifact`（失败的替换不更新上一次成功的产物身份） | 同上 |
+| H1-B5 | `h1_b5_release_closes_the_watcher_first`、`h1_b5_default_config_matches` | 同上 |
+| AC-11 | `ac11_initial_files_are_not_treated_as_changes`（`ignore_initial = true`：启动期 0 次重载；驱动在 `false` 时补投 Added 作对照） | 同上 |
+| H2-B1 | `h2_b1_artifacts_map_a_path_to_affected_names`（**AC-08**：三行只有一行重载；启动 0 次重载） | `crates/cordis-plugin-hmr/tests/h2.rs` |
+| H2-B2 | `h2_b2_reload_unit_is_the_entry`（一条 name 命中两条 entry，逐条重载） | 同上 |
+| H2-B3 | `h2_b3_externals_ask_the_host_to_restart`（`replaceable = false` 只 warn 提示宿主重启、不重载、不产生记录） | 同上 |
+| H2-B4 | `h2_b4_batch_emits_one_reload_event`（一批只发一次 `hmr/reload`；`hmr/change` 先于它） | 同上 |
+| H2-B5 | `h2_b5_unmanaged_and_non_replaceable_changes_only_warn`（未归属 / 不可替换 / entry 已停用：各一条 warn、重载 0 次） | 同上 |
+| 配置通道（D-M3-10） | `config_changes_refresh_the_include_and_produce_no_reload_record`（走 `Include::refresh()`，不产生 `ReloadRecord`） | 同上 |
+| H3-B1 | `h3_b1_artifact_failure_leaves_the_old_instance_alone`（**AC-09** 的一半：旧实例从未被卸载） | `crates/cordis-plugin-hmr/tests/h3.rs` |
+| H3-B2 | `h3_b2_missing_artifact_reports_and_keeps_old`（`hmr.artifact` + `Failed`，旧实例不动、身份保持旧值） | 同上 |
+| H3-B3 | `h3_b3_activation_failure_restores_the_prior_plugin`（**AC-09** 的另一半：装回后同名同配置的实例 `Active`）、`h3_b3_restore_failure_reports_the_original_error`（**AC-10**：报第一次的、第二次只 warn、entry 停在 `Failed`） | 同上 |
+| H3-B4 | `h3_b4_location_is_reported_without_a_code_frame`（有源位置写进 `details` 的 `location=file:line:col`，没有就只 warn） | 同上 |
+
+- 用例计数：`tests/h1.rs` 7 条、`tests/h2.rs` 6 条、`tests/h3.rs` 5 条，共 **18 条**（14 个行为项编号里的 16 条编号用例 + AC-11 判定 1 条 + 配置通道 1 条）；`crates/cordis-core/src/error.rs` 另加 1 条单测（`hmr_error_codes_use_the_design_strings`，三个加性码的 `as_str` / `Display`）。
+- AC-08 = `h2_b1_artifacts_map_a_path_to_affected_names`；AC-09 = `h3_b1_artifact_failure_leaves_the_old_instance_alone` + `h3_b3_activation_failure_restores_the_prior_plugin`；AC-10 = `h3_b3_restore_failure_reports_the_original_error`；AC-11 = `ac11_initial_files_are_not_treated_as_changes`。
+- 时间 / 监听全部走手控驱动（`ManualClock` / `ManualWatchDriver`），同 A-3 的口径；真实监听驱动（`StdWatchDriver`）不是本卡的活（T7）。
+- 依赖边界：`scripts/check-deps.sh` 有 `cordis-plugin-hmr` 的正向 tree 断言 + 直接依赖只到 `cordis-core` / `cordis-loader` / `cordis-plugin-timer` / `serde_json` 的范围断言，且 `std::fs` / `std::process` / `std::net` 不命中 hmr。
+
 ## 5. Schema / CLI / App-Boot 辅助基线（参考）
 
 - `scripts/test-invariants.spec.ts`：无效配置在延迟 invariant readiness 后 dispose；pending target 不等 companion readiness 就 dispose（M1/M2 可参考）。
