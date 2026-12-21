@@ -737,7 +737,8 @@ impl EntryTree {
     ///
     /// **只动这一条**：不碰别的 entry、不改选项、不报 [`EntryChange`]（选项没变就不是配置变更）。
     /// **选项一个字都没变也重装一次**（既有「没变就返回」的语义一个字不改）：落地是
-    /// 取产物 → 发 `loader/partial-dispose`（`active = true`，与 [`Entry::update`] 第 6 步同一个发点）
+    /// 取产物 → 发 `loader/partial-dispose`（`active = true`，与 [`Entry::update`] 第 6 步同一个发点与
+    /// 同一个条件：**重装前真有存活 fiber** 才发；没 fiber 的行什么都没卸，不发）
     /// → 摘掉根 fiber 句柄再停掉旧实例 → 走 [`Entry::update`] 第 7 步那同一个 `Entry::init`（既有的
     /// `loader/patch-context` 的 `alive = false` 终端 + `apply` 日志 + spawn）→ 等新实例收敛，
     /// 不另写第二条卸载 / 装载路径。没有存活 fiber ⇒ `Entry::update` 第 3 步（`changed_keys` 差异

@@ -954,7 +954,10 @@ impl Entry {
     ///    事件），错误填进 `current`；
     /// 4. **重挂前的部分释放**：`loader/partial-dispose`（`active = true`，载荷与 [`Entry::update`]
     ///    第 6 步同一个发点、同一份口径）—— 宿主 / 插件在它上面做的重挂前动作（落盘、清缓存、还
-    ///    句柄）重装时一样收得到；emit-only，没有否决面；
+    ///    句柄）重装时一样收得到；emit-only，没有否决面。**只在重装前真有存活 fiber 时发**（与
+    ///    `Entry::update` 第 6 步同条件：`active = true` 的语义是「fiber 还在」，见
+    ///    [`crate::events::PartialDisposeEvent`]）；重装前就无存活 fiber 的行（从没装上过 / 上次就
+    ///    失败）什么都没卸，不发；
     /// 5. **卸旧实例**：先把 entry 记的根 fiber 句柄摘下来（换实例期间旧 fiber 已经不是这条 entry 的
     ///    根 fiber，teardown 视图不把它当成「用户手动 dispose」写 `disabled = true`），再用既有的
     ///    dispose 停掉它（[`Entry::dispose_handle`]）；
@@ -993,9 +996,13 @@ impl Entry {
                 Err(other) => return Err(other),
             },
         };
-        // 4. 重挂前的部分释放：与 `Entry::update` 第 6 步同一个发点、同一份载荷（`active = true`）。
-        //    取产物失败那条路什么都没卸，所以上面那条 return 不会发它。
-        events::emit_partial_dispose(&self.ctx(), self.clone(), self.options(), true);
+        // 4. 重挂前的部分释放：与 `Entry::update` 第 6 步**同一个发点、同一个条件、同一份载荷**
+        //    （`active = true` 的语义是「fiber 还在」）。所以只在重装前真有存活 fiber 时发：取产物
+        //    失败那条路什么都没卸（上面那条 return 就返回了），而「重装前就没有存活 fiber」的行
+        //    （从没装上过 / 上次就失败）也什么都没卸 —— 那种行不能通知宿主「部分释放」。
+        if self.alive_fiber().is_some() {
+            events::emit_partial_dispose(&self.ctx(), self.clone(), self.options(), true);
+        }
         // 5. 卸旧实例：先摘根 fiber 句柄（换实例期间它已经不是这条 entry 的根 fiber，teardown 视图
         //    不把它当成「用户手动 dispose」写 disabled、也不打 unload 日志），再用既有的 dispose 停掉。
         //    句柄先取出来再停（`RefMut` 不能跨 await：teardown 视图会回头读 `entry.fiber()`）。
@@ -1428,6 +1435,10 @@ impl Entry {
     ///    默认终端换父指针 + 换 isolate / intercept 两张表）；
     /// 3. `show_log("apply")`；
     /// 4. `PluginFactory::spawn` 建 fiber —— 失败原样上抛并记错。
+    ///
+    /// **`factory` 为 `Some` 时跳过第 1 步**（不解析 `name`、不 `import`），直接用给定的工厂走第 2–4 步
+    /// —— 重装（[`Entry::reload`]）与回滚装回旧产物走这条；`None` 是 [`Entry::update`] 第 7 步的常规
+    /// 路径（按 `name` 解析）。
     fn init(self: &Rc<Self>, factory: Option<Rc<dyn PluginFactory>>) -> Result<(), TreeError> {
         if self
             .fiber

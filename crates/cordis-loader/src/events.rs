@@ -7,7 +7,7 @@
 //! | --- | --- | --- | --- | --- |
 //! | `loader/entry-init` | emit | [`Entry`]（`Rc<Entry>`） | 全上下文 | [`crate::entry::Entry`] 构造（fiber 未建） |
 //! | `loader/patch-context` | waterfall | [`PatchContextEvent`] + `next` | 全上下文 | 重挂路径在 `Entry::update` 第 6 步（`loader/partial-dispose` 之后）包住「换覆盖表（+ 需要时 fiber.update）」；新建路径在 `Entry::init` 里 **import 成功之后、spawn 之前**（import 失败不发事件、不换表；设计 §8.1 第 6 步 / 上游 `_init`）—— **重装**（`Entry::reload`）走的就是新建路径这一发点（它先停旧实例、再调 `init`） |
-//! | `loader/partial-dispose` | emit | [`PartialDisposeEvent`] | 全上下文 | 重挂前 `active = true`（[`Entry::update`] 第 6 步，以及**重装** `Entry::reload` 停旧实例之前 —— 同一个发点、同一份载荷）；remove / `_reject` 时 `active = false` |
+//! | `loader/partial-dispose` | emit | [`PartialDisposeEvent`] | 全上下文 | 重挂前 `active = true`（[`Entry::update`] 第 6 步，以及**重装** `Entry::reload` 停旧实例之前 —— 同一个发点、同一份载荷，且同一个条件：那条 entry 眼下真有存活 fiber）；remove / `_reject` 时 `active = false` |
 //! | `loader/config-update` | emit | 无（`()`） | 全上下文 | `EntryTree::commit`（树侧变更进入 journal 前；根树不报） |
 //! | `loader/volatile-update` | emit | `Vec<ConfigPath>` | **只投所属 fiber**（`EventScope::Filtered`） | 值已提交后发一次（[`emit_volatile_update`]；volatile 提交路径调它） |
 //!
@@ -74,6 +74,10 @@ pub fn patch_context() -> Event<PatchContextEvent> {
 /// 发点三处、两种取值：`Entry::update` 第 6 步（重挂前，`active = true`）、**重装**
 /// `Entry::reload`（停旧实例之前，`active = true`，同一份载荷口径 —— 宿主在它上面做的重挂前动作
 /// 重装时一样收得到）、`EntryGroup::remove` 与创建被拒（`active = false`）。
+///
+/// `active = true` 两处是**同一个条件**：那条 entry 眼下**真有存活 fiber**（`Entry::alive_fiber` 在，
+/// 也就是马上要被卸掉的那个实例）。重装前就没有存活 fiber 的行（从没装上过 / 上次就失败）也发不
+/// 出来 —— 监听者在 `active = true` 上读到 `fiber()` 时，一定是那条正在被卸的实例。
 #[derive(Clone, Debug)]
 pub struct PartialDisposeEvent {
     entry: Rc<Entry>,

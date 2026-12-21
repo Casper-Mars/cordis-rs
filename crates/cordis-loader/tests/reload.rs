@@ -745,8 +745,9 @@ fn reload_entry_emits_partial_dispose_and_patch_context() {
     );
 }
 
-/// 没卸旧实例的那两条路（停用的行 / 取产物失败）**什么事件都不发** —— 宿主不会收到「部分释放」却又
-/// 发现实例还活着。
+/// 什么都没卸的那三条路（停用的行 / 取产物失败 / **重装前就没有存活 fiber** 的行）**什么事件都不发**
+/// —— `partial-dispose` 的 `active = true` 与 `Entry::update` 第 6 步是同一个条件（那条 entry 眼下
+/// 真有存活 fiber），监听者在 `active = true` 上读 `fiber()` 时一定读得到那个正在被卸的实例。
 #[test]
 fn reload_entry_emits_nothing_when_it_does_not_unload() {
     let root = Context::root();
@@ -802,6 +803,40 @@ fn reload_entry_emits_nothing_when_it_does_not_unload() {
         tree.resolve("live").expect("live").snapshot().phase(),
         EntryPhase::Active,
         "旧实例仍 Active"
+    );
+
+    // 重装前就没有存活 fiber 的行（上次 import 就失败、entry 建出来了但没 fiber）：什么都没卸，
+    // 同样不发 partial-dispose —— 但这次解析器给得出产物，重装把它装了起来。
+    create(&tree, json!({"id": "orphan", "name": "later"}));
+    let orphan = tree.resolve("orphan").expect("orphan");
+    assert!(
+        orphan.fiber().is_none(),
+        "import 失败的行没有 fiber（这条路径的入口条件）"
+    );
+    assert_eq!(orphan.snapshot().phase(), EntryPhase::Failed);
+    resolver.register("later", counted_factory("later", applies.clone()));
+    let outcome = block_on(tree.reload_entry("orphan")).expect("reload a fiberless entry");
+    assert_outcome(
+        &outcome,
+        "orphan",
+        EntryPhase::Failed,
+        EntryPhase::Active,
+        false,
+    );
+    assert!(
+        outcome.previous.is_some(),
+        "previous 是重装前那条失败的导入错误"
+    );
+    assert_eq!(
+        hits.get(),
+        0,
+        "重装前没有存活 fiber ⇒ 没卸任何东西 ⇒ 不发 partial-dispose"
+    );
+    assert_eq!(applies.get(), 2, "重装把这条装了起来（live 那一次 + 这次）");
+    assert_eq!(
+        orphan.fiber().expect("fiber").state(),
+        FiberState::Active,
+        "原本没 fiber 的行重装后 Active"
     );
 }
 
