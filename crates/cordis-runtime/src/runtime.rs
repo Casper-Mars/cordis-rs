@@ -270,6 +270,7 @@ impl RuntimeBuilder {
         // 全局阈值落到日志服务上（API-25 / K13-B3）——**唯一一处**：exporter 扇出与环 buffer 的门
         // 取 `RuntimeConfig.log_level`（宿主之后调 `set_level` 可覆盖它，装 sink 不会改回来）；
         // 宿主 sink 那一路仍由 `threshold_sink` 判同一条阈值。
+        root.logger_service().set_level(self.config.log_level);
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         let core = Rc::new(Core {
             id,

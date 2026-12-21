@@ -473,6 +473,7 @@
 | O1-B4 | `o1_b4_config_switches_each_asserted`（并入 O1-B2 / B3 的三条用例） | 同上 |
 | O1-B5 / O1-B6 | —（不适用，原因见 parity §9 的 O1 表） | — |
 
+- 契约 API-25 / 方案 §6.2「`RuntimeConfig.log_level` 落到全局阈值门」（runtime 侧回归用例，D-2 补）：`runtime_config_log_level_reaches_the_exporter_and_history`（debug / error 两档断言 exporter 与历史环各自收到什么，`crates/cordis-runtime/tests/log_level_exporter.rs`）与 `install_log_sink_does_not_reset_a_host_level_override`（装 sink 不重置宿主调过的 `set_level`）；
 - AC-05：`k13_b5_exporter_registration_is_an_effect`（计数减一 + 卸载后收不到）；失败路径（方案 §8.2）：`exporter_registration_is_rejected_after_dispose`（已 dispose 的 fiber 上注册 → `lifecycle.inactive_effect`，`exporters_count` 不变）；
 - AC-06：`ac_06_debug_is_dropped_by_the_global_level_for_every_exporter`（`crates/cordis-core/tests/logger_exporter.rs`）；
 - AC-07：`ac_07_console_render_has_prefix_time_label_and_aligned_continuation`（`crates/cordis-plugin-logger-console/tests/console.rs`）；

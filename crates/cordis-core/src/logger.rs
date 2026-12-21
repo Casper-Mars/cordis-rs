@@ -2,12 +2,13 @@
 //!
 //! M1 的公开面（[`Logger`] 的四级方法、[`LogRecord`]、[`LogSink`]）字段与签名**不动**；
 //! M3 加的是 exporter 面：[`Message`] / [`LogBody`] / [`ExporterLevels`] / [`Exporter`] 与
-//! [`LoggerService`]（注册即 effect、三级阈值、1000 条环形历史）。设计落点：方案 §6.2 / §8.2、
+//! [`LoggerService`]（注册即 effect、四级判阈值、1000 条环形历史）。设计落点：方案 §6.2 / §8.2、
 //! API-25、D-M3-03 / D-M3-04 / D-M3-16。
 //!
 //! 发送路径（一条，写死）：造 [`Message`] → 宿主 sink 的 [`LogRecord`] 投影（M1 那一路，
 //! 条数与过滤口径不变）→ **全局阈值门**（[`LoggerService::set_level`]，缺省 `info`；由
-//! `RuntimeConfig.log_level` 落下来）→ 每个 exporter 的三级阈值判 → 环 buffer
+//! `RuntimeConfig.log_level` 落下来）→ 每个 exporter 的四级判（出口按名 → 出口默认 → 按名级别 →
+//! 全局，缺省 `info`）→ 环 buffer
 //! （[`LoggerService::history`]，只按 overflow 裁剪）。
 //! 全局阈值是门：低于它的记录连 exporter 与环 buffer 都不会到，exporter 级只能更严或更宽地
 //! 收它自己那一份（D-M3-04）。
@@ -301,7 +302,7 @@ impl LoggerService {
             .collect()
     }
 
-    /// 一个 exporter 对某个门面名的生效阈值（K13-B3）：
+    /// 一个 exporter 对某个门面名的生效阈值（K13-B3；四级判，最窄的在前）：
     ///
     /// `exporter.levels.named[name]` → `exporter.levels.default` → `logger.level`
     /// （[`set_named_level`](Self::set_named_level)）→ 全局阈值（[`set_level`](Self::set_level)，缺省
@@ -459,7 +460,8 @@ impl Logger {
             fiber_uid: self.fiber_uid,
             error_code,
         };
-        // 2) 每个 exporter：三级阈值判 → export（panic 兜住；一个崩了不影响其它出口）。
+        // 2) 每个 exporter：四级判（出口按名 → 出口默认 → 按名级别 → 全局）→ export（panic 兜住；
+        // 一个崩了不影响其它出口）。
         for exporter in service.exporters_snapshot() {
             let levels = exporter.levels();
             let threshold = service.threshold_for(&self.name, &levels);

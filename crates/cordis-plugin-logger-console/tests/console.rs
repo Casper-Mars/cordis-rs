@@ -496,6 +496,56 @@ fn ac_07_console_render_has_prefix_time_label_and_aligned_continuation() {
     assert_eq!(lines[1], format!("{}line2", " ".repeat(body_column)));
 }
 
+/// D-5 渲染边界：空名字 / 空正文 / 空续行（只补这一处边界，不改 O1-B2/B4 的既有断言）。
+#[test]
+fn render_handles_empty_name_and_empty_body() {
+    let exporter = ConsoleExporter::new(Rc::new(Buffer::new()));
+
+    // 空名字：名字标签整段省略（默认 label={0,0,Left}）。
+    assert_eq!(
+        exporter.render(&message(LogLevel::Info, "", "hello", TS)),
+        "[I] 01:02:03 hello"
+    );
+    // 空正文：头部照出（末尾留一个分隔空格），没有多余换行。
+    assert_eq!(
+        exporter.render(&message(LogLevel::Info, "demo", "", TS)),
+        "[I] 01:02:03 demo "
+    );
+    // 名字与正文都为空：只剩前缀 + 时间。
+    assert_eq!(
+        exporter.render(&message(LogLevel::Info, "", "", TS)),
+        "[I] 01:02:03 "
+    );
+    // 空名字但标签有宽度：标签仍占 width 列（Right 补前空格）——正文起始列跟着走。
+    let padded = ConsoleExporter::new(Rc::new(Buffer::new())).with_config(ConsoleConfig {
+        label: LabelConfig {
+            width: 4,
+            margin: 0,
+            align: LabelAlign::Right,
+        },
+        ..ConsoleConfig::default()
+    });
+    assert_eq!(
+        padded.render(&message(LogLevel::Info, "", "hello", TS)),
+        format!("[I] 01:02:03{}hello", " ".repeat(6)),
+        "1 个时间分隔空格 + 4 列标签 + 1 个分隔空格"
+    );
+    // 空续行不缩进（非空续行照旧缩进到正文起始列）。
+    assert_eq!(
+        exporter.render(&message(LogLevel::Info, "demo", "first\n\nthird", TS)),
+        "[I] 01:02:03 demo first\n\n                  third"
+    );
+    // 空名字 + colors：前缀/时间照常上色，不加多余空格。
+    let colored = ConsoleExporter::new(Rc::new(Buffer::new())).with_config(ConsoleConfig {
+        colors: true,
+        ..ConsoleConfig::default()
+    });
+    assert_eq!(
+        colored.render(&message(LogLevel::Warn, "", "", TS)),
+        "\u{1b}[33m[W]\u{1b}[39m \u{1b}[90m01:02:03\u{1b}[39m "
+    );
+}
+
 /// 宿主的 write_line panic 被兜住：不影响其它出口与业务调用。
 #[test]
 fn writer_panic_is_contained_and_other_exporters_still_receive() {
