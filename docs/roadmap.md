@@ -130,7 +130,7 @@
 **已撤出 M3**（v0.2 误列，属 dsh 产品层）：`cordis-cli` 与命令行入口、`--dump-config` CLI、示例 profile（原样来自 dsh 的 profile）。
 
 **交付物**
-- `plugins/*`（group / include / timer / logger-console / hmr）
+- `crates/cordis-plugin-{group,include,timer,logger-console,hmr}`（issue 原文的 `plugins/*` 即这五个包）
 - 插件行为测试与库内 smoke
 
 **退出条件**

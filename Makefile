@@ -1,8 +1,9 @@
 # 给人用的 Makefile：agent 直接跑 cargo（项目开发容器里没有 make，也不需要它）。
 #
 #   make lint-wiki   wiki 自检（与仓库原有门一致）
-#   make check-deps  依赖边界门：§5.2 三条 tree + M3 的插件包 tree 两条（core / cordis-core-macros /
-#                    loader / cordis-plugin-logger-console / cordis-plugin-timer 无 tokio 与 fs crate）
+#   make check-deps  依赖边界门：§5.2 三条 tree + M3 的插件包 tree 四条（共八条断言：core / core-macros /
+#                    loader / cordis-plugin-logger-console / cordis-plugin-timer 的正常依赖无 tokio 与 fs crate；
+#                    cordis-plugin-group / cordis-plugin-include 薄壳只到 cordis-loader，且 loader 不反向依赖）
 #                    + §9.1 的 std::fs / std::process / std::net 只在 runtime
 #   make build / test / fmt / fmt-check / clippy / doc
 #   make lint        静态门合集：wiki + rustfmt + clippy + doc

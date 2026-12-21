@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # 依赖边界门：bash scripts/check-deps.sh
 #
-# 覆盖设计里的六条断言：§5.2 / §9.1 的三条 tree（core / core-macros / loader）+ M3 的插件包 tree 两条
-# （cordis-plugin-logger-console 与 cordis-plugin-timer）+ §9.1 的代码面 grep 一条（std::fs / std::process / std::net）：
+# 覆盖设计里的八条断言：§5.2 / §9.1 的三条 tree（core / core-macros / loader）+ M3 的插件包 tree 四条
+# （timer / logger-console 只到 core；group / include 薄壳只到 loader）+ §9.1 的代码面 grep 一条
+# （std::fs / std::process / std::net）：
 #
 #   1. §5.2 / §9.1 的 tree 断言之一：cargo tree -p cordis-core -e normal 无 tokio / 异步运行时 /
 #      HTTP / fs crate；
@@ -13,15 +14,19 @@
 #   4. §9.1 的插件包 tree 断言（M3 起逐包加，每卡自带一条）：cargo tree -p cordis-plugin-timer -e normal
 #      与 cargo tree -p cordis-plugin-logger-console -e normal 都无 tokio / 异步运行时 / HTTP / fs crate
 #      （timer：时间只从注入的 TimerDriver 来，不变式 6 的 Clock 条款；断言不验允许名单）；
-#   5. §9.1 的代码面断言：std::fs / std::process / std::net 只命中 crates/cordis-runtime/
+#   5. §9.1 的薄壳插件包 tree 断言（M3 工作项 1 的两个包，每包一条）：cordis-plugin-group /
+#      cordis-plugin-include 的正常依赖只到装载层 —— 正常依赖树无 tokio / 异步运行时 / HTTP / fs
+#      crate，直接依赖只有 cordis-loader（不越级依赖 core / runtime），且 cordis-loader 不得反向
+#      依赖这个包（插件包 → loader 是单向边，反向会成环）；
+#   6. §9.1 的代码面断言：std::fs / std::process / std::net 只命中 crates/cordis-runtime/
 #      （不变式 6：唯一直接碰文件系统 / 进程的库位置）。
 #
-# 第 5 条（代码面 grep）的匹配与已知盲区：
+# 第 6 条（代码面 grep）的匹配与已知盲区：
 #   - 匹配 std::fs / std::process / std::net 的任意出现，以及同一行内的花括号写法
 #     `use std::{..., fs/process/net, ...}`（benign 的花括号导入如 `use std::{fmt, path::Path}` 不报）。
 #   - 盖不住：花括号写法跨行（`use std::{` 与 `fs,` 分行）、经由别名 / 宏 / 生成代码的路径、
 #     以及「用 HTTP 库做语义调用」本身 —— 跨行花括号是写法约束，评审按同一口径看；HTTP 依赖由
-#     第 1、3、4 条 tree 断言兜（reqwest / hyper / ureq 不在允许名单）。
+#     第 1、3、4、5 条 tree 断言兜（reqwest / hyper / ureq 不在允许名单）。
 #
 # 需要 cargo（依赖树由 Cargo.lock 决定）；任一不过即非零退出。
 set -uo pipefail
@@ -80,6 +85,45 @@ check_macros_tree() {
   fi
 }
 
+# 薄壳插件包（group / include）：正常依赖只到装载层（依赖方向 插件包 → loader → core）。
+# 禁止 crate 的检查先调既有的 check_tree（同一份逻辑，不重抄 FORBIDDEN / 失败文案）；
+# 壳层只补两条：「深度 1 的直接依赖确实且只有 cordis-loader」与「cordis-loader 不反向依赖这个包」。
+check_shell_tree() {
+  local crate="$1"
+  local before=$fail
+  check_tree "$crate"
+  if [ "$fail" -ne "$before" ]; then
+    return
+  fi
+  local depth1 direct
+  if ! depth1=$(cargo tree -p "$crate" -e normal --prefix none --depth 1 --locked 2>&1); then
+    printf '%s\n' "$depth1" | tail -5 >&2
+    ng "$crate：cargo tree --depth 1 失败"
+    return
+  fi
+  direct=$(printf '%s\n' "$depth1" | awk '{print $1}')
+  if ! printf '%s\n' "$direct" | grep -qx 'cordis-loader'; then
+    ng "$crate 的正常依赖里没有 cordis-loader（薄壳必须真的只到装载层，依赖被删空不算过）"
+    return
+  fi
+  local unexpected
+  unexpected=$(printf '%s\n' "$direct" | grep -vx "$crate" | grep -vx 'cordis-loader' | sort -u || true)
+  if [ -n "$unexpected" ]; then
+    ng "$crate 的正常依赖里出现 cordis-loader 之外的直接依赖：$(printf '%s' "$unexpected" | tr '\n' ' ')"
+    return
+  fi
+  local loader_names
+  if ! loader_names=$(tree_names cordis-loader); then
+    ng "$crate：cargo tree -p cordis-loader 失败"
+    return
+  fi
+  if printf '%s\n' "$loader_names" | grep -qx "$crate"; then
+    ng "cordis-loader 反向依赖了 $crate（插件包 → loader 是单向边，反向会成环）"
+    return
+  fi
+  ok "$crate：直接依赖确实且只有 cordis-loader，cordis-loader 未反向依赖这个包"
+}
+
 check_tree cordis-core
 check_macros_tree
 check_tree cordis-loader
@@ -87,6 +131,9 @@ check_tree cordis-loader
 # timer 与 logger-console 都只到 cordis-core（+ serde_json）。
 check_tree cordis-plugin-logger-console
 check_tree cordis-plugin-timer
+# M3 工作项 1 的两个薄壳插件包：只到装载层（各自一条正向 tree 断言）。
+check_shell_tree cordis-plugin-group
+check_shell_tree cordis-plugin-include
 
 # 代码面：std::fs / std::process / std::net 只允许出现在 crates/cordis-runtime/（不变式 6）。
 PATTERN='std::(fs|process|net)|std::\{[^}]*\b(fs|process|net)\b'

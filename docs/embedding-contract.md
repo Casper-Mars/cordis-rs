@@ -1,6 +1,6 @@
 # 内核库 API 最小契约（cordis-v4）v1.6
 
-> 状态：v1.6 · 2026-12-21（**M3 / T3**：新增 API-27（组合导出 `cordis_loader::compose`），语义见 M3 技术方案 §1.3.2 / §6.1 / §6.5 / §8.5，行为项见 `docs/parity.md` §9 的 L13；v1.5 的 **M3 面开卷**：新增 API-25（Logger exporter 面）、API-28（timer 插件包）与 API-30（logger-console），语义见 M3 技术方案 §6.2 / §6.3 / §7.1 / §8.1 / §8.2 / §9.3；v1.4 的 **M2 面已定稿**：API-7 扩成五方法、API-15 / API-16 改准为 entry 树面与观察面、新增 API-18–API-24；语义见 `docs/tech/m2-config-loader-design-v1.0.md` §7.1。v1.3 的「与 M1 实现对齐」不变：`docs/tech/m1-kernel-design-v1.1.md` v1.3 §7.4 的 D-M1-21–D-M1-50 + v1.2 的 D-M1-09–D-M1-20；v1.1 的「只给内核库 API，协议与 Host Ports 移出」不变）
+> 状态：v1.6 · 2026-12-21（**M3 / T3**：新增 API-27（组合导出 `cordis_loader::compose`），语义见 M3 技术方案 §1.3.2 / §6.1 / §6.5 / §8.5，行为项见 `docs/parity.md` §9 的 L13；**M3 / T4**：新增 API-31（五个插件包的规范名字与工厂；本页先落 group / include 两行），语义见 M3 技术方案 §5.4 / §7.1 与 D-M3-01 / D-M3-02；v1.5 的 **M3 面开卷**：新增 API-25（Logger exporter 面）、API-28（timer 插件包）与 API-30（logger-console），语义见 M3 技术方案 §6.2 / §6.3 / §7.1 / §8.1 / §8.2 / §9.3；v1.4 的 **M2 面已定稿**：API-7 扩成五方法、API-15 / API-16 改准为 entry 树面与观察面、新增 API-18–API-24；语义见 `docs/tech/m2-config-loader-design-v1.0.md` §7.1。v1.3 的「与 M1 实现对齐」不变：`docs/tech/m1-kernel-design-v1.1.md` v1.3 §7.4 的 D-M1-21–D-M1-50 + v1.2 的 D-M1-09–D-M1-20；v1.1 的「只给内核库 API，协议与 Host Ports 移出」不变）
 > 关联：[roadmap.md](roadmap.md)（目标与里程碑）· [parity.md](parity.md)（语义来源）· [technical-design.md](technical-design.md) · [test-baseline.md](test-baseline.md) · [wiki/decisions.md](../wiki/decisions.md)（D14）
 > 定位：本文件是「内核对外接口最小集合」的唯一出处。**只覆盖 cordis-v4（core + loader + 自带插件）**。
 
@@ -8,7 +8,7 @@
 
 - 项目目标是重写 dsh 所用的 Cordis V4，**不是重写 dsh**。因此对外契约只保留一类：**Rust 内核库 API**（插件作者面 + 宿主面 + loader 面）。
 - v1.0 里的三类东西 —— 引擎协议（PROTO / EVT）、Host Ports（LLM / Storage / …）、会话 / 回合 / 审批 —— 属 dsh 产品层，**已移出**（§3），不再标任何里程碑。
-- 内核库 API 的最小集是 API-1–API-11 与 API-17（M1）+ API-15 / API-16 与 API-18–API-24（M2：schema 面 / loader 面 / 注入接缝）+ API-25 / API-27 / API-28 / API-30（M3：Logger exporter 面、组合导出、timer 插件包与 logger-console 插件包；M3 的其余条目 API-26 / API-29 / API-31 / API-32 由各自的卡片补进本页）；每条都标最小里程碑与 parity 来源。
+- 内核库 API 的最小集是 API-1–API-11 与 API-17（M1）+ API-15 / API-16 与 API-18–API-24（M2：schema 面 / loader 面 / 注入接缝）+ API-25 / API-27 / API-28 / API-30 / API-31（M3：Logger exporter 面、组合导出、timer 插件包、logger-console 插件包、五个插件包的规范名字与工厂（本页先落 group / include 两行）；M3 的其余条目 API-26 / API-29 / API-32 由各自的卡片补进本页）；每条都标最小里程碑与 parity 来源。
 
 ## 1 范围与不变式
 
@@ -76,6 +76,21 @@
 | --- | --- | --- | --- | --- |
 | API-28 | `cordis_plugin_timer`（crate 根导出）：`NAME = "timer"`、`TIMER_KEY: ServiceKey<TimerService>`（服务名 `timer`）、`TimerPlugin::new(driver: Rc<dyn TimerDriver>)`（`impl Plugin`，`Config = serde_json::Value`、`Inject::none()`：无配置项，驱动不进配置）、`TimerService`（`ledger(&self) -> TimerLedger`；`timeout(&ctx, cb: impl FnMut() -> R + 'static, delay_ms) -> Result<Scheduled, CordisError>`、`timeout_once(&ctx, delay_ms) -> impl Future<Output = Result<(), CordisError>>`、`interval(&ctx, delay_ms) -> Result<Interval, CordisError>`、`interval_callback(&ctx, cb, delay_ms) -> Result<Scheduled, CordisError>`、`debounce(&ctx, cb, delay_ms) -> Result<Scheduled, CordisError>`、`throttle(&ctx, cb, delay_ms, no_trailing: bool) -> Result<Scheduled, CordisError>`；六个方法都取调用方的 `&Context` —— 调度挂在那个 fiber 的 effect 上，注册即 effect）、`Scheduled`（`is_disposed() -> bool`、`dispose()`（幂等）、`trigger()`（包装再调用；释放后静默 no-op））、`Interval`（`next() -> impl Future<Output = Result<Option<()>, CordisError>>`、`close()`、`is_disposed()`）、`TimerLedger { pending: usize, fired: u64, disposed_reads: u64 }`（只读快照，值是拷贝）、`TimerDriver`（`now() -> u64`、`schedule(at_ms) -> Result<ScheduleId, CordisError>`、`cancel(id)`（幂等）、`set_sink(self: Rc<Self>, sink: Rc<dyn Fn(ScheduleId)>)`）、`ScheduleId`（`new(u64)` / `get()`）、`ManualClock`（测试驱动：`new()`、`advance(ms)`、`pending()`、`scheduled_at() -> Vec<u64>`）、`DISPOSED_CODE = "timer.disposed"` | timer 服务面与句柄：`timeout_once` / `timeout` 是一次性（读 / 回调）、`interval` 的等待者是队列（每 tick 弹队首、没有等待者的 tick 丢弃不补发）、`interval_callback` 每 tick 回调、`debounce` 每次触发先取消旧调度再排新的、`throttle` 用 `last_call + delay - now()` 算 remaining 且 `no_trailing` 为真时丢尾调用；释放路径固定「先置 disposed 再取消」：挂着的读以 `ErrorCode::TimerDisposed`（`timer.disposed`；§6.5 的加性变体，落在 `cordis-core` 的 `error.rs`）完成，message = `context has been disposed`；`DISPOSED_CODE` 常量是该码字符串（= `as_str()`）、包装再调用静默 no-op、账本 pending 归零；回调先摘表再执行（防重入双执行）、回调 panic 被 `catch_unwind` 兜住并记一条 `timer` warn（interval 继续排下一 tick）；`driver.schedule` 失败原样上抛（不建表项、不注册 effect）、卸载期注册上抛 `lifecycle.inactive_effect`。时间源**不进内核**（不变式 6 / D-M3-05）：默认驱动（tokio time）是 cordis-runtime 的 API-32，测试用 `ManualClock` | T1、T2（行为项见 `docs/parity.md` §9） | M3 |
 
+### 2.7 M3 新增：五个插件包的规范名字与工厂（API-31）
+
+五个规范名字（数据契约，写进下面的名字表；名字不带 `cordis:` 前缀是刻意的——`cordis:` 是 loader 的内置名空间，插件包在 loader 之上，不能把它塞进 loader 的表里，否则 loader 要依赖插件包而成环）：`group`、`include`、`timer`、`logger-console`、`hmr`。宿主按这些名字在自己的 `PluginResolver` 里 `register`（§9.2 第 3 步）；`cordis:group` / `cordis:include` 内置名继续可用，与注册名是**同一份实现**（同一个工厂函数）。
+
+| 编号 | 接口（最小签名，示意） | 语义 | 语义来源 | 最小里程碑 |
+| --- | --- | --- | --- | --- |
+| API-31 | 见下方的五个规范名字表（本卡先落 `cordis-plugin-group` / `cordis-plugin-include` 两行） | 插件包 = workspace 成员（`publish = false`，D-M3-01）；group / include 是**薄壳**：只导出 `NAME` 与 `factory() -> Rc<dyn PluginFactory>`，转发 M2 已验收的载体工厂（`cordis_loader::group::group_factory()` / `cordis_loader::include::include_factory()`），语义一个字不改（D-M3-02）；正常依赖只到装载层（`cordis-loader` 不得反向依赖插件包） | L5、L6（语义已验收） | M3 |
+
+**五个规范名字表**（每行一个插件包的 `NAME` 与导出入口；本卡先落 `group` / `include` 两行，其余三行由各自的卡片按序追加、不重排）：
+
+| 包 | `NAME`（规范名） | 导出的入口 | 形态 |
+| --- | --- | --- | --- |
+| `cordis-plugin-group` | `NAME = "group"` | `factory() -> Rc<dyn PluginFactory>` | 薄壳：转发 `cordis_loader::group::group_factory()`；与内置名 `cordis:group` 是同一个载体（同一份实现），按注册名装上与按内置名装在树形状 / 配置生效值 / 子项装载次数上逐项相等 |
+| `cordis-plugin-include` | `NAME = "include"` | `factory() -> Rc<dyn PluginFactory>` | 薄壳：转发 `cordis_loader::include::include_factory()`；与内置名 `cordis:include` 是同一个载体（同一份实现），读同一份文件得到同一棵树 |
+
 ## 3 v1.0 移出的条目（dsh 产品层，不在目标）
 
 | 原编号 | 原内容 | 为什么移出 | 归属 |
@@ -115,6 +130,8 @@
 | 配置表达式 | 不做（D9） | 配置只放静态值 |
 
 ## 6 变更记录
+
+- **v1.6（2026-12-21，M3 / T4：API-31 group / include 薄壳）**：新增 §2.7 的 API-31（五个插件包的规范名字与工厂；本卡先落 `cordis-plugin-group` / `cordis-plugin-include` 两行：`NAME = "group"` / `"include"` 与 `factory() -> Rc<dyn PluginFactory>`，薄壳转发 `cordis_loader::group::group_factory()` / `include::include_factory()`，与内置名 `cordis:group` / `cordis:include` 同一份实现；正常依赖只到 `cordis-loader`），§0 的 API 最小集补一条。语义见方案 §5.4 / §7.1 与 D-M3-01 / D-M3-02；名字等价用例见 `crates/cordis-plugin-{group,include}/tests/names.rs`。
 
 - **v1.6（2026-12-21，M3 / T3：API-27 组合导出）**：新增 §2.5 的 API-27（`cordis_loader::compose`：`compose_entry` / `Composition` / `ComposedEntry` / `ComposeWarning` / `ComposeError` / `EntryOrigin` / `EmbedKey`，标识符按实现写明），并给码表加**一个**加性错误码 `loader.compose_cycle`（`ErrorCode::LoaderComposeCycle`，`as_str() == "loader.compose_cycle"`；既有变体与既有 `as_str()` 一个字不改）。语义见 M3 技术方案 §1.3.2 / §6.1 / §6.5 / §8.5（D-M3-12 / D-M3-13）；行为项见 `docs/parity.md` §9 的 L13（L13-B1–B3）；用例见 `docs/test-baseline.md` §3.3 与 `crates/cordis-loader/tests/compose.rs`。M1 / M2 面与既有 API 签名不变。
 
