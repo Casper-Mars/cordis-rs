@@ -52,6 +52,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "cordis-plugin-hmr"
+version = "0.1.0"
+dependencies = [
+ "cordis-core",
+ "cordis-loader",
+ "cordis-plugin-timer",
+ "serde_json",
+]
+
+[[package]]
 name = "cordis-plugin-include"
 version = "0.1.0"
 dependencies = [

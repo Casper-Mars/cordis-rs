@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # 依赖边界门：bash scripts/check-deps.sh
 #
-# 覆盖设计里的八条断言：§5.2 / §9.1 的三条 tree（core / core-macros / loader）+ M3 的插件包 tree 四条
-# （timer / logger-console 只到 core；group / include 薄壳只到 loader）+ §9.1 的代码面 grep 一条
-# （std::fs / std::process / std::net）：
+# 覆盖设计里的依赖边界断言（**脚本实际 PASS 12 条**，逐条见下面 1–7 与每次运行的 PASS 行）：
+# §5.2 / §9.1 的三条 tree（core / core-macros / loader）+ M3 的插件包与薄壳 tree 断言八条（logger-console /
+# timer 只到 core；group / include 薄壳只到 loader 各两条；hmr 只到 core / loader / timer / serde_json
+# 两条）+ §9.1 的代码面 grep 一条（std::fs / std::process / std::net）：
 #
 #   1. §5.2 / §9.1 的 tree 断言之一：cargo tree -p cordis-core -e normal 无 tokio / 异步运行时 /
 #      HTTP / fs crate；
@@ -20,6 +21,11 @@
 #      依赖这个包（插件包 → loader 是单向边，反向会成环）；
 #   6. §9.1 的代码面断言：std::fs / std::process / std::net 只命中 crates/cordis-runtime/
 #      （不变式 6：唯一直接碰文件系统 / 进程的库位置）。
+#   7. §9.1 / §5.2 的 hmr 插件包 tree 断言（工作项 4，M3 的最后一条正向断言）：cordis-plugin-hmr 的正常
+#      依赖只到 cordis-core / cordis-loader / cordis-plugin-timer / serde_json 这个范围 —— 深度 1 的直接
+#      依赖确实且只有这四个，整棵正常依赖树里没有别的 cordis-* 成员（不含 runtime / 其它插件），无
+#      tokio / 异步运行时 / HTTP / fs crate（notify 也不许），且三个被依赖的成员都不反向依赖 hmr
+#      （hmr 不碰文件系统：监听走注入的 WatchDriver，读配置走 Loader 已注入的 FileStore）。
 #
 # 第 6 条（代码面 grep）的匹配与已知盲区：
 #   - 匹配 std::fs / std::process / std::net 的任意出现，以及同一行内的花括号写法
@@ -124,6 +130,61 @@ check_shell_tree() {
   ok "$crate：直接依赖确实且只有 cordis-loader，cordis-loader 未反向依赖这个包"
 }
 
+# hmr 插件包（工作项 4）：正常依赖只到 core / loader / timer / serde_json 这个范围。
+# 写法与 check_shell_tree 一致：printf '%s\n' 的单引号里写反斜杠 n（不是真换行）。
+check_hmr_tree() {
+  local before=$fail
+  check_tree cordis-plugin-hmr
+  if [ "$fail" -ne "$before" ]; then
+    return
+  fi
+  local depth1 direct
+  if ! depth1=$(cargo tree -p cordis-plugin-hmr -e normal --prefix none --depth 1 --locked 2>&1); then
+    printf '%s\n' "$depth1" | tail -5 >&2
+    ng "cordis-plugin-hmr：cargo tree --depth 1 失败"
+    return
+  fi
+  direct=$(printf '%s\n' "$depth1" | awk '{print $1}')
+  local allowed_direct='cordis-core|cordis-loader|cordis-plugin-timer|serde_json'
+  local unexpected
+  unexpected=$(printf '%s\n' "$direct" | grep -vx 'cordis-plugin-hmr' | grep -Evx "$allowed_direct" | sort -u || true)
+  if [ -n "$unexpected" ]; then
+    ng "cordis-plugin-hmr 的直接依赖超出 cordis-core / cordis-loader / cordis-plugin-timer / serde_json：$(printf '%s' "$unexpected" | tr '\n' ' ')"
+    return
+  fi
+  for needed in cordis-core cordis-loader cordis-plugin-timer serde_json; do
+    if ! printf '%s\n' "$direct" | grep -qx "$needed"; then
+      ng "cordis-plugin-hmr 的直接依赖里缺 $needed（依赖被删空不算过）"
+      return
+    fi
+  done
+  local names
+  if ! names=$(tree_names cordis-plugin-hmr); then
+    ng "cordis-plugin-hmr：cargo tree 失败"
+    return
+  fi
+  local allowed_cordis='cordis-plugin-hmr|cordis-core|cordis-core-macros|cordis-loader|cordis-plugin-timer'
+  local stray
+  stray=$(printf '%s\n' "$names" | grep -E '^cordis-' | grep -Evx "$allowed_cordis" | sort -u || true)
+  if [ -n "$stray" ]; then
+    ng "cordis-plugin-hmr 的正常依赖里出现范围外的 cordis-* 成员：$(printf '%s' "$stray" | tr '\n' ' ')"
+    return
+  fi
+  local dep
+  for dep in cordis-core cordis-loader cordis-plugin-timer; do
+    local dep_names
+    if ! dep_names=$(tree_names "$dep"); then
+      ng "cordis-plugin-hmr：cargo tree -p $dep 失败"
+      return
+    fi
+    if printf '%s\n' "$dep_names" | grep -qx 'cordis-plugin-hmr'; then
+      ng "$dep 反向依赖了 cordis-plugin-hmr（插件包 → 下层是单向边，反向会成环）"
+      return
+    fi
+  done
+  ok "cordis-plugin-hmr：正常依赖只到 cordis-core / cordis-loader / cordis-plugin-timer / serde_json，且下层未反向依赖它"
+}
+
 check_tree cordis-core
 check_macros_tree
 check_tree cordis-loader
@@ -134,6 +195,8 @@ check_tree cordis-plugin-timer
 # M3 工作项 1 的两个薄壳插件包：只到装载层（各自一条正向 tree 断言）。
 check_shell_tree cordis-plugin-group
 check_shell_tree cordis-plugin-include
+# M3 工作项 4 的 hmr 插件包：正常依赖只到 core / loader / timer / serde_json（一条正向 tree 断言 + 范围断言）。
+check_hmr_tree
 
 # 代码面：std::fs / std::process / std::net 只允许出现在 crates/cordis-runtime/（不变式 6）。
 PATTERN='std::(fs|process|net)|std::\{[^}]*\b(fs|process|net)\b'
