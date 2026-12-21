@@ -64,9 +64,18 @@
 //! - 一条常驻的 `hmr.batch` worker effect（节点数恒为 1）：它在 hmr 卸载时随 fiber 清理收尾；
 //!   `dispose` 会等正在跑的那一批收完（与方案 §9.4「等在跑的批次收尾」同口径）；
 //! - 批次 worker 经内核注入的执行器跑（`Context::root_with_spawner` / `Runtime`）；没有执行器的裸
-//!   `Context::root()` 上 worker 停在 effect 节点上不推进（与本仓库所有「起任务」的口径一致）；
-//! - 产物探测（`EntryTree::import`）与 `reload_entry` 各自解析一次名字（同一入口；`StaticResolver`
-//!   的成功结果按 scope 缓存，不重复问宿主）；
+//!   `Context::root()` 上 worker 停在 effect 节点上不推进（与本仓库所有「起任务」的口径一致）。
+//!   **那条边界上 hmr 的 fiber 句柄丢光也不会释放**：worker 的 setup future 停在 `EffectNode` 上，
+//!   它常持的 `Context` 强持 `FiberCell`，凑成 `FiberCell → effects → node → setup_driver → Context →
+//!   FiberCell` 的环（与 core 的 `ownership` 探针特意避开的那个环同形）—— 宿主必须注入执行器（`Runtime`
+//!   / `root_with_spawner`），这一条只影响「不注入执行器」的非正常用法（N5）；
+//! - 产物探测在 **entry 自己所属的那棵树**上按 loader 的同一个入口（`EntryTree::import`；`reload_entry`
+//!   → `Entry::resolve_factory` 走的是 `entry.tree()`）做一次，之后 `reload_entry` 再解析一次变；
+//!   **宿主自备的 `PluginResolver` 应缓存 `resolve` 的成功结果**（或接受每次变更被问两次 resolve）：
+//!   缓存只是 `StaticResolver` 的性质，不是 `PluginResolver` 的契约；两次解析之间产物若变，探测与装载
+//!   可能取到不同结果（N3）；
+//! - 批次 panic 被收下后（只丢那一批、worker 继续）：那一批已发过 `hmr/change`，**不会**再发
+//!   `hmr/reload`（按 §8.3 第 6 步等 `hmr/reload` 的宿主在这一批上等不到；契约 API-29 明写，N4）；
 //! - 配置变更真正的树更新由 `Include::refresh()` 完成（M2 的语义），hmr 不重写它。
 
 use std::cell::RefCell;
@@ -547,8 +556,11 @@ async fn reload_one(
             .clone()
             .unwrap_or_else(|| owner.artifact.clone())
     };
-    // 路径 A：取产物失败（先探，不碰旧实例）。
-    if let Some(cause) = artifact_failure(&tree, &entry) {
+    // 路径 A：取产物失败（先探，不碰旧实例）。探测用 **entry 自己所属的那棵树**（`entry.tree()`）：
+    // include 子树里的行按自己的 `base` 解析相对 / 作用域敏感的名字（`reload_entry` 走的也是那棵树），
+    // 根树与子树 base 不同，拿根树探会给子树的行判错（N1）；根行自己就是根树，等价。
+    let probe_tree = entry.tree().unwrap_or_else(|| tree.clone());
+    if let Some(cause) = artifact_failure(&probe_tree, &entry) {
         let error = CordisError::new(
             ErrorCode::HmrArtifact,
             format!(
@@ -690,8 +702,10 @@ async fn reload_one(
     })
 }
 
-/// 取产物探测（路径 A 的判定）：按 loader 的同一个入口 [`EntryTree::import`] 看这个 entry 的 `name`
-/// 此刻解析不解析得到。返回 `None` = 取得到；`Some(cause)` = 取不到（走路径 A，不碰 entry）。
+/// 取产物探测（路径 A 的判定）：在 **entry 自己所属的那棵树**（调用方传进来的 `probe_tree`）上按 loader
+/// 的同一个入口 [`EntryTree::import`] 看这个 entry 的 `name` 此刻解析不解析得到 —— **同一入口 + 同一棵树**：
+/// `reload_entry` → `Entry::resolve_factory` 用的就是 `entry.tree()`，include 子树的行按自己的 base 解析
+/// 相对 / 作用域敏感的名字。返回 `None` = 取得到；`Some(cause)` = 取不到（走路径 A，不碰 entry）。
 fn artifact_failure(tree: &EntryTree, entry: &Rc<Entry>) -> Option<String> {
     let Some(name) = entry.options().name().map(str::to_owned) else {
         return Some("entry has no name".to_owned());

@@ -44,7 +44,7 @@ doc:
 lint-wiki:
 	bash scripts/lint-wiki.sh
 
-## check-deps: 依赖边界断言（脚本实际 PASS 12 条：core / core-macros / loader 三条 tree + 五个插件包的 tree 断言七条 + §9.1 的 std::fs/std::process/std::net grep 一条；逐条见 scripts/check-deps.sh 头部）
+## check-deps: 依赖边界断言（脚本实际 PASS 12 条：core / core-macros / loader 三条 tree + 插件包与薄壳 tree 断言八条（logger-console 1 / timer 1 / group 2 / include 2 / hmr 2）+ §9.1 的 std::fs/std::process/std::net grep 一条 = 12；逐条见 scripts/check-deps.sh 头部）
 check-deps:
 	bash scripts/check-deps.sh
 

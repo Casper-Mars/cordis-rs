@@ -570,7 +570,7 @@ hmr 组的上游用例在 `packages/boot/hmr/tests/modules.spec.ts`（16 条）�
 | 路径 A/B（M1） | `h3_artifact_failure_on_a_failed_entry_reports_hmr_artifact`（重装前已 `Failed` 的行取不到产物仍走 `hmr.artifact`） | 同上 |
 | 批次 worker（m1 / m2） | `a_panicking_batch_is_contained_and_the_next_window_still_reloads`（panic 只丢一批、节点数不涨、下一窗口照常重载） | `crates/cordis-plugin-hmr/tests/h2.rs` |
 
-- 用例计数：`tests/h1.rs` 7 条、`tests/h2.rs` 7 条、`tests/h3.rs` 6 条，共 **20 条**（14 个行为项编号里的 16 条编号用例 + AC-11 判定 1 条 + 配置通道 1 条 + 批次 worker 回归 1 条 + 路径 A 的 Failed 前置回归 1 条）；`crates/cordis-plugin-hmr/src/watch.rs` 另有 **2 条单测**（忽略规则匹配语义 + 病态通配不回溯）；`crates/cordis-core/src/error.rs` 另加 1 条单测（`hmr_error_codes_use_the_design_strings`，三个加性码的 `as_str` / `Display`）。
+- 用例计数：`tests/h1.rs` 7 条、`tests/h2.rs` 7 条、`tests/h3.rs` 7 条，共 **21 条**（14 个行为项编号里的 16 条编号用例 + AC-11 判定 1 条 + 配置通道 1 条 + 批次 worker 回归 1 条 + 路径 A 的 Failed 前置回归 1 条 + 子树产物探测（N1）回归 1 条）；`crates/cordis-plugin-hmr/src/watch.rs` 另有 **2 条单测**（忽略规则匹配语义 + 病态通配不回溯）；`crates/cordis-core/src/error.rs` 另加 1 条单测（`hmr_error_codes_use_the_design_strings`，三个加性码的 `as_str` / `Display`）。
 - 结构评审第 2 轮补的回归用例（不改上面十六条编号用例的判定）：
 
 | 场景 | 期望 | 用例 |
@@ -578,6 +578,7 @@ hmr 组的上游用例在 `packages/boot/hmr/tests/modules.spec.ts`（16 条）�
 | 重装前该 entry 已是 `Failed`（首装就失败的行 / `RestoreFailed` 之后）时取不到产物 | 仍走路径 A：`Failed` + `hmr.artifact`、不试装回、不多一条 `restore failed` 告警（M1） | `h3_artifact_failure_on_a_failed_entry_reports_hmr_artifact`（`tests/h3.rs`） |
 | 批次里 panic（归属表 `owners` 抛 panic） | 只丢那一批并记一条 `hmr` error；worker 继续消费下一窗口；批次数不增加 effect 节点（`hmr` 的 effect 列表恒为 `timer.debounce` / `hmr.batch` / `hmr.watch`）（m1 / m2） | `a_panicking_batch_is_contained_and_the_next_window_still_reloads`（`tests/h2.rs`） |
 | 忽略规则匹配（`**` 跨段 / `*` 段内 / `?` 单字符 / 目录前缀）与病态通配 | 语义正确；回溯式会指数爆炸的模式在 DP 下立刻返回（m5） | `watch.rs` 的 `ignore_rules_match_nested_directories_and_wildcards`、`pathological_wildcards_do_not_backtrack_exponentially` |
+| include 子树里用相对 name 的行（N1） | 产物探测用 `entry.tree()`（同一入口 + 同一棵树），只登记子树 base 解析出的绝对名时仍照常 `Applied`、无假 `hmr.artifact` | `include_subtree_entry_resolves_its_artifact_against_its_own_tree`（`tests/h3.rs`） |
 
 - AC-08 = `h2_b1_artifacts_map_a_path_to_affected_names`；AC-09 = `h3_b1_artifact_failure_leaves_the_old_instance_alone` + `h3_b3_activation_failure_restores_the_prior_plugin`；AC-10 = `h3_b3_restore_failure_reports_the_original_error`；AC-11 = `ac11_initial_files_are_not_treated_as_changes`。
 - 时间 / 监听全部走手控驱动（`ManualClock` / `ManualWatchDriver`），同 A-3 的口径；真实监听驱动（`StdWatchDriver`）不是本卡的活（T7）。

@@ -457,3 +457,65 @@ fn h3_artifact_failure_on_a_failed_entry_reports_hmr_artifact() {
     );
     assert_eq!(entry.snapshot().phase(), EntryPhase::Failed);
 }
+
+/// N1 的回归：产物探测用 **entry 自己所属的那棵树**（include 子树里的行按自己的 base 解析相对 /
+/// 作用域敏感的名字）。这里子树 row 的 name 是相对 specifier，只登记了按子树 base 解析出的绝对名；
+/// 拿根树探会得到 `ModuleNotFound` 而误走路径 A（永不重载 + 假 `hmr.artifact`）。
+#[test]
+fn include_subtree_entry_resolves_its_artifact_against_its_own_tree() {
+    const ROWS_YAML: &str = "- id: row\n  name: ./local-plugin\n  config:\n    value: 1\n";
+    const ROWS_JS: &str = "/proj/sub/rows.js";
+
+    let base = Base::new();
+    let _timer = base.install_timer();
+    let store = Base::store();
+    store.set_file("/proj/sub/rows.yaml", ROWS_YAML);
+    let applies = Rc::new(Cell::new(0usize));
+    // 只登记按 **子树 base（/proj/sub/rows.yaml）** 解析出的绝对名；根 base 解析出的
+    // /proj/local-plugin 故意不登记 —— 用根树探的话这一行会被判成取不到产物。
+    base.resolver.register(
+        "/proj/sub/local-plugin",
+        counted_factory("./local-plugin", applies.clone()),
+    );
+    let (_loader_fiber, _loader, tree) = base.install_loader(store);
+    base.create(
+        &tree,
+        json!({"id": "main", "name": "cordis:include", "config": {"path": "./sub/rows.yaml"}}),
+    );
+    base.settle_entry(&tree, "main");
+    base.settle_entry(&tree, "main:row");
+    assert_eq!(applies.get(), 1, "include 子树里的行按自己的 base 装了一次");
+    let entry = tree.resolve("main:row").expect("main:row");
+    assert_eq!(entry.options().name(), Some("./local-plugin"));
+    assert_eq!(entry.snapshot().name(), "./local-plugin");
+
+    base.index
+        .add(ROWS_JS, ArtifactOwner::new("./local-plugin", "v2", true));
+    let _hmr = base.install_hmr(HmrConfig::default());
+    base.watch.emit_changed(ROWS_JS);
+    base.tick(100);
+
+    assert_eq!(
+        applies.get(),
+        2,
+        "子树里的行照常重载（不是误走路径 A 的 0 次）"
+    );
+    let records = base.events.last_batch();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].entry_id, "main:row");
+    assert_eq!(records[0].name, "./local-plugin");
+    assert_eq!(records[0].outcome, ReloadStatus::Applied);
+    assert_eq!(records[0].artifact.as_str(), "v2");
+    assert_eq!(
+        tree.resolve("main:row")
+            .expect("main:row")
+            .snapshot()
+            .phase(),
+        EntryPhase::Active
+    );
+    assert!(
+        base.hmr_errors().is_empty(),
+        "没有假的 hmr.artifact / hmr.reload：{:?}",
+        base.hmr_errors()
+    );
+}

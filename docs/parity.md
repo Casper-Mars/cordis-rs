@@ -743,9 +743,11 @@ git -C /tmp/dsh rev-parse HEAD
 
 > **失败路径（§8.4 的表）逐行落点**：产物没换（同一 name 的产物身份与上一次成功应用的一样）→ 不重装、不发记录；取产物失败 → `Failed` + `hmr.artifact`、旧实例 `Active`（`h3_b1_*` / `h3_b2_*`）；激活失败装回成功 → `RolledBack`（error = 原始、warnings 空，`h3_b3_activation_failure_restores_the_prior_plugin`）；装回也失败 → `RestoreFailed`（error = 第一次、warnings 一条，`h3_b3_restore_failure_reports_the_original_error`）；`replaceable = false` → 不产生记录只 warn（`h2_b3_*` / `h2_b5_*`）；树里不留半卸载状态（`h3_b1_*` / `h3_b3_*` 断言 `entry.fiber().is_some()` 与 `EntrySnapshot::phase()`）。
 
-> **路径 A / B 的判定（M1 的修正）**：不看 `outcome.to`（loader 的 `ReloadOutcome` 在「重装前该 entry 已是 `Failed`」的行上分不出取产物失败与激活失败，两者都是 `to = Failed`）。先按 loader 的同一个解析入口（`EntryTree::import`，loader 的 `resolve_factory` 走的就是它）探「产物取不取得到」：取不到 → 路径 A（不调 `reload_entry`、entry 一个字段都不动、`Failed` + `hmr.artifact`）；取得到之后 `reload_entry` 还报错才是路径 B（`hmr.reload` + 装回）。回归用例：`h3_artifact_failure_on_a_failed_entry_reports_hmr_artifact`（① 首装就失败的行 ② `RestoreFailed` 之后，两条前置状态各判一次）。
+> **路径 A / B 的判定（M1 的修正）**：不看 `outcome.to`（loader 的 `ReloadOutcome` 在「重装前该 entry 已是 `Failed`」的行上分不出取产物失败与激活失败，两者都是 `to = Failed`）。先按 loader 的**同一个入口 + 同一棵树**（`EntryTree::import`，用在 `entry.tree()` 上 —— `reload_entry` → `Entry::resolve_factory` 用的就是这棵树；include 子树的行按自己的 base 解析相对 / 作用域敏感名字，根行等价于根树；N1）探「产物取不取得到」：取不到 → 路径 A（不调 `reload_entry`、entry 一个字段都不动、`Failed` + `hmr.artifact`）；取得到之后 `reload_entry` 还报错才是路径 B（`hmr.reload` + 装回）。回归用例：`h3_artifact_failure_on_a_failed_entry_reports_hmr_artifact`（① 首装就失败的行 ② `RestoreFailed` 之后，两条前置状态各判一次）。另一条回归：`include_subtree_entry_resolves_its_artifact_against_its_own_tree`（include 子树里用相对 name 的行：只登记子树 base 解析出的绝对名，拿根树探会误走路径 A —— 用例断言照常 `Applied`、0 条 `hmr` error）。
 
 > **`reload_entry` 返回 `Err(TreeError)`**（entry 没了 / 树释放 / 非插件错误）：**透传 `TreeError::code()`** 记 `Failed`、不试装回（§8.4 的两路都不含这一类；契约 API-29 明写这一行）。
+
+> **两处已知边界（N3 / N4 / N5）**：① 产物探测与 `reload_entry` 各解析一次名字（宿主自备的 `PluginResolver` 应缓存 `resolve` 成功结果，或接受每次变更被问两次 —— 缓存只是 `StaticResolver` 的性质，不是 `PluginResolver` 的契约）；② 批次 panic 被收下后那一批只有 `hmr/change`、没有 `hmr/reload`（按 §8.3 第 6 步等 `hmr/reload` 的宿主在这一批上等不到）；③ 没有执行器的裸 `Context::root()` 上 worker 停在 effect 节点、`Context` 强持 `FiberCell` 成环，fiber 句柄丢光也不释放（正常用法须注入执行器）。三条都写进契约 API-29 的已知边界。
 
 > **批次 worker（m1 / m2 的修正）**：一条常驻的 `hmr.batch` effect（节点数恒为 1，不随批次数累积）串行消费收敛后的窗口；上一批没跑完时新窗口先排队。每一批经 `catch_unwind` 包住 —— 某一批 panic 只丢那一批并记一条 `hmr` error，worker 继续消费后面的窗口（不出现「表面 `Active` 却永久不重载」）。回归用例：`a_panicking_batch_is_contained_and_the_next_window_still_reloads`（`crates/cordis-plugin-hmr/tests/h2.rs`，同时断言批次数不增加 effect 节点）。
 
