@@ -39,13 +39,16 @@ thread_local! {
 }
 
 thread_local! {
-    /// 当前线程上**正在被驱动**的执行器（`Core::block_on` 与关停路径那一轮进入时置上、返回时恢复）。
+    /// 当前线程上**正在被驱动**的执行器（`Core::drive_local` 进入时置上、返回时恢复）。
     ///
     /// 两个默认驱动（API-32）用它把「要在内核线程上跑的活」投回**本 Runtime 的 `LocalSet`**：它们的
     /// 构造入口是 `::new()`（宿主不必持 `RuntimeHandle`），而 `tokio::task::spawn_local` 那个自由函数
     /// 要求调用点已经在 `LocalSet` 上下文里（在外面调会 panic）。这里给的是**不 panic** 的那条路：
     /// 查不到就当成「没有执行器」，由驱动自己回错误（`TimerDriver::schedule` 的 `CordisError` /
     /// `WatchDriver::watch` 的 `WatchError`）。
+    ///
+    /// **只有一处写它**：`Core::drive_local`。驱动本地任务的两个调用点（`Core::block_on` 与关停那一轮
+    /// 的自驱动）都走那一个私有方法 —— 漏包守卫在编译期看不出来、驱动只会静默退化，所以不给第二个入口。
     static DRIVING: RefCell<Option<Rc<LocalSet>>> = const { RefCell::new(None) };
 }
 
@@ -54,12 +57,14 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 /// 「正在驱动这个执行器」的上下文守卫：进入时把 `DRIVING` 置成本 Runtime 的 `LocalSet`，离开时
 /// 恢复原值（本 Runtime 的 `block_on` 本来也拒绝嵌套，这里是兜底，不丢外层的值）。
-pub(crate) struct DrivingGuard {
+///
+/// 私有：唯一的使用点是 [`Core::drive_local`]，那里把「包守卫 + `LocalSet::block_on`」合成一个动作。
+struct DrivingGuard {
     previous: Option<Rc<LocalSet>>,
 }
 
 impl DrivingGuard {
-    /// 进入一轮驱动（`Core::block_on` / 关停那一轮自驱动）。
+    /// 进入一轮驱动。
     fn enter(local: &Rc<LocalSet>) -> Self {
         let previous = DRIVING.with(|cell| cell.replace(Some(local.clone())));
         Self { previous }
@@ -576,8 +581,7 @@ impl Future for Shutdown {
             // 内核线程上、当前没有任何运行时在驱动环：自己把环连同清理推到完成（总超时在这一轮
             // 里生效）再返回。
             let ShutdownRound { core, cleanup, .. } = round;
-            let _driving = DrivingGuard::enter(&core.local);
-            core.local.block_on(&core.rt, cleanup);
+            core.drive_local(cleanup);
         }
         // 清理真的跑完了才释放执行器：总超时放弃的那一路 `completed` 是 `false`，执行器照常收
         // 任务，宿主可以再调 `shutdown()` / `shutdown_timeout()` 接着等（§8.4）。
@@ -616,9 +620,18 @@ impl Core {
                 "block_on was called from inside a tokio runtime context (this runtime, another runtime, or the host's own): nested block_on would panic in tokio, submit the work with spawn_local instead",
             ));
         }
-        // 这一轮里「谁是正在被驱动的执行器」对两个默认驱动（API-32）可见（见 `DRIVING`）。
+        Ok(self.drive_local(fut))
+    }
+
+    /// 在**内核线程**上把一段未来跑到完成，同时驱动本地任务集 —— **唯一**一处驱动 `LocalSet` 的地方。
+    ///
+    /// 两件事合在一起做，所以调用方漏不掉：把 `DrivingGuard` 包上（让两个默认驱动看得见「正在被驱动的
+    /// 执行器」，见 `DRIVING`）再 `LocalSet::block_on`。目前两个调用点是 [`Core::block_on`] 与
+    /// `Shutdown::poll` 的「内核线程上自己把环连同清理推到完成」那一轮；将来再加驱动路径也走这里，
+    /// 别直接调 `LocalSet::block_on`（那样驱动会拿不到执行器、静默退化，编译期看不出来）。
+    fn drive_local<F: Future>(&self, fut: F) -> F::Output {
         let _driving = DrivingGuard::enter(&self.local);
-        Ok(self.local.block_on(&self.rt, fut))
+        self.local.block_on(&self.rt, fut)
     }
 }
 

@@ -596,9 +596,10 @@ hmr 组的上游用例在 `packages/boot/hmr/tests/modules.spec.ts`（16 条）�
 | 真监听（基本链路） | `a_change_is_delivered_on_the_kernel_thread_and_close_stops_further_events`（改文件收到 `Changed` 且 **sink 在内核线程上被调用**、新建文件收到 `Added`、`close` 后 `closed()` 为真且不再回调） | `crates/cordis-runtime/tests/watch_driver.rs` |
 | 真监听（`ignore_initial`） | `pre_existing_files_are_ignored_only_when_ignore_initial_is_set`（true：既有文件不投且监听确实起着；false 对照组：既有文件补投一次 `Added`） | 同上 |
 | 真监听（**H1-B2 的真驱动面**） | `h1_b2_std_watch_driver_honours_roots_ignored_and_ignore_initial`（`roots` 之外的改动不投、`ignored` 命中的不投、根下没被忽略的照常投、既有文件不投） | 同上 |
+| 真时钟（内部回归，结构评审第 2 轮 M1 / m1） | `dropping_the_runtime_releases_the_executor_with_pending_sleeps`（驱动的执行器是 `Weak<LocalSet>`：有没跑完的 sleep 任务时 Drop 掉 Runtime，执行器仍被释放，升级失败走「没有执行器」）、`cancelling_aborts_the_sleeping_task_so_it_stops_holding_the_driver`（`cancel` 是真取消：abort 那条到点任务，它不再占到原到期时刻、也不再持着 `Rc<Inner>`） | `crates/cordis-runtime/src/timer_driver.rs` 的 `#[cfg(test)] mod tests`（2 条单测） |
 
-- 用例计数：`tests/timer_driver.rs` 3 条、`tests/watch_driver.rs` 3 条（后者整份按 feature `std-watch` 门起来：关掉后 `cargo test -p cordis-runtime --no-default-features` 跑 0 条并通过）；临时目录由用例自己建、自己删（`$TMPDIR/cordis-watch-*`，带 `Drop` 清理），不依赖仓库里的 fixture。
-- 命令：`cargo test -p cordis-runtime`（默认 feature）/ `cargo test -p cordis-runtime --no-default-features`（关掉 `std-fs` 与 `std-watch`：真监听与 `StdFileStore` 两面的用例文件不编，其余照跑）；依赖边界门 `bash scripts/check-deps.sh` 有 `notify` 的反向断言（只允许 `cordis-runtime` 依赖它）。
+- 用例计数：`tests/timer_driver.rs` 3 条 + `src/timer_driver.rs` 的 2 条单测（引用不成环、cancel 会 abort）、`tests/watch_driver.rs` 3 条（后者整份按 feature `std-watch` 门起来：关掉后 `cargo test -p cordis-runtime --no-default-features` 跑 0 条并通过）；临时目录由用例自己建、自己删（`$TMPDIR/cordis-watch-*`，带 `Drop` 清理），不依赖仓库里的 fixture。
+- 命令：`cargo test -p cordis-runtime`（默认 feature）/ `cargo test -p cordis-runtime --no-default-features`（关掉 `std-fs` 与 `std-watch`：真监听与 `StdFileStore` 两面的用例文件不编，其余照跑）；依赖边界门 `bash scripts/check-deps.sh` 有 `notify` 的反向断言（只允许 `cordis-runtime` 依赖它，且连开发依赖一起看：`-e normal,dev`）。
 - 这两条编号用例的真驱动面不改手控用例的判定：T1-B2 的确定性判定仍在 `t1_b2_timeout_once_rejects_on_owner_disposal` / `t1_b2_timeout_handle_cancels`（§4.6），H1-B2 的收敛判定仍在 `h1_b2_events_are_debounced_through_the_timer`（§4.8）；这里补的是「真实现上也成立」。
 
 ## 5. Schema / CLI / App-Boot 辅助基线（参考）

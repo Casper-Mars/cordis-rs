@@ -28,8 +28,9 @@
 #      tokio / 异步运行时 / HTTP / fs crate（notify 也不许），且三个被依赖的成员都不反向依赖 hmr
 #      （hmr 不碰文件系统：监听走注入的 WatchDriver，读配置走 Loader 已注入的 FileStore）。
 #   8. §9.1 的 notify 反向断言（M3 的 T7 / API-32：默认监听驱动 StdWatchDriver 只在 cordis-runtime）：
-#       `cargo tree -i notify -e normal` 只列出 cordis-runtime 一个依赖方 —— 另外 8 个成员的正常依赖树里
-#      不得出现 notify（正向侧由上一条 FORBIDDEN 里的 notify 兜，这里补「反向只有一处」）；notify 被删空
+#       `cargo tree -i notify -e normal,dev` 只列出 cordis-runtime 一个依赖方 —— 另外 8 个成员的**正常
+#      与开发**依赖树里都不得出现 notify（正向侧由上面的 FORBIDDEN 名单兜「正常依赖树」，这里补「反向只有
+#      一处」并把 `[dev-dependencies]` 也一起看：某个成员把 notify 放进测试依赖同样红）；notify 被删空
 #      （反向树里连 cordis-runtime 都没有）同样判失败，不许把断言悄悄变空。
 #
 # 第 6 条（代码面 grep）的匹配与已知盲区：
@@ -191,11 +192,12 @@ check_hmr_tree() {
 }
 
 # notify 的反向断言（§9.1 / T7 的 API-32）：`cargo tree -i notify` 只许列出 cordis-runtime。
-# 正向侧由 FORBIDDEN 名单兜（notify 在名单里，core / macros / loader / 五个插件包都已断言过）；
-# 这里补的是「反向只有一处」：谁再顺手加一条 notify 依赖，这条立刻红。
+# 正向侧由 FORBIDDEN 名单兜「8 个成员的正**常**依赖树」（notify 在名单里，core / macros / loader /
+# 五个插件包都已断言过）；这里补的是「反向只有一处」，并且**连开发依赖一起看**（`-e normal,dev`）：
+# 谁再顺手加一条 notify 依赖（哪怕只进 `[dev-dependencies]`），这条立刻红。
 check_notify_reverse() {
   local out names
-  if ! out=$(cargo tree -i notify -e normal --prefix none --locked 2>&1); then
+  if ! out=$(cargo tree -i notify -e normal,dev --prefix none --locked 2>&1); then
     printf '%s\n' "$out" | tail -5 >&2
     ng "notify 反向断言：cargo tree -i notify 失败（notify 依赖被删空不算过）"
     return
@@ -211,7 +213,7 @@ check_notify_reverse() {
     ng "cargo tree -i notify 里没有 cordis-runtime（StdWatchDriver 的 notify 依赖被删空不算过）"
     return
   fi
-  ok "notify 只在 cordis-runtime 的正常依赖树里（§9.1 反向断言：其余 8 个成员都不依赖它）"
+  ok "notify 只在 cordis-runtime 的依赖树里（§9.1 反向断言，含开发依赖：其余 8 个成员都不依赖它）"
 }
 
 check_tree cordis-core
