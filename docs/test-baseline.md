@@ -454,6 +454,30 @@
 
 覆盖应用 readiness、profile/home/manifest 变更、package writer lock、依赖变更忽略、bundle 列表变更重载、启动中断取消队列、不可读输入恢复、未变 inactive entry 日志、boot 解析后 watcher 注册前编辑 patch。归入 M6（profile 层）与 M3（watcher 层）的交叉验收。
 
+### 4.6 T1 / T2（timer）的 Rust 落点（M3 行为项，编号用例）
+
+timer 组有上游的直接用例（`scripts/cordis-timer.spec.ts` 的 4 条），但按 U1 口径仍拆成行为项、每条一个编号用例（方案 §10.1）；行为项表在 `docs/parity.md` §9，实现在 `crates/cordis-plugin-timer`。
+
+| 行为项 | 用例名 | 落点 |
+| --- | --- | --- |
+| T1-B1 | `t1_b1_service_surface_and_no_deprecated_aliases`（方法面 + 别名不移植，D-M3-11） | `crates/cordis-plugin-timer/tests/timer.rs` |
+| T1-B2 | `t1_b2_timeout_once_rejects_on_owner_disposal`、`t1_b2_timeout_handle_cancels` | 同上 |
+| T1-B3 | `t1_b3_interval_callback_stops_after_dispose` | 同上 |
+| T1-B4 | `t1_b4_interval_completes_one_read_per_tick`（**AC-03**） | 同上 |
+| T1-B5 | `t1_b5_close_settles_pending_reads`、`owner_release_settles_interval_reads_with_timer_disposed` | 同上 |
+| T2-B1 | `t2_b1_disposal_flag_is_set_before_cancel`（顺序：先置 disposed 再取消） | 同上 |
+| T2-B2 | `t2_b2_wrappers_are_inert_after_owner_disposal`（**AC-04**） | 同上 |
+| T2-B3 | `t2_b3_throttle_drops_the_trailing_call_when_asked` | 同上 |
+| T2-B4 | `t2_b4_debounce_restarts_the_window` | 同上 |
+| T2-B5 | `t2_b5_scheduled_does_not_forward_callback_outputs` | 同上 |
+| 真时钟等价面 | `realtime_driver_fires_timeout_and_interval_without_a_manual_clock`（只判结果不判时刻；真时钟驱动的本体是 T7 的 cordis-runtime 活） | `crates/cordis-plugin-timer/tests/realtime.rs` |
+
+- AC-02：`t1_b2_timeout_once_rejects_on_owner_disposal` + `owner_release_settles_interval_reads_with_timer_disposed`（挂着的 timeout_once / `interval.next()` 读以 `timer.disposed` 完成、message 含 `context has been disposed`、账本 pending 归零、未到期的驱动调度被取消）；
+- AC-03：`t1_b4_interval_completes_one_read_per_tick`（两个并发读 + 三个 tick：两个读各完成一次，第三个 tick 不补发）；
+- AC-04：`t2_b2_wrappers_are_inert_after_owner_disposal`（释放后 debounce / throttle 的包装再调用：回调 0 次、无错误、不查驱动）；
+- §8.1 的失败路径（逐行有具名用例）：`schedule_failure_is_returned_as_is_without_a_table_entry`、`callbacks_for_unknown_or_cancelled_ids_are_dropped_silently`、`a_panicking_callback_is_contained_and_the_interval_keeps_ticking`、`registration_after_unload_raises_inactive_effect`、`a_passed_deadline_fires_once_without_catch_up`；另有 `a_callback_can_dispose_its_own_handle_without_double_firing`（先摘表再执行）与 `unloading_the_timer_plugin_settles_everything_and_closes_the_service`（插件卸载的清理）。
+- 时间全部用手控时钟（`ManualClock`），不靠真实 sleep；正常依赖树里没有 tokio 与异步运行时（`scripts/check-deps.sh` 有 `cordis-plugin-timer` 的正向 tree 断言）。
+
 ## 5. Schema / CLI / App-Boot 辅助基线（参考）
 
 - `scripts/test-invariants.spec.ts`：无效配置在延迟 invariant readiness 后 dispose；pending target 不等 companion readiness 就 dispose（M1/M2 可参考）。

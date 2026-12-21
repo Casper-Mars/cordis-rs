@@ -9,10 +9,12 @@
 #      （syn / quote / proc-macro2 / unicode-ident），不依赖任何运行时 crate（尤其不依赖 core）；
 #   3. §5.2 / §9.1 的 tree 断言之三：cargo tree -p cordis-loader -e normal 无 tokio / 异步运行时 /
 #      HTTP / fs crate；
-#   4. §9.1 的代码面断言：std::fs / std::process / std::net 只命中 crates/cordis-runtime/
+#   4. §9.1 的插件包 tree 断言（M3 起逐包加）：cargo tree -p cordis-plugin-timer -e normal 无
+#      tokio / 异步运行时 / HTTP / fs crate（时间只从注入的 TimerDriver 来，不变式 6 的 Clock 条款）；
+#   5. §9.1 的代码面断言：std::fs / std::process / std::net 只命中 crates/cordis-runtime/
 #      （不变式 6：唯一直接碰文件系统 / 进程的库位置）。
 #
-# 第 4 条的匹配与已知盲区：
+# 第 5 条的匹配与已知盲区：
 #   - 匹配 std::fs / std::process / std::net 的任意出现，以及同一行内的花括号写法
 #     `use std::{..., fs/process/net, ...}`（benign 的花括号导入如 `use std::{fmt, path::Path}` 不报）。
 #   - 盖不住：花括号写法跨行（`use std::{` 与 `fs,` 分行）、经由别名 / 宏 / 生成代码的路径、
@@ -79,6 +81,8 @@ check_macros_tree() {
 check_tree cordis-core
 check_macros_tree
 check_tree cordis-loader
+# M3 的插件包逐包断言（方案 §9.1：五个插件包各自的正常依赖树同口径；timer 只到 core）。
+check_tree cordis-plugin-timer
 
 # 代码面：std::fs / std::process / std::net 只允许出现在 crates/cordis-runtime/（不变式 6）。
 PATTERN='std::(fs|process|net)|std::\{[^}]*\b(fs|process|net)\b'

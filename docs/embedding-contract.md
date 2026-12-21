@@ -1,6 +1,6 @@
-# 内核库 API 最小契约（cordis-v4）v1.4
+# 内核库 API 最小契约（cordis-v4）v1.5
 
-> 状态：v1.4 · 2026-12-18（**M2 面已定稿**：API-7 扩成五方法、API-15 / API-16 改准为 entry 树面与观察面、新增 API-18–API-24；语义见 `docs/tech/m2-config-loader-design-v1.0.md` §7.1。v1.3 的「与 M1 实现对齐」不变：`docs/tech/m1-kernel-design-v1.1.md` v1.3 §7.4 的 D-M1-21–D-M1-50 + v1.2 的 D-M1-09–D-M1-20；v1.1 的「只给内核库 API，协议与 Host Ports 移出」不变）
+> 状态：v1.5 · 2026-12-21（**M3 面开卷**：新增 API-28（timer 插件包），语义见 M3 技术方案 §6.3 / §7.1 / §8.1 / §9.3；v1.4 的**M2 面已定稿**：API-7 扩成五方法、API-15 / API-16 改准为 entry 树面与观察面、新增 API-18–API-24；语义见 `docs/tech/m2-config-loader-design-v1.0.md` §7.1。v1.3 的「与 M1 实现对齐」不变：`docs/tech/m1-kernel-design-v1.1.md` v1.3 §7.4 的 D-M1-21–D-M1-50 + v1.2 的 D-M1-09–D-M1-20；v1.1 的「只给内核库 API，协议与 Host Ports 移出」不变）
 > 关联：[roadmap.md](roadmap.md)（目标与里程碑）· [parity.md](parity.md)（语义来源）· [technical-design.md](technical-design.md) · [test-baseline.md](test-baseline.md) · [wiki/decisions.md](../wiki/decisions.md)（D14）
 > 定位：本文件是「内核对外接口最小集合」的唯一出处。**只覆盖 cordis-v4（core + loader + 自带插件）**。
 
@@ -8,7 +8,7 @@
 
 - 项目目标是重写 dsh 所用的 Cordis V4，**不是重写 dsh**。因此对外契约只保留一类：**Rust 内核库 API**（插件作者面 + 宿主面 + loader 面）。
 - v1.0 里的三类东西 —— 引擎协议（PROTO / EVT）、Host Ports（LLM / Storage / …）、会话 / 回合 / 审批 —— 属 dsh 产品层，**已移出**（§3），不再标任何里程碑。
-- 内核库 API 的最小集是 API-1–API-11 与 API-17（M1）+ API-15 / API-16 与 API-18–API-24（M2：schema 面 / loader 面 / 注入接缝）；每条都标最小里程碑与 parity 来源。
+- 内核库 API 的最小集是 API-1–API-11 与 API-17（M1）+ API-15 / API-16 与 API-18–API-24（M2：schema 面 / loader 面 / 注入接缝）+ API-28（M3：timer 插件包；M3 的其余条目 API-25–API-27、API-29–API-32 由各自的卡片补进本页）；每条都标最小里程碑与 parity 来源。
 
 ## 1 范围与不变式
 
@@ -62,6 +62,12 @@
 | API-23 | `patch::{PatchOptions, PatchResult, PatchIndex, EntryOwner, EmbeddedSlot, EntryParent, Journal, JournalRecord, JournalChanges, FlatMeta, flatten_meta, Warn, no_warn, apply_patches, route_journal, ensure_ids, ensure_insert_ids}` + `apply_entry_patches`（`apply_patches` 的再导出）；落地签名：`apply_patches(data: &[EntryOptions], patches: &mut [PatchOptions], warn: &Warn) -> PatchResult`、`Warn = Rc<dyn Fn(&str, &[&str])>`（结构化 message + 字段，默认空实现 `no_warn()`）、`PatchIndex::{entry(&self, id: &str) -> EntryOwner, key(&self, id: &str, key: &str) -> EntryOwner, file_owned(&self, id: &str, key: Option<&str>) -> bool}`、`route_journal(journal: &Journal, data: &mut Vec<EntryOptions>, patches: &mut [PatchOptions], warn: &Warn) -> bool`、`ensure_ids(entries: &mut [EntryOptions], used: &dyn Fn(&str) -> bool)`、`ensure_insert_ids(patches: &mut [PatchOptions], used: &dyn Fn(&str) -> bool)`；`FlatMeta { parent: Option<String>, options: EntryOptions, path: pub(crate) }` 与 `flatten_meta(entries: &[EntryOptions]) -> HashMap<String, FlatMeta>` 是上游 `flatten` 的等价物（`include::journal::reconcile` / `apply_journal` / `route_journal` 接同一份形状，不另写；`path` 是打平那一刻的下标快照、`pub(crate)`）；`PatchOptions` 与 `EntryOptions` 同形（原始对象：`id` / `name` / `config` / `group` / `disabled` / `inject` / `isolate` / `intercept` / `extra` + `insert`）；`EntryOwner::{File, Patch{index}, Embedded{index, key: EmbeddedSlot}}`；`Journal` 是保序唯一表（同 id `insert` 原位替换内容、保留首次插入序；`Journal::{new, insert, get, get_mut, remove, iter, len, is_empty}`；合并规则（created 后即删 / remove+upsert → created=false）在 `include::journal::merge_records`），`JournalRecord` / `JournalChanges` / `EntryParent` 与它一起是 `include::journal` 接同一份的最小形状；Include 子树用 `EntryTree::with_commit` 把树侧变更交给 `Include::record_change`（发 `loader/config-update` 之后记 journal 并置 `dirty_write`） | patch 组合算法唯一一份实现（`apply_patches`）；`apply_entry_patches` 是它的再导出，`PatchResult{data, index}` 是唯一产出；顺序敏感、边插入边索引、替换 group 的 `config` 前先 unmount、patch 不跨 include 边界；`route_journal` 按归属分流改 `data` / `patches` 并返回是否改了 patch（改完由调用方重新 `apply_patches` 重建索引） | L7、L13（算法部分） | M2 |
 | API-24 | `cordis_runtime::StdFileStore`（`impl FileStore`，feature `std-fs` 默认开；`--no-default-features` 仍能编） | 默认文件实现（临时文件 + 替换 + 有限重试 + 原子比较并写）；本仓库唯一直接调 `std::fs` 的库位置 | 不变式 6 | M2 |
 
+### 2.5 M3 新增：timer 插件包（API-28）
+
+| 编号 | 接口（最小签名，示意） | 语义 | 语义来源 | 最小里程碑 |
+| --- | --- | --- | --- | --- |
+| API-28 | `cordis_plugin_timer`（crate 根导出）：`NAME = "timer"`、`TIMER_KEY: ServiceKey<TimerService>`（服务名 `timer`）、`TimerPlugin::new(driver: Rc<dyn TimerDriver>)`（`impl Plugin`，`Config = serde_json::Value`、`Inject::none()`：无配置项，驱动不进配置）、`TimerService`（`ledger(&self) -> TimerLedger`；`timeout(&ctx, cb: impl FnMut() -> R + 'static, delay_ms) -> Result<Scheduled, CordisError>`、`timeout_once(&ctx, delay_ms) -> impl Future<Output = Result<(), CordisError>>`、`interval(&ctx, delay_ms) -> Result<Interval, CordisError>`、`interval_callback(&ctx, cb, delay_ms) -> Result<Scheduled, CordisError>`、`debounce(&ctx, cb, delay_ms) -> Result<Scheduled, CordisError>`、`throttle(&ctx, cb, delay_ms, no_trailing: bool) -> Result<Scheduled, CordisError>`；六个方法都取调用方的 `&Context` —— 调度挂在那个 fiber 的 effect 上，注册即 effect）、`Scheduled`（`is_disposed() -> bool`、`dispose()`（幂等）、`trigger()`（包装再调用；释放后静默 no-op））、`Interval`（`next() -> impl Future<Output = Result<Option<()>, CordisError>>`、`close()`、`is_disposed()`）、`TimerLedger { pending: usize, fired: u64, disposed_reads: u64 }`（只读快照，值是拷贝）、`TimerDriver`（`now() -> u64`、`schedule(at_ms) -> Result<ScheduleId, CordisError>`、`cancel(id)`（幂等）、`set_sink(self: Rc<Self>, sink: Rc<dyn Fn(ScheduleId)>)`）、`ScheduleId`（`new(u64)` / `get()`）、`ManualClock`（测试驱动：`new()`、`advance(ms)`、`pending()`、`scheduled_at() -> Vec<u64>`）、`DISPOSED_CODE = "timer.disposed"` | timer 服务面与句柄：`timeout_once` / `timeout` 是一次性（读 / 回调）、`interval` 的等待者是队列（每 tick 弹队首、没有等待者的 tick 丢弃不补发）、`interval_callback` 每 tick 回调、`debounce` 每次触发先取消旧调度再排新的、`throttle` 用 `last_call + delay - now()` 算 remaining 且 `no_trailing` 为真时丢尾调用；释放路径固定「先置 disposed 再取消」：挂着的读以 `timer.disposed` 完成（message 含 `context has been disposed`；`ErrorCode` 的加性变体在 cordis-core，本页记录的是 message 承载形式）、包装再调用静默 no-op、账本 pending 归零；回调先摘表再执行（防重入双执行）、回调 panic 被 `catch_unwind` 兜住并记一条 `timer` warn（interval 继续排下一 tick）；`driver.schedule` 失败原样上抛（不建表项、不注册 effect）、卸载期注册上抛 `lifecycle.inactive_effect`。时间源**不进内核**（不变式 6 / D-M3-05）：默认驱动（tokio time）是 cordis-runtime 的 API-32，测试用 `ManualClock` | T1、T2（行为项见 `docs/parity.md` §9） | M3 |
+
 ## 3 v1.0 移出的条目（dsh 产品层，不在目标）
 
 | 原编号 | 原内容 | 为什么移出 | 归属 |
@@ -101,6 +107,8 @@
 | 配置表达式 | 不做（D9） | 配置只放静态值 |
 
 ## 6 变更记录
+
+- **v1.5（2026-12-21，M3 开卷：API-28 timer 插件包）**：新增 §2.5 的 API-28（`cordis-plugin-timer`：`NAME` / `TIMER_KEY` / `TimerPlugin` / `TimerService` / `Scheduled` / `Interval` / `TimerLedger` / `TimerDriver` / `ScheduleId` / `ManualClock` / `DISPOSED_CODE`），条目里的标识符按实现写明；§0 的 API 最小集补一条。语义见方案 §6.3 / §7.1 / §8.1 / §9.3；行为项与编号用例见 `docs/parity.md` §9 的 T1 / T2。
 
 - **v1.4（2026-12-19，API-1–API-24 逐条对账）**：按实现把本页出现过的标识符与公开面逐条核对（**人工逐条对账**：把本页反引号里的标识符逐个在 `crates/` 里查存在性与 `pub` 声明，再抽看签名；没有落进仓库的脚本，那两步是一次性的人工核查），只有一处措辞与实现不符，已就地改准：API-15 列表里的「`EnableLogs` 配置键」读起来像一个公开类型，实际没有这个类型——配置解析是 `crates/cordis-loader/src/include.rs` 的**私有** `IncludeConfig::validate`，条目改成如实表述（配置键是 `enable_logs`，兼容别名 `enableLogs`）。其余条目（API-1–API-24 的条目名与落地面）与实现一致，无其他改动；语义不变。
 
