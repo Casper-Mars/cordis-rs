@@ -773,8 +773,8 @@ ConfigValue = Null | Bool | Int | Float | Str(Rc<str>) | Array(Rc<Vec<ConfigValu
 | --- | --- | --- | --- |
 | U-1 | issue 第 11 条只写「Loader 观察：entry 初始化 / 状态 / 错误可查询」，parity L11 的另一半是「8 分支自 dispose 判定（写回 disabled）」——两半是否都算 M2 | **已决（负责人 2026-12-18）：按 dsh 语义，两半都在 M2**；issue 第 11 条的措辞补一句即可（对外动作另批） | 已在 roadmap v0.5 §4 按两半写 |
 | U-2 | `group` / `include` 的载体在 M2 落、插件包在 M3；roadmap §5 写的「group、include 插件」与 M2 工作项 5 有重叠 | **已决（负责人 2026-12-18）：归属 M2，M3 只做插件包形态**；roadmap v0.5 §5 / §9 已改 | 已落 roadmap v0.5 与 wiki D16 |
-| U-3 | 契约里 API-15 / API-16 的签名（`handle.load_plugin(PluginSource, Value)`）与 loader 的 entry 树模型对不上 | CTO 在契约 v1.4 里定稿 | 改用本方案 §7.1.2 的 entry 树面；建议措辞见附录 B 第 5 条 |
-| U-4 | 账本待补 S13–S19：本方案已把 S14 / S15 / S16 定掉（§6.1），**S13 / S17 / S18 / S19 要随实现补齐** | 实现者：`docs/parity-schema.md` 就地加行，且**必须与实现同批提交**（缺行不算完成） | 施工时补齐；已定的四条先落 v0.2 的行 |
+| U-3 | 契约里 API-15 / API-16 的签名（`handle.load_plugin(PluginSource, Value)`）与 loader 的 entry 树模型对不上 | **已决（2026-12-18）：契约 v1.4 已按本方案 §7.1.2 的 entry 树面与观察面定稿**（同批新增 API-18–API-24）；实现按契约落地，签名无出入 | 已落 `docs/embedding-contract.md` v1.4 |
+| U-4 | 账本待补 S13–S19：本方案已把 S14 / S15 / S16 定掉（§6.1），**S13 / S17 / S18 / S19 要随实现补齐** | **已决（2026-12-18）：S13 / S17 / S18 / S19 已随实现同批补齐**，另新增 S23–S26 并改准 S10 的 dict 口径（见 `docs/parity-schema.md` 的 §4 变更记录） | 已落 `docs/parity-schema.md` |
 | U-5 | YAML crate 的具体选型（名字 + 版本） | **已决（2026-12-18，YAML 解析器 spike）：`yaml-rust2` 0.13.2，只取解析面**；①②③ 实测通过；④ 两个候选的 emitter 都不过（不输出 anchor / alias），改由 loader 自建的 emitter 满足——这一面（2026-12-18）已落地并实测可观察：`crates/cordis-loader/src/emit.rs` 的 `AliasPolicy` 一个开关，`tests/emit.rs` 6 条；四条判据的实测结论见 §9.1 | 判据写死；选型进 PR 描述与账本 |
 
 ### 11.4 退出条件（方案级 kill criteria）
