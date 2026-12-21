@@ -11,6 +11,7 @@
 | [concepts/kernel-runtime](concepts/kernel-runtime.md) | 单线程逻辑内核 + 两级插件模型；确定性顺序与可逆 effect | `docs/technical-design.md#单线程逻辑运行时` |
 | [concepts/capabilities-parity](concepts/capabilities-parity.md) | 必须保留的 11 类 Cordis 能力；dsh 补丁 #6/#15/#22 是设计前提 | `docs/technical-design.md#必须保留的核心能力` |
 | [modules/loader-config](modules/loader-config.md) | 配置两段式（惰性求值 + volatile）+ entry/patch 语义 | `docs/technical-design.md#惰性求值` |
+| [modules/plugins](modules/plugins.md) | 五个核心插件包（group / include / timer / logger-console / hmr）+ 宿主接线九步 + 库内 smoke 与行为项差集门禁 | `crates/cordis-runtime/tests/m3_smoke.rs#ac_01_five_plugin_rows_are_active_without_module_not_found` |
 | [modules/agent-preset](modules/agent-preset.md) | **后置**：preset 是 dsh 层的 Loader 行 + 注册服务 + 会话记录；已随 D14 移出目标 | `wiki/decisions.md#D10 preset 归属` |
 | [modules/wasm-plugin-runtime](modules/wasm-plugin-runtime.md) | WIT 契约 + wasmtime 加载 + 权限/限额/热换 | `docs/plugin-distribution.md#Component::from_file` |
 | [concepts/landscape](concepts/landscape.md) | 其他 cordis-rs 实现与 harness SDK 竞品；差异在插件模型与分发 | `docs/technical-design.md#背景与问题` |

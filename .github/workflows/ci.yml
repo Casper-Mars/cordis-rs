@@ -17,7 +17,7 @@ env:
 
 jobs:
   lint:
-    name: lint（rustfmt / clippy / doc / wiki / 依赖边界）
+    name: lint（rustfmt / clippy / doc / wiki / 依赖边界 / 行为项差集）
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -43,6 +43,9 @@ jobs:
 
       - name: bash scripts/check-deps.sh
         run: bash scripts/check-deps.sh
+
+      - name: bash scripts/check-parity-items.sh
+        run: bash scripts/check-parity-items.sh
 
   test:
     name: build + test

@@ -21,3 +21,10 @@ cordis-loader = { path = "../cordis-loader", optional = true }
 [dev-dependencies]
 # 测试里的插件配置是 Value（与 cordis-core 的用法一致）。
 serde_json = "1"
+# M3 库内 smoke（tests/m3_smoke.rs）：五个插件包各按规范名注册进解析器，再从配置行装起来。
+# 只进测试编译面（dev-dependencies），不进本 crate 的正常依赖树。
+cordis-plugin-group = { path = "../cordis-plugin-group" }
+cordis-plugin-include = { path = "../cordis-plugin-include" }
+cordis-plugin-timer = { path = "../cordis-plugin-timer" }
+cordis-plugin-logger-console = { path = "../cordis-plugin-logger-console" }
+cordis-plugin-hmr = { path = "../cordis-plugin-hmr" }
