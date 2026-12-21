@@ -1,12 +1,14 @@
 # 给人用的 Makefile：agent 直接跑 cargo（项目开发容器里没有 make，也不需要它）。
 #
 #   make lint-wiki   wiki 自检（与仓库原有门一致）
-#   make check-deps  依赖边界门（实际 PASS 12 条）：core / core-macros / loader 的三条 tree（core /
+#   make check-deps  依赖边界门（实际 PASS 13 条）：core / core-macros / loader 的三条 tree（core /
 #                    loader 的正常依赖无 tokio 与 fs crate；macros 只有编译期依赖）+ 插件包 tree：
 #                    cordis-plugin-logger-console / cordis-plugin-timer 只到 core；cordis-plugin-group /
 #                    cordis-plugin-include 薄壳只到 cordis-loader 且 loader 不反向依赖；cordis-plugin-hmr
 #                    只到 core / loader / timer / serde_json 且三个下层不反向依赖它
 #                    + §9.1 的 std::fs / std::process / std::net 只在 runtime
+#                    + §9.1 的 notify 反向断言（T7 / API-32：cargo tree -i notify -e normal,dev 只列出
+#                    cordis-runtime —— 连开发依赖一起看）
 #   make build / test / fmt / fmt-check / clippy / doc
 #   make lint        静态门合集：wiki + rustfmt + clippy + doc
 #   make ci          lint + check-deps 之后再 build + test（与 .github/workflows/ci.yml 同序）
@@ -44,7 +46,7 @@ doc:
 lint-wiki:
 	bash scripts/lint-wiki.sh
 
-## check-deps: 依赖边界断言（脚本实际 PASS 12 条：core / core-macros / loader 三条 tree + 插件包与薄壳 tree 断言八条（logger-console 1 / timer 1 / group 2 / include 2 / hmr 2）+ §9.1 的 std::fs/std::process/std::net grep 一条 = 12；逐条见 scripts/check-deps.sh 头部）
+## check-deps: 依赖边界断言（脚本实际 PASS 13 条：core / core-macros / loader 三条 tree + 插件包与薄壳 tree 断言八条（logger-console 1 / timer 1 / group 2 / include 2 / hmr 2）+ §9.1 的 std::fs/std::process/std::net grep 一条 + §9.1 的 notify 反向断言一条（T7 / API-32：cargo tree -i notify -e normal,dev 只列出 cordis-runtime，含开发依赖）= 13；逐条见 scripts/check-deps.sh 头部）
 check-deps:
 	bash scripts/check-deps.sh
 

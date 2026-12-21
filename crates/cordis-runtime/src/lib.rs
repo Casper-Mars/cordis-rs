@@ -20,6 +20,17 @@
 //!   注入接缝的默认实现 —— 同目录临时文件 + 重命名 + 有限重试 + 原子比较并写，是本仓库**唯一**
 //!   直接调 `std::fs` 的库位置（不变式 6）。关掉 `std-fs` 就不依赖 `cordis-loader`，本 crate
 //!   只剩 M1 的执行器面。
+//! - **M3 增补（API-32）：两个宿主能力的默认实现**，都靠**注入**交给插件（时间源与文件监听不进
+//!   内核，不变式 6 / D-M3-05）：
+//! - [`TokioTimerDriver`]（始终编）：`cordis_plugin_timer::TimerDriver` 的真时钟实现 —— 单调毫秒 +
+//!   tokio `time` 的到点任务（`LocalSet::spawn_local` 投到内核线程上，所以 sink 在内核线程被
+//!   调用）；只用已有 feature `rt` / `sync` / `time`，不引 `io`、不起多线程运行时；
+//! - [`StdWatchDriver`]（feature `std-watch`，默认开）：`cordis_plugin_hmr::WatchDriver` 的真文件
+//!   系统监听实现 —— `notify` 的后台线程产出事件，经一条 `tokio::sync::mpsc` **搬回内核线程**再调
+//!   `sink`（`sink` 是 `!Send`，只能在上面调）；忽略规则复用 hmr 的 `matches_ignore_rules`
+//!   （唯一一份匹配正文）。关掉 `std-watch` 时这个驱动整块不编、`notify` 也不再是本 crate 的依赖，
+//!   宿主自备 `WatchDriver` 即可（方案 §1.3.3 的退路）。`notify` 只出现在本 crate 的依赖树里
+//!   （`scripts/check-deps.sh` 有反向断言）。
 //!
 //! ## 启动与关闭（§9.3）
 //!
@@ -89,9 +100,15 @@ mod config;
 mod file_store;
 mod log;
 mod runtime;
+mod timer_driver;
+#[cfg(feature = "std-watch")]
+mod watch_driver;
 
 pub use config::RuntimeConfig;
 #[cfg(feature = "std-fs")]
 pub use file_store::StdFileStore;
 pub use log::threshold_sink;
 pub use runtime::{yield_now, Runtime, RuntimeBuilder, RuntimeHandle};
+pub use timer_driver::TokioTimerDriver;
+#[cfg(feature = "std-watch")]
+pub use watch_driver::StdWatchDriver;
