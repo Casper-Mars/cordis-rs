@@ -66,7 +66,7 @@
 | K10 | 配置两段式与候选解析 | 可改形态 | 配置热更新 / 生命周期 | M2 |
 | K11 | volatile 引用提交（跨包：cosmokit / schemastery / cordis / loader） | 必须 | 配置热更新 / effect | M2 |
 | K12 | intercept 元数据合并 | 必须 | — | M1 |
-| K13 | Logger 服务与 exporter | 可改形态 | effect | M3 |
+| K13 | Logger 服务与 exporter | 可改形态 | effect | M3（已落） |
 | K14 | 访问失败错误的堆栈裁剪（U3） | 不适用 | — | — |
 | K15 | Traceable 代理与 this 绑定 | 不要 | — | — |
 | K16 | 公开 API 文档与生成门禁（P3） | 可改形态 | — | M1 |
@@ -87,18 +87,18 @@
 | L10 | 模块解析与项目 scope | 可改形态 | — | M2（静态）/ M4（动态） |
 | L11 | Loader 事件与自 dispose 判定 | 必须 | 生命周期 / 配置热更新 | M2 |
 | L12 | commit 回写与 schema simplify | 必须 | 配置热更新 | M2 |
-| L13 | --dump-config 组合等价物 | 必须 | — | M3 |
+| L13 | --dump-config 组合等价物 | 必须 | — | M3（已落） |
 
 ### C. 核心插件：timer / hmr / logger-console
 
 | 编号 | 能力 | 处置 | 基线 | 里程碑 |
 | --- | --- | --- | --- | --- |
-| T1 | timer：timeout 与 interval | 可改形态 | effect | M3 |
-| T2 | timer：debounce / throttle 与释放后惰性 | 必须 | effect | M3 |
-| H1 | HMR：文件监听、debounce 与就绪语义 | 可改形态 | effect / 配置热更新 | M3 |
-| H2 | HMR：模块分类与受影响 entry 重载 | 可改形态 | 生命周期 | M3 |
-| H3 | HMR：失败回滚与构建错误展示 | 可改形态 | 生命周期 | M3 |
-| O1 | logger-console 的 ConsoleExporter | 可改形态 | effect | M3 |
+| T1 | timer：timeout 与 interval | 可改形态 | effect | M3（已落） |
+| T2 | timer：debounce / throttle 与释放后惰性 | 必须 | effect | M3（已落） |
+| H1 | HMR：文件监听、debounce 与就绪语义 | 可改形态 | effect / 配置热更新 | M3（已落） |
+| H2 | HMR：模块分类与受影响 entry 重载 | 可改形态 | 生命周期 | M3（已落） |
+| H3 | HMR：失败回滚与构建错误展示 | 可改形态 | 生命周期 | M3（已落） |
+| O1 | logger-console 的 ConsoleExporter | 可改形态 | effect | M3（已落） |
 
 ### D. 平台与打包（Node / npm / 构建）
 
@@ -230,7 +230,7 @@
 - **测试**：无直接 spec（缺口，见 §7）；间接：packages/boot/app-boot/tests/app-boot.spec.ts「stops collecting startup diagnostics after a successful boot」（断言释放后 exporters 数量减少）
 - **处置**：可改形态——tracing + 结构化 exporter trait；保留消息字段（sn/ts/name/type/level）与阈值优先级。
 - **边界**：exporter 注册即 effect；level 缺省 INFO；内置 buffer exporter 不进入 disposal 记录（只按 overflow 裁剪）。
-- **基线 / 里程碑**：effect / M3
+- **基线 / 里程碑**：effect / M3（已落）
 
 #### K14 · 访问失败错误的堆栈裁剪（U3）
 
@@ -376,7 +376,7 @@
 - **测试**：scripts/cordis-entry-commit.spec.ts；scripts/cordis-entry-yaml.spec.ts；packages/boot/app-boot/tests/config-reload.spec.ts
 - **处置**：必须——「不启动树就能看到生效配置」靠的是与 mount 共用同一套 patch 算法，两份实现必然漂移。
 - **边界**：输出不承诺字节稳定，但必须与 mount 结果一致。
-- **基线 / 里程碑**：— / M3
+- **基线 / 里程碑**：— / M3（已落）
 
 ### C. 核心插件：timer / hmr / logger-console
 
@@ -387,7 +387,7 @@
 - **测试**：scripts/cordis-timer.spec.ts「completes concurrent interval reads in order, one per tick」「settles all pending interval reads on %s」（return / throw / dispose）
 - **处置**：可改形态——tokio time 加 LocalSet；同步回调换成 Future / 取消句柄，但「释放即 settle、tick 不补发」要保留。
 - **边界**：没有 pending 读的 tick 不补发；timer 都在 ctx.effect 里注册，owner 释放后计数归零。
-- **基线 / 里程碑**：effect / M3
+- **基线 / 里程碑**：effect / M3（已落）
 
 #### T2 · timer：debounce / throttle 与释放后惰性
 
@@ -396,7 +396,7 @@
 - **测试**：scripts/cordis-timer.spec.ts「stops throttle calls and trailing work after disposal (noTrailing=%s)」「cancels debounce work and makes both wrappers inert after owner disposal」
 - **处置**：必须——「释放后静默」是契约（调用方无法靠异常得知失效），也是 effect 归属的直接体现。
 - **边界**：isDisposed 独立于 clearTimeout；包装函数不转发返回值。
-- **基线 / 里程碑**：effect / M3
+- **基线 / 里程碑**：effect / M3（已落）
 
 #### H1 · HMR：文件监听、debounce 与就绪语义
 
@@ -405,7 +405,7 @@
 - **测试**：scripts/cordis-vendor-hmr-include.spec.ts「logs a rejected Include refresh instead of leaving it unhandled」；packages/boot/hmr/tests/watch-config.spec.ts「collapses filesystem aliases before registering an exact watch」
 - **处置**：可改形态——notify / watcher crate；debounce 复用 timer 插件；ignoreInitial 等价语义要保留（启动读盘不得触发二次刷新）。
 - **边界**：配置文件的精确监听在 dsh 侧（packages/boot/hmr/src/watch-config.ts）而不是 vendor hmr，见 §7。
-- **基线 / 里程碑**：effect / 配置热更新 / M3
+- **基线 / 里程碑**：effect / 配置热更新 / M3（已落）
 
 #### H2 · HMR：模块分类与受影响 entry 重载
 
@@ -414,7 +414,7 @@
 - **测试**：packages/boot/hmr/tests/modules.spec.ts（如「replaces a plugin when a linked dependency changes, excluding framework modules」「classifies dependency cycles and excludes builtins and unchanged leaf modules」）
 - **处置**：可改形态——「模块缓存加 linked job 图」换成「plan diff 到受影响 fiber 重载」；Tier 1 原生插件不热更，M3 只做配置与动态产物。
 - **边界**：框架模块不算变更；disposed 子实例交给替换它的父处理；不在 loader 下的插件不重载（dsh 判 unmanaged-plugin）。
-- **基线 / 里程碑**：生命周期 / M3
+- **基线 / 里程碑**：生命周期 / M3（已落）
 
 #### H3 · HMR：失败回滚与构建错误展示
 
@@ -423,7 +423,7 @@
 - **测试**：packages/boot/hmr/tests/modules.spec.ts「restores cached modules and keeps the old plugin when replacement import fails」「rejects failed replacement activation and restores the prior plugin」「reports the original replacement failure when restoring the old plugin also fails」
 - **处置**：可改形态——回滚 = 保留旧 artifact 与旧 fiber；码框是可选的诊断渲染；esbuild 类型不再出现在 Rust 侧。
 - **边界**：回滚里的二次失败只 warn、不覆盖原始错误；vendor 版只还原模块缓存，把旧插件装回去是 dsh 侧补的。
-- **基线 / 里程碑**：生命周期 / M3
+- **基线 / 里程碑**：生命周期 / M3（已落）
 
 #### O1 · logger-console 的 ConsoleExporter
 
@@ -432,7 +432,7 @@
 - **测试**：无专门 spec（缺口，见 §7）
 - **处置**：可改形态——一个 console exporter 加结构化字段；「浏览器降级」在 Rust 侧不是运行时分支，而是外壳的呈现选择（Host Ports）。
 - **边界**：浏览器差异是构建期双入口（B4），代码里没有运行时探测；message.type 必须是四级之一（用 type[0] 当前缀）。
-- **基线 / 里程碑**：effect / M3
+- **基线 / 里程碑**：effect / M3（已落）
 
 ### D. 平台与打包（Node / npm / 构建）
 
@@ -626,6 +626,8 @@ git -C /tmp/dsh rev-parse HEAD
 
 ## 9. M3 行为项（编号用例）
 
+> **状态（2026-12-21，T8 收尾）**：M3 的 40 条行为项**已落**（本节各表即逐条落点；§2 索引表与 §3 的里程碑列已标 `M3（已落）`）。缺项判定由 `scripts/check-parity-items.sh` 做：从本节各组的 `<组>-B<n>` 行抽出全部编号，与 `crates/` 里的 `#[test]` 用例名做差集（映射「组小写 + `_b<n>_` 前缀」），差集非空即红；**豁免规则**：处置「不适用」且用例列为 `—` 的行（本节的 O1-B5 / O1-B6）没有用例，不算缺项。脚本已接进 CI 的 `lint` job；本期结果：40 条编号 / 38 条有具名用例 / 2 条豁免 / 缺项 0。库内 smoke（AC-01 / AC-14 / AC-15）在 `crates/cordis-runtime/tests/m3_smoke.rs`。
+>
 > 口径（方案 §1.3.1 的 U1 判法）：把账本条目的「dsh 行为」拆成**行为项**，每条一行、每行一个处置、至少一条具名用例；用例名带编号（`k13_b3_...`），编号对不上即判缺项。处置三类：**落地** = Rust 侧给出同语义的可观察结果；**形态替换** = 语义保留、机制不同（行里写清替换成什么）；**不适用** = JS / Node / 构建期细节（行里写清原因，不静默丢弃）。本节的各小节按条目组分开维护：K13 / O1 归 T1，T1 / T2 归 T2，L13 归 T3，H1–H3 归 T6，L5 / L6 归 T4。
 
 ### K13 · Logger 服务与 exporter（7 条）

@@ -601,6 +601,67 @@ hmr 组的上游用例在 `packages/boot/hmr/tests/modules.spec.ts`（16 条）�
 - 用例计数：`tests/timer_driver.rs` 3 条 + `src/timer_driver.rs` 的 2 条单测（引用不成环、cancel 会 abort）、`tests/watch_driver.rs` 3 条（后者整份按 feature `std-watch` 门起来：关掉后 `cargo test -p cordis-runtime --no-default-features` 跑 0 条并通过）；临时目录由用例自己建、自己删（`$TMPDIR/cordis-watch-*`，带 `Drop` 清理），不依赖仓库里的 fixture。
 - 命令：`cargo test -p cordis-runtime`（默认 feature）/ `cargo test -p cordis-runtime --no-default-features`（关掉 `std-fs` 与 `std-watch`：真监听与 `StdFileStore` 两面的用例文件不编，其余照跑）；依赖边界门 `bash scripts/check-deps.sh` 有 `notify` 的反向断言（只允许 `cordis-runtime` 依赖它，且连开发依赖一起看：`-e normal,dev`）。
 - 这两条编号用例的真驱动面不改手控用例的判定：T1-B2 的确定性判定仍在 `t1_b2_timeout_once_rejects_on_owner_disposal` / `t1_b2_timeout_handle_cancels`（§4.6），H1-B2 的收敛判定仍在 `h1_b2_events_are_debounced_through_the_timer`（§4.8）；这里补的是「真实现上也成立」。
+### 4.10 M3 行为项总表（40 条编号 → 用例名）与库内 smoke
+
+M3 的 40 条行为项（parity §9 的各组表：K13 7 + O1 6 + T1 5 + T2 5 + H1 5 + H2 5 + H3 4 + L13 3）逐条对到具名用例；缺项判定由 `scripts/check-parity-items.sh` 做（已接进 CI 的 `lint` job）：
+
+- **编号 → 用例名的映射**：组小写 + `_b<n>_` 前缀（K13-B4 → `k13_b4_`）；一个编号下可以有两条用例（**表内登记**按实测补齐，见 §4.5–4.8 的分组表）。**门禁只判「前缀命中 ≥1 条」** —— 一个编号的第二条用例改名 / 删除不会让门禁变红（K13-B3 / H1-B5 / H3-B3 都是这种），第二条靠表与评审守，不靠脚本。同编号多行（T1-B1 与「T1-B1（子项）」）按一个编号算。
+- **豁免规则（按行内容判，不按编号硬编码）**：parity §9 里处置列写「不适用」**且**用例列是「—」的行没有用例，不算缺项 —— 当前就是 O1-B5 / O1-B6 两行（原因写在 parity 的行里）。这条规则同时写在 `scripts/check-parity-items.sh` 的头部注释与本节。
+- **跑起来**：`bash scripts/check-parity-items.sh` → 40 条编号 / 38 条有具名用例 / 2 条不适用豁免 / 缺项 0，exit 0；差集非空即红（exit 1）。
+- **已核**：脚本的「差集非空会红」有一条可复核的对照（临时副本里把 T2-B4 的编号用例改名 → `MISS T2-B4` / 缺项 1 / exit 1；未改的同一副本 exit 0）。
+
+| 行为项 | 用例名 | 落点 |
+| --- | --- | --- |
+| K13-B1 | `k13_b1_logger_auto_uses_fiber_name` | `crates/cordis-core/tests/logger_exporter.rs` |
+| K13-B2 | `k13_b2_message_carries_fiber_uid` | 同上 |
+| K13-B3 | `k13_b3_named_level_beats_exporter_default`、`runtime_config_log_level_reaches_the_exporter_and_history` | 前者同上；后者 `crates/cordis-runtime/tests/log_level_exporter.rs` |
+| K13-B4 | `k13_b4_content_is_truncated_per_line`、`k13_b4_error_body_carries_causes` | `crates/cordis-core/tests/logger_exporter.rs` |
+| K13-B5 | `k13_b5_exporter_registration_is_an_effect`、`exporter_registration_is_rejected_after_dispose` | 同上 |
+| K13-B6 | `k13_b6_history_keeps_the_last_1000_messages` | 同上 |
+| K13-B7 | `k13_b7_error_body_follows_the_source_chain` | 同上 |
+| O1-B1 | `o1_b1_console_exporter_registers_itself` | `crates/cordis-plugin-logger-console/tests/console.rs` |
+| O1-B2 | `o1_b2_render_pivots_prefix_time_and_label`、`o1_b2_continuation_lines_are_indented` | 同上 |
+| O1-B3 | `o1_b3_show_diff_renders_the_gap` | 同上 |
+| O1-B4 | `o1_b4_config_switches_each_asserted`（并入 O1-B2 / B3 的三条用例） | 同上 |
+| O1-B5 | —（不适用，原因见 parity §9 的 O1 表；豁免） | — |
+| O1-B6 | —（不适用，原因见 parity §9 的 O1 表；豁免） | — |
+| T1-B1 | `t1_b1_service_surface_and_no_deprecated_aliases` | `crates/cordis-plugin-timer/tests/timer.rs` |
+| T1-B2 | `t1_b2_timeout_once_rejects_on_owner_disposal`、`t1_b2_timeout_handle_cancels` | 同上 |
+| T1-B3 | `t1_b3_interval_callback_stops_after_dispose` | 同上 |
+| T1-B4 | `t1_b4_interval_completes_one_read_per_tick`（**AC-03**） | 同上 |
+| T1-B5 | `t1_b5_close_settles_pending_reads`、`owner_release_settles_interval_reads_with_timer_disposed` | 同上 |
+| T2-B1 | `t2_b1_disposal_flag_is_set_before_cancel` | 同上 |
+| T2-B2 | `t2_b2_wrappers_are_inert_after_owner_disposal`（**AC-04**） | 同上 |
+| T2-B3 | `t2_b3_throttle_drops_the_trailing_call_when_asked` | 同上 |
+| T2-B4 | `t2_b4_debounce_restarts_the_window` | 同上 |
+| T2-B5 | `t2_b5_scheduled_does_not_forward_callback_outputs` | 同上 |
+| H1-B1 | `h1_b1_hmr_stays_pending_without_loader` | `crates/cordis-plugin-hmr/tests/h1.rs` |
+| H1-B2 | `h1_b2_events_are_debounced_through_the_timer` | 同上 |
+| H1-B3 | `h1_b3_errors_before_ready_fail_and_after_warn` | 同上 |
+| H1-B4 | `h1_b4_failed_reload_keeps_the_last_artifact` | 同上 |
+| H1-B5 | `h1_b5_release_closes_the_watcher_first`、`h1_b5_default_config_matches` | 同上 |
+| H2-B1 | `h2_b1_artifacts_map_a_path_to_affected_names`（**AC-08**） | `crates/cordis-plugin-hmr/tests/h2.rs` |
+| H2-B2 | `h2_b2_reload_unit_is_the_entry` | 同上 |
+| H2-B3 | `h2_b3_externals_ask_the_host_to_restart` | 同上 |
+| H2-B4 | `h2_b4_batch_emits_one_reload_event` | 同上 |
+| H2-B5 | `h2_b5_unmanaged_and_non_replaceable_changes_only_warn` | 同上 |
+| H3-B1 | `h3_b1_artifact_failure_leaves_the_old_instance_alone` | `crates/cordis-plugin-hmr/tests/h3.rs` |
+| H3-B2 | `h3_b2_missing_artifact_reports_and_keeps_old` | 同上 |
+| H3-B3 | `h3_b3_activation_failure_restores_the_prior_plugin`（**AC-09**）、`h3_b3_restore_failure_reports_the_original_error`（**AC-10**） | 同上 |
+| H3-B4 | `h3_b4_location_is_reported_without_a_code_frame` | 同上 |
+| L13-B1 | `l13_b1_compose_reuses_the_single_patch_algorithm` | `crates/cordis-loader/tests/compose.rs` |
+| L13-B2 | `l13_b2_composition_matches_the_mounted_tree`、`compose_only_reads_through_the_file_store_and_resolves_nothing`、`compose_is_idempotent_apart_from_anonymous_ids`、`compose_output_shape_matches_the_model`、`compose_rejects_a_row_whose_id_is_its_own_ancestor`、`compose_does_not_expand_a_disabled_include_row` | 同上 |
+| L13-B3 | `l13_b3_expression_is_rejected_with_a_location` | 同上 |
+
+- 计数：40 条编号里 **38 条有具名用例**，2 条（O1-B5 / O1-B6）判「不适用」且用例列是「—」（豁免，原因在 parity 行里）。
+
+**库内 smoke（方案 §8.6；AC-01 / AC-14 / AC-15）**：`crates/cordis-runtime/tests/m3_smoke.rs` + `crates/cordis-runtime/tests/fixtures/m3-smoke/`（`cordis.yaml` + `worker.yaml`，全 `include_str!` 进 `MemoryFileStore`）。装配按 §9.2 的九步写，驱动用手控的 `ManualClock` / `ManualWatchDriver`（T7 的真驱动 `TokioTimerDriver` / `StdWatchDriver` 已随 PR #40 合入，真驱动面的用例见 §4.9；smoke 按任务口径走手控驱动，判的是确定性面），五个插件行按规范名 `group` / `include` / `timer` / `logger-console` / `hmr` 引用，宿主把 `LogWriter` 与两个驱动放进注册进解析器的工厂里；关停按 §9.4（移除 hmr entry → `Include::flush()` → `shutdown()`）。与方案 §9.2 第 6 / 7 步的差异（宿主不能再对三个插件 `ctx.plugin` 一次 —— 配置行按 `timer` 引用就必然重复 provide `timer` 服务、撞 `lifecycle.service_conflict`）与两条白盒精确值（hmr 的 effect 列表、`TimerLedger.pending == 2`，接 T7 真驱动或 hmr / timer 增删 effect / slot 时要复核）都写在 `crates/cordis-runtime/tests/m3_smoke.rs` 的模块头与 `wiki/modules/plugins.md`。
+
+| AC | 用例（`cargo test -p cordis-runtime --test m3_smoke`） | 判据 |
+| --- | --- | --- |
+| AC-01 | `ac_01_five_plugin_rows_are_active_without_module_not_found` | 五行按名字引用 → 五个 entry 都 `Active`、`loader.module_not_found` 零条；五个插件各自的观察面（子组 / include 句柄 / timer 服务 / exporter 数 / hmr 的三条 effect）；宿主注入的 `LogWriter` 收到日志行（不碰 stdout） |
+| AC-14 | `ac_14_hot_change_reloads_only_the_affected_entry` | 起树成功（含 patch 层叠：按 id 覆盖 + insert，被覆盖的 base 值没进过插件）→ 投一次改动 → 只有被改那一行装载次数 +1、其它行装载次数与 fiber 身份都不变；批次只有一条 `Applied` 记录、`entry_id = main:include:row-b` |
+| AC-15 | `ac_15_shutdown_clears_timers_and_closes_the_watcher` | 关停前 `TimerLedger.pending == 2`（hmr 的 debounce 槽 + ticker 的 5s timeout）、监听开着 → 按 §9.4 关停 → `pending == 0`、`clock.pending() == 0`、`WatchHandle::closed()` 为真（驱动侧的 `ManualWatchDriver::closed()` 读的是同一枚标志）、各 fiber `Disposed`、根 fiber effect 清空、timer 服务退表、exporter 摘表、五条 cleanup 记录齐全 |
 
 ## 5. Schema / CLI / App-Boot 辅助基线（参考）
 

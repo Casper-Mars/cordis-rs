@@ -9,14 +9,16 @@
 #                    + §9.1 的 std::fs / std::process / std::net 只在 runtime
 #                    + §9.1 的 notify 反向断言（T7 / API-32：cargo tree -i notify -e normal,dev 只列出
 #                    cordis-runtime —— 连开发依赖一起看）
+#   make check-parity 行为项差集门（docs/parity.md §9 的行为项编号 ↔ crates/ 里的编号用例；本期 40 条编号 / 缺项 0）
 #   make build / test / fmt / fmt-check / clippy / doc
 #   make lint        静态门合集：wiki + rustfmt + clippy + doc
-#   make ci          lint + check-deps 之后再 build + test（与 .github/workflows/ci.yml 同序）
+#   make ci          与 .github/workflows/ci.yml 的 lint job 同一组门：lint（wiki / fmt / clippy / doc）
+#                    + check-deps + check-parity，之后 build + test
 #
 # 有 cargo 的环境都能用（工具链版本由 rust-toolchain.toml 固定）。要换 cargo 可覆盖 CARGO。
 CARGO ?= cargo
 
-.PHONY: build test fmt fmt-check clippy doc lint ci lint-wiki check-deps
+.PHONY: build test fmt fmt-check clippy doc lint ci lint-wiki check-deps check-parity
 
 ## build: 构建 workspace
 build:
@@ -50,8 +52,12 @@ lint-wiki:
 check-deps:
 	bash scripts/check-deps.sh
 
+## check-parity: 行为项差集门（docs/parity.md §9 的行为项编号 ↔ crates/ 里的编号用例；差集非空即红；本期 40 条编号 / 38 条有具名用例 / 2 条不适用豁免 / 缺项 0）
+check-parity:
+	bash scripts/check-parity-items.sh
+
 ## lint: 静态门合集（wiki + rustfmt + clippy + doc）
 lint: lint-wiki fmt-check clippy doc
 
-## ci: 与 CI workflow 同序（lint + check-deps 之后再 build + test）
-ci: lint check-deps build test
+## ci: 与 .github/workflows/ci.yml 的 lint job 同一组门（lint + check-deps + check-parity 之后再 build + test）
+ci: lint check-deps check-parity build test

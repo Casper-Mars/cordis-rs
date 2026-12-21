@@ -34,3 +34,9 @@ notify = { version = "9", optional = true }
 [dev-dependencies]
 # 测试里的插件配置是 Value（与 cordis-core 的用法一致）。
 serde_json = "1"
+# M3 库内 smoke（tests/m3_smoke.rs）：三个**不是**本 crate 正常依赖的插件包（只进测试编译面）。
+# 另两个（cordis-plugin-timer 始终、cordis-plugin-hmr 随 std-watch）已在上面 [dependencies] 里，
+# 不重复声明；所以 m3_smoke 要同时开 std-fs（loader）与 std-watch（hmr 插件包）才编。
+cordis-plugin-group = { path = "../cordis-plugin-group" }
+cordis-plugin-include = { path = "../cordis-plugin-include" }
+cordis-plugin-logger-console = { path = "../cordis-plugin-logger-console" }

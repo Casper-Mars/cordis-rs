@@ -98,7 +98,10 @@ version = "0.1.0"
 dependencies = [
  "cordis-core",
  "cordis-loader",
+ "cordis-plugin-group",
  "cordis-plugin-hmr",
+ "cordis-plugin-include",
+ "cordis-plugin-logger-console",
  "cordis-plugin-timer",
  "notify",
  "serde_json",

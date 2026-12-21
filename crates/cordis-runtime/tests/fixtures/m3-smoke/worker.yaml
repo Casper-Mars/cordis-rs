@@ -1,0 +1,15 @@
+# `include` 行引用的文件（`path: ./worker.yaml`）：三行被测插件。
+# row-b 的 config 被根配置里那条按 id 覆盖的 patch 改成 { value: patched }；
+# row-a / row-c 不被任何 patch 命中（保持文件值）。
+- id: row-a
+  name: row-a
+  config:
+    value: 1
+- id: row-b
+  name: row-b
+  config:
+    value: base
+- id: row-c
+  name: row-c
+  config:
+    value: 3
