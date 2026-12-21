@@ -12,11 +12,11 @@
 //!
 //! ## 错误码（AC-02 的 timer.disposed）
 //!
-//! 方案 §6.5 把 timer.disposed 列为 ErrorCode 的加性项，而 ErrorCode 在 cordis-core —— 本卡不动
-//! core（约束），所以这个码在 Rust 侧的承载是 message 前缀 + 常量 [`DISPOSED_CODE`]：
-//! message = "timer.disposed: context has been disposed"，code = ErrorCode::Internal（占位）。
-//! 读的一方按 message 判（[`DISPOSED_CODE`] 常量也给出了同一个字符串）；core 侧的 ErrorCode 变体由
-//! 该 crate 的所有者补，补完后把这里换成那个变体即可（一处）。
+//! 方案 §6.5 的第一行：`timer.disposed` 是 `ErrorCode` 的**加性变体**（`ErrorCode::TimerDisposed`，
+//! 落在 cordis-core 的 `error.rs`；谁抛：本服务）。释放后挂着的读以它完成，message = `context has
+//! been disposed`（AC-02 的判定文本），所以 Display 是 `timer.disposed: context has been disposed`。
+//! [`DISPOSED_CODE`] 只是同一个码字符串的常量（= `ErrorCode::TimerDisposed.as_str()`，用例里有
+//! 相等断言，防止两边漂移）。
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
@@ -36,18 +36,16 @@ pub const NAME: &str = "timer";
 /// timer 服务的类型化查询键（[`Context::get`] 用；名字即 [`NAME`]）。
 pub const TIMER_KEY: ServiceKey<TimerService> = ServiceKey::new(NAME);
 
-/// 释放后 settle 用的错误码字符串（方案 §6.5 的 timer.disposed）。
+/// `timer.disposed` 的码字符串（= `ErrorCode::TimerDisposed.as_str()`；方案 §6.5 的第一行）。
 ///
-/// 承载方式见本模块文档的「错误码」一节：ErrorCode 的加性变体在 cordis-core，本 crate 把它放在
-/// message 前缀上（message 含 context has been disposed，AC-02 的判定文本）。
+/// 只是这个码的字符串常量（用例断言它与 `ErrorCode::TimerDisposed.as_str()` 相等，防漂移）；判错误
+/// 一律读 [`cordis_core::ErrorCode`]，别按 message 判。
 pub const DISPOSED_CODE: &str = "timer.disposed";
 
-/// 释放后 settle 的错误：message = "timer.disposed: context has been disposed"。
+/// 释放后 settle 的错误：code = [`ErrorCode::TimerDisposed`]（`timer.disposed`）、
+/// message = `context has been disposed`（AC-02 的判定文本）。
 pub(crate) fn disposed_error() -> CordisError {
-    CordisError::new(
-        ErrorCode::Internal,
-        format!("{DISPOSED_CODE}: context has been disposed"),
-    )
+    CordisError::new(ErrorCode::TimerDisposed, "context has been disposed")
 }
 
 /// timer 的只读账本快照（观察面；AC-15 的「定时任务计数归零」就是 pending == 0）。

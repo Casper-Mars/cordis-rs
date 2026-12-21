@@ -27,7 +27,7 @@ use crate::error::CordisError;
 use crate::fiber::{spawn_plugin, Fiber, FiberCell};
 use crate::inject::Inject;
 use crate::kernel::{KernelState, LocalSpawner};
-use crate::logger::{LogSink, Logger};
+use crate::logger::{hyphenate, LogSink, Logger, LoggerService};
 use crate::plugin::{InjectPlugin, Plugin};
 use crate::service::{self, CheckContext, CheckFn, ServiceKey, ServiceRegistry};
 use crate::LocalBoxFuture;
@@ -706,7 +706,33 @@ impl Context {
         )
     }
 
+    /// 日志服务（API-25）：exporter 表、全局阈值、按名级别与环形历史。
+    ///
+    /// 一个内核一份（`Rc<LoggerService>`）：宿主/插件用它注册 exporter
+    /// （[`LoggerService::exporter`]，effect 注册）、设阈值（`set_level` / `set_named_level`）、
+    /// 读历史（`history` / `capacity`）与计数（`exporters_count`）。
+    pub fn logger_service(&self) -> Rc<LoggerService> {
+        self.node.kernel.logger_service()
+    }
+
+    /// 无参日志门面（K13-B1 的形态替换）：名字 = 本 fiber 的 name 经 hyphenate 规则
+    /// （小写 + 连字符，`MyWidget` → `my-widget`）。
+    ///
+    /// 有名字的形态仍是 [`Context::logger`]（`ctx.logger("x")`）；intercept 的 name 不来
+    /// （Rust 没有可调用服务的 intercept 元数据）。
+    pub fn logger_auto(&self) -> Logger {
+        let name = hyphenate(self.node.fiber.name());
+        Logger::new(
+            Rc::from(name),
+            self.node.fiber.uid(),
+            self.node.kernel.clone(),
+        )
+    }
+
     /// 装日志 sink（M1 只有一个；宿主面在 `cordis-runtime` 接上）。
+    ///
+    /// 装 sink 不改全局阈值：阈值是 [`LoggerService::set_level`] 的事（宿主面由
+    /// `RuntimeConfig.log_level` 落下来）。
     pub fn install_log_sink(&self, sink: Rc<dyn LogSink>) {
         *self.node.kernel.log_sink.borrow_mut() = Some(sink);
     }

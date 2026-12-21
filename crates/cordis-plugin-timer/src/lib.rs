@@ -53,9 +53,10 @@
 //!
 //! ## 错误码
 //!
-//! owner 释放后挂着的读以 [`DISPOSED_CODE`]（timer.disposed）完成，message 含
-//! context has been disposed。ErrorCode 的加性变体在 cordis-core（方案 §6.5），本 crate 不碰 core，
-//! 所以这个码承载在 message 上（code 用 ErrorCode::Internal 占位）—— 详见 service 模块文档。
+//! owner 释放后挂着的读以 `cordis_core::ErrorCode::TimerDisposed`（`timer.disposed`，方案 §6.5 的
+//! 加性变体，落在 cordis-core 的 `error.rs`）完成，message = `context has been disposed`
+//! （Display：`timer.disposed: context has been disposed`）。[`DISPOSED_CODE`] 是同一个码字符串的
+//! 常量（与 `as_str()` 相等，用例里有断言）。
 
 #![deny(missing_docs)]
 #![deny(missing_debug_implementations)]

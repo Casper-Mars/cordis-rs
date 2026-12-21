@@ -259,11 +259,25 @@ fn t1_b2_timeout_once_rejects_on_owner_disposal() {
         .expect("owner 释放后读被 settle")
         .expect_err("以 timer.disposed 失败");
     assert_eq!(
-        error.message, "timer.disposed: context has been disposed",
-        "message 含 timer.disposed 与 context has been disposed（AC-02 的判定文本）"
+        error.code,
+        ErrorCode::TimerDisposed,
+        "AC-02：码是 timer.disposed（ErrorCode 的加性变体，方案 §6.5 的第一行）"
     );
-    assert!(error.message.starts_with(DISPOSED_CODE));
-    assert!(error.message.contains("context has been disposed"));
+    assert_eq!(error.code.as_str(), "timer.disposed", "机读码字符串");
+    assert_eq!(
+        DISPOSED_CODE,
+        ErrorCode::TimerDisposed.as_str(),
+        "DISPOSED_CODE 常量与 ErrorCode 的码字符串是同一个值（防漂移）"
+    );
+    assert_eq!(
+        error.message, "context has been disposed",
+        "message 含 context has been disposed（AC-02 的判定文本）"
+    );
+    assert_eq!(
+        error.to_string(),
+        "timer.disposed: context has been disposed",
+        "Display = 码 + 消息"
+    );
     assert_eq!(
         env.service.ledger(),
         TimerLedger {
@@ -424,7 +438,8 @@ fn owner_release_settles_interval_reads_with_timer_disposed() {
         let error = poll_ready(read)
             .expect("owner 释放后读被 settle")
             .expect_err("以 timer.disposed 失败");
-        assert_eq!(error.message, "timer.disposed: context has been disposed");
+        assert_eq!(error.code, ErrorCode::TimerDisposed, "码是 timer.disposed");
+        assert_eq!(error.message, "context has been disposed");
     }
     assert!(interval.is_disposed());
     assert_eq!(
@@ -443,7 +458,8 @@ fn owner_release_settles_interval_reads_with_timer_disposed() {
     let error = poll_ready(&mut late)
         .expect("立刻 settle")
         .expect_err("以 timer.disposed 失败");
-    assert!(error.message.contains("context has been disposed"));
+    assert_eq!(error.code, ErrorCode::TimerDisposed);
+    assert_eq!(error.message, "context has been disposed");
 }
 
 // ---- T2：debounce / throttle 与释放后惰性 ----
@@ -1053,9 +1069,11 @@ fn unloading_the_timer_plugin_settles_everything_and_closes_the_service() {
     assert!(timeout.is_disposed());
     assert!(interval.is_disposed());
     let error = poll_ready(&mut once).expect("settle").expect_err("err");
-    assert!(error.message.contains("context has been disposed"));
+    assert_eq!(error.code, ErrorCode::TimerDisposed);
+    assert_eq!(error.message, "context has been disposed");
     let error = poll_ready(&mut read).expect("settle").expect_err("err");
-    assert!(error.message.contains("context has been disposed"));
+    assert_eq!(error.code, ErrorCode::TimerDisposed);
+    assert_eq!(error.message, "context has been disposed");
 
     env.clock.advance(500);
     assert_eq!(hits.get(), 0, "卸载后回调不再执行");
@@ -1065,8 +1083,9 @@ fn unloading_the_timer_plugin_settles_everything_and_closes_the_service() {
         .service
         .timeout(&env.owner, || {}, 100)
         .expect_err("服务已关");
-    assert!(
-        error.message.starts_with(DISPOSED_CODE),
+    assert_eq!(
+        error.code,
+        ErrorCode::TimerDisposed,
         "关门口后的注册以 timer.disposed 失败：{}",
         error.message
     );

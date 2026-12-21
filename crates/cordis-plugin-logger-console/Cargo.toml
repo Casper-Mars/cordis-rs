@@ -1,0 +1,13 @@
+[package]
+name = "cordis-plugin-logger-console"
+description = "logger-console 插件包（M3，API-30）：把一条日志渲染成可读文本，输出走宿主注入的 LogWriter（不碰 stdout）"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+# 内核的日志面（API-25）：Message / Exporter / ExporterLevels / LoggerService / Plugin / Config。
+cordis-core = { path = "../cordis-core" }
+# ConsoleConfig 的原始配置形状（Config::validate / to_raw 的 Value）。
+serde_json = "1"

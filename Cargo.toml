@@ -4,6 +4,7 @@ members = [
     "crates/cordis-core",
     "crates/cordis-core-macros",
     "crates/cordis-loader",
+    "crates/cordis-plugin-logger-console",
     "crates/cordis-runtime",
     "crates/cordis-plugin-timer",
 ]
