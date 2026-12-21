@@ -34,6 +34,13 @@
 //!   remove 与跨树移动（先查目标占用再动两棵树、报两次）、[`tree::EntryChange`] 报告形状、`ensure_id` 与
 //!   [`tree::AnonymousIds`] 的匿名 id 复用（S-LD-02）、`internal/plugin` 的 inject 合并（Pending 视图）
 //!   与 **8 分支自 dispose 判定**（Disposed 视图，§8.9 / S-LD-05）；
+//! - **重装入口**（API-26；D-M3-07 / D-M3-17）：[`tree::EntryTree::reload_entry`]（按 `name` 重新解析）
+//!   与 [`tree::EntryTree::reload_entry_with`]（装显式指定的工厂，回滚用）一次只动一条 entry：取产物
+//!   → 发 `loader/partial-dispose`（`active = true`）→ 摘根 fiber 句柄再停旧实例 → 走
+//!   [`entry::Entry::update`] 第 7 步那同一个 `Entry::init` 装新实例（没有存活 fiber ⇒ 差异比较不成立，
+//!   选项没变也重装一次）→ 等新实例收敛；结果记在 [`tree::ReloadOutcome`]，
+//!   [`entry::Entry::current_factory`] 读回当前实例用的那个工厂。重装**不落 `unload` 日志**（句柄已摘，
+//!   `tree::self_dispose` 第 3 条提前返回），这一条偏差写在 `docs/embedding-contract.md` 的 API-26。
 //! - [`events`]（§7.2 / API-16）：`loader/*` 的 **5 个**事件描述符与发点（`loader/entry-init`、
 //!   `loader/patch-context`、`loader/partial-dispose`、`loader/config-update`、`loader/volatile-update`；
 //!   上游也只有这 5 个）；
