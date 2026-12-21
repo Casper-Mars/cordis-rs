@@ -33,6 +33,11 @@
 //! fixture 在 `tests/fixtures/m3-smoke/`：`cordis.yaml`（五行规范名 + 一条 include 行带 patch 层 +
 //! `group: true` 子树 + 一行 `disabled: true`）与 `worker.yaml`（三行被测插件），都用 `include_str!`
 //! 读进内存 `MemoryFileStore`（loader 的测试不碰 `std::fs`）。
+//!
+//! 整文件带 `#![cfg(feature = "std-fs")]`：`cordis-loader` 是本 crate 的 optional 依赖（默认 feature
+//! `std-fs` 打开），关掉时本文件整个不编（与 `tests/file_store.rs` 同口径）。
+
+#![cfg(feature = "std-fs")]
 
 mod support;
 

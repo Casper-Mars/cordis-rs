@@ -12,6 +12,19 @@
 //! 改动面不含它，所以**两边不互调、也不改 e2e 的断言**；新写的装配类用例（`tests/m3_smoke.rs`）用
 //! 这里这一份，别再抄第三份。轮数差别有实际原因：`e2e` 的配置没有跨行服务依赖（单轮就够），
 //! `m3_smoke` 里 ticker 要等兄弟行 `timer` 提供出服务后才激活（给多轮收敛）。
+//!
+//! ## feature 门槛（`std-fs`）
+//!
+//! `cordis-loader` 是本 crate 的 **optional** 依赖，由默认 feature `std-fs` 打开。所以依赖 loader 的
+//! 三个辅助（`drive_to_rest` / `entry` / `uid`）与它们的 `cordis_loader::*` 引用都带
+//! `#[cfg(feature = "std-fs")]`：同样 `mod support` 的 `api_signatures` / `exec` / `logging` 在
+//! `--no-default-features` 下照常能编（`drive` 只碰 `RuntimeHandle`，不带门槛）。`tests/file_store.rs`
+//! 走的是整文件 `#![cfg(feature = "std-fs")]` 的同口径。
+//!
+//! 已知边界：`tests/e2e.rs`（M2 的既有用例）自己直接 `use cordis_loader::*`、整文件没有
+//! `#![cfg(feature = "std-fs")]`，所以 `cargo test -p cordis-runtime --no-default-features --no-run`
+//! 在它上面仍会红（既有状态，本卡的改动面不含 e2e.rs）；本仓库 `--no-default-features` 的口径门是
+//! `cargo build -p cordis-runtime --no-default-features`，另可逐 test target 用同 feature 组合 check。
 
 #![allow(dead_code)]
 
@@ -24,8 +37,11 @@ use std::task::{Context as TaskContext, Poll};
 use cordis_core::{
     Context, CordisError, ErrorCode, LocalBoxFuture, LogLevel, LogRecord, LogSink, Plugin,
 };
+#[cfg(feature = "std-fs")]
 use cordis_loader::entry::Entry;
+#[cfg(feature = "std-fs")]
 use cordis_loader::loader::Loader;
+#[cfg(feature = "std-fs")]
 use cordis_loader::tree::EntryTree;
 use cordis_runtime::RuntimeHandle;
 use serde_json::Value;
@@ -41,6 +57,9 @@ pub fn drive<F: Future>(handle: &RuntimeHandle, future: F) -> F::Output {
 ///
 /// `rounds > 1` 是给「依赖后到位」的行留的收敛轮次（例如等 `timer` 服务提供之后才激活的子项）——
 /// `tests/e2e.rs` 里那份是本地的单轮写法（M2 的配置没有跨行依赖），两边不互调、也不改 e2e 的断言。
+///
+/// 要求 `std-fs` feature（`Loader` / `EntryTree` 来自 optional 的 `cordis-loader`）。
+#[cfg(feature = "std-fs")]
 pub fn drive_to_rest(handle: &RuntimeHandle, tree: &EntryTree, loader: &Loader, rounds: usize) {
     for _ in 0..rounds {
         for entry in tree.entries() {
@@ -53,12 +72,18 @@ pub fn drive_to_rest(handle: &RuntimeHandle, tree: &EntryTree, loader: &Loader, 
 }
 
 /// 按 id 解析一条 entry（解析不到就 panic，失败信息带 id 与错误）。
+///
+/// 要求 `std-fs` feature（`Entry` / `EntryTree` 来自 optional 的 `cordis-loader`）。
+#[cfg(feature = "std-fs")]
 pub fn entry(tree: &EntryTree, id: &str) -> Rc<Entry> {
     tree.resolve(id)
         .unwrap_or_else(|error| panic!("entry {id} 应该能解析：{error}"))
 }
 
 /// 某条 entry 的根 fiber 身份（没起来就是 `None`）。
+///
+/// 要求 `std-fs` feature（同 `entry`）。
+#[cfg(feature = "std-fs")]
 pub fn uid(tree: &EntryTree, id: &str) -> Option<u64> {
     entry(tree, id).fiber().and_then(|fiber| fiber.uid())
 }

@@ -27,7 +27,7 @@
 4. 五个规范名 `register` 进解析器（timer / logger-console / hmr 的工厂闭包着第 3 步的注入物与宿主的 `LogWriter`）；
 5. `ctx.plugin(LoaderPlugin::new(store, resolver), {"base_url": …})`；
 6–7. 让 ConsoleExporter / TimerPlugin / HmrPlugin 真的装上：**从配置行按名字装**（配置行就是 AC-01 的「五行按名字引用」），宿主把注入物放进第 4 步的工厂。
-   **与方案 §9.2 第 6 / 7 步的字面差异（已向方案方登记，方案文档不在本卡改动面）**：方案写的是宿主 `ctx.plugin(ConsoleExporter…)` / `ctx.plugin(TimerPlugin…)` / `ctx.plugin(HmrPlugin…)`；这一条与第 4 步的注册名 + AC-01 的「五行按名字引用」互斥 —— 配置行要能按 `timer` 引用，就必然再装一遍 `TimerPlugin`，同一个 `timer` 服务重复 provide 撞 `lifecycle.service_conflict`（hmr 也不能有第二份）。所以宿主改把注入物放进第 4 步的工厂、由配置行装起来；**注入面没变**（`LogWriter` / 时间驱动 / 监听驱动 / 归属表都是宿主给的）；
+   **与方案 §9.2 第 6 / 7 步的字面差异（已上报方案方 —— 登记在 T8 的交付回执里，仓库内无凭据；方案文档不在本卡改动面）**：方案写的是宿主 `ctx.plugin(ConsoleExporter…)` / `ctx.plugin(TimerPlugin…)` / `ctx.plugin(HmrPlugin…)`；这一条与第 4 步的注册名 + AC-01 的「五行按名字引用」互斥 —— 配置行要能按 `timer` 引用，就必然再装一遍 `TimerPlugin`，同一个 `timer` 服务重复 provide 撞 `lifecycle.service_conflict`（hmr 也不能有第二份）。所以宿主改把注入物放进第 4 步的工厂、由配置行装起来；**注入面没变**（`LogWriter` / 时间驱动 / 监听驱动 / 归属表都是宿主给的）；
 8. 一条 `cordis:include` entry 指向根配置（`tree.create`）；
 9. 关停按 §9.4：移除 hmr 那条 entry → `Include::flush()` → `handle.block_on(handle.shutdown())`。
 
