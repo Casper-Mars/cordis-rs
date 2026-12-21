@@ -50,6 +50,7 @@
 //! | 回调 panic | catch_unwind 兜住 → 记一条 timer warn → interval 继续排下一 tick |
 //! | 卸载期再注册（ctx.effect 拒绝） | 原样上抛 lifecycle.inactive_effect；刚排的期回滚掉 |
 //! | 到期时刻已过（时钟快进多格） | 只触发一次（不追补），fired 计 1 |
+//! | 驱动在 `schedule` 返回前就同步调 sink（违约，见 [`TimerDriver::schedule`]） | 那个 id 按「不在表里」丢弃；那一次 arming 被拒绝提交并把该 id 取消掉（不 panic、不留孤儿，但那一 tick 丢了） |
 //!
 //! ## 错误码
 //!

@@ -683,11 +683,12 @@ git -C /tmp/dsh rev-parse HEAD
 | 到期时刻已过（时钟快进多格） | 只触发一次（不追补），`fired` 每条计 1 | `a_passed_deadline_fires_once_without_catch_up` |
 | 回调里 dispose 自己 | 先摘表再执行 → 不重入双执行、不再排下一 tick | `a_callback_can_dispose_its_own_handle_without_double_firing` |
 | 插件卸载（`timer.sink` 的 effect 清理） | 还挂着的调度按释放路径收干净、账本 pending 归零、服务关门口（后续注册以 `timer.disposed` 失败） | `unloading_the_timer_plugin_settles_everything_and_closes_the_service` |
+| 驱动在 `schedule` 返回前就同步调 sink（违约，契约见 `TimerDriver::schedule`） | 那个 id 按「不在表里」丢弃；那一次 arming 被拒绝提交（不留孤儿）并把 id 在驱动那边取消；之后槽位照常可用 | `a_driver_that_fires_before_schedule_returns_loses_that_tick_without_leaving_an_orphan` |
 | 真时钟（非手控）的等价面 | 只判结果不判时刻：`timeout_once` 到点完成、`interval.next()` 被下一个 tick 完成、close / 释放后该 settle 的都 settle | `realtime_driver_fires_timeout_and_interval_without_a_manual_clock`（`tests/realtime.rs`） |
 
-**timer 组的用例文件**：`crates/cordis-plugin-timer/tests/timer.rs`（24 条：T1 / T2 十条编号 + AC + §8.1 失败路径 + 结构评审的 5 条回归用例）与 `crates/cordis-plugin-timer/tests/realtime.rs`（1 条真时钟等价用例）。
+**timer 组的用例文件**：`crates/cordis-plugin-timer/tests/timer.rs`（27 条：T1 / T2 十条编号 + AC + §8.1 失败路径 + 结构评审第 3 / 4 轮的 8 条回归用例）与 `crates/cordis-plugin-timer/tests/realtime.rs`（1 条真时钟等价用例）。
 
-**结构评审（第 3 轮）补的回归用例**（都不改 T1 / T2 十条编号用例的判定）：
+**结构评审（第 3 / 4 轮）补的回归用例**（都不改 T1 / T2 十条编号用例的判定）：
 
 | 场景 | 期望 | 用例 |
 | --- | --- | --- |
@@ -696,5 +697,8 @@ git -C /tmp/dsh rev-parse HEAD
 | 一次性调度到点 | effect 节点与表项一起被摘（长命 fiber 上不累积 effect） | `a_fired_one_shot_releases_its_effect` |
 | 丢掉未完成的 `next()` future | 死格被下一个 tick 跳过，不占 tick | `a_dropped_read_is_skipped_by_the_next_tick` |
 | `delay = u64::MAX` | 饱和算术：debug 不 panic、release 不回绕，到期时刻停在 `u64::MAX` | `huge_delays_saturate_instead_of_overflowing` |
+| 驱动违约在 `schedule` 返回前同步 fire 新 id（第 4 轮 N1） | 那 tick 丢；arming 被拒绝提交（不留孤儿）并把 id 在驱动那边取消；之后槽位照常可用 | `a_driver_that_fires_before_schedule_returns_loses_that_tick_without_leaving_an_orphan` |
+| `disposed_reads` 的口径（第 4 轮 N2） | 只计还活着的读（调用方已丢掉的格子不计，与 `pop_live_waiter` 同口径） | `disposed_reads_counts_only_reads_that_were_still_awaited` |
+| throttle 立即回调里重入 trigger 自己（第 4 轮 N4） | 重入那次拿不到回调 → 不记 fired（不出现「记了数却没调」） | `a_throttle_callback_that_retriggers_itself_does_not_count_a_fired_that_was_not_called` |
 
 

@@ -66,7 +66,8 @@ pub struct TimerLedger {
     pub pending: usize,
     /// 已触发次数（到点触发一次算一次；回调 panic 被兜住的那次也算）。
     pub fired: u64,
-    /// 因 owner 释放而 settle 的读取次数（[`Interval::close`] 的 settle 不算）。
+    /// 因 owner 释放而 settle 的读取次数（[`Interval::close`] 的 settle 不算；调用方已经丢掉的
+    /// 读格子没被 settle，也不计 —— 与 `Interval::next` 的「丢弃的读不占 tick」同口径）。
     pub disposed_reads: u64,
 }
 
@@ -131,6 +132,10 @@ struct State {
     next_slot: u64,
     slots: HashMap<u64, Slot>,
     armed: HashMap<ScheduleId, Armed>,
+    /// 驱动在 `schedule` 返回之前就同步 fire 掉的 id（最近若干条，容量有限、去重）：`commit_arming`
+    /// 据此拒绝提交那次 arming。契约上驱动不该这么做（见 `TimerDriver::schedule` 的文档），
+    /// 这里只是不让违约变成孤儿调度。
+    early_fired: VecDeque<ScheduleId>,
     fired: u64,
     disposed_reads: u64,
     closed: bool,
@@ -209,6 +214,7 @@ impl TimerService {
                 next_slot: 0,
                 slots: HashMap::new(),
                 armed: HashMap::new(),
+                early_fired: VecDeque::new(),
                 fired: 0,
                 disposed_reads: 0,
                 closed: false,
@@ -528,8 +534,10 @@ impl TimerService {
             if let Some(id) = armed {
                 state.armed.remove(&id);
             }
-            let settled = waiters.len() + usize::from(once.is_some());
-            state.disposed_reads += settled as u64;
+            // 只计**还活着**的读（调用方已经丢掉的格子没被 settle，不算；与 pop_live_waiter 同口径）。
+            let live_waiters = waiters.iter().filter(|cell| is_live_read(cell)).count();
+            let live_once = once.as_ref().is_some_and(is_live_read);
+            state.disposed_reads += (live_waiters + usize::from(live_once)) as u64;
             (armed, once, waiters, slot.effect.take())
         };
         if let Some(effect) = effect {
@@ -620,6 +628,9 @@ impl TimerService {
 
     /// 驱动的到点回调（sink 的落地）：认领 → 取回调 → **先摘表再执行** → settle / 排下一 tick。
     pub(crate) fn fire(&self, id: ScheduleId) {
+        // 读时间放在认领**之前**：驱动在 now() 里重入（例如 trigger 同一槽位）时，不会让后面的
+        // 「slot.armed = None」把刚写回的 arming 变成 armed 表里的孤儿条目（N3）。
+        let now = self.driver.now();
         let claimed = self.state.borrow_mut().armed.remove(&id);
         let Some(Armed {
             slot: slot_id,
@@ -627,10 +638,11 @@ impl TimerService {
         }) = claimed
         else {
             // 已被取消 / 不在表里：静默丢（取消与触发的竞争必须安全）。
+            // 顺手记下这个 id：若它是驱动在 schedule 返回前就同步 fire 出来的新 id，后面的
+            // commit_arming 会据此拒绝那次 arming（N1）。
+            remember_early_fired(&mut self.state.borrow_mut().early_fired, id);
             return;
         };
-        // 读时间在借用之外（driver 是用户代码：它可能同步回调进本服务）。
-        let now = self.driver.now();
 
         let kind;
         let (fire_cb, settle_once, tick_waiter, rearm, fired_effect) = {
@@ -718,7 +730,27 @@ impl TimerService {
     }
 
     /// 把驱动给的新排期写回表项（借用内）：表项已摘、或期间被别的排期抢先（重入）→ 立刻取消它。
+    ///
+    /// 驱动若**在 schedule 返回前就同步 fire 了新 id**（契约不允许，见 `TimerDriver::schedule`）：
+    /// 那一下 fire 已经被当作「不在表里」丢弃，这里就把这次 arming 判为作废 —— 不写回表项（不留
+    /// armed 表里的孤儿条目）、并把这个 id 在驱动那边取消掉。那一 tick 丢了（违约的代价），
+    /// 但表项、账本与驱动三边一致，之后这个槽位照常可用。
     fn commit_arming(&self, slot_id: u64, id: ScheduleId) {
+        let early = {
+            let mut guard = self.state.borrow_mut();
+            let state = &mut *guard;
+            match state.early_fired.iter().position(|item| *item == id) {
+                Some(index) => {
+                    state.early_fired.remove(index);
+                    true
+                }
+                None => false,
+            }
+        };
+        if early {
+            self.driver.cancel(id);
+            return;
+        }
         let committed = {
             let mut guard = self.state.borrow_mut();
             let state = &mut *guard;
@@ -795,8 +827,13 @@ impl TimerService {
                         if let Some(id) = old {
                             state.armed.remove(&id);
                         }
-                        state.fired += 1;
-                        (Step::FireNow(slot.cb.take()), old)
+                        // 只有真的取到回调才计一次 fired：重入把回调先取走时（cb 为 None）不计数，
+                        // 免得「账本记了触发、回调却没跑」（N4）。
+                        let cb = slot.cb.take();
+                        if cb.is_some() {
+                            state.fired += 1;
+                        }
+                        (Step::FireNow(cb), old)
                     } else if !no_trailing {
                         // 尾调用：重排到 now + remaining。
                         let old = slot.armed.take();
@@ -863,6 +900,24 @@ impl TimerService {
             }
         }
     }
+}
+
+/// `early_fired` 的容量（只用来认出「驱动在 schedule 返回前就 fire 了新 id」这一支，不攒历史）。
+const EARLY_FIRED_CAPACITY: usize = 8;
+
+/// 记下一个「表里没有的 id」：最近若干个（去重 + 有上限）。
+fn remember_early_fired(queue: &mut VecDeque<ScheduleId>, id: ScheduleId) {
+    queue.retain(|item| *item != id);
+    queue.push_back(id);
+    while queue.len() > EARLY_FIRED_CAPACITY {
+        queue.pop_front();
+    }
+}
+
+/// 还活着的读：`Rc::strong_count > 1`（调用方那边还持着 future）。已经丢掉的读不算 settle，
+/// 也不该被下一个 tick 吃掉（`pop_live_waiter` 与 `disposed_reads` 用同一口径）。
+fn is_live_read<T>(cell: &Rc<ReadCell<T>>) -> bool {
+    Rc::strong_count(cell) > 1
 }
 
 /// 取出队首还活着的等待者：`Rc::strong_count == 1` 说明 future 已经丢掉（只剩队列里这一份）——

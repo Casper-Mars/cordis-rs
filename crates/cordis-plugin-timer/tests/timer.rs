@@ -797,12 +797,18 @@ fn schedule_failure_is_returned_as_is_without_a_table_entry() {
 /// 驱动回调的类型（测试里留一份，好在任意时刻手工调 sink）。
 type Sink = Rc<dyn Fn(ScheduleId)>;
 
+/// 一个不属于任何排期的身份（用来造「重入但不违约」的回调）。
+const FOREIGN_ID: u64 = 9_999;
+
 /// 把 sink 留一份的驱动：测试可以拿任意身份直接调 sink（「驱动回调来的 id 已被取消 / 不在表里」的判据）。
 struct RawDriver {
     clock: Rc<ManualClock>,
     sink: RefCell<Option<Sink>>,
-    /// 为真时 schedule 成功后立刻同步回调 sink（模拟「驱动在排期里就地触发」的重入）。
+    /// 为真时 schedule 成功后立刻同步回调一个**不属于本次排期**的身份：重入本服务但不违约
+    /// （契约禁止的是「在返回前 fire 本次的新 id」，见 TimerDriver::schedule）。
     reenter_on_schedule: Cell<bool>,
+    /// 为真时 schedule **在返回前就把本次的新 id** 同步 fire 掉（违约驱动：N1 的分支判据）。
+    early_fire_on_schedule: Cell<bool>,
 }
 
 impl RawDriver {
@@ -811,6 +817,7 @@ impl RawDriver {
             clock,
             sink: RefCell::new(None),
             reenter_on_schedule: Cell::new(false),
+            early_fire_on_schedule: Cell::new(false),
         })
     }
 
@@ -829,8 +836,12 @@ impl TimerDriver for RawDriver {
 
     fn schedule(&self, at_ms: u64) -> Result<ScheduleId, CordisError> {
         let id = self.clock.schedule(at_ms)?;
-        // 驱动在排期里就地同步回调：此刻这个 id 还没进服务的表 → 服务的「不在表里就静默丢」接住它。
+        // 重入但合规：拿一个不属于本次排期的身份回调（此刻它当然不在表里 → 静默丢）。
         if self.reenter_on_schedule.get() {
+            self.fire(ScheduleId::new(FOREIGN_ID));
+        }
+        // 违约：在返回前就把本次的新 id fire 掉（契约不允许；服务据此拒绝那次 arming）。
+        if self.early_fire_on_schedule.get() {
             self.fire(id);
         }
         Ok(id)
@@ -1256,6 +1267,120 @@ fn huge_delays_saturate_instead_of_overflowing() {
     env.clock.advance(1_000);
     assert_eq!(hits.get(), 1, "饱和时刻还没到，不触发");
     timeout.dispose();
+    throttle.dispose();
+    assert_eq!(env.service.ledger().pending, 0);
+}
+// ---- 第 4 轮（复审 minor 补修 N1 / N2 / N4）----
+
+/// N1：驱动**违约**在 `schedule` 返回前就同步 fire 了新 id（契约见 `TimerDriver::schedule`）。
+///
+/// 写死的行为：那个 id 按「不在表里」丢弃；那一次 arming 被拒绝提交（不在 armed 表里留孤儿条目，
+/// 也不把 armed 写回表项）、并把该 id 在驱动那边取消掉；账本不记幽灵触发；之后槽位照常可用。
+#[test]
+fn a_driver_that_fires_before_schedule_returns_loses_that_tick_without_leaving_an_orphan() {
+    let root = Context::root();
+    let clock: Rc<ManualClock> = Rc::new(ManualClock::new());
+    let raw = RawDriver::new(clock.clone());
+    raw.early_fire_on_schedule.set(true);
+    let driver: Rc<dyn TimerDriver> = raw.clone();
+    let timer_fiber = root
+        .plugin(TimerPlugin::new(driver), Value::Null)
+        .expect("装 timer 插件");
+    block_on(timer_fiber.await_settled()).expect("timer 插件激活");
+    let service = root.get(&TIMER_KEY).expect("timer 服务");
+    let owner_fiber = root.plugin(Owner, Value::Null).expect("装 owner fiber");
+    block_on(owner_fiber.await_settled()).expect("owner 激活");
+    let owner = owner_fiber.ctx();
+
+    let hits = Rc::new(Cell::new(0u32));
+    let debounce = service
+        .debounce(&owner, bump(&hits), 100)
+        .expect("debounce");
+    debounce.trigger(); // schedule 里被提前 fire → 那一 tick 丢、arming 被拒
+
+    assert_eq!(hits.get(), 0, "违约的提前回调不会把窗口提前触发");
+    assert_eq!(service.ledger().fired, 0, "幽灵调用不进账本");
+    assert_eq!(service.ledger().pending, 1, "表项还在（句柄没被搞坏）");
+    assert_eq!(
+        clock.pending(),
+        0,
+        "被拒的 arming 在驱动那边也取消了（不留孤儿调度）"
+    );
+
+    // 关掉违约开关：同一个槽位照常可用（不会永久停摆）。
+    raw.early_fire_on_schedule.set(false);
+    debounce.trigger();
+    assert_eq!(clock.pending(), 1, "合规之后重新排上期");
+    clock.advance(100);
+    assert_eq!(hits.get(), 1, "窗口到点回调一次");
+    assert_eq!(service.ledger().fired, 1);
+    debounce.dispose();
+    assert_eq!(service.ledger().pending, 0);
+}
+
+/// N2：`disposed_reads` 只计**还活着**的读（调用方已经丢掉的格子没被 settle，不计）。
+#[test]
+fn disposed_reads_counts_only_reads_that_were_still_awaited() {
+    let env = setup();
+    let interval = env.service.interval(&env.owner, 100).expect("interval");
+    let mut kept = Box::pin(interval.next()); // 活着的读
+    let mut once_kept = Box::pin(env.service.timeout_once(&env.owner, 100)); // 活着的 timeout_once 读
+    drop(interval.next()); // 丢掉的读（死格）
+    drop(env.service.timeout_once(&env.owner, 100)); // 丢掉的 timeout_once 读（死格）
+    assert!(poll_ready(&mut kept).is_none());
+    assert!(poll_ready(&mut once_kept).is_none());
+
+    env.dispose_owner();
+
+    let error = poll_ready(&mut kept).expect("settle").expect_err("err");
+    assert_eq!(error.code, ErrorCode::TimerDisposed);
+    let error = poll_ready(&mut once_kept)
+        .expect("settle")
+        .expect_err("err");
+    assert_eq!(error.code, ErrorCode::TimerDisposed);
+    let ledger = env.service.ledger();
+    assert_eq!(ledger.pending, 0);
+    assert_eq!(
+        ledger.disposed_reads, 2,
+        "只计还活着的两个读（interval 一个 + timeout_once 一个）；丢掉的格子不算 settle"
+    );
+    assert_eq!(env.clock.pending(), 0);
+}
+
+/// N4：throttle 的立即回调里重入 trigger 自己 —— 重入那次取不到回调（已被外层拿走），
+/// 不该记一次 fired。
+#[test]
+fn a_throttle_callback_that_retriggers_itself_does_not_count_a_fired_that_was_not_called() {
+    let env = setup();
+    let hits = Rc::new(Cell::new(0u32));
+    let slot: Rc<RefCell<Option<Rc<Scheduled>>>> = Rc::new(RefCell::new(None));
+    let counter = hits.clone();
+    let cell = slot.clone();
+    let throttle = Rc::new(
+        env.service
+            .throttle(
+                &env.owner,
+                move || {
+                    counter.set(counter.get() + 1);
+                    let handle = cell.borrow().clone();
+                    if let Some(handle) = handle {
+                        handle.trigger();
+                    }
+                },
+                0,
+                false,
+            )
+            .expect("throttle"),
+    );
+    *slot.borrow_mut() = Some(throttle.clone());
+
+    throttle.trigger();
+    assert_eq!(hits.get(), 1, "回调只跑一次");
+    assert_eq!(
+        env.service.ledger().fired,
+        1,
+        "重入那次没拿到回调，不计 fired（旧实现记了 2）"
+    );
     throttle.dispose();
     assert_eq!(env.service.ledger().pending, 0);
 }
