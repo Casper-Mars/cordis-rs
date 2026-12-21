@@ -11,6 +11,7 @@
 //! | [`HmrConfig`] | 配置：`root` / `debounce_ms` / `ignored`（默认 `["."]` / `100` / `["**/node_modules", "**/.git"]`） |
 //! | [`WatchDriver`] / [`WatchHandle`] / [`WatchRequest`] / [`WatchEvent`] / [`WatchEventKind`] / [`WatchError`] | 文件监听的注入口 |
 //! | [`ManualWatchDriver`] | 手控驱动（测试 / 宿主自测：同一线程投事件、可断言请求、可模拟就绪前失败与 ignore_initial） |
+//! | [`matches_ignore_rules`] | 忽略规则的匹配语义正文（U-M3-02 的**一份实现**；[ManualWatchDriver] 与 T7 的 StdWatchDriver 都调它，别另写第二份） |
 //! | [`ArtifactIndex`] / [`ArtifactOwner`] / [`ArtifactId`] | 产物归属的注入口（闭包由宿主算，D-M3-08） |
 //! | [`StaticArtifactIndex`] | 静态归属表（测试 / 宿主自测） |
 //! | [`ReloadRecord`] / [`ReloadStatus`] | 一次重载的记账与结果（§8.4 的表） |
@@ -66,6 +67,6 @@ pub use record::{
     change_event, reload_event, ReloadRecord, ReloadStatus, CHANGE_EVENT, RELOAD_EVENT,
 };
 pub use watch::{
-    ManualWatchDriver, WatchDriver, WatchError, WatchEvent, WatchEventKind, WatchHandle,
-    WatchRequest,
+    matches_ignore_rules, ManualWatchDriver, WatchDriver, WatchError, WatchEvent, WatchEventKind,
+    WatchHandle, WatchRequest,
 };

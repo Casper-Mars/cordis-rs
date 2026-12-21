@@ -340,3 +340,110 @@ fn config_changes_refresh_the_include_and_produce_no_reload_record() {
         Some(json!({"value": 2}))
     );
 }
+
+/// m2 的回归：批次里 panic（这里是归属表 `owners` 抛 panic）只丢那一批、记一条 `hmr` error，
+/// worker 继续消费后面的窗口 —— 不会「表面 Active 却永久不重载」。
+#[test]
+fn a_panicking_batch_is_contained_and_the_next_window_still_reloads() {
+    use cordis_plugin_hmr::{ArtifactIndex, HmrPlugin, WatchDriver};
+
+    struct PanicOnceIndex {
+        inner: Rc<cordis_plugin_hmr::StaticArtifactIndex>,
+        panicked: Cell<bool>,
+    }
+
+    impl ArtifactIndex for PanicOnceIndex {
+        fn owners(&self, path: &std::path::Path) -> Vec<ArtifactOwner> {
+            if !self.panicked.replace(true) {
+                panic!("artifact index exploded");
+            }
+            self.inner.owners(path)
+        }
+    }
+
+    let base = Base::new();
+    let _timer = base.install_timer();
+    let (_loader_fiber, _loader, tree) = base.install_loader(Base::store());
+    let applies = Rc::new(Cell::new(0usize));
+    base.resolver
+        .register("row-b", counted_factory("row-b", applies.clone()));
+    base.create(&tree, json!({"id": "row-b", "name": "row-b"}));
+    base.settle_entry(&tree, "row-b");
+    base.index
+        .add(B_JS, ArtifactOwner::new("row-b", "v2", true));
+
+    // 用会 panic 一次的归属表装 hmr。
+    let panic_index: Rc<dyn ArtifactIndex> = Rc::new(PanicOnceIndex {
+        inner: base.index.clone(),
+        panicked: Cell::new(false),
+    });
+    let watch: Rc<dyn WatchDriver> = base.watch.clone();
+    let hmr = base
+        .root
+        .plugin(HmrPlugin::new(watch, panic_index), HmrConfig::default())
+        .expect("装 hmr 插件");
+    base.driver.settle(&hmr).expect("hmr 插件激活");
+    // 节点数恒为常数：debounce + worker + watch（批次**不**新建 effect 节点）。
+    let labels: Vec<String> = hmr
+        .effects()
+        .iter()
+        .map(|effect| effect.label().to_owned())
+        .collect();
+    assert_eq!(
+        labels,
+        vec![
+            "timer.debounce".to_owned(),
+            "hmr.batch".to_owned(),
+            "hmr.watch".to_owned()
+        ],
+        "一条常驻 worker effect + debounce + watch"
+    );
+
+    // 第一批：owners 抛 panic → 只丢这一批（change 已发，reload 没发、没重载）。
+    base.watch.emit_changed(B_JS);
+    base.tick(100);
+    assert_eq!(
+        hmr.state(),
+        cordis_core::FiberState::Active,
+        "hmr 自己照常 Active"
+    );
+    assert_eq!(applies.get(), 1, "那一批没有重载");
+    assert_eq!(
+        base.events.changes.borrow().len(),
+        1,
+        "panic 之前已发 hmr/change"
+    );
+    assert_eq!(
+        base.events.reloads.borrow().len(),
+        0,
+        "那一批死在发 hmr/reload 之前"
+    );
+    assert!(
+        base.hmr_errors()
+            .iter()
+            .any(|text| text.contains("panicked")),
+        "panic 收成一条 hmr error：{:?}",
+        base.hmr_errors()
+    );
+
+    // 下一批：worker 还活着，照常重载（不是永久卡住）。
+    base.watch.emit_changed(B_JS);
+    base.tick(100);
+    assert_eq!(applies.get(), 2, "下一个窗口照常重载");
+    assert_eq!(base.events.reloads.borrow().len(), 1);
+    let records = base.events.last_batch();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].outcome, ReloadStatus::Applied);
+    assert_eq!(records[0].artifact.as_str(), "v2");
+    assert_eq!(hmr.state(), cordis_core::FiberState::Active);
+    // 跑了两批之后 effect 列表不变（节点数不随批次数增长）。
+    let labels_after: Vec<String> = hmr
+        .effects()
+        .iter()
+        .map(|effect| effect.label().to_owned())
+        .collect();
+    assert_eq!(
+        labels_after, labels,
+        "批次数不增加 effect 节点（m1 的回归）"
+    );
+}

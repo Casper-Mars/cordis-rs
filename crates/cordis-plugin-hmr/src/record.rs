@@ -9,7 +9,7 @@
 //! - [ReloadRecord::error] 在 Failed / RestoreFailed 时是**第一次**失败的原因（`hmr.artifact` 或
 //!   `hmr.reload`）；装回旧插件也失败时，第二次失败只进 [ReloadRecord::warnings]（AC-10）；
 //! - [ReloadRecord::artifact] 是「重载后成功应用的那个产物身份」：失败的替换**不更新**它，
-//!   所以失败时它保持上一次成功应用的值（H1-B4）。
+//!   所以失败时它保持上一次成功应用的值（H1-B4）；没有更早的成功身份时记这次尝试的那一个。
 
 use std::path::PathBuf;
 
@@ -60,7 +60,8 @@ pub struct ReloadRecord {
     pub entry_id: String,
     /// 插件名（entry 的 `name`；归属声明的那个名字）。
     pub name: String,
-    /// 重载后（成功时）应用的产物身份；失败时保持上一次成功应用的值（H1-B4）。
+    /// 重载后（成功时）应用的产物身份；失败时保持上一次成功应用的值（H1-B4）；**没有更早的成功身份时**
+    /// （这个 name 从没成功应用过）记这次尝试的那一个（`artifact` 这条失败记录的「想换成什么」）。
     pub artifact: ArtifactId,
     /// 这次重载的结果。
     pub outcome: ReloadStatus,

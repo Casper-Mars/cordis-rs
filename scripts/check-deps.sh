@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # 依赖边界门：bash scripts/check-deps.sh
 #
-# 覆盖设计里的八条断言：§5.2 / §9.1 的三条 tree（core / core-macros / loader）+ M3 的插件包 tree 四条
-# （timer / logger-console 只到 core；group / include 薄壳只到 loader）+ §9.1 的代码面 grep 一条
-# （std::fs / std::process / std::net）：
+# 覆盖设计里的依赖边界断言（**脚本实际 PASS 12 条**，逐条见下面 1–7 与每次运行的 PASS 行）：
+# §5.2 / §9.1 的三条 tree（core / core-macros / loader）+ M3 的插件包与薄壳 tree 断言八条（logger-console /
+# timer 只到 core；group / include 薄壳只到 loader 各两条；hmr 只到 core / loader / timer / serde_json
+# 两条）+ §9.1 的代码面 grep 一条（std::fs / std::process / std::net）：
 #
 #   1. §5.2 / §9.1 的 tree 断言之一：cargo tree -p cordis-core -e normal 无 tokio / 异步运行时 /
 #      HTTP / fs crate；
@@ -130,6 +131,7 @@ check_shell_tree() {
 }
 
 # hmr 插件包（工作项 4）：正常依赖只到 core / loader / timer / serde_json 这个范围。
+# 写法与 check_shell_tree 一致：printf '%s\n' 的单引号里写反斜杠 n（不是真换行）。
 check_hmr_tree() {
   local before=$fail
   check_tree cordis-plugin-hmr
@@ -138,25 +140,20 @@ check_hmr_tree() {
   fi
   local depth1 direct
   if ! depth1=$(cargo tree -p cordis-plugin-hmr -e normal --prefix none --depth 1 --locked 2>&1); then
-    printf '%s
-' "$depth1" | tail -5 >&2
+    printf '%s\n' "$depth1" | tail -5 >&2
     ng "cordis-plugin-hmr：cargo tree --depth 1 失败"
     return
   fi
-  direct=$(printf '%s
-' "$depth1" | awk '{print $1}')
+  direct=$(printf '%s\n' "$depth1" | awk '{print $1}')
   local allowed_direct='cordis-core|cordis-loader|cordis-plugin-timer|serde_json'
   local unexpected
-  unexpected=$(printf '%s
-' "$direct" | grep -vx 'cordis-plugin-hmr' | grep -Evx "$allowed_direct" | sort -u || true)
+  unexpected=$(printf '%s\n' "$direct" | grep -vx 'cordis-plugin-hmr' | grep -Evx "$allowed_direct" | sort -u || true)
   if [ -n "$unexpected" ]; then
-    ng "cordis-plugin-hmr 的直接依赖超出 cordis-core / cordis-loader / cordis-plugin-timer / serde_json：$(printf '%s' "$unexpected" | tr '
-' ' ')"
+    ng "cordis-plugin-hmr 的直接依赖超出 cordis-core / cordis-loader / cordis-plugin-timer / serde_json：$(printf '%s' "$unexpected" | tr '\n' ' ')"
     return
   fi
   for needed in cordis-core cordis-loader cordis-plugin-timer serde_json; do
-    if ! printf '%s
-' "$direct" | grep -qx "$needed"; then
+    if ! printf '%s\n' "$direct" | grep -qx "$needed"; then
       ng "cordis-plugin-hmr 的直接依赖里缺 $needed（依赖被删空不算过）"
       return
     fi
@@ -168,11 +165,9 @@ check_hmr_tree() {
   fi
   local allowed_cordis='cordis-plugin-hmr|cordis-core|cordis-core-macros|cordis-loader|cordis-plugin-timer'
   local stray
-  stray=$(printf '%s
-' "$names" | grep -E '^cordis-' | grep -Evx "$allowed_cordis" | sort -u || true)
+  stray=$(printf '%s\n' "$names" | grep -E '^cordis-' | grep -Evx "$allowed_cordis" | sort -u || true)
   if [ -n "$stray" ]; then
-    ng "cordis-plugin-hmr 的正常依赖里出现范围外的 cordis-* 成员：$(printf '%s' "$stray" | tr '
-' ' ')"
+    ng "cordis-plugin-hmr 的正常依赖里出现范围外的 cordis-* 成员：$(printf '%s' "$stray" | tr '\n' ' ')"
     return
   fi
   local dep
@@ -182,8 +177,7 @@ check_hmr_tree() {
       ng "cordis-plugin-hmr：cargo tree -p $dep 失败"
       return
     fi
-    if printf '%s
-' "$dep_names" | grep -qx 'cordis-plugin-hmr'; then
+    if printf '%s\n' "$dep_names" | grep -qx 'cordis-plugin-hmr'; then
       ng "$dep 反向依赖了 cordis-plugin-hmr（插件包 → 下层是单向边，反向会成环）"
       return
     fi

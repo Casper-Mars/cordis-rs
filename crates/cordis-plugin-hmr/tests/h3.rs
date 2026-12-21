@@ -347,3 +347,113 @@ fn h3_b4_location_is_reported_without_a_code_frame() {
         base.hmr_warns()
     );
 }
+
+/// M1 的回归（§6.5 / §8.4）：**重装前该 entry 已是 `Failed`** 时取不到产物仍走路径 A —— `Failed` +
+/// `hmr.artifact`，不是 `hmr.reload` + `RestoreFailed`（也不多一条 `restore failed` 告警）。
+///
+/// 两条前置状态各判一次：① 首装就失败的行（没 fiber、观察态 `Failed`）；② `RestoreFailed` 之后
+/// （装回也失败、观察态 `Failed`）。
+#[test]
+fn h3_artifact_failure_on_a_failed_entry_reports_hmr_artifact() {
+    // ① 首装就失败的行：解析器里没有这个 name，entry 建出来了但没 fiber。
+    let base = Base::new();
+    let _timer = base.install_timer();
+    let (_loader_fiber, _loader, tree) = base.install_loader(Base::store());
+    base.create(&tree, json!({"id": "orphan", "name": "row-x"}));
+    let orphan = tree.resolve("orphan").expect("orphan");
+    assert!(orphan.fiber().is_none(), "首装失败的行没有 fiber");
+    assert_eq!(orphan.snapshot().phase(), EntryPhase::Failed);
+    base.index
+        .add("/proj/rows/x.js", ArtifactOwner::new("row-x", "v2", true));
+    let _hmr = base.install_hmr(HmrConfig::default());
+    base.watch.emit_changed("/proj/rows/x.js");
+    base.tick(100);
+
+    let records = base.events.records();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].outcome, ReloadStatus::Failed);
+    let error = records[0].error.clone().expect("error");
+    assert_eq!(
+        error.code,
+        ErrorCode::HmrArtifact,
+        "取不到产物走路径 A（不是 hmr.reload + RestoreFailed）"
+    );
+    assert!(records[0].warnings.is_empty(), "不试装回：没有二次失败告警");
+    assert_eq!(
+        records[0].artifact.as_str(),
+        "v2",
+        "没有更早的成功身份时记尝试的那一个"
+    );
+    assert!(
+        base.hmr_warns()
+            .iter()
+            .all(|text| !text.contains("restore failed")),
+        "首装失败的行不再多一条 restore failed 告警：{:?}",
+        base.hmr_warns()
+    );
+    assert_eq!(orphan.snapshot().phase(), EntryPhase::Failed);
+    assert!(orphan.fiber().is_none(), "旧现场一个字段都没动");
+
+    // ② RestoreFailed 之后：entry 也是 Failed，这时再取不到产物仍走路径 A。
+    let base = Base::new();
+    let _timer = base.install_timer();
+    let (_loader_fiber, _loader, tree) = base.install_loader(Base::store());
+    let old = Rc::new(Cell::new(0usize));
+    let bad = Rc::new(Cell::new(0usize));
+    base.resolver.register(
+        "row-b",
+        flaky_factory("row-b", old.clone(), "old restore exploded"),
+    );
+    base.create(&tree, json!({"id": "row-b", "name": "row-b"}));
+    base.settle_entry(&tree, "row-b");
+    base.resolver.register(
+        "row-b",
+        failing_factory("row-b", bad.clone(), "first failure"),
+    );
+    base.index
+        .add(B_JS, ArtifactOwner::new("row-b", "v2", true));
+    let _hmr = base.install_hmr(HmrConfig::default());
+    base.watch.emit_changed(B_JS);
+    base.tick(100);
+    assert_eq!(
+        base.events.records()[0].outcome,
+        ReloadStatus::RestoreFailed
+    );
+    let restore_warns = base
+        .hmr_warns()
+        .iter()
+        .filter(|text| text.contains("restore failed"))
+        .count();
+    assert_eq!(restore_warns, 1, "装回失败告警只有第一条那次");
+    let entry = tree.resolve("row-b").expect("row-b");
+    assert_eq!(entry.snapshot().phase(), EntryPhase::Failed);
+
+    // 产物再也取不到（解析器里没这个 name）：路径 A。
+    base.resolver.unregister("row-b");
+    base.index
+        .set(B_JS, vec![ArtifactOwner::new("row-b", "v3", true)]);
+    base.watch.emit_changed(B_JS);
+    base.tick(100);
+    let records = base.events.records();
+    assert_eq!(records.len(), 2);
+    let record = &records[1];
+    assert_eq!(record.outcome, ReloadStatus::Failed);
+    let error = record.error.clone().expect("error");
+    assert_eq!(error.code, ErrorCode::HmrArtifact, "仍是 hmr.artifact");
+    assert!(record.warnings.is_empty(), "不再试装回（没有第二次失败）");
+    assert_eq!(
+        record.artifact.as_str(),
+        "v3",
+        "没有更早的成功身份时记尝试的那一个"
+    );
+    assert_eq!(
+        base.hmr_warns()
+            .iter()
+            .filter(|text| text.contains("restore failed"))
+            .count(),
+        1,
+        "没有多出 restore failed 告警：{:?}",
+        base.hmr_warns()
+    );
+    assert_eq!(entry.snapshot().phase(), EntryPhase::Failed);
+}

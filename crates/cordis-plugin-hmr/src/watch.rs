@@ -11,10 +11,16 @@
 //! [WatchDriver::watch] 收的 sink 是 `Rc<dyn Fn(WatchEvent)>`（`!Send`）：实现必须把别的线程上的
 //! 事件搬回内核线程再调它（默认实现放 cordis-runtime，见 API-32）。手控驱动在测试线程上直接投递。
 //!
-//! ## 忽略规则的匹配语义归驱动（U-M3-02）
+//! ## 忽略规则的匹配语义归驱动（U-M3-02），但**只有一份实现**
 //!
 //! [WatchRequest::ignored] 是通配模式字符串列表，hmr 只把它原样传给驱动；匹配由驱动做。
-//! [ManualWatchDriver] 按同样的语义实现（`**` 跨段、`*` 段内通配，匹配到的目录连同其下内容一起忽略）。
+//! 匹配语义的正文是 [matches_ignore_rules]（也导出给宿主与 T7 的 `StdWatchDriver` 用）：
+//! `**` 跨段、`*` 段内通配、`?` 单字符，模式可在路径任意位置起匹配（不锚定前缀），命中目录后
+//! 其下内容一并忽略。**[ManualWatchDriver] 与 T7 的 `StdWatchDriver` 必须调这同一个函数** ——
+//! 别在驱动里再写第二份匹配正文（两份语义一漂移，`ignored` 的行为就不一致了）。
+//!
+//! 匹配用两行 DP（段级与字符级都是多项式时间）：模式来自用户配置，回溯式通配在
+//! `*a*a*a*…` 这类模式上有指数回溯风险，这里不给它留这个面。
 //!
 //! ## ignore_initial（AC-11 / H1-B4）
 //!
@@ -256,7 +262,7 @@ impl ManualWatchDriver {
             };
             (sink.clone(), request.ignored.clone())
         };
-        if is_ignored(&event.path, &ignored) {
+        if matches_ignore_rules(&event.path, &ignored) {
             return false;
         }
         sink(event);
@@ -289,7 +295,7 @@ impl WatchDriver for ManualWatchDriver {
         // 挂监听前的既有文件：ignore_initial = true 不当作变更；false 补投一次 Added。
         if !request.ignore_initial {
             for path in existing {
-                if !is_ignored(&path, &request.ignored) {
+                if !matches_ignore_rules(&path, &request.ignored) {
                     sink(WatchEvent::added(path));
                 }
             }
@@ -321,14 +327,19 @@ impl WatchHandle for ManualWatchHandle {
     }
 }
 
-/// 路径是否命中忽略模式（[ManualWatchDriver] 的匹配口径：`**` 跨段、`*` 段内通配，
-/// 命中目录后其下内容一并忽略；不按前缀 `/` 锚定，模式可在路径任意位置起匹配）。
-fn is_ignored(path: &Path, patterns: &[String]) -> bool {
+/// 路径是否命中忽略模式（U-M3-02 的匹配语义正文，**一份实现**）。
+///
+/// 语义：`**` 跨段、`*` 段内通配、`?` 单字符；模式可在路径任意位置起匹配（不按前缀 `/` 锚定），
+/// 命中一个目录后它下面的内容一并忽略（前缀语义）。[ManualWatchDriver] 与 T7 的
+/// `StdWatchDriver` 都调这一份，别另写第二份匹配正文。
+///
+/// 复杂度：段级与字符级都用 DP（多项式），模式来自用户配置，不留回溯式通配的指数面。
+pub fn matches_ignore_rules(path: &Path, ignored: &[String]) -> bool {
     let parts: Vec<String> = path
         .components()
         .filter_map(|component| component.as_os_str().to_str().map(str::to_owned))
         .collect();
-    patterns.iter().any(|pattern| glob_match(pattern, &parts))
+    ignored.iter().any(|pattern| glob_match(pattern, &parts))
 }
 
 fn glob_match(pattern: &str, parts: &[String]) -> bool {
@@ -339,33 +350,107 @@ fn glob_match(pattern: &str, parts: &[String]) -> bool {
     if segments.is_empty() {
         return false;
     }
-    (0..parts.len()).any(|start| match_at(&segments, &parts[start..]))
+    // 模式可以在路径的任意一段起匹配（不锚定前缀）。
+    (0..parts.len()).any(|start| segments_match(&segments, &parts[start..]))
 }
 
-fn match_at(pattern: &[&str], parts: &[String]) -> bool {
-    match pattern.first() {
-        // 模式吃完就算命中：后面的段都在这条被忽略的路径之下（目录前缀语义）。
-        None => true,
-        Some(&"**") => (0..=parts.len()).any(|skip| match_at(&pattern[1..], &parts[skip..])),
-        Some(segment) => match parts.first() {
-            Some(part) if component_match(segment, part) => match_at(&pattern[1..], &parts[1..]),
-            _ => false,
-        },
+/// 段级 DP：`dp[i][j]` = 模式前 `i` 段能匹配路径前 `j` 段。
+///
+/// - `**` 可以吃零段或多段；
+/// - 其它段逐段比（[component_match]）；
+/// - **模式吃完即命中**（前缀语义）：任意 `j` 可达都算命中 —— 后面的段都在被忽略的路径之下。
+///
+/// 复杂度 O(模式段数 × 路径段数²)（外层对起点各跑一次 DP）；模式段数与路径段数都是配置 / 路径量级。
+fn segments_match(pattern: &[&str], parts: &[String]) -> bool {
+    let p = pattern.len();
+    let m = parts.len();
+    let mut dp = vec![vec![false; m + 1]; p + 1];
+    dp[0][0] = true;
+    for i in 1..=p {
+        if pattern[i - 1] == "**" {
+            for j in 0..=m {
+                // `**` 吃零段（保留上一行）……
+                if dp[i - 1][j] {
+                    dp[i][j] = true;
+                }
+                // ……或再吃一段（同一行往右推）。
+                if j > 0 && dp[i][j - 1] {
+                    dp[i][j] = true;
+                }
+            }
+        } else {
+            for j in 1..=m {
+                if dp[i - 1][j - 1] && component_match(pattern[i - 1], &parts[j - 1]) {
+                    dp[i][j] = true;
+                }
+            }
+        }
     }
+    dp[p].iter().any(|hit| *hit)
 }
 
-/// 单段通配：`*` 匹配任意字符序列、`?` 匹配一个字符，其余按字面比。
+/// 单段通配：`*` 匹配任意字符序列、`?` 匹配一个字符，其余按字面比（两行 DP，无回溯）。
 fn component_match(pattern: &str, text: &str) -> bool {
     let pattern: Vec<char> = pattern.chars().collect();
     let text: Vec<char> = text.chars().collect();
-    wildcard(&pattern, &text)
+    // dp[j] = 模式前 i 个字符能匹配文本前 j 个字符
+    let mut dp = vec![false; text.len() + 1];
+    dp[0] = true;
+    for &ch in &pattern {
+        let mut next = vec![false; text.len() + 1];
+        match ch {
+            '*' => {
+                // 吃零个字符（dp[j]）或再吃一个（next[j-1]）
+                next[0] = dp[0];
+                for j in 1..=text.len() {
+                    next[j] = dp[j] || next[j - 1];
+                }
+            }
+            '?' => {
+                next[1..].copy_from_slice(&dp[..text.len()]);
+            }
+            literal => {
+                for j in 1..=text.len() {
+                    next[j] = dp[j - 1] && text[j - 1] == literal;
+                }
+            }
+        }
+        dp = next;
+    }
+    dp[text.len()]
 }
 
-fn wildcard(pattern: &[char], text: &[char]) -> bool {
-    match pattern.first() {
-        None => text.is_empty(),
-        Some('*') => (0..=text.len()).any(|skip| wildcard(&pattern[1..], &text[skip..])),
-        Some('?') => !text.is_empty() && wildcard(&pattern[1..], &text[1..]),
-        Some(&ch) => text.first() == Some(&ch) && wildcard(&pattern[1..], &text[1..]),
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ignored(path: &str, patterns: &[&str]) -> bool {
+        let patterns: Vec<String> = patterns.iter().map(|p| (*p).to_owned()).collect();
+        matches_ignore_rules(Path::new(path), &patterns)
+    }
+
+    #[test]
+    fn ignore_rules_match_nested_directories_and_wildcards() {
+        assert!(ignored("/proj/node_modules/pkg/x.js", &["**/node_modules"]));
+        assert!(ignored("/proj/.git/config", &["**/.git"]));
+        assert!(ignored("src/a.ts", &["src/*.ts"]));
+        assert!(ignored("/proj/src/a1.ts", &["src/a?.ts"]));
+        assert!(!ignored("/proj/src/a.ts", &["**/node_modules"]));
+        assert!(!ignored("/proj/rows/b.js", &["**/node_modules", "**/.git"]));
+        assert!(!ignored("/proj/rows/b.js", &[]));
+    }
+
+    #[test]
+    fn pathological_wildcards_do_not_backtrack_exponentially() {
+        // 回溯式实现在这个输入上要跑几万年；DP 是毫秒级。
+        let pattern = "*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*b";
+        let text = "a".repeat(40);
+        assert!(!component_match(pattern, &text));
+        assert!(!ignored(
+            &format!("/proj/{}", "a".repeat(40)),
+            &[&format!("**/{pattern}")]
+        ));
+        // 段级 `**` 连写也不回溯。
+        assert!(ignored("/proj/a/b/c", &["**/**/**/c"]));
     }
 }
