@@ -6,6 +6,13 @@
 //!   （§8.1 的释放路径 / T2-B1），挂着的读以 timer.disposed 完成；
 //! - **is_disposed 独立于「取消定时器」**：包装入口先看它，为真就静默返回、不抛错、不查驱动（AC-04）；
 //! - **回调先摘表再执行**（防重入双执行）：fire 里先把回调从表项取出来、放开 state 借用，再调；
+//! - **不持 state 借用跨用户代码**：driver 的 now / schedule / cancel、logger 的 warn、回调与 effect
+//!   的清理闭包都可能同步回调进本服务（例如驱动在 cancel 里立刻再 fire 一次），所以每处都是
+//!   「借用内取数 / 算计划 → 借用外调用户代码 → 重新借用写回」三段（§8.1 的竞争安全）；
+//! - **饱和算术**：`now + delay`、`last_call + delay - now` 一律 saturating（`delay = u64::MAX` 时
+//!   不 panic、不回绕，到期时刻饱和在 `u64::MAX`）；
+//! - **effect 跟着表项走**：清理句柄存在表项里，到点触发（一次性形态）与 dispose / close / 释放都把它
+//!   摘掉（上游 `vendor/timer` 也是到点先 dispose 再回调）；
 //! - **interval 的排队语义**：等待者是队列，每 tick 弹出队首完成一个；队列空则该 tick 丢弃（不补发）；
 //! - **throttle 的 remaining**：last_call + delay - now()；no_trailing 为真时丢弃延迟调用；
 //! - **debounce**：每次触发先取消旧调度再排新的。
@@ -23,7 +30,9 @@ use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::future::Future;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::pin::Pin;
 use std::rc::Rc;
+use std::task::{Context as TaskContext, Waker};
 
 use cordis_core::{Context, CordisError, Disposer, ErrorCode, Logger, ServiceKey};
 
@@ -95,6 +104,9 @@ enum Kind {
 struct Slot {
     kind: Kind,
     delay_ms: u64,
+    /// 这条调度的 effect 清理句柄（注册即 effect）：句柄 dispose / 到点触发 / 释放时一起摘掉，
+    /// 所以长命 fiber 上反复 timeout 不会越积越多的 effect 节点。清理闭包只持 `Weak<TimerService>`。
+    effect: Option<Disposer>,
     /// 排期代次：每次排期 +1；驱动回调带着它认领（旧 arming 的迟到回调被丢）。
     generation: u64,
     /// 当前排着的驱动调度（没有排期时为 None，例如 debounce / throttle 还没触发）。
@@ -163,6 +175,12 @@ fn call_guarded(cb: Option<Box<dyn FnMut()>>, logger: &Logger) -> Option<Box<dyn
 /// 从 [`Context::get`] 拿（键是 [`TIMER_KEY`]）：宿主装 [`crate::TimerPlugin`] 之后，插件与宿主都这样取。
 /// 每个方法都要调用方给一个 [`Context`]：**调度挂在那个上下文的 fiber 上**（注册即 effect），
 /// fiber 释放就取消并 settle 挂着的读 —— 所以「谁排的期」由调用方显式给，不猜。
+///
+/// ## 时间与饱和
+///
+/// 到期时刻 = `driver.now() + delay_ms`，throttle 的 remaining = `last_call + delay_ms - now()`：
+/// 两处都按**饱和算术**算（`saturating_add` / `saturating_sub`）。`delay_ms = u64::MAX` 这类极端值
+/// 不会 panic 也不会回绕成立即触发 —— 到期时刻停在上限 `u64::MAX`（等不到的那一刻）。
 pub struct TimerService {
     driver: Rc<dyn TimerDriver>,
     logger: Logger,
@@ -216,7 +234,9 @@ impl TimerService {
     /// # Errors
     ///
     /// - 驱动排期失败：**原样上抛**（不建表项、不注册 effect，不留半条调度）；
-    /// - 卸载期 / 已 dispose 的上下文：lifecycle.inactive_effect。
+    /// - 卸载期 / 已 dispose 的上下文：lifecycle.inactive_effect；
+    /// - 装着本服务的 timer 插件已经卸载（服务关了门口）：`timer.disposed`（不排期、不注册 effect）；
+    /// - delay 过大的饱和规则见 [`TimerService`] 的「时间与饱和」一节。
     pub fn timeout<R: 'static>(
         self: &Rc<Self>,
         ctx: &Context,
@@ -267,7 +287,8 @@ impl TimerService {
     ///
     /// # Errors
     ///
-    /// 同 [`TimerService::timeout`]：驱动排期失败原样上抛；卸载期注册被拒上抛 lifecycle.inactive_effect。
+    /// 同 [`TimerService::timeout`]：驱动排期失败原样上抛；卸载期注册被拒上抛
+    /// lifecycle.inactive_effect；timer 插件已卸载（服务关了门口）→ `timer.disposed`。
     pub fn interval(
         self: &Rc<Self>,
         ctx: &Context,
@@ -300,7 +321,7 @@ impl TimerService {
     ///
     /// # Errors
     ///
-    /// 同 [`TimerService::timeout`]。
+    /// 同 [`TimerService::timeout`]（驱动排期失败 / lifecycle.inactive_effect / `timer.disposed`）。
     pub fn interval_callback<R: 'static>(
         self: &Rc<Self>,
         ctx: &Context,
@@ -327,7 +348,8 @@ impl TimerService {
     ///
     /// # Errors
     ///
-    /// 卸载期 / 已 dispose 的上下文：lifecycle.inactive_effect（没有排期，所以不会有驱动错误）。
+    /// - 卸载期 / 已 dispose 的上下文：lifecycle.inactive_effect（没有排期，所以不会有驱动错误）；
+    /// - timer 插件已卸载（服务关了门口）：`timer.disposed`（不注册 effect）。
     pub fn debounce<R: 'static>(
         self: &Rc<Self>,
         ctx: &Context,
@@ -378,6 +400,12 @@ impl TimerService {
     }
 
     // ---- 内部：注册、触发、释放 ----
+    //
+    // 一条约定贯穿这一段：**不持 state 借用跨用户代码**。driver 的 now / schedule / cancel、logger
+    // 的 warn、回调本身、以及 effect 的清理闭包都是用户代码，它们可能同步回调进本服务（例如驱动在
+    // cancel 里立刻再 fire 一次），那一下再借 state 就是 RefCell 双重可变借用 panic（方案 §8.1 的
+    // 「驱动 event 与 cancel 竞争的结果必须安全」）。所以每处都按三段写：
+    // 借用内取数 / 算计划 → 借用外调用户代码 → 重新借用写回。
 
     fn register(self: &Rc<Self>, ctx: &Context, seed: Seed) -> Result<Handle, CordisError> {
         if self.state.borrow().closed {
@@ -385,7 +413,7 @@ impl TimerService {
         }
         // 先排期：失败原样上抛，此刻还没有表项、也没注册 effect（不留半条调度，§8.1 的失败路径表）。
         let armed = if seed.arm {
-            let at = self.driver.now() + seed.delay_ms;
+            let at = self.driver.now().saturating_add(seed.delay_ms);
             Some(self.driver.schedule(at)?)
         } else {
             None
@@ -411,6 +439,7 @@ impl TimerService {
                     once: seed.once,
                     waiters: VecDeque::new(),
                     last_call: None,
+                    effect: None,
                 },
             );
             if let Some(id) = armed {
@@ -425,14 +454,30 @@ impl TimerService {
             slot_id
         };
         // 注册即 effect：清理 = 置 disposed → 取消 → 摘表 → settle 挂着的读（§8.1 的释放路径）。
-        let service = self.clone();
+        // 清理闭包只持 **Weak**：清理句柄这会儿要存进 Slot，Slot 又在 TimerService 的表里，
+        // 闭包强持 Rc<TimerService> 会凑成 service → slot → disposer → service 的强环。
+        let service = Rc::downgrade(self);
         let label = seed.label;
-        if let Err(error) = ctx.effect(label, move |_scope| {
-            Ok(Disposer::from_fn(move || service.dispose_slot(slot_id)))
+        let disposer = match ctx.effect(label, move |_scope| {
+            Ok(Disposer::from_fn(move || {
+                if let Some(service) = service.upgrade() {
+                    service.dispose_slot(slot_id);
+                }
+            }))
         }) {
-            // 注册门拒绝（卸载期 / 已 dispose）：把刚建的调度与表项收干净，错误原样上抛（M1 口径）。
-            self.rollback_slot(slot_id);
-            return Err(error);
+            Ok(disposer) => disposer,
+            Err(error) => {
+                // 注册门拒绝（卸载期 / 已 dispose）：把刚建的调度与表项收干净，错误原样上抛（M1 口径）。
+                self.rollback_slot(slot_id);
+                return Err(error);
+            }
+        };
+        // 清理句柄存进表项：一次性调度到点时与表项一起摘（长命 fiber 上多次 timeout 不累积 effect 节点）。
+        {
+            let mut guard = self.state.borrow_mut();
+            if let Some(slot) = guard.slots.get_mut(&slot_id) {
+                slot.effect = Some(disposer);
+            }
         }
         Ok(Handle {
             slot: slot_id,
@@ -443,7 +488,7 @@ impl TimerService {
 
     /// 注册被拒时的回滚：取消刚排的期 + 摘表（不留半条调度）。
     fn rollback_slot(&self, slot_id: u64) {
-        let armed = {
+        let (armed, effect) = {
             let mut guard = self.state.borrow_mut();
             let state = &mut *guard;
             match state.slots.remove(&slot_id) {
@@ -453,20 +498,23 @@ impl TimerService {
                     if let Some(id) = armed {
                         state.armed.remove(&id);
                     }
-                    armed
+                    (armed, slot.effect)
                 }
-                None => None,
+                None => (None, None),
             }
         };
         if let Some(id) = armed {
             self.driver.cancel(id);
+        }
+        if let Some(effect) = effect {
+            drive_disposer(&effect);
         }
     }
 
     /// 释放路径（owner 释放 / 句柄 dispose / 插件卸载共用）：**先置 disposed，再取消**，然后摘表并
     /// 把挂着的读以 timer.disposed 完成（计入 disposed_reads）。
     fn dispose_slot(&self, slot_id: u64) {
-        let (armed, once, waiters) = {
+        let (armed, once, waiters, effect) = {
             let mut guard = self.state.borrow_mut();
             let state = &mut *guard;
             let Some(mut slot) = state.slots.remove(&slot_id) else {
@@ -482,8 +530,11 @@ impl TimerService {
             }
             let settled = waiters.len() + usize::from(once.is_some());
             state.disposed_reads += settled as u64;
-            (armed, once, waiters)
+            (armed, once, waiters, slot.effect.take())
         };
+        if let Some(effect) = effect {
+            drive_disposer(&effect);
+        }
         if let Some(id) = armed {
             self.driver.cancel(id);
         }
@@ -497,7 +548,7 @@ impl TimerService {
 
     /// [`Interval::close`] 的落地：settle 全部挂着的读为 Ok(None)、取消调度、摘表（不计 disposed_reads）。
     fn close_slot(&self, slot_id: u64) {
-        let (armed, waiters) = {
+        let (armed, waiters, effect) = {
             let mut guard = self.state.borrow_mut();
             let state = &mut *guard;
             let Some(mut slot) = state.slots.remove(&slot_id) else {
@@ -510,8 +561,11 @@ impl TimerService {
             if let Some(id) = armed {
                 state.armed.remove(&id);
             }
-            (armed, waiters)
+            (armed, waiters, slot.effect.take())
         };
+        if let Some(effect) = effect {
+            drive_disposer(&effect);
+        }
         if let Some(id) = armed {
             self.driver.cancel(id);
         }
@@ -522,7 +576,7 @@ impl TimerService {
 
     /// 驱动排下一 tick 被拒：记一条 warn，把挂着的读以驱动给的错误 settle，表项摘掉（不静默失败）。
     fn fail_slot(&self, slot_id: u64, error: CordisError) {
-        let (armed, once, waiters) = {
+        let (armed, once, waiters, effect) = {
             let mut guard = self.state.borrow_mut();
             let state = &mut *guard;
             let Some(mut slot) = state.slots.remove(&slot_id) else {
@@ -535,8 +589,11 @@ impl TimerService {
             if let Some(id) = armed {
                 state.armed.remove(&id);
             }
-            (armed, once, waiters)
+            (armed, once, waiters, slot.effect.take())
         };
+        if let Some(effect) = effect {
+            drive_disposer(&effect);
+        }
         if let Some(id) = armed {
             self.driver.cancel(id);
         }
@@ -572,12 +629,13 @@ impl TimerService {
             // 已被取消 / 不在表里：静默丢（取消与触发的竞争必须安全）。
             return;
         };
+        // 读时间在借用之外（driver 是用户代码：它可能同步回调进本服务）。
+        let now = self.driver.now();
 
         let kind;
-        let (fire_cb, settle_once, tick_waiter, rearm) = {
+        let (fire_cb, settle_once, tick_waiter, rearm, fired_effect) = {
             let mut guard = self.state.borrow_mut();
             let state = &mut *guard;
-            let now = self.driver.now();
             let Some(slot) = state.slots.get_mut(&slot_id) else {
                 // 表项已摘（释放 / close 与触发竞争）：静默丢。
                 return;
@@ -591,20 +649,32 @@ impl TimerService {
                 Kind::Timeout | Kind::Debounce => (slot.cb.take(), None, None, None),
                 Kind::TimeoutOnce => (None, slot.once.take(), None, None),
                 Kind::IntervalCallback => (slot.cb.take(), None, None, Some(slot.delay_ms)),
-                Kind::IntervalTick => (None, None, slot.waiters.pop_front(), Some(slot.delay_ms)),
+                Kind::IntervalTick => (
+                    None,
+                    None,
+                    pop_live_waiter(&mut slot.waiters),
+                    Some(slot.delay_ms),
+                ),
                 Kind::Throttle { .. } => {
                     // 尾调用真的调到点：last_call 记在这一刻，后续 trigger 的 remaining 从它算。
                     slot.last_call = Some(now);
                     (slot.cb.take(), None, None, None)
                 }
             };
-            // 一次性形态触发即摘表；重复形态（interval / debounce / throttle）保留句柄。
-            if matches!(kind, Kind::Timeout | Kind::TimeoutOnce) {
-                state.slots.remove(&slot_id);
-            }
+            // 一次性形态触发即摘表，并把它的 effect 节点一起摘掉（上游也是到点先 dispose 再回调）。
+            let fired_effect = if matches!(kind, Kind::Timeout | Kind::TimeoutOnce) {
+                state.slots.remove(&slot_id).and_then(|slot| slot.effect)
+            } else {
+                None
+            };
             state.fired += 1;
-            (cb, once, waiter, rearm)
+            (cb, once, waiter, rearm, fired_effect)
         };
+
+        // effect 的清理闭包会回调进本服务（dispose_slot），所以在借用之外推它。
+        if let Some(effect) = fired_effect {
+            drive_disposer(&effect);
+        }
 
         // 回调：表项已摘（或回调已取出）、state 借用已放开 —— 回调里再 dispose / trigger 自己不会重入双执行。
         if let Some(cb) = fire_cb {
@@ -636,33 +706,9 @@ impl TimerService {
         if !self.state.borrow().slots.contains_key(&slot_id) {
             return;
         }
-        let at = self.driver.now() + delay_ms;
+        let at = self.driver.now().saturating_add(delay_ms);
         match self.driver.schedule(at) {
-            Ok(id) => {
-                let stale = {
-                    let mut guard = self.state.borrow_mut();
-                    let state = &mut *guard;
-                    match state.slots.get_mut(&slot_id) {
-                        Some(slot) => {
-                            slot.generation += 1;
-                            let generation = slot.generation;
-                            slot.armed = Some(id);
-                            state.armed.insert(
-                                id,
-                                Armed {
-                                    slot: slot_id,
-                                    generation,
-                                },
-                            );
-                            false
-                        }
-                        None => true,
-                    }
-                };
-                if stale {
-                    self.driver.cancel(id);
-                }
-            }
+            Ok(id) => self.commit_arming(slot_id, id),
             Err(error) => {
                 self.logger
                     .warn(format!("timer: driver refused the next tick: {error}"));
@@ -671,103 +717,137 @@ impl TimerService {
         }
     }
 
-    /// 包装再调用（debounce / throttle）：**先看 disposed**，为真静默 no-op（不查驱动、不抛错，AC-04）。
-    fn trigger(&self, slot_id: u64) {
-        let fire_cb = {
+    /// 把驱动给的新排期写回表项（借用内）：表项已摘、或期间被别的排期抢先（重入）→ 立刻取消它。
+    fn commit_arming(&self, slot_id: u64, id: ScheduleId) {
+        let committed = {
             let mut guard = self.state.borrow_mut();
             let state = &mut *guard;
-            let now = self.driver.now();
+            match state.slots.get_mut(&slot_id) {
+                Some(slot) if slot.armed.is_none() => {
+                    slot.generation += 1;
+                    let generation = slot.generation;
+                    slot.armed = Some(id);
+                    state.armed.insert(
+                        id,
+                        Armed {
+                            slot: slot_id,
+                            generation,
+                        },
+                    );
+                    true
+                }
+                _ => false,
+            }
+        };
+        if !committed {
+            self.driver.cancel(id);
+        }
+    }
+
+    /// 包装再调用（debounce / throttle）：**先看 disposed**，为真静默 no-op（不查驱动、不抛错，AC-04）。
+    ///
+    /// 三段：① 借用内读表算计划、把旧排期摘出来；② 借用外调 driver / logger（用户代码，可能同步
+    /// 回调进本服务）；③ 借用内把新排期写回。所以驱动在 cancel / schedule 里重入也不会撞借用。
+    fn trigger(&self, slot_id: u64) {
+        enum Step {
+            Nothing,
+            FireNow(Option<Box<dyn FnMut()>>),
+            Arm { at_ms: u64, what: &'static str },
+        }
+
+        // ① 借时间 + 读表算计划（不调驱动、不打日志）。
+        let now = self.driver.now();
+        let (step, cancelled) = {
+            let mut guard = self.state.borrow_mut();
+            let state = &mut *guard;
             let Some(slot) = state.slots.get_mut(&slot_id) else {
                 return;
             };
             if slot.disposed.get() {
                 return;
             }
-            let mut fire_cb: Option<Box<dyn FnMut()>> = None;
             match slot.kind {
                 Kind::Debounce => {
                     // 每次取消旧调度再排新的（T2-B4）。
                     let old = slot.armed.take();
                     if let Some(id) = old {
                         state.armed.remove(&id);
-                        self.driver.cancel(id);
                     }
-                    match self.driver.schedule(now + slot.delay_ms) {
-                        Ok(id) => {
-                            slot.generation += 1;
-                            let generation = slot.generation;
-                            slot.armed = Some(id);
-                            state.armed.insert(
-                                id,
-                                Armed {
-                                    slot: slot_id,
-                                    generation,
-                                },
-                            );
-                        }
-                        Err(error) => {
-                            self.logger
-                                .warn(format!("timer: debounce re-arm failed: {error}"));
-                        }
-                    }
+                    let at_ms = now.saturating_add(slot.delay_ms);
+                    (
+                        Step::Arm {
+                            at_ms,
+                            what: "debounce",
+                        },
+                        old,
+                    )
                 }
                 Kind::Throttle { no_trailing } => {
                     let delay = slot.delay_ms;
-                    // remaining = last_call + delay - now()（§6.3）。
-                    let remaining = match slot.last_call {
-                        None => 0,
-                        Some(last) => (last + delay) as i64 - now as i64,
-                    };
-                    if remaining <= 0 {
+                    // remaining = last_call + delay - now()（§6.3）；饱和到 0，不溢出。
+                    let remaining = slot
+                        .last_call
+                        .map_or(0, |last| last.saturating_add(delay).saturating_sub(now));
+                    if remaining == 0 {
                         // 立即回调：算 remaining 的同一刻记 last_call，并取消排着的尾调用。
                         slot.last_call = Some(now);
                         let old = slot.armed.take();
                         if let Some(id) = old {
                             state.armed.remove(&id);
-                            self.driver.cancel(id);
                         }
-                        fire_cb = slot.cb.take();
                         state.fired += 1;
+                        (Step::FireNow(slot.cb.take()), old)
                     } else if !no_trailing {
                         // 尾调用：重排到 now + remaining。
                         let old = slot.armed.take();
                         if let Some(id) = old {
                             state.armed.remove(&id);
-                            self.driver.cancel(id);
                         }
-                        match self.driver.schedule(now + remaining.max(0) as u64) {
-                            Ok(id) => {
-                                slot.generation += 1;
-                                let generation = slot.generation;
-                                slot.armed = Some(id);
-                                state.armed.insert(
-                                    id,
-                                    Armed {
-                                        slot: slot_id,
-                                        generation,
-                                    },
-                                );
-                            }
-                            Err(error) => {
-                                self.logger.warn(format!(
-                                    "timer: throttle trailing schedule failed: {error}"
-                                ));
-                            }
-                        }
+                        let at_ms = now.saturating_add(remaining);
+                        (
+                            Step::Arm {
+                                at_ms,
+                                what: "throttle",
+                            },
+                            old,
+                        )
+                    } else {
+                        // no_trailing = 真：尾调用丢弃（不排新调度）。
+                        (Step::Nothing, None)
                     }
-                    // no_trailing = 真：尾调用丢弃（不排新调度）。
                 }
                 Kind::Timeout | Kind::TimeoutOnce | Kind::IntervalTick | Kind::IntervalCallback => {
                     // 不是包装形态：trigger 静默忽略（见 Scheduled::trigger 的文档）。
+                    (Step::Nothing, None)
                 }
             }
-            fire_cb
         };
-        if let Some(cb) = fire_cb {
-            let cb = call_guarded(Some(cb), &self.logger);
-            let mut guard = self.state.borrow_mut();
-            if let Some(slot) = guard.slots.get_mut(&slot_id) {
-                slot.cb = cb;
+
+        // ② 借用之外：先取消旧排期（driver 是用户代码，可能同步回调进本服务）。
+        if let Some(id) = cancelled {
+            self.driver.cancel(id);
+        }
+        match step {
+            Step::Nothing => {}
+            Step::FireNow(cb) => {
+                // 立即回调（throttle 的第一次触发）：回调也是用户代码，同样在借用之外跑。
+                if let Some(cb) = cb {
+                    let cb = call_guarded(Some(cb), &self.logger);
+                    let mut guard = self.state.borrow_mut();
+                    if let Some(slot) = guard.slots.get_mut(&slot_id) {
+                        slot.cb = cb;
+                    }
+                }
+            }
+            Step::Arm { at_ms, what } => {
+                // ③ 排新期：schedule 在借用之外，结果由 commit_arming 在借用内写回（再查一遍表项）。
+                match self.driver.schedule(at_ms) {
+                    Ok(id) => self.commit_arming(slot_id, id),
+                    Err(error) => {
+                        self.logger
+                            .warn(format!("timer: {what} re-arm failed: {error}"));
+                    }
+                }
             }
         }
     }
@@ -783,6 +863,29 @@ impl TimerService {
             }
         }
     }
+}
+
+/// 取出队首还活着的等待者：`Rc::strong_count == 1` 说明 future 已经丢掉（只剩队列里这一份）——
+/// 跳过它，不占 tick（客户端取消等待不该让下一个 tick 白丢）。
+fn pop_live_waiter(waiters: &mut VecDeque<Rc<TickCell>>) -> Option<Rc<TickCell>> {
+    while let Some(cell) = waiters.pop_front() {
+        if Rc::strong_count(&cell) > 1 {
+            return Some(cell);
+        }
+    }
+    None
+}
+
+/// 立刻把一条 effect 的清理推到完成（同步清理就地跑完）。
+///
+/// fire / dispose 都是同步入口（驱动回调里），不能 await；而内核的 effect 清理挂在
+/// `Disposer::dispose` 返回的等待句柄上，所以这里用 noop waker 推一次 —— 我们的清理是同步闭包，
+/// 一次就完；万一还有异步清理没跑完，节点自己留着清理 future，fiber 卸载时的等待点会接着推。
+fn drive_disposer(disposer: &Disposer) {
+    let waker = Waker::noop();
+    let mut cx = TaskContext::from_waker(waker);
+    let mut future = disposer.dispose();
+    let _ = Pin::new(&mut future).poll(&mut cx);
 }
 
 /// 回调形态的句柄（timeout / interval_callback / debounce / throttle）：取消 / 释放后再调用静默。
@@ -846,6 +949,9 @@ impl Interval {
     ///
     /// 结果三态：Ok(Some(())) = 被一个 tick 完成；Ok(None) = 句柄已 [`Interval::close`]（迭代结束）；
     /// Err(timer.disposed) = owner 已释放（AC-02）。
+    ///
+    /// **丢掉未完成的读**（取消等待）= 那一格作废：下一个 tick 跳过它，不会把它算成一次完成
+    /// （调用方不用为放弃的读负责，也不会白丢 tick）。
     pub fn next(&self) -> impl Future<Output = Result<Option<()>, CordisError>> {
         let (cell, future) = channel::<Result<Option<()>, CordisError>>();
         if self.closed.get() {

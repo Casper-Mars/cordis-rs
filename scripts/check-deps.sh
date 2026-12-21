@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # 依赖边界门：bash scripts/check-deps.sh
 #
-# 覆盖设计里的四条断言（§5.2 三条 tree + §9.1 的代码面 grep 一条）+ M3 的 logger-console tree 一条：
+# 覆盖设计里的六条断言：§5.2 / §9.1 的三条 tree（core / core-macros / loader）+ M3 的插件包 tree 两条
+# （cordis-plugin-logger-console 与 cordis-plugin-timer）+ §9.1 的代码面 grep 一条（std::fs / std::process / std::net）：
 #
 #   1. §5.2 / §9.1 的 tree 断言之一：cargo tree -p cordis-core -e normal 无 tokio / 异步运行时 /
 #      HTTP / fs crate；

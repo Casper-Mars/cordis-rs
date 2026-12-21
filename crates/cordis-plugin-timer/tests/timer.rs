@@ -801,6 +801,8 @@ type Sink = Rc<dyn Fn(ScheduleId)>;
 struct RawDriver {
     clock: Rc<ManualClock>,
     sink: RefCell<Option<Sink>>,
+    /// 为真时 schedule 成功后立刻同步回调 sink（模拟「驱动在排期里就地触发」的重入）。
+    reenter_on_schedule: Cell<bool>,
 }
 
 impl RawDriver {
@@ -808,6 +810,7 @@ impl RawDriver {
         Rc::new(Self {
             clock,
             sink: RefCell::new(None),
+            reenter_on_schedule: Cell::new(false),
         })
     }
 
@@ -825,7 +828,12 @@ impl TimerDriver for RawDriver {
     }
 
     fn schedule(&self, at_ms: u64) -> Result<ScheduleId, CordisError> {
-        self.clock.schedule(at_ms)
+        let id = self.clock.schedule(at_ms)?;
+        // 驱动在排期里就地同步回调：此刻这个 id 还没进服务的表 → 服务的「不在表里就静默丢」接住它。
+        if self.reenter_on_schedule.get() {
+            self.fire(id);
+        }
+        Ok(id)
     }
 
     fn cancel(&self, id: ScheduleId) {
@@ -1090,4 +1098,164 @@ fn unloading_the_timer_plugin_settles_everything_and_closes_the_service() {
         error.message
     );
     assert_eq!(env.clock.pending(), 0);
+}
+// ---- 第 3 轮评审补的回归用例（M1 / m1 / m2 / m3）----
+
+/// 驱动在 cancel / schedule 里**同步回调进服务**（重入）：判定「不持 state 借用跨用户代码」
+/// （service.rs 的模块约定 / 方案 §8.1「驱动 event 与 cancel 竞争的结果必须安全」）。
+///
+/// RawDriver::cancel 已经覆盖了 dispose / fire 一侧；这条走的是 debounce / throttle 的 **trigger** 路径。
+#[test]
+fn a_driver_that_reenters_the_service_during_cancel_and_schedule_does_not_panic() {
+    let root = Context::root();
+    let clock: Rc<ManualClock> = Rc::new(ManualClock::new());
+    let raw = RawDriver::new(clock.clone());
+    raw.reenter_on_schedule.set(true);
+    let driver: Rc<dyn TimerDriver> = raw.clone();
+    let timer_fiber = root
+        .plugin(TimerPlugin::new(driver), Value::Null)
+        .expect("装 timer 插件");
+    block_on(timer_fiber.await_settled()).expect("timer 插件激活");
+    let service = root.get(&TIMER_KEY).expect("timer 服务");
+    let owner_fiber = root.plugin(Owner, Value::Null).expect("装 owner fiber");
+    block_on(owner_fiber.await_settled()).expect("owner 激活");
+    let owner = owner_fiber.ctx();
+
+    // debounce：trigger 里既 schedule（驱动同步回调 fire 新 id）又 cancel（驱动回调 fire 旧 id）。
+    let hits = Rc::new(Cell::new(0u32));
+    let debounce = service
+        .debounce(&owner, bump(&hits), 100)
+        .expect("debounce");
+    debounce.trigger(); // schedule → 驱动同步 fire(new_id)：还没入表 → 静默丢
+    debounce.trigger(); // cancel(旧 id) → 驱动同步 fire(旧 id) + schedule → 再 fire(new_id)
+    assert_eq!(
+        hits.get(),
+        0,
+        "重入出来的回调不能把窗口内的 debounce 提前触发"
+    );
+    assert_eq!(service.ledger().fired, 0, "重入回调不进账本");
+    clock.advance(100);
+    assert_eq!(hits.get(), 1, "窗口到点只回调一次");
+    assert_eq!(service.ledger().fired, 1);
+
+    // throttle：第一次触发立即回调（不过驱动），第二次触发走 cancel + schedule 的尾调用路径（重入）。
+    let hits = Rc::new(Cell::new(0u32));
+    let throttle = service
+        .throttle(&owner, bump(&hits), 100, false)
+        .expect("throttle");
+    throttle.trigger();
+    assert_eq!(hits.get(), 1, "第一次触发立即回调");
+    clock.advance(10);
+    throttle.trigger(); // remaining > 0 → 排尾调用：schedule 重入
+    assert_eq!(hits.get(), 1, "窗口内不重复回调");
+    assert_eq!(service.ledger().fired, 2, "只有两次立即触发进了账本");
+    clock.advance(90);
+    assert_eq!(hits.get(), 2, "尾调用到点");
+
+    debounce.dispose();
+    throttle.dispose();
+    assert_eq!(service.ledger().pending, 0);
+}
+
+/// M1 的另一半：驱动在 cancel 里同步重入时，dispose / owner 释放路径也不能是自己借着自己。
+#[test]
+fn a_dispose_with_a_reentrant_driver_cancel_does_not_panic() {
+    let root = Context::root();
+    let clock: Rc<ManualClock> = Rc::new(ManualClock::new());
+    let raw = RawDriver::new(clock.clone());
+    let driver: Rc<dyn TimerDriver> = raw.clone();
+    let timer_fiber = root
+        .plugin(TimerPlugin::new(driver), Value::Null)
+        .expect("装 timer 插件");
+    block_on(timer_fiber.await_settled()).expect("timer 插件激活");
+    let service = root.get(&TIMER_KEY).expect("timer 服务");
+    let owner_fiber = root.plugin(Owner, Value::Null).expect("装 owner fiber");
+    block_on(owner_fiber.await_settled()).expect("owner 激活");
+    let owner = owner_fiber.ctx();
+
+    let hits = Rc::new(Cell::new(0u32));
+    let handle = service.timeout(&owner, bump(&hits), 100).expect("timeout");
+    handle.dispose(); // → cancel → RawDriver::cancel 立刻再 fire 同一个 id
+    assert_eq!(hits.get(), 0, "取消后迟到的回调静默丢");
+    assert_eq!(service.ledger().pending, 0);
+    clock.advance(500);
+    assert_eq!(hits.get(), 0);
+}
+
+/// m2：一次性调度到点后把它的 effect 节点也摘掉（长命 fiber 上多次 timeout 不会累积 effect）。
+#[test]
+fn a_fired_one_shot_releases_its_effect() {
+    let env = setup();
+    let baseline = env.owner_fiber.effects().len();
+    let hits = Rc::new(Cell::new(0u32));
+    let handle = env
+        .service
+        .timeout(&env.owner, bump(&hits), 100)
+        .expect("timeout");
+    let once = env.service.timeout_once(&env.owner, 100);
+    assert_eq!(
+        env.owner_fiber.effects().len(),
+        baseline + 2,
+        "注册即 effect：两条调度各挂一个 effect 节点"
+    );
+
+    env.clock.advance(100);
+    assert_eq!(hits.get(), 1);
+    assert_eq!(block_on(once), Ok(()));
+    assert_eq!(
+        env.owner_fiber.effects().len(),
+        baseline,
+        "到点后 effect 节点被摘（不再挂在 owner fiber 上）"
+    );
+    assert_eq!(env.service.ledger().pending, 0);
+    drop(handle);
+}
+
+/// m3：丢掉未完成的 next() future 不留死格 —— 下一个 tick 跳过它，直接完成活着的读。
+#[test]
+fn a_dropped_read_is_skipped_by_the_next_tick() {
+    let env = setup();
+    let interval = env.service.interval(&env.owner, 100).expect("interval");
+    drop(interval.next()); // 客户端取消等待：这个读烧掉
+    let mut kept = Box::pin(interval.next());
+    assert!(poll_ready(&mut kept).is_none(), "活着的读还在等");
+
+    env.clock.advance(100);
+    assert_eq!(
+        poll_ready(&mut kept),
+        Some(Ok(Some(()))),
+        "被丢掉的读不占 tick：下一个 tick 直接完成活着的读"
+    );
+    assert_eq!(env.service.ledger().fired, 1);
+    interval.close();
+}
+
+/// m1：delay = u64::MAX 时 now + delay / last_call + delay - now 都按饱和算（debug 不 panic、不回绕）。
+#[test]
+fn huge_delays_saturate_instead_of_overflowing() {
+    let env = setup();
+    env.clock.advance(10);
+    let hits = Rc::new(Cell::new(0u32));
+    let timeout = env
+        .service
+        .timeout(&env.owner, bump(&hits), u64::MAX)
+        .expect("timeout");
+    let throttle = env
+        .service
+        .throttle(&env.owner, bump(&hits), u64::MAX, false)
+        .expect("throttle");
+    throttle.trigger(); // 没有 last_call → 立即回调
+    assert_eq!(hits.get(), 1);
+    env.clock.advance(10);
+    throttle.trigger(); // remaining = last + MAX - now → 饱和 → 尾调用排在 u64::MAX
+    assert_eq!(
+        env.clock.scheduled_at(),
+        vec![u64::MAX, u64::MAX],
+        "两条调度都饱和在 u64::MAX（debug 构建不 panic、release 不回绕）"
+    );
+    env.clock.advance(1_000);
+    assert_eq!(hits.get(), 1, "饱和时刻还没到，不触发");
+    timeout.dispose();
+    throttle.dispose();
+    assert_eq!(env.service.ledger().pending, 0);
 }

@@ -4,11 +4,10 @@
 //! std 时钟驱动（只用 std，不引异步运行时），证明 TimerService 的语义在真实时间下同样成立：
 //! timeout_once 会到点完成、interval 的 next() 会等到下一个 tick、close / 释放之后该 settle 的都 settle。
 //!
-//! 为了让测试确定（不 flaky），驱动把到期清单留给测试显式 pump：时间读的是真实的 Instant，
-//! 触发由测试在自己这一线程上驱动（sink 只能在内核线程上被调用，见 TimerDriver 的约定）。
+//! 为了让测试确定（不 flaky），时间读的是真实的 Instant，触发由测试在自己这一线程上显式 pump
+//! （sink 只能在内核线程上被调用，见 TimerDriver 的约定）；到期清单与触发顺序**复用 [`ManualClock`]
+//! 那一份实现**（pump 只把真实流逝的时间喂给它），不在这里另写第二份。
 
-use std::cell::RefCell;
-use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::pin;
 use std::rc::Rc;
@@ -16,52 +15,29 @@ use std::task::{Context as TaskContext, Poll, Waker};
 use std::time::{Duration, Instant};
 
 use cordis_core::{Context, CordisError, LocalBoxFuture, Plugin};
-use cordis_plugin_timer::{Interval, ScheduleId, TimerDriver, TimerPlugin, TIMER_KEY};
+use cordis_plugin_timer::{Interval, ManualClock, ScheduleId, TimerDriver, TimerPlugin, TIMER_KEY};
 use serde_json::Value;
 
-/// 真时钟驱动：now() 读真实流逝毫秒；到点的调度由 RealClockDriver::pump 在内核线程上触发。
+/// 真时钟驱动：now() 读真实流逝毫秒（Instant）；**到期清单与触发顺序不在这里另写一份** ——
+/// schedule / cancel / set_sink 全交给 [`ManualClock`]，pump 只把「真实流逝了多少毫秒」推给它。
 struct RealClockDriver {
     start: Instant,
-    state: RefCell<RealClockState>,
-}
-
-#[derive(Default)]
-struct RealClockState {
-    next_id: u64,
-    deadlines: BTreeMap<ScheduleId, u64>,
-    sink: Option<Rc<dyn Fn(ScheduleId)>>,
+    clock: Rc<ManualClock>,
 }
 
 impl RealClockDriver {
     fn new() -> Rc<Self> {
         Rc::new(Self {
             start: Instant::now(),
-            state: RefCell::new(RealClockState::default()),
+            clock: Rc::new(ManualClock::new()),
         })
     }
 
-    /// 把已经到期的调度各触发一次（按到期时刻升序；回调里新排的调度不在这一 pass 里触发）。
+    /// 把真实流逝的时间推给手控时钟：`ManualClock::advance` 的到期清单与触发逻辑就是唯一实现。
     fn pump(&self) {
-        let (now, sink, due) = {
-            let state = self.state.borrow_mut();
-            let now = self.now();
-            let mut due: Vec<(u64, ScheduleId)> = state
-                .deadlines
-                .iter()
-                .filter(|(_, at)| **at <= now)
-                .map(|(id, at)| (*at, *id))
-                .collect();
-            due.sort_unstable();
-            (now, state.sink.clone(), due)
-        };
-        for (_, id) in due {
-            let fired =
-                matches!(self.state.borrow_mut().deadlines.remove(&id), Some(at) if at <= now);
-            if fired {
-                if let Some(sink) = &sink {
-                    sink(id);
-                }
-            }
+        let delta = self.now().saturating_sub(self.clock.now());
+        if delta > 0 {
+            self.clock.advance(delta);
         }
     }
 }
@@ -72,19 +48,15 @@ impl TimerDriver for RealClockDriver {
     }
 
     fn schedule(&self, at_ms: u64) -> Result<ScheduleId, CordisError> {
-        let mut state = self.state.borrow_mut();
-        state.next_id += 1;
-        let id = ScheduleId::new(state.next_id);
-        state.deadlines.insert(id, at_ms);
-        Ok(id)
+        self.clock.schedule(at_ms)
     }
 
     fn cancel(&self, id: ScheduleId) {
-        self.state.borrow_mut().deadlines.remove(&id);
+        self.clock.cancel(id);
     }
 
     fn set_sink(self: Rc<Self>, sink: Rc<dyn Fn(ScheduleId)>) {
-        self.state.borrow_mut().sink = Some(sink);
+        self.clock.clone().set_sink(sink);
     }
 }
 

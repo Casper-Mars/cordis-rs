@@ -561,7 +561,7 @@ wiki/decisions.md 的 D9–D13 已全部由人签认（2026-12-17）：D9 不做
 ## 7. 缺口与未覆盖范围
 
 1. **未通读的包**：cosmokit、schemastery、http、element、fetch-file、im（按 issue 范围只读七个包）。凡涉及它们的条目只引用 `vendor/README.md` 的摘要（P8 的 deepEqual / volatile、P14–P18），没有逐符号登记。
-2. **测试缺口**：K13（Logger）、O1（logger-console）、L4（entry 级 isolate / intercept）在 dsh 的框架 spec 里没有直接用例；K13 与 O1 只有间接断言（exporter 数量）。这三处**已按 U1 口径判**：K13 / O1 的行为项与编号用例见 §9，L4 见 M2 的 entry 级 isolate / intercept 用例；本节只记「上游没有直接 spec」这一事实。T1 / T2（timer）有 `scripts/cordis-timer.spec.ts` 的 4 条直接用例（interval 并发读按序、return/throw/dispose settle、throttle/debounce 释放后惰性），Rust 侧按 U1 口径拆成行为项 + 编号用例，见 §9。
+2. **测试缺口**：K13（Logger）、O1（logger-console）、L4（entry 级 isolate / intercept）在 dsh 的框架 spec 里没有直接用例；K13 与 O1 只有间接断言（exporter 数量）。这三处**已按 U1 口径判**：K13 / O1 的行为项与编号用例见 §9，L4 见 M2 的 entry 级 isolate / intercept 用例；本节只记「上游没有直接 spec」这一事实。T1 / T2（timer）有 `scripts/cordis-timer.spec.ts` 的 4 条直接用例（**按 `it` 块计**：interval 并发读按序 1 条、settle 的 `%s` 参数化 3 条（return / throw / dispose）、throttle 的 `noTrailing=%s` 参数化 2 条（true / false）、debounce 惰性 1 条 —— `it.each` 展开后是 **7 条执行用例**），Rust 侧按 U1 口径拆成行为项 + 编号用例，见 §9。
 3. **HMR 的两层**：`vendor/hmr` 是通用监听与重载，配置文件的精确监听（watchConfig / findWatchRoot）在 `packages/boot/hmr/src/watch-config.ts`，不在七个包内；本页把 H1 记为「可改形态」，但精确监听那条链路（别名折叠、串行刷新、释放时等 running）没有逐条登记。
 4. **`docs/test-baseline.md` 的产出不在本账本内**：本页只给集合（§4）。
 5. **未执行任何 JS 测试**：本页是静态源码加文档分析；没有跑 dsh 的 vitest，也没有运行任何插件。
@@ -607,7 +607,7 @@ git -C /tmp/dsh rev-parse HEAD
 | `scripts/cordis-include-journal.spec.ts` | 10 | 文件赢冲突、未保存修改跨坏文件保留、patch 归属、文件驱动移除与排空、匿名 id 保留、跨树移动 |
 | `scripts/cordis-loader-rc9.spec.ts` | 7 | 选项校验先于改树、含 : 的 id、Include 位置报错、未知模块、YAML 1.2 core、非 mapping、未解析 alias |
 | `scripts/cordis-loader-resolve.spec.ts` | 5 | 项目 scope 独立与并发共享、相对/URL/builtin 保真、helper 被拒后重试 |
-| `scripts/cordis-timer.spec.ts` | 4 | interval 并发读按序、return/throw/dispose settle、throttle/debounce 释放后惰性 |
+| `scripts/cordis-timer.spec.ts` | 4（`it` 块；`it.each` 展开后 7 条执行用例） | interval 并发读按序、return/throw/dispose settle、throttle/debounce 释放后惰性 |
 | `scripts/cordis-vendor-hmr-include.spec.ts` | 1 | include 刷新拒绝被记录而非 unhandled |
 | `scripts/loader-config-diff.spec.ts` | 11 | volatile 字段跳过、对象默认值、父表达式、稀疏数组、递归 schema 保守比较 |
 | `scripts/loader-volatile-update.spec.ts` | 23 | 引用整体提交、非法候选保留、混更重挂、YAML 实文件回写、Group/Include 子项、通知隔离 |
@@ -685,6 +685,16 @@ git -C /tmp/dsh rev-parse HEAD
 | 插件卸载（`timer.sink` 的 effect 清理） | 还挂着的调度按释放路径收干净、账本 pending 归零、服务关门口（后续注册以 `timer.disposed` 失败） | `unloading_the_timer_plugin_settles_everything_and_closes_the_service` |
 | 真时钟（非手控）的等价面 | 只判结果不判时刻：`timeout_once` 到点完成、`interval.next()` 被下一个 tick 完成、close / 释放后该 settle 的都 settle | `realtime_driver_fires_timeout_and_interval_without_a_manual_clock`（`tests/realtime.rs`） |
 
-**timer 组的用例文件**：`crates/cordis-plugin-timer/tests/timer.rs`（19 条：T1 / T2 十条编号 + AC + §8.1 失败路径）与 `crates/cordis-plugin-timer/tests/realtime.rs`（1 条真时钟等价用例）。
+**timer 组的用例文件**：`crates/cordis-plugin-timer/tests/timer.rs`（24 条：T1 / T2 十条编号 + AC + §8.1 失败路径 + 结构评审的 5 条回归用例）与 `crates/cordis-plugin-timer/tests/realtime.rs`（1 条真时钟等价用例）。
+
+**结构评审（第 3 轮）补的回归用例**（都不改 T1 / T2 十条编号用例的判定）：
+
+| 场景 | 期望 | 用例 |
+| --- | --- | --- |
+| 驱动在 cancel / schedule 里**同步回调进服务**（debounce / throttle 的 trigger 路径重入） | 不撞 `RefCell` 借用（"不持 state 借用跨用户代码"）、重入回调不进账本、窗口到点只回调一次 | `a_driver_that_reenters_the_service_during_cancel_and_schedule_does_not_panic` |
+| 驱动在 cancel 里重入时走 dispose 路径 | 取消后迟到的回调静默丢、pending 归零 | `a_dispose_with_a_reentrant_driver_cancel_does_not_panic` |
+| 一次性调度到点 | effect 节点与表项一起被摘（长命 fiber 上不累积 effect） | `a_fired_one_shot_releases_its_effect` |
+| 丢掉未完成的 `next()` future | 死格被下一个 tick 跳过，不占 tick | `a_dropped_read_is_skipped_by_the_next_tick` |
+| `delay = u64::MAX` | 饱和算术：debug 不 panic、release 不回绕，到期时刻停在 `u64::MAX` | `huge_delays_saturate_instead_of_overflowing` |
 
 

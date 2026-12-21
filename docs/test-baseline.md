@@ -502,6 +502,7 @@ timer 组有上游的直接用例（`scripts/cordis-timer.spec.ts` 的 4 条）�
 - AC-04：`t2_b2_wrappers_are_inert_after_owner_disposal`（释放后 debounce / throttle 的包装再调用：回调 0 次、无错误、不查驱动）；
 - §8.1 的失败路径（逐行有具名用例）：`schedule_failure_is_returned_as_is_without_a_table_entry`、`callbacks_for_unknown_or_cancelled_ids_are_dropped_silently`、`a_panicking_callback_is_contained_and_the_interval_keeps_ticking`、`registration_after_unload_raises_inactive_effect`、`a_passed_deadline_fires_once_without_catch_up`；另有 `a_callback_can_dispose_its_own_handle_without_double_firing`（先摘表再执行）与 `unloading_the_timer_plugin_settles_everything_and_closes_the_service`（插件卸载的清理）。
 - 时间全部用手控时钟（`ManualClock`），不靠真实 sleep；正常依赖树里没有 tokio 与异步运行时（`scripts/check-deps.sh` 有 `cordis-plugin-timer` 的正向 tree 断言）。
+- 结构评审（第 3 轮）补的回归用例（不改上面十条编号用例的判定）：`a_driver_that_reenters_the_service_during_cancel_and_schedule_does_not_panic`（驱动在 cancel / schedule 里同步回调进服务的重入：不撞借用、不提前触发）、`a_dispose_with_a_reentrant_driver_cancel_does_not_panic`、`a_fired_one_shot_releases_its_effect`（到点摘 effect 节点）、`a_dropped_read_is_skipped_by_the_next_tick`（丢弃的读不占 tick）、`huge_delays_saturate_instead_of_overflowing`（饱和算术）。
 
 ## 5. Schema / CLI / App-Boot 辅助基线（参考）
 
