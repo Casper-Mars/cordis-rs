@@ -14,9 +14,13 @@
 # 改成「不适用 + —」它才进豁免。
 #
 # 抽取范围：
-#   - 编号：docs/parity.md 的 §9 节（从 `## 9.` 到下一个 `## `）里、首列是 `<组>-B<n>` 的**表格行**
-#     （正文里提到编号的句子不算）；
-#   - 用例名：crates/ 下所有 `#[test]` 函数的函数名（tests/ 与 src 的单测都算）。
+#   - 编号：docs/parity.md 的 §9 节（从 `## 9.` 到下一个 `## `）里、首列命中 `<字母><数字>-B<数字>` 的
+#     **表格行**（正文里提到编号的句子不算）。**不白名单组名**：以后加组（现在表里就有 L5 / L6 这类
+#     编号在正文里被提到）时新行的 `<组>-B<n>` 照样进 total 与判定，不会被静默跳过；
+#     这样的行的映射前缀就是「组小写 + _b<n>_」；
+#   - 用例名：crates/ 下所有 `#[test]` 函数的函数名（tests/ 与 src 的单测都算）。`#[test]` 与 `fn` 之间
+#     允许空行 / 别的属性 / `//` 注释行；但 `#[test]` 之后抽不到 `fn`（例如被注释掉、宏生成）时**显式
+#     失败**（exit 1），不静默丢用例。
 #
 # 只依赖 bash + awk + grep + sort（不需要 cargo / python / jq）：CI 的 lint job 与容器里都能直接跑。
 set -uo pipefail
@@ -31,8 +35,8 @@ fi
 # 1. §9 节里各行为项表的表格行：输出「编号<TAB>是否豁免（1 / 0）」，一行一行来（后面按编号合并）。
 #    表格列序：| 编号 | 账本里的 dsh 行为 | 处置 | Rust 侧的可观察结果 | 用例 | 判法 |
 #    awk 的 split 用 "|" 切：cells[2] 是编号列、cells[4] 是处置列；**用例列与判法列从行尾倒着取**
-#    （cells[count-2] / cells[count-3]）—— 「可观察结果」那列里有反引号包住的 \`[E|W|I|D]\` 这种竖线，
-#    正着数会被它错位，倒着数不受影响。
+#    （split 的尾巴有个空串：cells[count-1] 是判法列、cells[count-2] 是用例列）—— 「可观察结果」那列里
+#    有反引号包住的 [E|W|I|D] 这种竖线，正着数会被它错位，倒着数不受影响。
 rows=$(
   awk '
     /^## 9\./ { in_m3 = 1; next }
@@ -42,7 +46,7 @@ rows=$(
       if (count < 8) next
       id = cells[2]
       gsub(/^[ \t]+|[ \t]+$/, "", id)
-      if (!match(id, /^(K13|O1|T1|T2|H1|H2|H3|L13)-B[0-9]+/)) next
+      if (!match(id, /^[A-Z]+[0-9]+-B[0-9]+/)) next
       num = substr(id, RSTART, RLENGTH)
       disposition = cells[4]
       gsub(/^[ \t]+|[ \t]+$/, "", disposition)
@@ -56,22 +60,32 @@ rows=$(
 )
 
 # 2. crates/ 下所有 #[test] 函数的函数名。
-tests=$(
+#    #[test] 与 fn 之间允许空行 / 别的属性 / // 注释行；抽不到 fn 就报错退出（不静默丢用例）。
+if ! tests=$(
   find crates -name '*.rs' -print0 | xargs -0 awk '
-    /^[ \t]*#\[test\]/ { want = 1; next }
+    /^[ \t]*#\[test\]/ { want = 1; where = FILENAME ":" FNR; next }
     want {
       if ($0 ~ /^[ \t]*$/) next
       if ($0 ~ /^[ \t]*#\[/) next
+      if ($0 ~ /^[ \t]*\/\//) next
       if ($0 ~ /fn[ \t]+[A-Za-z0-9_]+/) {
         line = $0
         sub(/^.*fn[ \t]+/, "", line)
         sub(/[(<].*$/, "", line)
         print line
+        want = 0
+        next
       }
+      print "check-parity-items: #[test] at " where " is not followed by a fn" > "/dev/stderr"
+      failed = 1
       want = 0
     }
+    END { if (failed) exit 1 }
   '
-)
+); then
+  echo 'check-parity-items 失败：有 #[test] 后面抽不到 fn（用例名抽取不完整，不判缺项）'
+  exit 1
+fi
 
 # 3. 按编号合并（同编号多行：任一行非豁免→不豁免）。
 declare -A exempt_of=()

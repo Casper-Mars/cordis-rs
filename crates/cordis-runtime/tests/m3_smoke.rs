@@ -1,13 +1,28 @@
 //! M3 库内 smoke（方案 §8.6；AC-01 / AC-14 / AC-15）：五个插件按名字起树 → 热重载一次 → 关停全清。
 //!
-//! 形态：**库内装配用例**（不是 CLI、不是示例 profile）。接线按方案 §9.2 的九步走，唯一与方案
-//! 文字不同的地方是本卡的口径（T7 的 `TokioTimerDriver` / `StdWatchDriver` 不在本卡基线里）：
-//! 第 3 步的两个「注入物两件」用**手控驱动** `ManualClock` / `ManualWatchDriver`（外加静态归属表
-//! `StaticArtifactIndex`）；第 6 / 7 步的 `ConsoleExporter` / `TimerPlugin` / `HmrPlugin` 由
-//! **配置行**装起来，宿主把 `LogWriter` / 时间驱动 / 监听驱动 / 归属表放进第 4 步注册的那三个工厂里
-//! （五行里 `timer` / `logger-console` / `hmr` 要能按名字引用，宿主就不能再把同一批插件另装一遍
-//! —— `timer` 服务重复 provide 会撞 `lifecycle.service_conflict`）。输出目的地、时间与文件监听
-//! 仍然是宿主注入的：不碰 stdout、不碰真时钟、不碰真文件系统。
+//! 形态：**库内装配用例**（不是 CLI、不是示例 profile）。接线按方案 §9.2 的九步走，与方案文字的
+//! 两处口径差异（都记在这里，方案文档本身不在本卡的改动面）：
+//!
+//! 1. **第 3 步的两个注入物**用手控驱动 `ManualClock` / `ManualWatchDriver`（外加静态归属表
+//!    `StaticArtifactIndex`）—— T7 的真驱动 `TokioTimerDriver` / `StdWatchDriver` 不在本卡基线里
+//!    （PR #40 未合）；
+//! 2. **第 6 / 7 步的三个插件由配置行按规范名装起来，不是宿主再 `ctx.plugin` 一次**：方案 §9.2 第 6 / 7
+//!    步写的是宿主 `ctx.plugin(ConsoleExporter…)` / `ctx.plugin(TimerPlugin…)` / `ctx.plugin(HmrPlugin…)`，
+//!    但这一条与**第 4 步的注册名 + AC-01 的五行按名字引用**互斥 —— 配置行要能按 `timer` 引用，就必然再
+//!    装一遍 `TimerPlugin`，同一个 `timer` 服务重复 provide 会撞 `lifecycle.service_conflict`（hmr 也不能
+//!    有第二份）。所以宿主改把 `LogWriter` / 时间驱动 / 监听驱动 / 归属表放进第 4 步注册的那三个工厂
+//!    里；**注入面与方案一致**：输出目的地、时间与文件监听都是宿主给的（不碰 stdout、不碰真时钟、不碰
+//!    真文件系统）。
+//!
+//! ## 两条白盒精确值（将来要复核，不是永久承诺）
+//!
+//! 1. hmr 的 effect 列表**精确相等**（`[timer.debounce, hmr.batch, hmr.watch]`，AC-01 用例里）——它依赖
+//!    注册顺序（`HmrPlugin::apply` 里 debounce → worker → watch 的固定次序）；
+//! 2. `TimerLedger.pending == 2`（AC-15 用例里：hmr 的 debounce 槽 + ticker 的 5s timeout）——它依赖
+//!    「debounce 注册即占一个 slot（`arm = false` 也算 pending）」这条实现口径。
+//!
+//! 两条都是现有实现下稳定的可观察面，但属于**白盒口径**：接 T7 真驱动（`TokioTimerDriver`）或 hmr /
+//! timer 增删 effect 节点 / 调度槽时要复核（复核 = 按行为判据重算数值并同步本用例，不是放宽 AC 判定）。
 //!
 //! | 用例 | AC | 判据 |
 //! | --- | --- | --- |
@@ -19,8 +34,9 @@
 //! `group: true` 子树 + 一行 `disabled: true`）与 `worker.yaml`（三行被测插件），都用 `include_str!`
 //! 读进内存 `MemoryFileStore`（loader 的测试不碰 `std::fs`）。
 
+mod support;
+
 use std::cell::{Cell, RefCell};
-use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -45,6 +61,10 @@ use cordis_plugin_timer::{ManualClock, TimerDriver, TimerPlugin, TIMER_KEY};
 use cordis_runtime::{yield_now, Runtime, RuntimeConfig, RuntimeHandle};
 use serde_json::{json, Value};
 
+// 驱动辅助（`drive` / `drive_to_rest` / `entry` / `uid`）在 `tests/support/mod.rs`：与 `tests/e2e.rs`
+// 里那份本地同名辅助的关系见那个文件的模块文档（e2e 不动，新用例用 support 这一份）。
+use support::drive;
+
 const CORDIS_YAML: &str = include_str!("fixtures/m3-smoke/cordis.yaml");
 const WORKER_YAML: &str = include_str!("fixtures/m3-smoke/worker.yaml");
 /// `base_url`：树的根，也是 `./cordis.yaml` 与 `./worker.yaml` 的解析基准。
@@ -55,11 +75,6 @@ const WORKER_FILE: &str = "/proj/worker.yaml";
 const ARTIFACT_PATH: &str = "/proj/artifacts/row-b.js";
 /// ticker 在 timer 服务上排的 5s timeout：手控时钟走不到它，关停前它一直是「活着的定时任务」。
 const TICKER_DELAY_MS: u64 = 5_000;
-
-/// 把一段时间跑到完成：`RuntimeHandle::block_on` 同时驱动逻辑环（`LocalSet`）。
-fn drive<F: Future>(handle: &RuntimeHandle, future: F) -> F::Output {
-    handle.block_on(future).expect("驱动逻辑环")
-}
 
 /// 记下每一行的 writer（宿主注入的日志输出口：logger-console 不碰 stdout）。
 #[derive(Clone, Default)]
@@ -344,28 +359,21 @@ impl Smoke {
         smoke
     }
 
-    /// 把整棵树（含嵌套子树）推到稳定态：逐条等 fiber 收敛，再等 loader 的在飞任务清空。
-    /// 跑几轮是为了让「依赖后到位」的行（ticker 等 timer 服务）完成激活。
+    /// 把整棵树（含嵌套子树）推到稳定态：共用实现在 `tests/support/mod.rs`（`drive_to_rest`）。
+    /// 这里跑 4 轮是为了让「依赖后到位」的行（ticker 等 timer 服务）完成激活 —— 轮数与 e2e 那份
+    /// 单轮写法的差别与原因见 support 的模块文档。
     fn drive_to_rest(&self) {
-        for _ in 0..4 {
-            for entry in self.tree.entries() {
-                if let Some(fiber) = entry.fiber() {
-                    drive(&self.handle, fiber.await_settled()).expect("entry fiber 收敛");
-                }
-            }
-            drive(&self.handle, self.loader.await_ready());
-        }
+        support::drive_to_rest(&self.handle, &self.tree, &self.loader, 4);
     }
 
+    /// 按 id 解析一条 entry（共用实现在 `support::entry`）。
     fn entry(&self, id: &str) -> Rc<Entry> {
-        self.tree
-            .resolve(id)
-            .unwrap_or_else(|error| panic!("entry {id} 应该能解析：{error}"))
+        support::entry(&self.tree, id)
     }
 
-    /// 某条 entry 的根 fiber 身份（没起来就是 `None`）。
+    /// 某条 entry 的根 fiber 身份（没起来就是 `None`；共用实现在 `support::uid`）。
     fn uid(&self, id: &str) -> Option<u64> {
-        self.entry(id).fiber().and_then(|fiber| fiber.uid())
+        support::uid(&self.tree, id)
     }
 
     /// 把判定「批次已经发过 `hmr/reload`」之前的时间推到完成（时钟已经推进过，这里只驱动环）。

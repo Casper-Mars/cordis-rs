@@ -588,7 +588,7 @@ hmr 组的上游用例在 `packages/boot/hmr/tests/modules.spec.ts`（16 条）�
 
 M3 的 40 条行为项（parity §9 的各组表：K13 7 + O1 6 + T1 5 + T2 5 + H1 5 + H2 5 + H3 4 + L13 3）逐条对到具名用例；缺项判定由 `scripts/check-parity-items.sh` 做（已接进 CI 的 `lint` job）：
 
-- **编号 → 用例名的映射**：组小写 + `_b<n>_` 前缀（K13-B4 → `k13_b4_`）；一个编号下有两条用例算命中（两条都要在表里）。同编号多行（T1-B1 与「T1-B1（子项）」）按一个编号算。
+- **编号 → 用例名的映射**：组小写 + `_b<n>_` 前缀（K13-B4 → `k13_b4_`）；一个编号下可以有两条用例（**表内登记**按实测补齐，见 §4.5–4.8 的分组表）。**门禁只判「前缀命中 ≥1 条」** —— 一个编号的第二条用例改名 / 删除不会让门禁变红（K13-B3 / H1-B5 / H3-B3 都是这种），第二条靠表与评审守，不靠脚本。同编号多行（T1-B1 与「T1-B1（子项）」）按一个编号算。
 - **豁免规则（按行内容判，不按编号硬编码）**：parity §9 里处置列写「不适用」**且**用例列是「—」的行没有用例，不算缺项 —— 当前就是 O1-B5 / O1-B6 两行（原因写在 parity 的行里）。这条规则同时写在 `scripts/check-parity-items.sh` 的头部注释与本节。
 - **跑起来**：`bash scripts/check-parity-items.sh` → 40 条编号 / 38 条有具名用例 / 2 条不适用豁免 / 缺项 0，exit 0；差集非空即红（exit 1）。
 - **已核**：脚本的「差集非空会红」有一条可复核的对照（临时副本里把 T2-B4 的编号用例改名 → `MISS T2-B4` / 缺项 1 / exit 1；未改的同一副本 exit 0）。
@@ -638,7 +638,7 @@ M3 的 40 条行为项（parity §9 的各组表：K13 7 + O1 6 + T1 5 + T2 5 + 
 
 - 计数：40 条编号里 **38 条有具名用例**，2 条（O1-B5 / O1-B6）判「不适用」且用例列是「—」（豁免，原因在 parity 行里）。
 
-**库内 smoke（方案 §8.6；AC-01 / AC-14 / AC-15）**：`crates/cordis-runtime/tests/m3_smoke.rs` + `crates/cordis-runtime/tests/fixtures/m3-smoke/`（`cordis.yaml` + `worker.yaml`，全 `include_str!` 进 `MemoryFileStore`）。装配按 §9.2 的九步写，驱动用手控的 `ManualClock` / `ManualWatchDriver`（T7 的真驱动不在 M3 门禁里），五个插件行按规范名 `group` / `include` / `timer` / `logger-console` / `hmr` 引用，宿主把 `LogWriter` 与两个驱动放进注册进解析器的工厂里；关停按 §9.4（移除 hmr entry → `Include::flush()` → `shutdown()`）。
+**库内 smoke（方案 §8.6；AC-01 / AC-14 / AC-15）**：`crates/cordis-runtime/tests/m3_smoke.rs` + `crates/cordis-runtime/tests/fixtures/m3-smoke/`（`cordis.yaml` + `worker.yaml`，全 `include_str!` 进 `MemoryFileStore`）。装配按 §9.2 的九步写，驱动用手控的 `ManualClock` / `ManualWatchDriver`（T7 的真驱动 `TokioTimerDriver` / `StdWatchDriver`，PR #40 未合，不在 M3 门禁里），五个插件行按规范名 `group` / `include` / `timer` / `logger-console` / `hmr` 引用，宿主把 `LogWriter` 与两个驱动放进注册进解析器的工厂里；关停按 §9.4（移除 hmr entry → `Include::flush()` → `shutdown()`）。与方案 §9.2 第 6 / 7 步的差异（宿主不能再对三个插件 `ctx.plugin` 一次 —— 配置行按 `timer` 引用就必然重复 provide `timer` 服务、撞 `lifecycle.service_conflict`）与两条白盒精确值（hmr 的 effect 列表、`TimerLedger.pending == 2`，接 T7 真驱动或 hmr / timer 增删 effect / slot 时要复核）都写在 `crates/cordis-runtime/tests/m3_smoke.rs` 的模块头与 `wiki/modules/plugins.md`。
 
 | AC | 用例（`cargo test -p cordis-runtime --test m3_smoke`） | 判据 |
 | --- | --- | --- |

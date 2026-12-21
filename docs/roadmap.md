@@ -127,7 +127,7 @@
 - [x] 组合导出：不启动树地输出生效配置（L13 的库级等价物；**不做 CLI**，那是 dsh 产品层）。M2 已交组合算法 `apply_entry_patches`（与 L7 同一份实现），这里只补库级出口。
 - [x] 库内 smoke：一份装配（group / include / patch / timer / hmr）能起、能热重读。
 
-**状态（2026-12-21，T8 收尾）**：六条工作项全部已落 —— 五个插件包在 `crates/cordis-plugin-{group,include,timer,logger-console,hmr}`；库级组合导出 `cordis_loader::compose::compose_entry`（API-27）；库内 smoke 在 `crates/cordis-runtime/tests/m3_smoke.rs`（AC-01 / AC-14 / AC-15：五行按名字起树 → 热重载一次只动一行 → 关停全清）。行为项门禁 `scripts/check-parity-items.sh` 已接进 CI 的 `lint` job（本期 40 条编号 / 缺项 0）。
+**状态（2026-12-21，T8 收尾）**：上面**六条工作项**（与方案 §2.1 的六条一一对应）全部已落 —— 五个插件包在 `crates/cordis-plugin-{group,include,timer,logger-console,hmr}`；库级组合导出 `cordis_loader::compose::compose_entry`（API-27）；库内 smoke 在 `crates/cordis-runtime/tests/m3_smoke.rs`（AC-01 / AC-14 / AC-15：五行按名字起树 → 热重载一次只动一行 → 关停全清）；行为项门禁 `scripts/check-parity-items.sh` 已接进 CI 的 `lint` job（本期 40 条编号 / 缺项 0）。**这六条不含 runtime 的默认驱动**：`TokioTimerDriver` / `StdWatchDriver`（+ `notify`）是 T7 的活（PR #40，尚未合入），所以 §11 的 M3 行仍是未勾 —— smoke 与门禁按手控驱动 `ManualClock` / `ManualWatchDriver` 判（见 `wiki/modules/plugins.md` 与 `docs/test-baseline.md` §4.9）。
 
 **已撤出 M3**（v0.2 误列，属 dsh 产品层）：`cordis-cli` 与命令行入口、`--dump-config` CLI、示例 profile（原样来自 dsh 的 profile）。
 
@@ -217,7 +217,7 @@
 - [x] 路线图 v0.4（本文件，2026-12-18）：M1 完成状态同步（§3 / §11）；里程碑与边界不变。
 - [x] M1（issue #2）：对象模型 / 事件 / 服务表 / 执行器 / hello 示例与全量回归全部实现；技术方案 v1.3 已与实现对齐（`docs/tech/m1-kernel-design-v1.1.md`）。拆解见 `docs/plans/m1-tasks.md` v2。
 - [x] M2（issue #3）：配置系统（`Config` derive / schema / 两段式惰性 / volatile 提交）+ `cordis-loader`（entry 树 / group / include / patch / YAML 方言与位置 / 模块解析与 scope / commit 回写 / 热重读 / Loader 观察与 8 分支自 dispose）全部实现；技术方案 v1.0 与实现对齐（`docs/tech/m2-config-loader-design-v1.0.md`）；两个退出条件各有可复现判据（示例装配 `crates/cordis-runtime/tests/e2e.rs`；volatile 与惰性解析用例组见 `docs/test-baseline.md` §3.9），文档同步（附录 B 的 B1–B8、`docs/test-baseline.md` 全表状态、契约 v1.4、`wiki/decisions.md` D17）已同批落盘。
-- [x] M3（issue #4）：核心插件（group / include 薄壳、timer、logger-console、hmr）的插件包形态 + 组合导出的库级出口 + 库内 smoke（`crates/cordis-runtime/tests/m3_smoke.rs`）；行为项门禁 `scripts/check-parity-items.sh` 已接进 CI；40 条行为项缺项 0（`docs/parity.md` §9 / `docs/test-baseline.md` §4.9）。
+- [ ] M3（issue #4，**剩 T7 未合**）：五条插件包（group / include 薄壳、timer、logger-console、hmr）+ 组合导出的库级出口 + 库内 smoke（`crates/cordis-runtime/tests/m3_smoke.rs`）+ 行为项门禁 `scripts/check-parity-items.sh` 已落（40 条行为项缺项 0，见 `docs/parity.md` §9 / `docs/test-baseline.md` §4.9）；**未合的是 T7**：runtime 的默认驱动 `TokioTimerDriver` / `StdWatchDriver` 与 `notify` 依赖（PR #40）——它不在 §5 的六条工作项里，smoke 现在用手控驱动判。
 
 ## 12 本次重审记录（2026-12-17）
 

@@ -1,8 +1,17 @@
 //! cordis-runtime 集成测试用的小工具（不进库）。
 //!
 //! 只放多个测试文件都要用的东西：记录日志的 sink、由闭包拼出的测试插件、一个「让出若干次」的
-//! 未来——`block_on` 只有在被包的未来还没就绪时才顺带驱动本地任务（tokio `LocalSet::run_until`
-//! 先 poll 被包的未来，Ready 就直接返回），所以要断言「投到环上的活跑过了」，就得让出一次。
+//! 未来（`block_on` 只有在被包的未来还没就绪时才顺带驱动本地任务 —— tokio `LocalSet::run_until`
+//! 先 poll 被包的未来，Ready 就直接返回，所以要断言「投到环上的活跑过了」，就得让出一次），
+//! 以及装配类用例共用的四个驱动辅助：`drive` / `drive_to_rest` / `entry` / `uid`。
+//!
+//! ## 与 `tests/e2e.rs` 的关系
+//!
+//! `tests/e2e.rs`（M2 的既有用例）里有一份**本地**的同名辅助（`drive` 与 `Assembly::{drive_to_rest,
+//! entry, uid}`），写法与这里的三个一致、`drive_to_rest` 是单轮版。它是 M2 的既有用例文件，本卡的
+//! 改动面不含它，所以**两边不互调、也不改 e2e 的断言**；新写的装配类用例（`tests/m3_smoke.rs`）用
+//! 这里这一份，别再抄第三份。轮数差别有实际原因：`e2e` 的配置没有跨行服务依赖（单轮就够），
+//! `m3_smoke` 里 ticker 要等兄弟行 `timer` 提供出服务后才激活（给多轮收敛）。
 
 #![allow(dead_code)]
 
@@ -15,7 +24,44 @@ use std::task::{Context as TaskContext, Poll};
 use cordis_core::{
     Context, CordisError, ErrorCode, LocalBoxFuture, LogLevel, LogRecord, LogSink, Plugin,
 };
+use cordis_loader::entry::Entry;
+use cordis_loader::loader::Loader;
+use cordis_loader::tree::EntryTree;
+use cordis_runtime::RuntimeHandle;
 use serde_json::Value;
+
+/// 把一段时间跑到完成：`RuntimeHandle::block_on` 同时驱动逻辑环（`LocalSet`）。
+///
+/// 与 `tests/e2e.rs` 里那份本地 `drive` 同写法（e2e 不动，见模块文档）；新用例用这一份。
+pub fn drive<F: Future>(handle: &RuntimeHandle, future: F) -> F::Output {
+    handle.block_on(future).expect("驱动逻辑环")
+}
+
+/// 把整棵树（含嵌套子树）推到稳定态：逐条等 fiber 收敛，再等 loader 的在飞任务清空，重复 `rounds` 轮。
+///
+/// `rounds > 1` 是给「依赖后到位」的行留的收敛轮次（例如等 `timer` 服务提供之后才激活的子项）——
+/// `tests/e2e.rs` 里那份是本地的单轮写法（M2 的配置没有跨行依赖），两边不互调、也不改 e2e 的断言。
+pub fn drive_to_rest(handle: &RuntimeHandle, tree: &EntryTree, loader: &Loader, rounds: usize) {
+    for _ in 0..rounds {
+        for entry in tree.entries() {
+            if let Some(fiber) = entry.fiber() {
+                drive(handle, fiber.await_settled()).expect("entry fiber 收敛");
+            }
+        }
+        drive(handle, loader.await_ready());
+    }
+}
+
+/// 按 id 解析一条 entry（解析不到就 panic，失败信息带 id 与错误）。
+pub fn entry(tree: &EntryTree, id: &str) -> Rc<Entry> {
+    tree.resolve(id)
+        .unwrap_or_else(|error| panic!("entry {id} 应该能解析：{error}"))
+}
+
+/// 某条 entry 的根 fiber 身份（没起来就是 `None`）。
+pub fn uid(tree: &EntryTree, id: &str) -> Option<u64> {
+    entry(tree, id).fiber().and_then(|fiber| fiber.uid())
+}
 
 /// 记录日志的 sink（失败可观察的断言面）。
 #[derive(Clone, Default)]

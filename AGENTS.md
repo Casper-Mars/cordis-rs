@@ -79,8 +79,9 @@ clippy / doc / `make lint-wiki` / `bash scripts/check-deps.sh` / `bash scripts/c
 工具链由 `rust-toolchain.toml` 驱动（workflow 里不写版本号）。
 
 **`Makefile` 是给人用的**（`make build` / `test` / `fmt` / `fmt-check` / `clippy` / `doc` /
-`lint` / `ci` / `lint-wiki`；`lint` = wiki + fmt-check + clippy + doc，`ci` = lint + check-deps 再串 build + test），
-需要一个有 cargo 的环境；agent 不用它。
+`lint` / `ci` / `lint-wiki` / `check-deps` / `check-parity`；`lint` = wiki + fmt-check + clippy + doc，
+`ci` = lint + check-deps + check-parity 再串 build + test，与 `.github/workflows/ci.yml` 的 `lint` job 同一组门），
+需要一个有 cargo 的环境；agent 不用它（直接跑上面的命令）。
 
 工作区：仓库根 `Cargo.toml` 是 workspace，成员为 `crates/cordis-core`、`crates/cordis-core-macros`、`crates/cordis-loader`、`crates/cordis-runtime`、`crates/cordis-plugin-group`、`crates/cordis-plugin-include`、`crates/cordis-plugin-logger-console`、`crates/cordis-plugin-timer` 与 `crates/cordis-plugin-hmr`（共 9 个；方向单向：`runtime → loader → core`，`core → core-macros`，group / include 两个薄壳 `→ loader`，timer / logger-console 两个插件包 `→ core`，hmr 插件包 `→ core + loader + timer`（三个下层都不反向依赖它）；`cordis-core-macros` 不依赖任何运行时 crate）。crate 根开
 `#![deny(missing_docs)]`、`#![deny(missing_debug_implementations)]` 与 `#![forbid(unsafe_code)]`；
