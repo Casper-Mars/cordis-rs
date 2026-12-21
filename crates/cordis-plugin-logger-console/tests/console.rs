@@ -249,23 +249,50 @@ fn o1_b2_continuation_lines_are_indented() {
 }
 
 /// O1-B3 · 落地：show_diff 在正文前插与上一条的时间差（+12ms）；show_diff=false 不渲染。
+/// 渲染是纯函数（上一时间显式传入、不记账）；记账只在 export 里做。
 #[test]
 fn o1_b3_show_diff_renders_the_gap() {
-    let exporter = ConsoleExporter::new(Rc::new(Buffer::new())).with_config(ConsoleConfig {
+    let buffer = Buffer::new();
+    let exporter = ConsoleExporter::new(Rc::new(buffer.clone())).with_config(ConsoleConfig {
         show_diff: true,
         ..ConsoleConfig::default()
     });
     let first = message(LogLevel::Info, "demo", "first", 1_000_000);
     let second = message(LogLevel::Info, "demo", "second", 1_000_012);
     assert_eq!(
-        exporter.render(&first),
+        exporter.render_with_previous(&first, None),
         "[I] 00:16:40 demo first",
         "第一条没有上一条可比，不插间隔"
     );
     assert_eq!(
-        exporter.render(&second),
+        exporter.render_with_previous(&second, Some(first.ts_millis)),
         "[I] 00:16:40 demo +12ms second",
         "第二条插与上一条的时间差"
+    );
+
+    // render 是纯函数：同一条消息连调两次结果相同；不传上一条时不含间隔（不记账）。
+    assert_eq!(
+        exporter.render_with_previous(&second, Some(first.ts_millis)),
+        exporter.render_with_previous(&second, Some(first.ts_millis)),
+        "同样的输入两次渲染结果相同"
+    );
+    assert_eq!(
+        exporter.render(&second),
+        "[I] 00:16:40 demo second",
+        "render 等价于「没有上一条」：不读也不写 last_ts"
+    );
+    assert_eq!(exporter.render(&second), exporter.render(&second));
+
+    // 记账在 export 里：同一个出口连收两条，第二条带上与第一条的间隔。
+    exporter.export(&first);
+    exporter.export(&second);
+    assert_eq!(
+        buffer.lines(),
+        vec![
+            "[I] 00:16:40 demo first".to_string(),
+            "[I] 00:16:40 demo +12ms second".to_string(),
+        ],
+        "export 记着上一条时间：一条一条走 writer"
     );
 
     // show_diff=false（缺省）：同两条消息都不插间隔。
@@ -389,9 +416,11 @@ fn o1_b4_config_switches_each_asserted() {
         show_diff: true,
         ..ConsoleConfig::default()
     });
-    let _ = differ.render(&message(LogLevel::Info, "demo", "a", 100_000));
     assert_eq!(
-        differ.render(&message(LogLevel::Info, "demo", "b", 100_005)),
+        differ.render_with_previous(
+            &message(LogLevel::Info, "demo", "b", 100_005),
+            Some(100_000)
+        ),
         "[I] 00:01:40 demo +5ms b"
     );
 

@@ -473,7 +473,7 @@
 | O1-B4 | `o1_b4_config_switches_each_asserted`（并入 O1-B2 / B3 的三条用例） | 同上 |
 | O1-B5 / O1-B6 | —（不适用，原因见 parity §9 的 O1 表） | — |
 
-- AC-05：`k13_b5_exporter_registration_is_an_effect`（计数减一 + 卸载后收不到）；
+- AC-05：`k13_b5_exporter_registration_is_an_effect`（计数减一 + 卸载后收不到）；失败路径（方案 §8.2）：`exporter_registration_is_rejected_after_dispose`（已 dispose 的 fiber 上注册 → `lifecycle.inactive_effect`，`exporters_count` 不变）；
 - AC-06：`ac_06_debug_is_dropped_by_the_global_level_for_every_exporter`（`crates/cordis-core/tests/logger_exporter.rs`）；
 - AC-07：`ac_07_console_render_has_prefix_time_label_and_aligned_continuation`（`crates/cordis-plugin-logger-console/tests/console.rs`）；
 - panic 兜底：`exporter_panic_is_contained_and_other_exporters_still_receive`（core）、`writer_panic_is_contained_and_other_exporters_still_receive`（logger-console）。

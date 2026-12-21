@@ -199,13 +199,12 @@ impl Runtime {
     /// 到达 `sink`。再次调用会换掉前一个 sink（M1 只有一个 sink，D-M1-08）。
     ///
     /// 宿主绕过这里直接 `Context::install_log_sink` 也能写进 sink，只是那样没有阈值过滤。
-    /// 全局阈值同时落到日志服务上（[`cordis_core::LoggerService::set_level`]）：exporter 扇出与
-    /// 环 buffer 的门也取 `log_level`。
+    ///
+    /// 日志服务那份全局阈值（exporter 扇出与环 buffer 的门）只在 `RuntimeBuilder::build` 里落到
+    /// `LoggerService::set_level` 一次；这里不再重置它，所以宿主调过
+    /// `root.logger_service().set_level(..)` 的覆盖不会被装 sink 悄悄改回去（两处阈值各自独立：
+    /// sink 那一路由 `threshold_sink` 按 `RuntimeConfig.log_level` 判）。
     pub fn install_log_sink(&self, sink: Rc<dyn LogSink>) {
-        self.core
-            .root
-            .logger_service()
-            .set_level(self.core.config.log_level);
         self.core
             .root
             .install_log_sink(threshold_sink(self.core.config.log_level, sink));
@@ -268,9 +267,9 @@ impl RuntimeBuilder {
         });
         // 内核只持 `Weak`（D-M1-15）：强引用下面放进 `Core::_spawner`，活到 Runtime 结束。
         let root = Context::root_with_spawner(spawner.clone());
-        // 全局阈值落到日志服务上（API-25 / K13-B3）：exporter 扇出与环 buffer 的门取
-        // `RuntimeConfig.log_level`；宿主 sink 那一路仍由 `threshold_sink` 判同一条阈值。
-        root.logger_service().set_level(self.config.log_level);
+        // 全局阈值落到日志服务上（API-25 / K13-B3）——**唯一一处**：exporter 扇出与环 buffer 的门
+        // 取 `RuntimeConfig.log_level`（宿主之后调 `set_level` 可覆盖它，装 sink 不会改回来）；
+        // 宿主 sink 那一路仍由 `threshold_sink` 判同一条阈值。
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         let core = Rc::new(Core {
             id,

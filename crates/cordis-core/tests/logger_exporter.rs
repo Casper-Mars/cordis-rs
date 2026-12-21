@@ -527,6 +527,38 @@ fn ac_06_debug_is_dropped_by_the_global_level_for_every_exporter() {
     );
 }
 
+/// 方案 §8.2 失败路径表「卸载期注册 exporter → lifecycle.inactive_effect 上抛」：
+/// 在已 dispose 的 fiber 上注册，断言错误码与表不变（exporters_count 不变、也收不到日志）。
+#[test]
+fn exporter_registration_is_rejected_after_dispose() {
+    let driver = TestDriver::new();
+    let root = driver.context();
+    let service = root.logger_service();
+    let fiber = root
+        .plugin(
+            TestPlugin::new("gone", |_ctx| Box::pin(async { Ok(()) })),
+            Value::Null,
+        )
+        .expect("装插件");
+    driver.block_on(fiber.await_settled()).expect("驱动");
+    let ctx = fiber.ctx();
+    driver.block_on(fiber.dispose());
+
+    let collect = Collect::new();
+    let exporter: Rc<dyn Exporter> = Rc::new(collect.clone());
+    let error = service
+        .exporter(&ctx, exporter)
+        .expect_err("已 dispose 的 fiber 上注册被拒");
+    assert_eq!(
+        error.code,
+        cordis_core::ErrorCode::LifecycleInactiveEffect,
+        "错误码是 lifecycle.inactive_effect"
+    );
+    assert_eq!(service.exporters_count(), 0, "被拒的注册不进表");
+    root.logger("rejected").info("after dispose");
+    assert!(collect.messages().is_empty(), "被拒的出口一条也收不到");
+}
+
 /// 出口的 export panic 被兜住：不影响其它出口与业务调用，兜底告警只写宿主 sink。
 #[test]
 fn exporter_panic_is_contained_and_other_exporters_still_receive() {

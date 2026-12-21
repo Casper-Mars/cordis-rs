@@ -10,16 +10,16 @@
 #   3. §5.2 / §9.1 的 tree 断言之三：cargo tree -p cordis-loader -e normal 无 tokio / 异步运行时 /
 #      HTTP / fs crate；
 #   4. M3 的 tree 断言：cargo tree -p cordis-plugin-logger-console -e normal 无 tokio / 异步运行时 /
-#      HTTP / fs crate（logger-console 只依赖 cordis-core 与 serde_json）；
+#      HTTP / fs crate（同上面几条的禁止名单口径；断言不验允许名单）；
 #   5. §9.1 的代码面断言：std::fs / std::process / std::net 只命中 crates/cordis-runtime/
 #      （不变式 6：唯一直接碰文件系统 / 进程的库位置）。
 #
-# 第 4 条的匹配与已知盲区：
+# 第 5 条（代码面 grep）的匹配与已知盲区：
 #   - 匹配 std::fs / std::process / std::net 的任意出现，以及同一行内的花括号写法
 #     `use std::{..., fs/process/net, ...}`（benign 的花括号导入如 `use std::{fmt, path::Path}` 不报）。
 #   - 盖不住：花括号写法跨行（`use std::{` 与 `fs,` 分行）、经由别名 / 宏 / 生成代码的路径、
 #     以及「用 HTTP 库做语义调用」本身 —— 跨行花括号是写法约束，评审按同一口径看；HTTP 依赖由
-#     第 1、3 条 tree 断言兜（reqwest / hyper / ureq 不在允许名单）。
+#     第 1、3、4 条 tree 断言兜（reqwest / hyper / ureq 不在允许名单）。
 #
 # 需要 cargo（依赖树由 Cargo.lock 决定）；任一不过即非零退出。
 set -uo pipefail

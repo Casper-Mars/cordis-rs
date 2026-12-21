@@ -11,10 +11,12 @@
 //! - [`ConsoleExporter`]：既是 [`Exporter`]（直接用 `ctx.logger_service().exporter(..)` 注册）也是
 //!   [`Plugin`]（`ctx.plugin(ConsoleExporter::new(writer), config)`，注册随 entry 生命周期释放）。
 //!
-//! 渲染是纯函数（O1-B2 / AC-07）：`render(&Message) -> String` 拼
-//! 「`[E|W|I|D]` 前缀 + 时间（`show_time`）+ 名字标签（`width` / `margin` / `align`）+ 正文」，
-//! 续行缩进到正文起始列；`show_diff` 在正文前插与上一条的时间差（`+12ms`）；`colors` 为真时
-//! 前缀与时间用 ANSI 包裹；正文每行按 `max_length` 折断（残留进续行）。
+//! 渲染是纯函数（O1-B2 / AC-07）：`render(&Message) -> String` / `render_with_previous(&Message,
+//! Option<u64>) -> String` 拼「`[E|W|I|D]` 前缀 + 时间（`show_time`）+ 名字标签（`width` /
+//! `margin` / `align`）+ 正文」，续行缩进到正文起始列；`show_diff` 在正文前插与上一条的时间差
+//! （`+12ms`，上一时间由参数显式传入、由 `export` 记账）；`colors` 为真时前缀与时间用 ANSI
+//! 包裹；正文每行按 `min(DEFAULT_MAX_LENGTH, max_length)` 折断（残留进续行；与内核共用
+//! `cordis_core::break_lines` 这一份实现）。
 //!
 //! ## 例子
 //!
@@ -57,8 +59,8 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::rc::Rc;
 
 use cordis_core::{
-    Config, Context, CordisError, Exporter, ExporterLevels, LocalBoxFuture, LogLevel, Message,
-    Plugin, ValidationError, DEFAULT_MAX_LENGTH,
+    break_lines, Config, Context, CordisError, Exporter, ExporterLevels, LocalBoxFuture, LogLevel,
+    Message, Plugin, ValidationError, DEFAULT_MAX_LENGTH,
 };
 use serde_json::{json, Map, Value};
 
@@ -114,6 +116,10 @@ pub struct ConsoleConfig {
     /// `true` 时前缀与时间用 ANSI 包裹；缺省 `false`（宿主按终端能力打开，不自动探测 tty）。
     pub colors: bool,
     /// 正文每一行的折断宽度（字符数）；缺省 10240。`0` 表示不折断。
+    ///
+    /// 与内核的关系：`Message::content` 已由内核按 `DEFAULT_MAX_LENGTH`（10240）折断过（K13-B4），
+    /// 渲染器只在它之上再折小——**有效折宽 = `min(10240, max_length)`**，配比 10240 更大的值
+    /// 不会把已被内核折开的地方拼回去（不产生额外效果）。
     pub max_length: usize,
     /// 该出口的级别阈值（`ExporterLevels{default, named}`）；缺省空表。
     pub levels: ExporterLevels,
@@ -338,8 +344,15 @@ impl ConsoleExporter {
         self.config.borrow().clone()
     }
 
-    /// 把一条消息渲染成文本（O1-B2 / AC-07 的判定面，**纯函数**：除 `show_diff` 记着上一条时间外
-    /// 不读不写外部状态）。
+    /// 把一条消息渲染成文本（O1-B2 / AC-07 的判定面）：**纯函数**——只取决于 `(message, config)`，
+    /// 不读不写任何可变渲染状态（所以同一条消息连调两次结果相同）；`show_diff` 的上一时间由
+    /// [`render_with_previous`](Self::render_with_previous) 显式传入，这里等价于「没有上一条」。
+    pub fn render(&self, message: &Message) -> String {
+        self.render_with_previous(message, None)
+    }
+
+    /// 带「上一条的时间」的渲染（O1-B2 / O1-B3 的判定面）：**纯函数**——只取决于
+    /// `(message, config, previous_ts_millis)`，不读不写任何可变渲染状态。
     ///
     /// 版式（逐字符可断言）：
     ///
@@ -347,23 +360,25 @@ impl ConsoleExporter {
     /// - 时间：`HH:MM:SS`（UTC，取自 `message.ts_millis`）；`show_time = true` 才渲染；
     ///   `colors = true` 时套 ANSI 颜色；
     /// - 名字标签：`label.width` 对齐（`Left` 补尾空格、`Right` 补前空格）+ `label.margin` 个空格；
-    /// - `show_diff = true` 且上一条有记录时，正文前插 `+<间隔>ms`（`ts_millis` 之差）；
-    /// - 正文：保留行结构，每行按 `max_length` 个字符折断（残留进续行）；第 2 行起缩进到正文
-    ///   起始列（空行不缩进）。
+    /// - `show_diff = true` 且 `previous_ts_millis` 为 `Some` 时，正文前插 `+<间隔>ms`
+    ///   （`message.ts_millis` 与上一时间之差，饱和到 0）；
+    /// - 正文：保留行结构，每行按 `min(DEFAULT_MAX_LENGTH, max_length)` 个字符折断（残留进续行）；
+    ///   第 2 行起缩进到正文起始列（空行不缩进）。
     ///
     /// 每段以单个空格相接（名字标签自己的 `margin` 另算）；续行缩进的列数按可见字符算
-    /// （ANSI 转义不计宽）。
-    pub fn render(&self, message: &Message) -> String {
+    /// （ANSI 转义不计宽）。「上一条」的记账（`last_ts` 的读写）只在
+    /// [`Exporter::export`] 里做，渲染函数本身不记账。
+    pub fn render_with_previous(
+        &self,
+        message: &Message,
+        previous_ts_millis: Option<u64>,
+    ) -> String {
         let config = self.config.borrow().clone();
-        // 间隔先算（上一条的时间戳）；渲染过一条就记下它的时间（不管 show_diff 开没开）。
         let gap = if config.show_diff {
-            self.last_ts
-                .get()
-                .map(|prev| message.ts_millis.saturating_sub(prev))
+            previous_ts_millis.map(|prev| message.ts_millis.saturating_sub(prev))
         } else {
             None
         };
-        self.last_ts.set(Some(message.ts_millis));
 
         let mut out = String::new();
         // 可见列宽：ANSI 不占列。
@@ -435,16 +450,20 @@ impl Exporter for ConsoleExporter {
 
     /// 渲染并写进 writer：渲染与写行都兜 panic（写不出去是宿主的问题，不能让日志反杀业务）。
     ///
-    /// 一条消息的多行正文按行分次交给 [`LogWriter::write_line`]（每次一行、不含换行）。
+    /// 「上一条的时间」的记账在这里：先读 `last_ts` 交给纯渲染函数（`show_diff` 的间隔），
+    /// 渲染成功后把本条时间写回去；渲染本身不碰这份状态。一条消息的多行正文按行分次交给
+    /// [`LogWriter::write_line`]（每次一行、不含换行），直接借 `&str`，不额外 clone writer。
     fn export(&self, message: &Message) {
-        let rendered = match catch_unwind(AssertUnwindSafe(|| self.render(message))) {
+        let previous = self.last_ts.get();
+        let rendered = match catch_unwind(AssertUnwindSafe(|| {
+            self.render_with_previous(message, previous)
+        })) {
             Ok(text) => text,
             Err(_) => return,
         };
+        self.last_ts.set(Some(message.ts_millis));
         for line in rendered.split('\n') {
-            let writer = self.writer.clone();
-            let line = line.to_string();
-            let _ = catch_unwind(AssertUnwindSafe(|| writer.write_line(&line)));
+            let _ = catch_unwind(AssertUnwindSafe(|| self.writer.write_line(line)));
         }
     }
 }
@@ -520,24 +539,4 @@ fn render_label(name: &str, label: &LabelConfig) -> String {
     }
     out.push_str(&" ".repeat(label.margin));
     out
-}
-
-/// 按行折断（O1-B4 的 `max_length`）：保留行结构，每行按 `max_length` 个字符切成多行
-/// （残留进续行），再以 `\n` 接回去。`max_length == 0` 表示不折断。
-fn break_lines(text: &str, max_length: usize) -> String {
-    if max_length == 0 {
-        return text.to_string();
-    }
-    let mut out: Vec<String> = Vec::new();
-    for line in text.split('\n') {
-        let chars: Vec<char> = line.chars().collect();
-        if chars.len() <= max_length {
-            out.push(line.to_string());
-            continue;
-        }
-        for chunk in chars.chunks(max_length) {
-            out.push(chunk.iter().collect());
-        }
-    }
-    out.join("\n")
 }

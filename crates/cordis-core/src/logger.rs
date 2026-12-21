@@ -113,6 +113,10 @@ pub struct Message {
     /// 正文。
     pub body: LogBody,
     /// 正文的渲染文本（按行、按 [`DEFAULT_MAX_LENGTH`] 折断后的形状；超长行的残留进续行）。
+    ///
+    /// 这是内核折过的上限：渲染器（如 logger-console 的 `ConsoleConfig::max_length`）只能在这
+    /// 之上再折小（有效折宽 = `min(DEFAULT_MAX_LENGTH, 渲染器自己的 max_length)`），配更大的值
+    /// 不会把已被内核折行的地方拼回去。
     pub content: String,
     /// 归属 fiber 的身份（没有则空）。
     pub fiber_uid: Option<u64>,
@@ -223,10 +227,11 @@ impl LoggerService {
         ctx: &Context,
         exporter: Rc<dyn Exporter>,
     ) -> Result<Disposer, CordisError> {
-        let id = self.next_exporter_id.get();
-        self.next_exporter_id.set(id + 1);
         let service = self.clone();
         ctx.effect("logger.exporter", move |_scope| {
+            // 编号在 setup 里分配（注册门通过之后才占号，与 service.rs 的 provide 同口径）。
+            let id = service.next_exporter_id.get();
+            service.next_exporter_id.set(id + 1);
             service.exporters.borrow_mut().push((id, exporter));
             let owner = service.clone();
             Ok(Disposer::from_fn(move || {
@@ -268,7 +273,7 @@ impl LoggerService {
     /// 最近 `limit` 条历史（按发生顺序，最旧在前）；容量见 [`capacity`](Self::capacity)。
     ///
     /// 只按 overflow 裁剪（最旧先丢）：发 1005 条后拿回的是最后 1000 条，`seq` 连续。
-    /// 进历史的是过了全局阈值门的记录。
+    /// 进历史的是过了全局阈值门的记录；`seq` 在这道门之后才分配，所以被门拦掉的记录不占号。
     pub fn history(&self, limit: usize) -> Vec<Message> {
         let history = self.history.borrow();
         let skip = history.len().saturating_sub(limit);
@@ -314,7 +319,9 @@ impl LoggerService {
     /// 进环 buffer：满了丢最旧（只按 overflow 裁剪，K13-B6）。
     pub(crate) fn push_history(&self, message: Message) {
         let mut history = self.history.borrow_mut();
-        while history.len() >= HISTORY_CAPACITY {
+        // 只按 overflow 裁剪：满一条丢最旧一条（用 if，不是 while：容量是常量，且防御性写法
+        // 不会在容量为 0 时死循环）。
+        if history.len() >= HISTORY_CAPACITY {
             history.pop_front();
         }
         history.push_back(message);
@@ -418,10 +425,32 @@ impl Logger {
     fn emit_body(&self, level: LogLevel, body: LogBody, error_code: Option<ErrorCode>) {
         let service = self.kernel.logger_service();
         let ts_millis = timestamp_millis();
-        let seq = service.next_seq();
         let content = break_lines(&body_text(&body), DEFAULT_MAX_LENGTH);
+        // 1) 宿主 sink（M1 路径）：固定投影成 LogRecord；sink 失败只丢这一条（设计 §5.1）。
+        //
+        // 方案 §8.2 第 2 步把全局阈值门写在 sink 之前，但 §6.2 要求「宿主 sink 收到的记录条数
+        // 与今天相同（全局阈值仍是同一处判）」——M1/M2 的 loader debug 断言依赖直接装 sink
+        // 时不筛：所以这一路留在门之前，阈值仍由 Runtime 的 `threshold_sink` 判（Leader 已记
+        // 为方案勘误；代码口径以本注释与 §6.2 为准）。
+        let sink = self.kernel.log_sink.borrow().clone();
+        if let Some(sink) = &sink {
+            let record = LogRecord {
+                ts_millis,
+                level,
+                name: self.name.to_string(),
+                message: content.clone(),
+                fiber_uid: self.fiber_uid,
+                error_code,
+            };
+            let _ = catch_unwind(AssertUnwindSafe(|| sink.log(&record)));
+        }
+        // 全局阈值门（D-M3-04）：在 exporter 扇出与环 buffer 之前判——低于它的记录连 exporter
+        // 都收不到，也不进历史、不占 `seq`（序号只给过了门的记录，历史里的 `seq` 因此连续）。
+        if level > service.level() {
+            return;
+        }
         let message = Message {
-            seq,
+            seq: service.next_seq(),
             ts_millis,
             name: self.name.clone(),
             level,
@@ -430,25 +459,6 @@ impl Logger {
             fiber_uid: self.fiber_uid,
             error_code,
         };
-        // 1) 宿主 sink（M1 路径）：固定投影成 LogRecord；sink 失败只丢这一条（设计 §5.1）。
-        let record = LogRecord {
-            ts_millis,
-            level,
-            name: message.name.to_string(),
-            message: message.content.clone(),
-            fiber_uid: message.fiber_uid,
-            error_code,
-        };
-        let sink = self.kernel.log_sink.borrow().clone();
-        if let Some(sink) = &sink {
-            let _ = catch_unwind(AssertUnwindSafe(|| sink.log(&record)));
-        }
-        // 全局阈值门（D-M3-04）：在 exporter 扇出与环 buffer 之前判——低于它的记录连 exporter
-        // 都收不到，也不进历史。宿主 sink 那一路是 M1 的投影，口径不变（Runtime 仍用
-        // `threshold_sink` 在那里判阈值，装 sink 收到的条数与 M1 相同）。
-        if level > service.level() {
-            return;
-        }
         // 2) 每个 exporter：三级阈值判 → export（panic 兜住；一个崩了不影响其它出口）。
         for exporter in service.exporters_snapshot() {
             let levels = exporter.levels();
@@ -501,9 +511,17 @@ fn body_text(body: &LogBody) -> String {
     }
 }
 
-/// 按行折断（K13-B4）：保留行结构，每行按 `max_length` 个字符切成多行（残留进续行），
-/// 再以 `\n` 接回去。`max_length == 0` 表示不折断。
-fn break_lines(text: &str, max_length: usize) -> String {
+/// 按行折断（K13-B4 / O1-B4 的**唯一一份实现**）：保留行结构，每行按 `max_length` 个字符切成
+/// 多行（残留进续行），再以 `\n` 接回去。`max_length == 0` 表示不折断。
+///
+/// 两处共用：内核造 [`Message::content`] 时按 [`DEFAULT_MAX_LENGTH`] 折；logger-console 渲染时
+/// 按 `ConsoleConfig::max_length` 再折（见 [`Message::content`] 的说明）。
+///
+/// ```
+/// assert_eq!(cordis_core::break_lines("abcdefgh", 5), "abcde\nfgh");
+/// assert_eq!(cordis_core::break_lines("a\nb", 0), "a\nb");
+/// ```
+pub fn break_lines(text: &str, max_length: usize) -> String {
     if max_length == 0 {
         return text.to_string();
     }
