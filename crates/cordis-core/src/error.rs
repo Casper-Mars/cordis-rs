@@ -6,7 +6,9 @@ use std::fmt;
 ///
 /// 分类：`lifecycle.*` / `plugin.*` / `config.*` / `loader.*` / `internal`。`loader.*` 与
 /// `config.expression_unsupported` 是 M2 的 loader 族五码（设计 §7.3：模块解析不到、选项校验失败、
-/// 配置文件读 / 解析 / 形状失败、`!!js` 不求值、`flush()` 时 journal 非空）。
+/// 配置文件读 / 解析 / 形状失败、`!!js` 不求值、`flush()` 时 journal 非空）；M3 只**加**一个
+/// `loader.compose_cycle`（组合导出递归 `cordis:include` 时成环，方案 §6.5 / §8.5），既有码与
+/// 既有 `as_str()` 不变。
 ///
 /// **`#[non_exhaustive]`**：码表后续里程碑会扩（服务表、事件、执行器各自要加码），外部不该对它做
 /// 穷尽匹配——和 `std::io::ErrorKind` / `syn` 的 AST 类型一样；匹配时留 `_` 分支即可。
@@ -41,6 +43,10 @@ pub enum ErrorCode {
     ConfigExpressionUnsupported,
     /// `loader.persistence`：`flush()` 时 journal 非空（写失败 / 只读 / 缺文件 / Stale 重试后仍失败）。
     LoaderPersistence,
+    /// `loader.compose_cycle`：组合导出递归跟 `cordis:include` 时成环（方案 §6.5 / §8.5）。
+    ///
+    /// 是 M3 的**加性**码：M2 的 loader 族五码与既有 `as_str()` 一个字不改。
+    LoaderComposeCycle,
     /// `internal`：未分类内部错误。
     Internal,
 }
@@ -63,6 +69,7 @@ impl ErrorCode {
             ErrorCode::LoaderConfigFile => "loader.config_file",
             ErrorCode::ConfigExpressionUnsupported => "config.expression_unsupported",
             ErrorCode::LoaderPersistence => "loader.persistence",
+            ErrorCode::LoaderComposeCycle => "loader.compose_cycle",
             ErrorCode::Internal => "internal",
         }
     }

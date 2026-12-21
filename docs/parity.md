@@ -651,4 +651,17 @@ git -C /tmp/dsh rev-parse HEAD
 | O1-B5 | Node 入口把 o/O 换成 `util.inspect`、用 `supportsColor.stdout` 定 colors | 不适用 | JS 格式化器与终端探测是宿主环境的事（Rust 侧没有 `util.inspect`、不探测 tty）；颜色由宿主的 `ConsoleConfig.colors` 给 | — | 无（本行即原因） |
 | O1-B6 | 浏览器入口整体覆盖 `export()`、透传 args、不走 `render()`（构建期双入口，无运行时探测） | 不适用 | Rust 没有运行时分支 / 双入口：渲染由调用点选的 `Exporter` 决定；「浏览器降级」是外壳的呈现选择（O1 的边界原文） | — | 无（本行即原因） |
 
+### L13 · --dump-config 组合等价物（3 条）
+
+> 落点：`cordis_loader::compose`（API-27，M3 / T3），用例在 `crates/cordis-loader/tests/compose.rs`。命令行与 `--dump-config` 本身**不移植**（D14）；这一组的库级出口就是「不启动树输出生效配置」。
+
+| 编号 | 账本里的 dsh 行为 | 处置 | Rust 侧的可观察结果 | 用例 | 判法 |
+| --- | --- | --- | --- | --- | --- |
+| L13-B1 | 组合算法唯一一份（P5 把 `applyPatches` 以 `applyEntryPatches` 导出，dump 与 mount 走同一条路径） | 落地 | `compose_entry` 直接调 M2 已交付的那一批函数：解析 / 形状走 `include::parse_entry_file`（与 Include 读链**同一份外壳**）、选项校验走 `validate_options`、patch 层叠走 `apply_patches`（L13 的 `apply_entry_patches` 是它的再导出）、id 分配走 `ensure_ids` / `ensure_insert_ids`、group 子项读 `group_children`、include 行的配置读 `IncludeConfig::validate`；本模块不写第二份 patch 层叠 | `l13_b1_compose_reuses_the_single_patch_algorithm` | 源码断言（compose 里没有 `fn apply_patches`、`patch.rs` 只有一处定义、`parse_entry_file` 只有一处定义且 Include 的 `parse_content` 委派给它）+ 行为断言（compose 的 `config` 与手工跑一遍同一套函数逐值相等） |
+| L13-B2 | 「不启动树就能看到生效配置」；输出不承诺字节稳定，但必须与 mount 结果一致 | 落地 | `compose_entry(store, base, root) -> Result<Composition, ComposeError>`：不建 `Context`、不 spawn fiber、不 resolve 名字、只调 `FileStore::read`；`Composition { entries, root, files, warnings }` 的 `entries` 前序打平、`id` 用与挂载树 `EntryTree::SEP` 同一套拼接规则（只有跨 include 子树边界才加前缀）、`config` 是该 include 的 patch 层按序叠完的生效值、`disabled` 沿父链求或；与 `tree.create` → `tree.entries()` 的**对拍**就是判据（AC-12），fixture 全用显式 id | `l13_b2_composition_matches_the_mounted_tree`、`compose_only_reads_through_the_file_store_and_resolves_nothing`、`compose_is_idempotent_apart_from_anonymous_ids`、`compose_output_shape_matches_the_model` | AC-12：按 id 建表比 `(id, name, config, disabled)` 四列逐项相等（patch 插入的行 / include 里的行 / group 子行都在表上）；另断言只读（写次数 0）、幂等、输出形状与 `origin` 三支 |
+| L13-B3 | dsh 的 dump 原样输出 `!!js` 节点并附 `# == 来源注释` | 落地（D9） | 不做表达式：遇 `!!js` **返回 `Err`**（`ComposeError { code: config.expression_unsupported, path, location, issues }`，`location` 是 1 基行列），**不返回 `Composition`**；来源标注用 `ComposedEntry.origin`（`EntryOrigin::{File, Patch{index}, Embedded{index, key}}`），不进输出文本 | `l13_b3_expression_is_rejected_with_a_location` | AC-13：码 + `path` + `location` 行列 + 「没有产出结果」（走 `Result` 的 `Err` 支） |
+
+> 已知边界（D-M3-13）：**匿名行的 id 由导出期分配**（`ensure_ids`），与挂载期的 `AnonymousIds` 复用表不保证相同 —— 这类行进 `Composition.warnings`（`assigned at export time`），AC-12 的 fixture 只用显式 id。递归只认 `cordis:include` 这一个名字（D-M3-12：导出不调 `PluginResolver`）；include 递归成环 → `loader.compose_cycle`（M3 的加性错误码）。
+
+
 

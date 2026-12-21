@@ -246,6 +246,20 @@
 | T-DUMP-05 | **不适用** | 默认 warn sink 每跳过一行打 stderr 是 CLI 形态（D14）；Rust 侧 `Warn` 的默认实现是空操作 `no_warn()`，loader 的日志走 `ctx.logger("loader")`（M1 门面） |
 | T-DUMP-06 | 已映射 | 缺文件 / 不可解析 / 非数组 base config 都 fail loud 带 `stage`：`crates/cordis-loader/tests/include.rs` 的 `initial_load_reports_read_parse_and_validate_failures_with_stages_and_locations` |
 
+**M3 落点（2026-12-21，T3 / API-27）**：**库级出口**已落地 —— `cordis_loader::compose::compose_entry(store, base, root)`（`crates/cordis-loader/tests/compose.rs` 9 条用例），「不启动树就拿到生效配置」这一半有了；**命令行与打印层仍不移植**（D14）。逐条：
+
+| ID | M3 落点（库级） | 命令行 / 打印层 |
+| --- | --- | --- |
+| T-DUMP-01 | 「按序组合 + 标注来源」= `ComposedEntry.origin`（`EntryOrigin::{File, Patch{index}, Embedded{index, key}}`）与打平后的生效配置：`compose_output_shape_matches_the_model`、`l13_b2_composition_matches_the_mounted_tree`（与 `tree.create` → `tree.entries()` 按 id 建表逐项相等，AC-12）；「原样打印 `!!js`」→ D9 不适用，反证是 `l13_b3_expression_is_rejected_with_a_location`（AC-13：返回 `Err` + 文件与 1 基行列，不产出结果） | 不移植（D14） |
+| T-DUMP-02 | 不适用（行合并是打印层的分段口径；库级出口给的是打平表，不分组） | 不移植（D14） |
+| T-DUMP-03 | 「所有层组合为单一扁平 patch 列表，与 boot 一致」= 组合算法只有一份：`l13_b1_compose_reuses_the_single_patch_algorithm`（源码断言 + 与手工跑一遍 `apply_patches` 逐值相等） | 不移植（D14） |
+| T-DUMP-04 | 「目标行缺失的 patch 告警并继续组合」= patch 未命中进 `Composition.warnings`、不是错误：`compose_output_shape_matches_the_model` | 「层标签」是 dsh profile 的层概念（D14） |
+| T-DUMP-05 | 不适用（默认告警 sink 仍是 `no_warn()`；组合导出的告警在 `Composition.warnings` 里，不走 stderr） | 不移植（D14） |
+| T-DUMP-06 | 已映射（M2 的 `include.rs` 用例）+ M3 侧的同一批失败路径：`compose_failure_paths_follow_the_table`（顶层不是数组 / 条目不是对象 → `loader.config_file` 带位置、选项非法 → `loader.entry_invalid` + `issues`、include 文件读不到 → `loader.config_file` 的 read 支）、成环 → `loader.compose_cycle`（`compose_cycle_reports_the_additive_error_code_with_the_path_chain`） | 不移植（D14） |
+
+> 已知边界（D-M3-13）：匿名行的 id 是**导出期分配**的（与挂载期的 `AnonymousIds` 复用表不保证相同），这类行进 `Composition.warnings`；对拍的 fixture 只用显式 id 的行。
+
+
 ### 3.4 Include 持久化与 patch 写出
 
 **状态（2026-12-19）**：这两条上游来源都在 dsh 的宿主插件包（`packages/host/directory-picker-auto` / `packages/boot/plugin-manager`，属 dsh 产品层 → D14）；可映射的那半在 M2 的 Include / patch 面上逐条处置如下，**没有待移植项**。
