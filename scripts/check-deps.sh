@@ -86,29 +86,27 @@ check_macros_tree() {
 }
 
 # 薄壳插件包（group / include）：正常依赖只到装载层（依赖方向 插件包 → loader → core）。
-#   - 正常依赖树无 tokio / 异步运行时 / HTTP / fs crate；
-#   - 直接依赖只有 cordis-loader（不越级依赖 core / runtime，也不依赖第三个 crate）；
-#   - cordis-loader 不得反向依赖这个包（反向边会成环）。
+# 禁止 crate 的检查先调既有的 check_tree（同一份逻辑，不重抄 FORBIDDEN / 失败文案）；
+# 壳层只补两条：「深度 1 的直接依赖确实且只有 cordis-loader」与「cordis-loader 不反向依赖这个包」。
 check_shell_tree() {
   local crate="$1"
-  local names
-  if ! names=$(tree_names "$crate"); then
-    ng "$crate：cargo tree 失败"
+  local before=$fail
+  check_tree "$crate"
+  if [ "$fail" -ne "$before" ]; then
     return
   fi
-  local hits
-  hits=$(printf '%s\n' "$names" | grep -Ex "$FORBIDDEN" | sort -u || true)
-  if [ -n "$hits" ]; then
-    ng "$crate 的正常依赖里出现禁止的 crate：$(printf '%s' "$hits" | tr '\n' ' ')"
-    return
-  fi
-  local depth1 direct unexpected
+  local depth1 direct
   if ! depth1=$(cargo tree -p "$crate" -e normal --prefix none --depth 1 --locked 2>&1); then
     printf '%s\n' "$depth1" | tail -5 >&2
     ng "$crate：cargo tree --depth 1 失败"
     return
   fi
   direct=$(printf '%s\n' "$depth1" | awk '{print $1}')
+  if ! printf '%s\n' "$direct" | grep -qx 'cordis-loader'; then
+    ng "$crate 的正常依赖里没有 cordis-loader（薄壳必须真的只到装载层，依赖被删空不算过）"
+    return
+  fi
+  local unexpected
   unexpected=$(printf '%s\n' "$direct" | grep -vx "$crate" | grep -vx 'cordis-loader' | sort -u || true)
   if [ -n "$unexpected" ]; then
     ng "$crate 的正常依赖里出现 cordis-loader 之外的直接依赖：$(printf '%s' "$unexpected" | tr '\n' ' ')"
@@ -123,7 +121,7 @@ check_shell_tree() {
     ng "cordis-loader 反向依赖了 $crate（插件包 → loader 是单向边，反向会成环）"
     return
   fi
-  ok "$crate：正常依赖只到装载层（直接依赖只有 cordis-loader），无 tokio / 异步运行时 / HTTP / fs crate"
+  ok "$crate：直接依赖确实且只有 cordis-loader，cordis-loader 未反向依赖这个包"
 }
 
 check_tree cordis-core

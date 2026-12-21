@@ -257,8 +257,13 @@ fn include_registered_name_matches_the_cordis_include_builtin() {
 fn include_factory_forwards_the_loader_factory() {
     assert_eq!(NAME, "include");
     let source = include_str!("../src/lib.rs");
+    // 只看 `fn factory` 之后的实现体：doc 注释里出现带括号的转发路径也不算数。
+    let after_factory = source
+        .split_once("fn factory")
+        .map(|(_, body)| body)
+        .expect("lib.rs 里应有 fn factory 定义");
     assert!(
-        source.contains("cordis_loader::include::include_factory()"),
+        after_factory.contains("cordis_loader::include::include_factory()"),
         "factory() 必须转发 cordis_loader::include::include_factory()（同一份实现，不另写装配逻辑）"
     );
 }
