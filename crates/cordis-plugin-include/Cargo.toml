@@ -1,0 +1,17 @@
+[package]
+name = "cordis-plugin-include"
+description = "Cordis V4 的 include 插件包（M3，API-31）：薄壳，转发 cordis-loader 已验收的 cordis:include 载体工厂（cordis_loader::include::include_factory），不重写装配语义"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+# 不分包（U4 / D-M3-01）：插件包是仓库内成员，无发布元数据、无安装链路。
+publish = false
+
+[dependencies]
+# 依赖面按 M3 方案 §5.2 / §9.1：薄壳只到装载层（依赖方向 插件包 → loader → core；loader 不得反向依赖本包）。
+cordis-loader = { path = "../cordis-loader" }
+
+[dev-dependencies]
+# 名字等价用例（tests/names.rs）用内核的对象模型、装载层接缝与配置值形状；只进测试编译面，不进正常依赖树。
+cordis-core = { path = "../cordis-core" }
+serde_json = "1"
