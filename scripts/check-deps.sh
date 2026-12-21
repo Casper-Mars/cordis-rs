@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # 依赖边界门：bash scripts/check-deps.sh
 #
-# 覆盖设计里的四条断言（§5.2 三条 tree + §9.1 的代码面 grep 一条）+ M3 的 logger-console tree 一条：
+# 覆盖设计里的六条断言：§5.2 / §9.1 的三条 tree（core / core-macros / loader）+ M3 的插件包 tree 两条
+# （cordis-plugin-logger-console 与 cordis-plugin-timer）+ §9.1 的代码面 grep 一条（std::fs / std::process / std::net）：
 #
 #   1. §5.2 / §9.1 的 tree 断言之一：cargo tree -p cordis-core -e normal 无 tokio / 异步运行时 /
 #      HTTP / fs crate；
@@ -9,8 +10,9 @@
 #      （syn / quote / proc-macro2 / unicode-ident），不依赖任何运行时 crate（尤其不依赖 core）；
 #   3. §5.2 / §9.1 的 tree 断言之三：cargo tree -p cordis-loader -e normal 无 tokio / 异步运行时 /
 #      HTTP / fs crate；
-#   4. M3 的 tree 断言：cargo tree -p cordis-plugin-logger-console -e normal 无 tokio / 异步运行时 /
-#      HTTP / fs crate（同上面几条的禁止名单口径；断言不验允许名单）；
+#   4. §9.1 的插件包 tree 断言（M3 起逐包加，每卡自带一条）：cargo tree -p cordis-plugin-timer -e normal
+#      与 cargo tree -p cordis-plugin-logger-console -e normal 都无 tokio / 异步运行时 / HTTP / fs crate
+#      （timer：时间只从注入的 TimerDriver 来，不变式 6 的 Clock 条款；断言不验允许名单）；
 #   5. §9.1 的代码面断言：std::fs / std::process / std::net 只命中 crates/cordis-runtime/
 #      （不变式 6：唯一直接碰文件系统 / 进程的库位置）。
 #
@@ -81,9 +83,10 @@ check_macros_tree() {
 check_tree cordis-core
 check_macros_tree
 check_tree cordis-loader
-# M3 · logger-console：只依赖 cordis-core（+ serde_json），正常依赖里不得出现 tokio / 异步运行时 /
-# HTTP / fs crate（末尾 §9.1 的正向断言，逐卡自带一条）。
+# M3 的插件包逐包断言（方案 §9.1：五个插件包各自的正常依赖树同口径，逐卡自带一条）：
+# timer 与 logger-console 都只到 cordis-core（+ serde_json）。
 check_tree cordis-plugin-logger-console
+check_tree cordis-plugin-timer
 
 # 代码面：std::fs / std::process / std::net 只允许出现在 crates/cordis-runtime/（不变式 6）。
 PATTERN='std::(fs|process|net)|std::\{[^}]*\b(fs|process|net)\b'

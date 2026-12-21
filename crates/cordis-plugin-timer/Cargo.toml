@@ -1,0 +1,15 @@
+[package]
+name = "cordis-plugin-timer"
+description = "Cordis V4 的 timer 插件包（API-28）：timeout / interval / debounce / throttle 与释放后惰性；时间只从注入的 TimerDriver 来（不变式 6：Clock 不进内核）"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+# 不分包（U4 / D-M3-01）：插件包是仓库内成员，无发布元数据、无安装链路。
+publish = false
+
+[dependencies]
+# 依赖面按 M3 方案 §9.1：只到 cordis-core（依赖方向 插件包 → core；timer 不依赖 loader / runtime）。
+# 插件 trait / Context / Fiber / CordisError / ServiceKey / Logger 与配置值（Value）。
+cordis-core = { path = "../cordis-core" }
+# 插件配置类型（TimerPlugin 无配置项：Config = serde_json::Value）。
+serde_json = "1"

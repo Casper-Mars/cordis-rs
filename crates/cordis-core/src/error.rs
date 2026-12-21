@@ -6,9 +6,10 @@ use std::fmt;
 ///
 /// 分类：`lifecycle.*` / `plugin.*` / `config.*` / `loader.*` / `internal`。`loader.*` 与
 /// `config.expression_unsupported` 是 M2 的 loader 族五码（设计 §7.3：模块解析不到、选项校验失败、
-/// 配置文件读 / 解析 / 形状失败、`!!js` 不求值、`flush()` 时 journal 非空）；M3 只**加**一个
-/// `loader.compose_cycle`（组合导出递归 `cordis:include` 时成环，方案 §6.5 / §8.5），既有码与
-/// 既有 `as_str()` 不变。
+/// 配置文件读 / 解析 / 形状失败、`!!js` 不求值、`flush()` 时 journal 非空）。
+/// M3 起还有插件包自有的码：`timer.disposed`（M3 方案 §6.5 的第一个，由 `cordis-plugin-timer` 抛）；
+/// 以及组合导出用的 `loader.compose_cycle`（include 递归成环，方案 §6.5 / §8.5）——两者都是**加性**的，
+/// M2 的 loader 族五码与既有 `as_str()` 一个字不改。
 ///
 /// **`#[non_exhaustive]`**：码表后续里程碑会扩（服务表、事件、执行器各自要加码），外部不该对它做
 /// 穷尽匹配——和 `std::io::ErrorKind` / `syn` 的 AST 类型一样；匹配时留 `_` 分支即可。
@@ -43,6 +44,9 @@ pub enum ErrorCode {
     ConfigExpressionUnsupported,
     /// `loader.persistence`：`flush()` 时 journal 非空（写失败 / 只读 / 缺文件 / Stale 重试后仍失败）。
     LoaderPersistence,
+    /// `timer.disposed`：owner 释放后仍挂着的读取 / 调度被 settle（谁抛：`cordis-plugin-timer` 的
+    /// `TimerService`；M3 方案 §6.5 的第一个加性码）。
+    TimerDisposed,
     /// `loader.compose_cycle`：组合导出递归跟 `cordis:include` 时成环（方案 §6.5 / §8.5）。
     ///
     /// 是 M3 的**加性**码：M2 的 loader 族五码与既有 `as_str()` 一个字不改。
@@ -69,6 +73,7 @@ impl ErrorCode {
             ErrorCode::LoaderConfigFile => "loader.config_file",
             ErrorCode::ConfigExpressionUnsupported => "config.expression_unsupported",
             ErrorCode::LoaderPersistence => "loader.persistence",
+            ErrorCode::TimerDisposed => "timer.disposed",
             ErrorCode::LoaderComposeCycle => "loader.compose_cycle",
             ErrorCode::Internal => "internal",
         }
@@ -204,5 +209,12 @@ mod tests {
             assert_eq!(code.as_str(), text, "as_str 是码表左列");
             assert_eq!(code.to_string(), text, "Display 跟 as_str 走同一份字符串");
         }
+    }
+
+    /// M3 方案 §6.5 的第一行：`timer.disposed` 是 `ErrorCode` 的加性码，机读字符串与 `Display` 同步。
+    #[test]
+    fn timer_disposed_code_uses_the_design_string() {
+        assert_eq!(ErrorCode::TimerDisposed.as_str(), "timer.disposed");
+        assert_eq!(ErrorCode::TimerDisposed.to_string(), "timer.disposed");
     }
 }

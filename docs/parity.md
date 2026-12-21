@@ -561,7 +561,7 @@ wiki/decisions.md 的 D9–D13 已全部由人签认（2026-12-17）：D9 不做
 ## 7. 缺口与未覆盖范围
 
 1. **未通读的包**：cosmokit、schemastery、http、element、fetch-file、im（按 issue 范围只读七个包）。凡涉及它们的条目只引用 `vendor/README.md` 的摘要（P8 的 deepEqual / volatile、P14–P18），没有逐符号登记。
-2. **测试缺口**：K13（Logger）、O1（logger-console）、L4（entry 级 isolate / intercept）在 dsh 的框架 spec 里没有直接用例；K13 与 O1 只有间接断言（exporter 数量）。这三处**已按 U1 口径判**：K13 / O1 的行为项与编号用例见 §9，L4 见 M2 的 entry 级 isolate / intercept 用例；本节只记「上游没有直接 spec」这一事实。
+2. **测试缺口**：K13（Logger）、O1（logger-console）、L4（entry 级 isolate / intercept）在 dsh 的框架 spec 里没有直接用例；K13 与 O1 只有间接断言（exporter 数量）。这三处**已按 U1 口径判**：K13 / O1 的行为项与编号用例见 §9，L4 见 M2 的 entry 级 isolate / intercept 用例；本节只记「上游没有直接 spec」这一事实。T1 / T2（timer）有 `scripts/cordis-timer.spec.ts` 的 4 条直接用例（**按 `it` 块计**：interval 并发读按序 1 条、settle 的 `%s` 参数化 3 条（return / throw / dispose）、throttle 的 `noTrailing=%s` 参数化 2 条（true / false）、debounce 惰性 1 条 —— `it.each` 展开后是 **7 条执行用例**），Rust 侧按 U1 口径拆成行为项 + 编号用例，见 §9。
 3. **HMR 的两层**：`vendor/hmr` 是通用监听与重载，配置文件的精确监听（watchConfig / findWatchRoot）在 `packages/boot/hmr/src/watch-config.ts`，不在七个包内；本页把 H1 记为「可改形态」，但精确监听那条链路（别名折叠、串行刷新、释放时等 running）没有逐条登记。
 4. **`docs/test-baseline.md` 的产出不在本账本内**：本页只给集合（§4）。
 5. **未执行任何 JS 测试**：本页是静态源码加文档分析；没有跑 dsh 的 vitest，也没有运行任何插件。
@@ -607,7 +607,7 @@ git -C /tmp/dsh rev-parse HEAD
 | `scripts/cordis-include-journal.spec.ts` | 10 | 文件赢冲突、未保存修改跨坏文件保留、patch 归属、文件驱动移除与排空、匿名 id 保留、跨树移动 |
 | `scripts/cordis-loader-rc9.spec.ts` | 7 | 选项校验先于改树、含 : 的 id、Include 位置报错、未知模块、YAML 1.2 core、非 mapping、未解析 alias |
 | `scripts/cordis-loader-resolve.spec.ts` | 5 | 项目 scope 独立与并发共享、相对/URL/builtin 保真、helper 被拒后重试 |
-| `scripts/cordis-timer.spec.ts` | 4 | interval 并发读按序、return/throw/dispose settle、throttle/debounce 释放后惰性 |
+| `scripts/cordis-timer.spec.ts` | 4（`it` 块；`it.each` 展开后 7 条执行用例） | interval 并发读按序、return/throw/dispose settle、throttle/debounce 释放后惰性 |
 | `scripts/cordis-vendor-hmr-include.spec.ts` | 1 | include 刷新拒绝被记录而非 unhandled |
 | `scripts/loader-config-diff.spec.ts` | 11 | volatile 字段跳过、对象默认值、父表达式、稀疏数组、递归 schema 保守比较 |
 | `scripts/loader-volatile-update.spec.ts` | 23 | 引用整体提交、非法候选保留、混更重挂、YAML 实文件回写、Group/Include 子项、通知隔离 |
@@ -650,6 +650,57 @@ git -C /tmp/dsh rev-parse HEAD
 | O1-B4 | Config：`colors` / `maxLength` / `levels` / `showDiff` / `showTime` / `label{width,margin,align}` | 落地 | `ConsoleConfig` 同名同义（默认值见方案 §9.3：`false / 10240 / 空 / false / true / {0,0,left}`）；`Config::validate` / `to_raw` 的原始配置键与之一一对应；`max_length` 只在 `Message.content`（内核已按 10240 折断）之上再折小（有效折宽 = `min(10240, max_length)`，更大的值不产生额外效果），两处共用 `cordis_core::break_lines` | `o1_b4_config_switches_each_asserted`（另并入 O1-B2 / B3 的三条用例） | 每个开关各断言一次 |
 | O1-B5 | Node 入口把 o/O 换成 `util.inspect`、用 `supportsColor.stdout` 定 colors | 不适用 | JS 格式化器与终端探测是宿主环境的事（Rust 侧没有 `util.inspect`、不探测 tty）；颜色由宿主的 `ConsoleConfig.colors` 给 | — | 无（本行即原因） |
 | O1-B6 | 浏览器入口整体覆盖 `export()`、透传 args、不走 `render()`（构建期双入口，无运行时探测） | 不适用 | Rust 没有运行时分支 / 双入口：渲染由调用点选的 `Exporter` 决定；「浏览器降级」是外壳的呈现选择（O1 的边界原文） | — | 无（本行即原因） |
+
+### T1 · timer：timeout 与 interval（5 条）
+
+| 编号 | 账本里的 dsh 行为 | 处置 | Rust 侧的可观察结果 | 用例 | 判法 |
+| --- | --- | --- | --- | --- | --- |
+| T1-B1 | `TimerService` 的方法面（timeout / interval / throttle / debounce + `setTimeout` / `setInterval` 别名） | 落地（别名**不适用**，见本表下一行，D-M3-11） | `TimerService` 的方法面 `timeout_once` / `timeout` / `interval` / `interval_callback` / `debounce` / `throttle` / `ledger`（服务名 `timer`，从 `ctx.get(TIMER_KEY)` 或 `ctx.service("timer")` 取）；mixin 到 ctx 的 JS 形态换成服务面，调度挂在调用方给的 `Context` 的 fiber 上（注册即 effect） | `t1_b1_service_surface_and_no_deprecated_aliases` | 六个方法各真调一次 + 账本计数 + 一次真实触发 |
+| T1-B1（子项） | `setTimeout` / `setInterval` 是 @deprecated 别名 | 不适用 + 原因 | Rust 侧没有 JS profile 要兼容（D-M3-11），两个 deprecated 名字**不移植**：公开面（`crates/cordis-plugin-timer/src`）里不出现 `set_timeout` / `set_interval`，源码扫描即判 | `t1_b1_service_surface_and_no_deprecated_aliases` | 对 src 源文本的扫描断言（出现即红） |
+| T1-B2 | `timeout(cb, delay)` 返回 disposer；`timeout(delay)` 返回 Promise，owner 释放时 reject `Context has been disposed` | 落地 | 两个名字：`timeout(ctx, cb, delay) -> Scheduled`（`dispose()` 取消）与 `timeout_once(ctx, delay) -> impl Future<Output = Result<(), CordisError>>`；owner 释放 → `Err` 的 **code = `ErrorCode::TimerDisposed`（`timer.disposed`，§6.5 的加性变体，落在 `cordis-core` 的 `error.rs`）**、message = `context has been disposed`（**AC-02 的判定就是这一条**；`DISPOSED_CODE` 常量与该码字符串相等，用例里有相等断言） | `t1_b2_timeout_once_rejects_on_owner_disposal`、`t1_b2_timeout_handle_cancels` | AC-02：释放后读以 timer.disposed 完成、message 含判定文本、账本 pending 归零；句柄 dispose 后到点不回调 |
+| T1-B3 | `interval(cb, delay)` 返回 disposer | 落地 | `interval_callback(ctx, cb, delay) -> Scheduled`（同 B2 的句柄形态；JS 的两个 interval 是同一方法的两个重载，Rust 没有重载，回调形态与迭代形态 `interval` 各一个名字） | `t1_b3_interval_callback_stops_after_dispose` | tick 计数在 dispose 前后对比（2 → 2）、账本 pending 归零 |
+| T1-B4 | `interval(delay)` 返回 AsyncIterableIterator：pending 读排队、每 tick 完成一个、没有等待者的 tick 丢弃 | 落地 | `Interval::next() -> impl Future<Output = Result<Option<()>, CordisError>>` 的等待队列（§6.3 的排队语义：FIFO，每 tick 弹队首） | `t1_b4_interval_completes_one_read_per_tick`（**AC-03**） | 两个并发读 + 三个 tick：两个读各完成一次，第三个 tick 不补发（新读不因被丢的 tick 立刻完成） |
+| T1-B5 | `return()` / `throw()` / owner 释放 settle 所有 pending 读 | 落地 | `Interval::close()` 把挂着的读 settle 为 `Ok(None)`（迭代结束）、owner 释放 settle 为 `Err(timer.disposed)`（AC-02）；close 的 settle 不计入 `disposed_reads` | `t1_b5_close_settles_pending_reads`、`owner_release_settles_interval_reads_with_timer_disposed` | 三个读挂着，close 后全部完成；owner 释放后两个读各以 timer.disposed 完成且计 2 次 disposed_reads |
+
+### T2 · timer：debounce / throttle 与释放后惰性（5 条）
+
+| 编号 | 账本里的 dsh 行为 | 处置 | Rust 侧的可观察结果 | 用例 | 判法 |
+| --- | --- | --- | --- | --- | --- |
+| T2-B1 | `_schedule(label, trigger)` 维护 `isDisposed` 与 effect 清理 | 落地 | `Scheduled::is_disposed()` + 一条 `ctx.effect`（注册即 effect）；释放顺序固定为「**先置 disposed，再取消**」：取消那一刻句柄已经 disposed（§8.1 的释放路径） | `t2_b1_disposal_flag_is_set_before_cancel` | 探针驱动在 cancel 里读句柄的 `is_disposed()`，断言为真；释放后账本 pending 为 0 |
+| T2-B2 | 释放后调用 wrapper 静默 no-op、不抛错 | 落地 | 包装入口（`Scheduled::trigger`）先看 `is_disposed`：为真静默返回，不抛错、不查驱动 | `t2_b2_wrappers_are_inert_after_owner_disposal`（**AC-04**） | 回调 0 次、无错误、释放后的 trigger 既不排期也不动账本 |
+| T2-B3 | `throttle(cb, delay, noTrailing?)` 用 `lastCall` 算 remaining，`noTrailing` 丢弃延迟调用 | 落地 | `throttle(ctx, cb, delay, no_trailing) -> Scheduled`；remaining = `last_call + delay - now()`（§6.3）；`no_trailing` 为真丢尾调用，为假把尾调用排到 `last_call + delay` | `t2_b3_throttle_drops_the_trailing_call_when_asked` | 两次触发 + 尾调用断言（真 / 假两支各判一次，含排期时刻 `last_call + delay`） |
+| T2-B4 | `debounce(cb, delay)` 每次 clearTimeout 再重排 | 落地 | `debounce(ctx, cb, delay) -> Scheduled`：每次触发先取消旧调度再排新的；注册时不排期（第一次触发才排） | `t2_b4_debounce_restarts_the_window` | 连续三次触发只回调一次（含「重排后旧到期时刻不再回调」） |
+| T2-B5 | 返回 `Scheduled<F>`（带 `dispose()`）、不转发 callback 返回值 | 落地 | `Scheduled` 没有返回值通道：回调形态接受 `FnMut() -> R`，返回值在内部丢掉，`trigger()` 的返回类型是 `()`（类型层）；`dispose()` 幂等（第二次起不动表、不查驱动） | `t2_b5_scheduled_does_not_forward_callback_outputs` | 回调带返回值（7u32，无处可去）、`let out: () = handle.trigger()`；dispose 两次账本不变 |
+
+### timer 的失败路径（方案 §8.1 的表，逐行有具名用例）
+
+| 场景 | 期望 | 用例 |
+| --- | --- | --- |
+| `driver.schedule` 失败 | 错误原样上抛（code / message / details 不丢）、不建表项、不注册 effect；`timeout_once` 经 future 上报同一个错误 | `schedule_failure_is_returned_as_is_without_a_table_entry` |
+| 驱动回调来的 `ScheduleId` 已被取消 / 不在表里 | 静默丢（幂等，取消与触发的竞争安全） | `callbacks_for_unknown_or_cancelled_ids_are_dropped_silently` |
+| 回调 panic | `catch_unwind` 兜住 → 记一条 `timer` warn → interval 继续排下一 tick | `a_panicking_callback_is_contained_and_the_interval_keeps_ticking` |
+| 卸载期再注册（`ctx.effect` 拒绝） | 原样上抛 `lifecycle.inactive_effect`，刚排的期回滚掉 | `registration_after_unload_raises_inactive_effect` |
+| 到期时刻已过（时钟快进多格） | 只触发一次（不追补），`fired` 每条计 1 | `a_passed_deadline_fires_once_without_catch_up` |
+| 回调里 dispose 自己 | 先摘表再执行 → 不重入双执行、不再排下一 tick | `a_callback_can_dispose_its_own_handle_without_double_firing` |
+| 插件卸载（`timer.sink` 的 effect 清理） | 还挂着的调度按释放路径收干净、账本 pending 归零、服务关门口（后续注册以 `timer.disposed` 失败） | `unloading_the_timer_plugin_settles_everything_and_closes_the_service` |
+| 驱动在 `schedule` 返回前就同步调 sink（违约，契约见 `TimerDriver::schedule`） | 那个 id 按「不在表里」丢弃；那一次 arming 被拒绝提交（不留孤儿）并把 id 在驱动那边取消；之后槽位照常可用 | `a_driver_that_fires_before_schedule_returns_loses_that_tick_without_leaving_an_orphan` |
+| 真时钟（非手控）的等价面 | 只判结果不判时刻：`timeout_once` 到点完成、`interval.next()` 被下一个 tick 完成、close / 释放后该 settle 的都 settle | `realtime_driver_fires_timeout_and_interval_without_a_manual_clock`（`tests/realtime.rs`） |
+
+**timer 组的用例文件**：`crates/cordis-plugin-timer/tests/timer.rs`（27 条：T1 / T2 十条编号 + AC + §8.1 失败路径 + 结构评审第 3 / 4 轮的 8 条回归用例）与 `crates/cordis-plugin-timer/tests/realtime.rs`（1 条真时钟等价用例）。
+
+**结构评审（第 3 / 4 轮）补的回归用例**（都不改 T1 / T2 十条编号用例的判定）：
+
+| 场景 | 期望 | 用例 |
+| --- | --- | --- |
+| 驱动在 cancel / schedule 里**同步回调进服务**（debounce / throttle 的 trigger 路径重入） | 不撞 `RefCell` 借用（"不持 state 借用跨用户代码"）、重入回调不进账本、窗口到点只回调一次 | `a_driver_that_reenters_the_service_during_cancel_and_schedule_does_not_panic` |
+| 驱动在 cancel 里重入时走 dispose 路径 | 取消后迟到的回调静默丢、pending 归零 | `a_dispose_with_a_reentrant_driver_cancel_does_not_panic` |
+| 一次性调度到点 | effect 节点与表项一起被摘（长命 fiber 上不累积 effect） | `a_fired_one_shot_releases_its_effect` |
+| 丢掉未完成的 `next()` future | 死格被下一个 tick 跳过，不占 tick | `a_dropped_read_is_skipped_by_the_next_tick` |
+| `delay = u64::MAX` | 饱和算术：debug 不 panic、release 不回绕，到期时刻停在 `u64::MAX` | `huge_delays_saturate_instead_of_overflowing` |
+| 驱动违约在 `schedule` 返回前同步 fire 新 id（第 4 轮 N1） | 那 tick 丢；arming 被拒绝提交（不留孤儿）并把 id 在驱动那边取消；之后槽位照常可用 | `a_driver_that_fires_before_schedule_returns_loses_that_tick_without_leaving_an_orphan` |
+| `disposed_reads` 的口径（第 4 轮 N2） | 只计还活着的读（调用方已丢掉的格子不计，与 `pop_live_waiter` 同口径） | `disposed_reads_counts_only_reads_that_were_still_awaited` |
+| throttle 立即回调里重入 trigger 自己（第 4 轮 N4） | 重入那次拿不到回调 → 不记 fired（不出现「记了数却没调」） | `a_throttle_callback_that_retriggers_itself_does_not_count_a_fired_that_was_not_called` |
+
 
 ### L13 · --dump-config 组合等价物（3 条）
 
