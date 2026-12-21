@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 依赖边界门：bash scripts/check-deps.sh
 #
-# 覆盖设计里的四条断言（§5.2 三条 tree + §9.1 的代码面 grep 一条）：
+# 覆盖设计里的四条断言（§5.2 三条 tree + §9.1 的代码面 grep 一条）+ M3 的 logger-console tree 一条：
 #
 #   1. §5.2 / §9.1 的 tree 断言之一：cargo tree -p cordis-core -e normal 无 tokio / 异步运行时 /
 #      HTTP / fs crate；
@@ -9,7 +9,9 @@
 #      （syn / quote / proc-macro2 / unicode-ident），不依赖任何运行时 crate（尤其不依赖 core）；
 #   3. §5.2 / §9.1 的 tree 断言之三：cargo tree -p cordis-loader -e normal 无 tokio / 异步运行时 /
 #      HTTP / fs crate；
-#   4. §9.1 的代码面断言：std::fs / std::process / std::net 只命中 crates/cordis-runtime/
+#   4. M3 的 tree 断言：cargo tree -p cordis-plugin-logger-console -e normal 无 tokio / 异步运行时 /
+#      HTTP / fs crate（logger-console 只依赖 cordis-core 与 serde_json）；
+#   5. §9.1 的代码面断言：std::fs / std::process / std::net 只命中 crates/cordis-runtime/
 #      （不变式 6：唯一直接碰文件系统 / 进程的库位置）。
 #
 # 第 4 条的匹配与已知盲区：
@@ -79,6 +81,9 @@ check_macros_tree() {
 check_tree cordis-core
 check_macros_tree
 check_tree cordis-loader
+# M3 · logger-console：只依赖 cordis-core（+ serde_json），正常依赖里不得出现 tokio / 异步运行时 /
+# HTTP / fs crate（末尾 §9.1 的正向断言，逐卡自带一条）。
+check_tree cordis-plugin-logger-console
 
 # 代码面：std::fs / std::process / std::net 只允许出现在 crates/cordis-runtime/（不变式 6）。
 PATTERN='std::(fs|process|net)|std::\{[^}]*\b(fs|process|net)\b'

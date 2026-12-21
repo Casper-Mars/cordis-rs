@@ -624,3 +624,31 @@ git -C /tmp/dsh rev-parse HEAD
 
 未执行：没有跑 vitest 或任何 dsh 测试；node_modules 里不找源码（已按上面的方式复核过一台机器）。
 
+## 9. M3 行为项（编号用例）
+
+> 口径（方案 §1.3.1 的 U1 判法）：把账本条目的「dsh 行为」拆成**行为项**，每条一行、每行一个处置、至少一条具名用例；用例名带编号（`k13_b3_...`），编号对不上即判缺项。处置三类：**落地** = Rust 侧给出同语义的可观察结果；**形态替换** = 语义保留、机制不同（行里写清替换成什么）；**不适用** = JS / Node / 构建期细节（行里写清原因，不静默丢弃）。本节的各小节按条目组分开维护：K13 / O1 归 T1，T1 / T2 归 T2，L13 归 T3，H1–H3 归 T6，L5 / L6 归 T4。
+
+### K13 · Logger 服务与 exporter（7 条）
+
+| 编号 | 账本里的 dsh 行为 | 处置 | Rust 侧的可观察结果 | 用例 | 判法 |
+| --- | --- | --- | --- | --- | --- |
+| K13-B1 | `ctx.logger(name?)` 名字缺省取 intercept 的 name，再缺省 `hyphenate(fiber.name)` | 形态替换 | 名字由调用点给（`ctx.logger("x")`）；无参形态落成 `ctx.logger_auto()`，名字 = 该 fiber 的 name 经 hyphenate（小写 + 连字符，`MyWidget` → `my-widget`、`HTTPServer` → `http-server`）；intercept 的 name 不来（Rust 没有可调用服务的 intercept 元数据） | `k13_b1_logger_auto_uses_fiber_name` | 断言 `logger.name()` |
+| K13-B2 | `meta.fiber` 是 WeakRef（记录持有归属但不成环） | 不适用 + 替换 | JS 弱引用机制不移植（WeakRef 无对应物）；替换成记录上的 `fiber_uid`（数字身份，`message.fiber_uid == fiber.uid()`）+ exporter 由 effect 持有（fiber 释放即摘，见 K13-B5） | `k13_b2_message_carries_fiber_uid` | 断言 `message.fiber_uid == fiber.uid()` |
+| K13-B3 | 阈值优先级 `exporter.levels[name]` → `levels.default` → `logger.level` → `INFO`（默认吞 debug） | 落地 | 三级判（方案 §6.2）：`exporter.levels.named[name]` → `exporter.levels.default` → `LoggerService::set_named_level(name, level)`（`logger.level` 的对位，D-M3-16）→ 全局阈值 `LoggerService::set_level`（缺省 INFO；由 `RuntimeConfig.log_level` 落下来，是扇出前的门，D-M3-04）。exporter 级只能更严或更宽地收它自己那一份，捞不回被全局门吞掉的记录 | `k13_b3_named_level_beats_exporter_default` | 三级各设一次，断言收到 / 吞掉的条数 |
+| K13-B4 | `Logger.format()` 处理 `%s/%d/%i/%f/%o/%O/%c/%C`、首参 Error 换 stack、按行按 `maxLength`（默认 10240）截断 | 形态替换 | 占位符不移植（Rust 用 `format_args!`，没有 JS printf）；`%o/%O` 换成结构化 Debug 渲染；`%c/%C`（CSS）**不适用**（Rust 侧没有浏览器样式）；**保留**：按行 `max_length` 折断（缺省 10240，超长行的残留进续行）、首参错误经 `Logger::error_with` 结构化成 `LogBody::Error { message, causes }`（正文 = 顶层消息 + 每层 `  caused by: <cause>`） | `k13_b4_content_is_truncated_per_line`、`k13_b4_error_body_carries_causes` | 断言截断后的行长与续行、断言 `LogBody::Error` 的 causes 与正文 |
+| K13-B5 | `LoggerService.exporter(exporter)` 是 effect、随 fiber 释放 | 落地 | `ctx.logger_service().exporter(&ctx, exporter)` 走调用方 fiber 的 `ctx.effect`；卸载即摘表，`exporters_count()` 减一，此后这条出口一条也收不到；返回的 `Disposer` 也能手动摘 | `k13_b5_exporter_registration_is_an_effect` | AC-05 的同一判定（计数 + 收到的条数） |
+| K13-B6 | 构造自带 1000 条环形 buffer（只按 overflow 裁剪、不进 disposal 记录） | 落地 | `LoggerService::history(limit)` 取最近 `limit` 条（按发生顺序），容量 `capacity() == 1000`（`HISTORY_CAPACITY`），只按 overflow 裁剪、最旧先丢；`Message.seq` 连续 | `k13_b6_history_keeps_the_last_1000_messages` | 发 1005 条，断言拿回 1000 条且 `seq` 连续（最旧 5 条被丢） |
+| K13-B7 | 单参 Error 沿 `cause` 递归、`AggregateError` 逐条打 | 形态替换 | `LogBody::Error { message, causes }`：`causes` 沿 `std::error::Error::source` 链逐层（由近到远）；`AggregateError` 无对应物，改为「多个 cause 平铺」 | `k13_b7_error_body_follows_the_source_chain` | 造两层 cause，断言 causes 长度与顺序 |
+
+### O1 · logger-console 的 ConsoleExporter（6 条）
+
+| 编号 | 账本里的 dsh 行为 | 处置 | Rust 侧的可观察结果 | 用例 | 判法 |
+| --- | --- | --- | --- | --- | --- |
+| O1-B1 | 构造时 `ctx.logger.exporter(this)` | 落地 | `ConsoleExporter` 两种用法：直接用 `LoggerService::exporter` 注册 / 装成插件（`ctx.plugin(ConsoleExporter::new(writer), config)`，`Plugin::apply` 里自己注册）；装成插件时注册随 entry 释放 | `o1_b1_console_exporter_registers_itself` | 断言 `exporters_count` 随 entry 装卸变化 |
+| O1-B2 | `render()` 拼 `[I]` 前缀、着色时间、`Logger.code` / `Logger.color` 的名字标签（`label.align = right` 走 padStart）、`Logger.format()` 结果与**续行缩进** | 落地 | `ConsoleExporter::render(&Message) -> String`：`[E|W|I|D]`（级别首字母大写）+ 时间 `HH:MM:SS`（`show_time`）+ 名字标签（`width` / `margin` / `align`）+ 正文；续行缩进到正文起始列（ANSI 不计宽）；`colors = true` 时前缀（按级别上色）与时间用 ANSI 包裹 | `o1_b2_render_pivots_prefix_time_and_label`、`o1_b2_continuation_lines_are_indented` | AC-07 的同一判定（断言渲染后的整段文本） |
+| O1-B3 | `showDiff` 追加与上一条的间隔 | 落地 | 与上一条的时间差渲染（`+12ms`，取 `message.ts_millis` 之差）；`show_diff = false` 不渲染；第一条没有上一条时不插 | `o1_b3_show_diff_renders_the_gap` | 两条消息间隔固定，断言文本 |
+| O1-B4 | Config：`colors` / `maxLength` / `levels` / `showDiff` / `showTime` / `label{width,margin,align}` | 落地 | `ConsoleConfig` 同名同义（默认值见方案 §9.3：`false / 10240 / 空 / false / true / {0,0,left}`）；`Config::validate` / `to_raw` 的原始配置键与之一一对应 | `o1_b4_config_switches_each_asserted`（另并入 O1-B2 / B3 的三条用例） | 每个开关各断言一次 |
+| O1-B5 | Node 入口把 o/O 换成 `util.inspect`、用 `supportsColor.stdout` 定 colors | 不适用 | JS 格式化器与终端探测是宿主环境的事（Rust 侧没有 `util.inspect`、不探测 tty）；颜色由宿主的 `ConsoleConfig.colors` 给 | — | 无（本行即原因） |
+| O1-B6 | 浏览器入口整体覆盖 `export()`、透传 args、不走 `render()`（构建期双入口，无运行时探测） | 不适用 | Rust 没有运行时分支 / 双入口：渲染由调用点选的 `Exporter` 决定；「浏览器降级」是外壳的呈现选择（O1 的边界原文） | — | 无（本行即原因） |
+
+

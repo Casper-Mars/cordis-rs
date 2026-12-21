@@ -154,7 +154,10 @@ pub use event::{EmitError, Event, EventScope, Hook, HookForm, HookOptions, Next}
 pub use fiber::{Fiber, FiberState};
 pub use inject::Inject;
 pub use kernel::LocalSpawner;
-pub use logger::{LogLevel, LogRecord, LogSink, Logger};
+pub use logger::{
+    Exporter, ExporterLevels, LogBody, LogLevel, LogRecord, LogSink, Logger, LoggerService,
+    Message, DEFAULT_MAX_LENGTH, HISTORY_CAPACITY,
+};
 pub use plugin::Plugin;
 pub use schema::{ConfigPath, Issue, Schema, ValidationError};
 pub use service::{CheckContext, ServiceKey};
