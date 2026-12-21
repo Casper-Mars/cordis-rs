@@ -454,6 +454,31 @@
 
 覆盖应用 readiness、profile/home/manifest 变更、package writer lock、依赖变更忽略、bundle 列表变更重载、启动中断取消队列、不可读输入恢复、未变 inactive entry 日志、boot 解析后 watcher 注册前编辑 patch。归入 M6（profile 层）与 M3（watcher 层）的交叉验收。
 
+### 4.5 K13 / O1 的 Rust 落点（M3 行为项，编号用例）
+
+这两组没有可直接移植的 dsh spec（parity §7 的缺口），按 U1 口径在 Rust 侧写具名用例（方案 §10.1）；行为项表在 `docs/parity.md` §9。
+
+| 行为项 | 用例名 | 落点 |
+| --- | --- | --- |
+| K13-B1 | `k13_b1_logger_auto_uses_fiber_name` | `crates/cordis-core/tests/logger_exporter.rs` |
+| K13-B2 | `k13_b2_message_carries_fiber_uid` | 同上 |
+| K13-B3 | `k13_b3_named_level_beats_exporter_default` | 同上 |
+| K13-B4 | `k13_b4_content_is_truncated_per_line`、`k13_b4_error_body_carries_causes` | 同上 |
+| K13-B5 | `k13_b5_exporter_registration_is_an_effect`、`exporter_registration_is_rejected_after_dispose`（AC-05 的同一判定 + 卸载期注册被拒） | 同上 |
+| K13-B6 | `k13_b6_history_keeps_the_last_1000_messages` | 同上 |
+| K13-B7 | `k13_b7_error_body_follows_the_source_chain` | 同上 |
+| O1-B1 | `o1_b1_console_exporter_registers_itself` | `crates/cordis-plugin-logger-console/tests/console.rs` |
+| O1-B2 | `o1_b2_render_pivots_prefix_time_and_label`、`o1_b2_continuation_lines_are_indented` | 同上 |
+| O1-B3 | `o1_b3_show_diff_renders_the_gap` | 同上 |
+| O1-B4 | `o1_b4_config_switches_each_asserted`（并入 O1-B2 / B3 的三条用例） | 同上 |
+| O1-B5 / O1-B6 | —（不适用，原因见 parity §9 的 O1 表） | — |
+
+- 契约 API-25 / 方案 §6.2「`RuntimeConfig.log_level` 落到全局阈值门」（runtime 侧回归用例，D-2 补）：`runtime_config_log_level_reaches_the_exporter_and_history`（debug / error 两档断言 exporter 与历史环各自收到什么，`crates/cordis-runtime/tests/log_level_exporter.rs`）与 `install_log_sink_does_not_reset_a_host_level_override`（装 sink 不重置宿主调过的 `set_level`）；
+- AC-05：`k13_b5_exporter_registration_is_an_effect`（计数减一 + 卸载后收不到）；失败路径（方案 §8.2）：`exporter_registration_is_rejected_after_dispose`（已 dispose 的 fiber 上注册 → `lifecycle.inactive_effect`，`exporters_count` 不变）；
+- AC-06：`ac_06_debug_is_dropped_by_the_global_level_for_every_exporter`（`crates/cordis-core/tests/logger_exporter.rs`）；
+- AC-07：`ac_07_console_render_has_prefix_time_label_and_aligned_continuation`（`crates/cordis-plugin-logger-console/tests/console.rs`）；
+- panic 兜底：`exporter_panic_is_contained_and_other_exporters_still_receive`（core）、`writer_panic_is_contained_and_other_exporters_still_receive`（logger-console）。
+
 ## 5. Schema / CLI / App-Boot 辅助基线（参考）
 
 - `scripts/test-invariants.spec.ts`：无效配置在延迟 invariant readiness 后 dispose；pending target 不等 companion readiness 就 dispose（M1/M2 可参考）。
