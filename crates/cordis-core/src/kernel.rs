@@ -27,7 +27,7 @@ use crate::event::{dispatch_emit, DispatchScope, EventBus};
 use crate::fiber::{FiberCell, PluginRuntime};
 use crate::internal;
 use crate::internal::ServiceEvent;
-use crate::logger::{LogLevel, LogSink, Logger};
+use crate::logger::{LogLevel, LogSink, Logger, LoggerService};
 use crate::service::ServiceRegistry;
 
 /// 内核自己的插件运行记录键：类型身份 + 名字（K7）。
@@ -75,6 +75,8 @@ pub(crate) struct KernelState {
     /// 内核只持 `Weak` 之后这条链就断在 `kernel → spawner` 上。
     pub(crate) spawner: Option<Weak<dyn LocalSpawner>>,
     pub(crate) log_sink: RefCell<Option<Rc<dyn LogSink>>>,
+    /// 日志服务（API-25）：exporter 表、全局阈值、按名级别与环形历史（一个内核一份）。
+    pub(crate) log_service: Rc<LoggerService>,
     pub(crate) runtimes: RefCell<HashMap<PluginKey, Rc<PluginRuntime>>>,
     /// 服务注册表（§6.3；API-2）：隔离标签 → 实现 + 根作用域表。
     pub(crate) services: ServiceRegistry,
@@ -92,6 +94,7 @@ impl KernelState {
             next_effect_seq: Cell::new(1),
             spawner,
             log_sink: RefCell::new(None),
+            log_service: Rc::new(LoggerService::new()),
             runtimes: RefCell::new(HashMap::new()),
             services: ServiceRegistry::new(),
             events: EventBus::new(),
@@ -101,6 +104,11 @@ impl KernelState {
     /// 内核自己的日志门面（不带 fiber 身份）。
     pub(crate) fn logger(self: &Rc<Self>, name: &str) -> Logger {
         Logger::new(Rc::from(name), None, self.clone())
+    }
+
+    /// 本内核的日志服务（API-25）：[`Context::logger_service`](crate::Context::logger_service) 的底。
+    pub(crate) fn logger_service(&self) -> Rc<LoggerService> {
+        self.log_service.clone()
     }
 
     /// 取执行器（注入过、而且宿主还持有它）。

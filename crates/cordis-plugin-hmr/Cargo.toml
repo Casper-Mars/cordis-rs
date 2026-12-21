@@ -1,0 +1,17 @@
+[package]
+name = "cordis-plugin-hmr"
+description = "Cordis V4 的 hmr 插件包（M3，API-29）：监听 → 频率收敛 → 分类 → 受影响 entry 重载 → 失败回滚；文件监听只从注入的 WatchDriver 来（不变式 6：hmr 不碰文件系统）"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+# 不分包（U4 / D-M3-01）：插件包是仓库内成员，无发布元数据、无安装链路。
+publish = false
+
+[dependencies]
+# 依赖面按 M3 方案 §5.2 / §9.1：只到 cordis-core（内核对象模型 / 事件 / 日志）、cordis-loader（观察面 +
+# 重装入口 + Include::refresh + FileStore 路径工具）、cordis-plugin-timer（复用 debounce）与 serde_json
+# （配置值形态）。文件监听走注入的 WatchDriver、归属走注入的 ArtifactIndex，本 crate 不碰文件系统。
+cordis-core = { path = "../cordis-core" }
+cordis-loader = { path = "../cordis-loader" }
+cordis-plugin-timer = { path = "../cordis-plugin-timer" }
+serde_json = "1"

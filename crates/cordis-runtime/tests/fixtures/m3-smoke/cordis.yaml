@@ -1,0 +1,39 @@
+# M3 库内 smoke 的根配置（方案 §8.6 / §9.2 第 8 步）：宿主挂一条 `cordis:include` entry
+# （id: main，path: ./cordis.yaml）把本文件装进树。五行插件全部按**规范名**引用
+# （`group` / `include` / `timer` / `logger-console` / `hmr`，API-31）：宿主把五个名字注册进
+# `StaticResolver`（§9.2 第 4 步），没有一行走 `cordis:` 内置名（AC-01 的判定面）。
+# patch 层挂在 `include` 行上（一条 insert + 一条按 id 覆盖），`worker.yaml` 是被 include 的文件。
+- id: group
+  name: group
+  group: true
+  config:
+    - id: ticker
+      name: ticker
+- id: include
+  name: include
+  config:
+    path: ./worker.yaml
+    patches:
+      - insert:
+          - id: extra
+            name: row-extra
+            config:
+              value: 100
+      - id: row-b
+        config:
+          value: patched
+- id: timer
+  name: timer
+- id: logger-console
+  name: logger-console
+  config:
+    show_time: false
+- id: hmr
+  name: hmr
+  config:
+    debounce_ms: 100
+- id: napping
+  name: row-off
+  disabled: true
+  config:
+    value: 4

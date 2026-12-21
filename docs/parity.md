@@ -66,7 +66,7 @@
 | K10 | 配置两段式与候选解析 | 可改形态 | 配置热更新 / 生命周期 | M2 |
 | K11 | volatile 引用提交（跨包：cosmokit / schemastery / cordis / loader） | 必须 | 配置热更新 / effect | M2 |
 | K12 | intercept 元数据合并 | 必须 | — | M1 |
-| K13 | Logger 服务与 exporter | 可改形态 | effect | M3 |
+| K13 | Logger 服务与 exporter | 可改形态 | effect | M3（已落） |
 | K14 | 访问失败错误的堆栈裁剪（U3） | 不适用 | — | — |
 | K15 | Traceable 代理与 this 绑定 | 不要 | — | — |
 | K16 | 公开 API 文档与生成门禁（P3） | 可改形态 | — | M1 |
@@ -87,18 +87,18 @@
 | L10 | 模块解析与项目 scope | 可改形态 | — | M2（静态）/ M4（动态） |
 | L11 | Loader 事件与自 dispose 判定 | 必须 | 生命周期 / 配置热更新 | M2 |
 | L12 | commit 回写与 schema simplify | 必须 | 配置热更新 | M2 |
-| L13 | --dump-config 组合等价物 | 必须 | — | M3 |
+| L13 | --dump-config 组合等价物 | 必须 | — | M3（已落） |
 
 ### C. 核心插件：timer / hmr / logger-console
 
 | 编号 | 能力 | 处置 | 基线 | 里程碑 |
 | --- | --- | --- | --- | --- |
-| T1 | timer：timeout 与 interval | 可改形态 | effect | M3 |
-| T2 | timer：debounce / throttle 与释放后惰性 | 必须 | effect | M3 |
-| H1 | HMR：文件监听、debounce 与就绪语义 | 可改形态 | effect / 配置热更新 | M3 |
-| H2 | HMR：模块分类与受影响 entry 重载 | 可改形态 | 生命周期 | M3 |
-| H3 | HMR：失败回滚与构建错误展示 | 可改形态 | 生命周期 | M3 |
-| O1 | logger-console 的 ConsoleExporter | 可改形态 | effect | M3 |
+| T1 | timer：timeout 与 interval | 可改形态 | effect | M3（已落） |
+| T2 | timer：debounce / throttle 与释放后惰性 | 必须 | effect | M3（已落） |
+| H1 | HMR：文件监听、debounce 与就绪语义 | 可改形态 | effect / 配置热更新 | M3（已落） |
+| H2 | HMR：模块分类与受影响 entry 重载 | 可改形态 | 生命周期 | M3（已落） |
+| H3 | HMR：失败回滚与构建错误展示 | 可改形态 | 生命周期 | M3（已落） |
+| O1 | logger-console 的 ConsoleExporter | 可改形态 | effect | M3（已落） |
 
 ### D. 平台与打包（Node / npm / 构建）
 
@@ -230,7 +230,7 @@
 - **测试**：无直接 spec（缺口，见 §7）；间接：packages/boot/app-boot/tests/app-boot.spec.ts「stops collecting startup diagnostics after a successful boot」（断言释放后 exporters 数量减少）
 - **处置**：可改形态——tracing + 结构化 exporter trait；保留消息字段（sn/ts/name/type/level）与阈值优先级。
 - **边界**：exporter 注册即 effect；level 缺省 INFO；内置 buffer exporter 不进入 disposal 记录（只按 overflow 裁剪）。
-- **基线 / 里程碑**：effect / M3
+- **基线 / 里程碑**：effect / M3（已落）
 
 #### K14 · 访问失败错误的堆栈裁剪（U3）
 
@@ -376,7 +376,7 @@
 - **测试**：scripts/cordis-entry-commit.spec.ts；scripts/cordis-entry-yaml.spec.ts；packages/boot/app-boot/tests/config-reload.spec.ts
 - **处置**：必须——「不启动树就能看到生效配置」靠的是与 mount 共用同一套 patch 算法，两份实现必然漂移。
 - **边界**：输出不承诺字节稳定，但必须与 mount 结果一致。
-- **基线 / 里程碑**：— / M3
+- **基线 / 里程碑**：— / M3（已落）
 
 ### C. 核心插件：timer / hmr / logger-console
 
@@ -387,7 +387,7 @@
 - **测试**：scripts/cordis-timer.spec.ts「completes concurrent interval reads in order, one per tick」「settles all pending interval reads on %s」（return / throw / dispose）
 - **处置**：可改形态——tokio time 加 LocalSet；同步回调换成 Future / 取消句柄，但「释放即 settle、tick 不补发」要保留。
 - **边界**：没有 pending 读的 tick 不补发；timer 都在 ctx.effect 里注册，owner 释放后计数归零。
-- **基线 / 里程碑**：effect / M3
+- **基线 / 里程碑**：effect / M3（已落）
 
 #### T2 · timer：debounce / throttle 与释放后惰性
 
@@ -396,7 +396,7 @@
 - **测试**：scripts/cordis-timer.spec.ts「stops throttle calls and trailing work after disposal (noTrailing=%s)」「cancels debounce work and makes both wrappers inert after owner disposal」
 - **处置**：必须——「释放后静默」是契约（调用方无法靠异常得知失效），也是 effect 归属的直接体现。
 - **边界**：isDisposed 独立于 clearTimeout；包装函数不转发返回值。
-- **基线 / 里程碑**：effect / M3
+- **基线 / 里程碑**：effect / M3（已落）
 
 #### H1 · HMR：文件监听、debounce 与就绪语义
 
@@ -405,7 +405,7 @@
 - **测试**：scripts/cordis-vendor-hmr-include.spec.ts「logs a rejected Include refresh instead of leaving it unhandled」；packages/boot/hmr/tests/watch-config.spec.ts「collapses filesystem aliases before registering an exact watch」
 - **处置**：可改形态——notify / watcher crate；debounce 复用 timer 插件；ignoreInitial 等价语义要保留（启动读盘不得触发二次刷新）。
 - **边界**：配置文件的精确监听在 dsh 侧（packages/boot/hmr/src/watch-config.ts）而不是 vendor hmr，见 §7。
-- **基线 / 里程碑**：effect / 配置热更新 / M3
+- **基线 / 里程碑**：effect / 配置热更新 / M3（已落）
 
 #### H2 · HMR：模块分类与受影响 entry 重载
 
@@ -414,7 +414,7 @@
 - **测试**：packages/boot/hmr/tests/modules.spec.ts（如「replaces a plugin when a linked dependency changes, excluding framework modules」「classifies dependency cycles and excludes builtins and unchanged leaf modules」）
 - **处置**：可改形态——「模块缓存加 linked job 图」换成「plan diff 到受影响 fiber 重载」；Tier 1 原生插件不热更，M3 只做配置与动态产物。
 - **边界**：框架模块不算变更；disposed 子实例交给替换它的父处理；不在 loader 下的插件不重载（dsh 判 unmanaged-plugin）。
-- **基线 / 里程碑**：生命周期 / M3
+- **基线 / 里程碑**：生命周期 / M3（已落）
 
 #### H3 · HMR：失败回滚与构建错误展示
 
@@ -423,7 +423,7 @@
 - **测试**：packages/boot/hmr/tests/modules.spec.ts「restores cached modules and keeps the old plugin when replacement import fails」「rejects failed replacement activation and restores the prior plugin」「reports the original replacement failure when restoring the old plugin also fails」
 - **处置**：可改形态——回滚 = 保留旧 artifact 与旧 fiber；码框是可选的诊断渲染；esbuild 类型不再出现在 Rust 侧。
 - **边界**：回滚里的二次失败只 warn、不覆盖原始错误；vendor 版只还原模块缓存，把旧插件装回去是 dsh 侧补的。
-- **基线 / 里程碑**：生命周期 / M3
+- **基线 / 里程碑**：生命周期 / M3（已落）
 
 #### O1 · logger-console 的 ConsoleExporter
 
@@ -432,7 +432,7 @@
 - **测试**：无专门 spec（缺口，见 §7）
 - **处置**：可改形态——一个 console exporter 加结构化字段；「浏览器降级」在 Rust 侧不是运行时分支，而是外壳的呈现选择（Host Ports）。
 - **边界**：浏览器差异是构建期双入口（B4），代码里没有运行时探测；message.type 必须是四级之一（用 type[0] 当前缀）。
-- **基线 / 里程碑**：effect / M3
+- **基线 / 里程碑**：effect / M3（已落）
 
 ### D. 平台与打包（Node / npm / 构建）
 
@@ -561,7 +561,7 @@ wiki/decisions.md 的 D9–D13 已全部由人签认（2026-12-17）：D9 不做
 ## 7. 缺口与未覆盖范围
 
 1. **未通读的包**：cosmokit、schemastery、http、element、fetch-file、im（按 issue 范围只读七个包）。凡涉及它们的条目只引用 `vendor/README.md` 的摘要（P8 的 deepEqual / volatile、P14–P18），没有逐符号登记。
-2. **测试缺口**：K13（Logger）、O1（logger-console）、L4（entry 级 isolate / intercept）在 dsh 的框架 spec 里没有直接用例；K13 与 O1 只有间接断言（exporter 数量）。这三处进基线时要新写用例。
+2. **测试缺口**：K13（Logger）、O1（logger-console）、L4（entry 级 isolate / intercept）在 dsh 的框架 spec 里没有直接用例；K13 与 O1 只有间接断言（exporter 数量）。这三处**已按 U1 口径判**：K13 / O1 的行为项与编号用例见 §9，L4 见 M2 的 entry 级 isolate / intercept 用例；本节只记「上游没有直接 spec」这一事实。T1 / T2（timer）有 `scripts/cordis-timer.spec.ts` 的 4 条直接用例（**按 `it` 块计**：interval 并发读按序 1 条、settle 的 `%s` 参数化 3 条（return / throw / dispose）、throttle 的 `noTrailing=%s` 参数化 2 条（true / false）、debounce 惰性 1 条 —— `it.each` 展开后是 **7 条执行用例**），Rust 侧按 U1 口径拆成行为项 + 编号用例，见 §9。
 3. **HMR 的两层**：`vendor/hmr` 是通用监听与重载，配置文件的精确监听（watchConfig / findWatchRoot）在 `packages/boot/hmr/src/watch-config.ts`，不在七个包内；本页把 H1 记为「可改形态」，但精确监听那条链路（别名折叠、串行刷新、释放时等 running）没有逐条登记。
 4. **`docs/test-baseline.md` 的产出不在本账本内**：本页只给集合（§4）。
 5. **未执行任何 JS 测试**：本页是静态源码加文档分析；没有跑 dsh 的 vitest，也没有运行任何插件。
@@ -607,7 +607,7 @@ git -C /tmp/dsh rev-parse HEAD
 | `scripts/cordis-include-journal.spec.ts` | 10 | 文件赢冲突、未保存修改跨坏文件保留、patch 归属、文件驱动移除与排空、匿名 id 保留、跨树移动 |
 | `scripts/cordis-loader-rc9.spec.ts` | 7 | 选项校验先于改树、含 : 的 id、Include 位置报错、未知模块、YAML 1.2 core、非 mapping、未解析 alias |
 | `scripts/cordis-loader-resolve.spec.ts` | 5 | 项目 scope 独立与并发共享、相对/URL/builtin 保真、helper 被拒后重试 |
-| `scripts/cordis-timer.spec.ts` | 4 | interval 并发读按序、return/throw/dispose settle、throttle/debounce 释放后惰性 |
+| `scripts/cordis-timer.spec.ts` | 4（`it` 块；`it.each` 展开后 7 条执行用例） | interval 并发读按序、return/throw/dispose settle、throttle/debounce 释放后惰性 |
 | `scripts/cordis-vendor-hmr-include.spec.ts` | 1 | include 刷新拒绝被记录而非 unhandled |
 | `scripts/loader-config-diff.spec.ts` | 11 | volatile 字段跳过、对象默认值、父表达式、稀疏数组、递归 schema 保守比较 |
 | `scripts/loader-volatile-update.spec.ts` | 23 | 引用整体提交、非法候选保留、混更重挂、YAML 实文件回写、Group/Include 子项、通知隔离 |
@@ -624,3 +624,143 @@ git -C /tmp/dsh rev-parse HEAD
 
 未执行：没有跑 vitest 或任何 dsh 测试；node_modules 里不找源码（已按上面的方式复核过一台机器）。
 
+## 9. M3 行为项（编号用例）
+
+> **状态（2026-12-21，T8 收尾）**：M3 的 40 条行为项**已落**（本节各表即逐条落点；§2 索引表与 §3 的里程碑列已标 `M3（已落）`）。缺项判定由 `scripts/check-parity-items.sh` 做：从本节各组的 `<组>-B<n>` 行抽出全部编号，与 `crates/` 里的 `#[test]` 用例名做差集（映射「组小写 + `_b<n>_` 前缀」），差集非空即红；**豁免规则**：处置「不适用」且用例列为 `—` 的行（本节的 O1-B5 / O1-B6）没有用例，不算缺项。脚本已接进 CI 的 `lint` job；本期结果：40 条编号 / 38 条有具名用例 / 2 条豁免 / 缺项 0。库内 smoke（AC-01 / AC-14 / AC-15）在 `crates/cordis-runtime/tests/m3_smoke.rs`。
+>
+> 口径（方案 §1.3.1 的 U1 判法）：把账本条目的「dsh 行为」拆成**行为项**，每条一行、每行一个处置、至少一条具名用例；用例名带编号（`k13_b3_...`），编号对不上即判缺项。处置三类：**落地** = Rust 侧给出同语义的可观察结果；**形态替换** = 语义保留、机制不同（行里写清替换成什么）；**不适用** = JS / Node / 构建期细节（行里写清原因，不静默丢弃）。本节的各小节按条目组分开维护：K13 / O1 归 T1，T1 / T2 归 T2，L13 归 T3，H1–H3 归 T6，L5 / L6 归 T4。
+
+### K13 · Logger 服务与 exporter（7 条）
+
+| 编号 | 账本里的 dsh 行为 | 处置 | Rust 侧的可观察结果 | 用例 | 判法 |
+| --- | --- | --- | --- | --- | --- |
+| K13-B1 | `ctx.logger(name?)` 名字缺省取 intercept 的 name，再缺省 `hyphenate(fiber.name)` | 形态替换 | 名字由调用点给（`ctx.logger("x")`）；无参形态落成 `ctx.logger_auto()`，名字 = 该 fiber 的 name 经 hyphenate（小写 + 连字符，`MyWidget` → `my-widget`、`HTTPServer` → `http-server`）；intercept 的 name 不来（Rust 没有可调用服务的 intercept 元数据） | `k13_b1_logger_auto_uses_fiber_name` | 断言 `logger.name()` |
+| K13-B2 | `meta.fiber` 是 WeakRef（记录持有归属但不成环） | 不适用 + 替换 | JS 弱引用机制不移植（WeakRef 无对应物）；替换成记录上的 `fiber_uid`（数字身份，`message.fiber_uid == fiber.uid()`）+ exporter 由 effect 持有（fiber 释放即摘，见 K13-B5） | `k13_b2_message_carries_fiber_uid` | 断言 `message.fiber_uid == fiber.uid()` |
+| K13-B3 | 阈值优先级 `exporter.levels[name]` → `levels.default` → `logger.level` → `INFO`（默认吞 debug） | 落地 | 四级判（方案 §6.2）：出口按名 `exporter.levels.named[name]` → 出口默认 `exporter.levels.default` → 按名级别 `LoggerService::set_named_level(name, level)`（`logger.level` 的对位，D-M3-16）→ 全局阈值 `LoggerService::set_level`（缺省 INFO；由 `RuntimeConfig.log_level` 落下来，是扇出前的门，D-M3-04）。exporter 级只能更严或更宽地收它自己那一份，捞不回被全局门吞掉的记录 | `k13_b3_named_level_beats_exporter_default`、`runtime_config_log_level_reaches_the_exporter_and_history` | 四级各设一次（出口按名 / 出口默认 / 按名级别 / 全局），断言收到 / 吞掉的条数；另用 runtime 侧用例验 `RuntimeConfig.log_level` 真的落到全局门 |
+| K13-B4 | `Logger.format()` 处理 `%s/%d/%i/%f/%o/%O/%c/%C`、首参 Error 换 stack、按行按 `maxLength`（默认 10240）截断 | 形态替换 | 占位符不移植（Rust 用 `format_args!`，没有 JS printf）；`%o/%O` 换成结构化 Debug 渲染；`%c/%C`（CSS）**不适用**（Rust 侧没有浏览器样式）；**保留**：按行 `max_length` 折断（缺省 10240，超长行的残留进续行）、首参错误经 `Logger::error_with` 结构化成 `LogBody::Error { message, causes }`（正文 = 顶层消息 + 每层 `  caused by: <cause>`） | `k13_b4_content_is_truncated_per_line`、`k13_b4_error_body_carries_causes` | 断言截断后的行长与续行、断言 `LogBody::Error` 的 causes 与正文 |
+| K13-B5 | `LoggerService.exporter(exporter)` 是 effect、随 fiber 释放 | 落地 | `ctx.logger_service().exporter(&ctx, exporter)` 走调用方 fiber 的 `ctx.effect`（exporter 编号在注册门通过之后才分配）；卸载即摘表，`exporters_count()` 减一，此后这条出口一条也收不到；返回的 `Disposer` 也能手动摘；卸载期 / 已 dispose 的 fiber 上注册上抛 `lifecycle.inactive_effect` 且表不变 | `k13_b5_exporter_registration_is_an_effect`、`exporter_registration_is_rejected_after_dispose` | AC-05 的同一判定（计数 + 收到的条数）+ 失败路径（错误码与计数） |
+| K13-B6 | 构造自带 1000 条环形 buffer（只按 overflow 裁剪、不进 disposal 记录） | 落地 | `LoggerService::history(limit)` 取最近 `limit` 条（按发生顺序），容量 `capacity() == 1000`（`HISTORY_CAPACITY`），只按 overflow 裁剪、最旧先丢；`Message.seq` 只给过了全局阈值门的记录分配（被门拦掉的不占号，历史里的 `seq` 因此连续） | `k13_b6_history_keeps_the_last_1000_messages` | 发 1005 条，断言拿回 1000 条且 `seq` 连续（最旧 5 条被丢） |
+| K13-B7 | 单参 Error 沿 `cause` 递归、`AggregateError` 逐条打 | 形态替换 | `LogBody::Error { message, causes }`：`causes` 沿 `std::error::Error::source` 链逐层（由近到远）；`AggregateError` 无对应物，改为「多个 cause 平铺」 | `k13_b7_error_body_follows_the_source_chain` | 造两层 cause，断言 causes 长度与顺序 |
+
+### O1 · logger-console 的 ConsoleExporter（6 条）
+
+| 编号 | 账本里的 dsh 行为 | 处置 | Rust 侧的可观察结果 | 用例 | 判法 |
+| --- | --- | --- | --- | --- | --- |
+| O1-B1 | 构造时 `ctx.logger.exporter(this)` | 落地 | `ConsoleExporter` 两种用法：直接用 `LoggerService::exporter` 注册 / 装成插件（`ctx.plugin(ConsoleExporter::new(writer), config)`，`Plugin::apply` 里自己注册）；装成插件时注册随 entry 释放 | `o1_b1_console_exporter_registers_itself` | 断言 `exporters_count` 随 entry 装卸变化 |
+| O1-B2 | `render()` 拼 `[I]` 前缀、着色时间、`Logger.code` / `Logger.color` 的名字标签（`label.align = right` 走 padStart）、`Logger.format()` 结果与**续行缩进** | 落地 | `ConsoleExporter::render(&Message) -> String` / `render_with_previous(&Message, Option<u64>) -> String`（都是纯函数：不读不写内部状态，同一条消息连调两次结果相同）：`[E|W|I|D]`（级别首字母大写）+ 时间 `HH:MM:SS`（`show_time`）+ 名字标签（`width` / `margin` / `align`）+ 正文；续行缩进到正文起始列（ANSI 不计宽）；`colors = true` 时前缀（按级别上色）与时间用 ANSI 包裹 | `o1_b2_render_pivots_prefix_time_and_label`、`o1_b2_continuation_lines_are_indented` | AC-07 的同一判定（断言渲染后的整段文本） |
+| O1-B3 | `showDiff` 追加与上一条的间隔 | 落地 | 与上一条的时间差渲染（`+12ms`，取 `message.ts_millis` 与上一时间之差）：上一时间由 `render_with_previous` 显式传入（`render` 等价于没有上一条）；「上一条」的记账只在 `export` 里做（读 `last_ts` → 渲染 → 写回本条时间）；`show_diff = false` 不渲染；第一条没有上一条时不插 | `o1_b3_show_diff_renders_the_gap` | 两条消息间隔固定，断言文本（含 export 记账一路） |
+| O1-B4 | Config：`colors` / `maxLength` / `levels` / `showDiff` / `showTime` / `label{width,margin,align}` | 落地 | `ConsoleConfig` 同名同义（默认值见方案 §9.3：`false / 10240 / 空 / false / true / {0,0,left}`）；`Config::validate` / `to_raw` 的原始配置键与之一一对应；`max_length` 只在 `Message.content`（内核已按 10240 折断）之上再折小（有效折宽 = `min(10240, max_length)`，更大的值不产生额外效果），两处共用 `cordis_core::break_lines` | `o1_b4_config_switches_each_asserted`（另并入 O1-B2 / B3 的三条用例） | 每个开关各断言一次 |
+| O1-B5 | Node 入口把 o/O 换成 `util.inspect`、用 `supportsColor.stdout` 定 colors | 不适用 | JS 格式化器与终端探测是宿主环境的事（Rust 侧没有 `util.inspect`、不探测 tty）；颜色由宿主的 `ConsoleConfig.colors` 给 | — | 无（本行即原因） |
+| O1-B6 | 浏览器入口整体覆盖 `export()`、透传 args、不走 `render()`（构建期双入口，无运行时探测） | 不适用 | Rust 没有运行时分支 / 双入口：渲染由调用点选的 `Exporter` 决定；「浏览器降级」是外壳的呈现选择（O1 的边界原文） | — | 无（本行即原因） |
+
+### T1 · timer：timeout 与 interval（5 条）
+
+| 编号 | 账本里的 dsh 行为 | 处置 | Rust 侧的可观察结果 | 用例 | 判法 |
+| --- | --- | --- | --- | --- | --- |
+| T1-B1 | `TimerService` 的方法面（timeout / interval / throttle / debounce + `setTimeout` / `setInterval` 别名） | 落地（别名**不适用**，见本表下一行，D-M3-11） | `TimerService` 的方法面 `timeout_once` / `timeout` / `interval` / `interval_callback` / `debounce` / `throttle` / `ledger`（服务名 `timer`，从 `ctx.get(TIMER_KEY)` 或 `ctx.service("timer")` 取）；mixin 到 ctx 的 JS 形态换成服务面，调度挂在调用方给的 `Context` 的 fiber 上（注册即 effect） | `t1_b1_service_surface_and_no_deprecated_aliases` | 六个方法各真调一次 + 账本计数 + 一次真实触发 |
+| T1-B1（子项） | `setTimeout` / `setInterval` 是 @deprecated 别名 | 不适用 + 原因 | Rust 侧没有 JS profile 要兼容（D-M3-11），两个 deprecated 名字**不移植**：公开面（`crates/cordis-plugin-timer/src`）里不出现 `set_timeout` / `set_interval`，源码扫描即判 | `t1_b1_service_surface_and_no_deprecated_aliases` | 对 src 源文本的扫描断言（出现即红） |
+| T1-B2 | `timeout(cb, delay)` 返回 disposer；`timeout(delay)` 返回 Promise，owner 释放时 reject `Context has been disposed` | 落地 | 两个名字：`timeout(ctx, cb, delay) -> Scheduled`（`dispose()` 取消）与 `timeout_once(ctx, delay) -> impl Future<Output = Result<(), CordisError>>`；owner 释放 → `Err` 的 **code = `ErrorCode::TimerDisposed`（`timer.disposed`，§6.5 的加性变体，落在 `cordis-core` 的 `error.rs`）**、message = `context has been disposed`（**AC-02 的判定就是这一条**；`DISPOSED_CODE` 常量与该码字符串相等，用例里有相等断言） | `t1_b2_timeout_once_rejects_on_owner_disposal`、`t1_b2_timeout_handle_cancels`（手控时钟的确定性判定）；另有**真时钟面**的用例 `t1_b2_tokio_driver_fires_timeouts_and_honours_cancellation`（注入 T7 的 `TokioTimerDriver`：到点 `Ok`、回调一次、dispose 后不再触发、interval 至少一次 tick；见 `docs/test-baseline.md` §4.9） | AC-02：释放后读以 timer.disposed 完成、message 含判定文本、账本 pending 归零；句柄 dispose 后到点不回调 |
+| T1-B3 | `interval(cb, delay)` 返回 disposer | 落地 | `interval_callback(ctx, cb, delay) -> Scheduled`（同 B2 的句柄形态；JS 的两个 interval 是同一方法的两个重载，Rust 没有重载，回调形态与迭代形态 `interval` 各一个名字） | `t1_b3_interval_callback_stops_after_dispose` | tick 计数在 dispose 前后对比（2 → 2）、账本 pending 归零 |
+| T1-B4 | `interval(delay)` 返回 AsyncIterableIterator：pending 读排队、每 tick 完成一个、没有等待者的 tick 丢弃 | 落地 | `Interval::next() -> impl Future<Output = Result<Option<()>, CordisError>>` 的等待队列（§6.3 的排队语义：FIFO，每 tick 弹队首） | `t1_b4_interval_completes_one_read_per_tick`（**AC-03**） | 两个并发读 + 三个 tick：两个读各完成一次，第三个 tick 不补发（新读不因被丢的 tick 立刻完成） |
+| T1-B5 | `return()` / `throw()` / owner 释放 settle 所有 pending 读 | 落地 | `Interval::close()` 把挂着的读 settle 为 `Ok(None)`（迭代结束）、owner 释放 settle 为 `Err(timer.disposed)`（AC-02）；close 的 settle 不计入 `disposed_reads` | `t1_b5_close_settles_pending_reads`、`owner_release_settles_interval_reads_with_timer_disposed` | 三个读挂着，close 后全部完成；owner 释放后两个读各以 timer.disposed 完成且计 2 次 disposed_reads |
+
+### T2 · timer：debounce / throttle 与释放后惰性（5 条）
+
+| 编号 | 账本里的 dsh 行为 | 处置 | Rust 侧的可观察结果 | 用例 | 判法 |
+| --- | --- | --- | --- | --- | --- |
+| T2-B1 | `_schedule(label, trigger)` 维护 `isDisposed` 与 effect 清理 | 落地 | `Scheduled::is_disposed()` + 一条 `ctx.effect`（注册即 effect）；释放顺序固定为「**先置 disposed，再取消**」：取消那一刻句柄已经 disposed（§8.1 的释放路径） | `t2_b1_disposal_flag_is_set_before_cancel` | 探针驱动在 cancel 里读句柄的 `is_disposed()`，断言为真；释放后账本 pending 为 0 |
+| T2-B2 | 释放后调用 wrapper 静默 no-op、不抛错 | 落地 | 包装入口（`Scheduled::trigger`）先看 `is_disposed`：为真静默返回，不抛错、不查驱动 | `t2_b2_wrappers_are_inert_after_owner_disposal`（**AC-04**） | 回调 0 次、无错误、释放后的 trigger 既不排期也不动账本 |
+| T2-B3 | `throttle(cb, delay, noTrailing?)` 用 `lastCall` 算 remaining，`noTrailing` 丢弃延迟调用 | 落地 | `throttle(ctx, cb, delay, no_trailing) -> Scheduled`；remaining = `last_call + delay - now()`（§6.3）；`no_trailing` 为真丢尾调用，为假把尾调用排到 `last_call + delay` | `t2_b3_throttle_drops_the_trailing_call_when_asked` | 两次触发 + 尾调用断言（真 / 假两支各判一次，含排期时刻 `last_call + delay`） |
+| T2-B4 | `debounce(cb, delay)` 每次 clearTimeout 再重排 | 落地 | `debounce(ctx, cb, delay) -> Scheduled`：每次触发先取消旧调度再排新的；注册时不排期（第一次触发才排） | `t2_b4_debounce_restarts_the_window` | 连续三次触发只回调一次（含「重排后旧到期时刻不再回调」） |
+| T2-B5 | 返回 `Scheduled<F>`（带 `dispose()`）、不转发 callback 返回值 | 落地 | `Scheduled` 没有返回值通道：回调形态接受 `FnMut() -> R`，返回值在内部丢掉，`trigger()` 的返回类型是 `()`（类型层）；`dispose()` 幂等（第二次起不动表、不查驱动） | `t2_b5_scheduled_does_not_forward_callback_outputs` | 回调带返回值（7u32，无处可去）、`let out: () = handle.trigger()`；dispose 两次账本不变 |
+
+### timer 的失败路径（方案 §8.1 的表，逐行有具名用例）
+
+| 场景 | 期望 | 用例 |
+| --- | --- | --- |
+| `driver.schedule` 失败 | 错误原样上抛（code / message / details 不丢）、不建表项、不注册 effect；`timeout_once` 经 future 上报同一个错误 | `schedule_failure_is_returned_as_is_without_a_table_entry` |
+| 驱动回调来的 `ScheduleId` 已被取消 / 不在表里 | 静默丢（幂等，取消与触发的竞争安全） | `callbacks_for_unknown_or_cancelled_ids_are_dropped_silently` |
+| 回调 panic | `catch_unwind` 兜住 → 记一条 `timer` warn → interval 继续排下一 tick | `a_panicking_callback_is_contained_and_the_interval_keeps_ticking` |
+| 卸载期再注册（`ctx.effect` 拒绝） | 原样上抛 `lifecycle.inactive_effect`，刚排的期回滚掉 | `registration_after_unload_raises_inactive_effect` |
+| 到期时刻已过（时钟快进多格） | 只触发一次（不追补），`fired` 每条计 1 | `a_passed_deadline_fires_once_without_catch_up` |
+| 回调里 dispose 自己 | 先摘表再执行 → 不重入双执行、不再排下一 tick | `a_callback_can_dispose_its_own_handle_without_double_firing` |
+| 插件卸载（`timer.sink` 的 effect 清理） | 还挂着的调度按释放路径收干净、账本 pending 归零、服务关门口（后续注册以 `timer.disposed` 失败） | `unloading_the_timer_plugin_settles_everything_and_closes_the_service` |
+| 驱动在 `schedule` 返回前就同步调 sink（违约，契约见 `TimerDriver::schedule`） | 那个 id 按「不在表里」丢弃；那一次 arming 被拒绝提交（不留孤儿）并把 id 在驱动那边取消；之后槽位照常可用 | `a_driver_that_fires_before_schedule_returns_loses_that_tick_without_leaving_an_orphan` |
+| 真时钟（非手控）的等价面 | 只判结果不判时刻：`timeout_once` 到点完成、`interval.next()` 被下一个 tick 完成、close / 释放后该 settle 的都 settle | `realtime_driver_fires_timeout_and_interval_without_a_manual_clock`（`tests/realtime.rs`） |
+
+**timer 组的用例文件**：`crates/cordis-plugin-timer/tests/timer.rs`（27 条：T1 / T2 十条编号 + AC + §8.1 失败路径 + 结构评审第 3 / 4 轮的 8 条回归用例）与 `crates/cordis-plugin-timer/tests/realtime.rs`（1 条真时钟等价用例）。
+
+**结构评审（第 3 / 4 轮）补的回归用例**（都不改 T1 / T2 十条编号用例的判定）：
+
+| 场景 | 期望 | 用例 |
+| --- | --- | --- |
+| 驱动在 cancel / schedule 里**同步回调进服务**（debounce / throttle 的 trigger 路径重入） | 不撞 `RefCell` 借用（"不持 state 借用跨用户代码"）、重入回调不进账本、窗口到点只回调一次 | `a_driver_that_reenters_the_service_during_cancel_and_schedule_does_not_panic` |
+| 驱动在 cancel 里重入时走 dispose 路径 | 取消后迟到的回调静默丢、pending 归零 | `a_dispose_with_a_reentrant_driver_cancel_does_not_panic` |
+| 一次性调度到点 | effect 节点与表项一起被摘（长命 fiber 上不累积 effect） | `a_fired_one_shot_releases_its_effect` |
+| 丢掉未完成的 `next()` future | 死格被下一个 tick 跳过，不占 tick | `a_dropped_read_is_skipped_by_the_next_tick` |
+| `delay = u64::MAX` | 饱和算术：debug 不 panic、release 不回绕，到期时刻停在 `u64::MAX` | `huge_delays_saturate_instead_of_overflowing` |
+| 驱动违约在 `schedule` 返回前同步 fire 新 id（第 4 轮 N1） | 那 tick 丢；arming 被拒绝提交（不留孤儿）并把 id 在驱动那边取消；之后槽位照常可用 | `a_driver_that_fires_before_schedule_returns_loses_that_tick_without_leaving_an_orphan` |
+| `disposed_reads` 的口径（第 4 轮 N2） | 只计还活着的读（调用方已丢掉的格子不计，与 `pop_live_waiter` 同口径） | `disposed_reads_counts_only_reads_that_were_still_awaited` |
+| throttle 立即回调里重入 trigger 自己（第 4 轮 N4） | 重入那次拿不到回调 → 不记 fired（不出现「记了数却没调」） | `a_throttle_callback_that_retriggers_itself_does_not_count_a_fired_that_was_not_called` |
+
+
+### H1 · HMR：文件监听、debounce 与就绪语义（5 条）
+
+> 落点：`cordis-plugin-hmr`（API-29，M3 / T6），用例在 `crates/cordis-plugin-hmr/tests/h1.rs`。
+
+| 编号 | 账本里的 dsh 行为 | 处置 | Rust 侧的可观察结果 | 用例 | 判法 |
+| --- | --- | --- | --- | --- | --- |
+| H1-B1 | 构造校验 `ctx.loader.internal`（缺失提示 `--expose-internals is required for HMR service`） | 形态替换 | 换成 `HmrPlugin::inject() = Inject::of(&["loader", "timer"])`：缺任一个 fiber 停 `Pending`，依赖就绪后按 M1 的注入语义自动激活（Rust 没有 Node internals 这回事）；`apply` 里取不到服务按 `internal` 上抛（inject 保证走不到） | `h1_b1_hmr_stays_pending_without_loader` | 缺 loader 与缺 timer 各判一次：entry 停在 `Pending`、没起监听；补上后自动激活（`Active`）并起监听 |
+| H1-B2 | `watch(root, {cwd: realpath(base), ignored, ignoreInitial: true})`；`change` 进 `ctx.debounce(partialReload, 100)` | 落地 | `WatchDriver::watch(WatchRequest { roots, ignored, ignore_initial: true }, sink)` + `timer.debounce`（复用 timer 插件）；`root = ["."]` 相对 loader 的 `base_url` 解析（`resolve_relative`）；忽略规则由注入的驱动匹配（U-M3-02：hmr 只把列表原样传）；同一路径在窗口内的多次事件合并成一次、窗口结束只处理一次（`queue_path` 去重 + 批次串行） | `h1_b2_events_are_debounced_through_the_timer`（手控驱动的收敛判定）；另有**真驱动**的用例 `h1_b2_std_watch_driver_honours_roots_ignored_and_ignore_initial`（注入 T7 的 `StdWatchDriver`：roots / ignored / ignore_initial 三个参数在真监听上都成立；见 `docs/test-baseline.md` §4.9） | 断言请求三字段（`roots = ["/proj"]` / `ignored = ["**/node_modules", "**/.git"]` / `ignore_initial = true`）+ 默认 100ms 窗口（`scheduled_at`）；三次事件只产生 1 条 `hmr/change`、1 个批次、装载次数只 +1 |
+| H1-B3 | `ready` 之前 error reject、之后只 warn | 落地 | `watch()` 返回 `Err(WatchError)` → `apply` 以 `hmr.watch` 上抛（message / details 带监听根与 cause，fiber `Failed`）；`watch()` 返回后的错误（事件处理路径上的失败：未归属 / 不可替换 / 配置刷新失败 / 批次起不来）只记 `hmr` 门面的 warn，hmr 自己保持 `Active`、批次照常收尾（`WatchDriver` 的失败面只有 `watch()` 的返回值，所以「返回后的错误」在 Rust 侧就是事件处理路径上的失败） | `h1_b3_errors_before_ready_fail_and_after_warn` | 就绪前：fiber `Failed` + code `hmr.watch` + details 含监听根、warn 0 条；就绪后：只 1 条 warn、0 条 error、hmr 仍 `Active`、批次照常发 `hmr/reload`（空载荷） |
+| H1-B4 | 只有 `partialReload` 成功才清 `stashed` | 形态替换 | 没有模块缓存可 stash：对应物是「上一次成功应用的产物身份」（hmr 的进程内表 name → `ArtifactId`）；失败的替换不更新它，`ReloadRecord.artifact` 保持旧值；同一路径再变时身份仍对不上 ⇒ 仍按旧身份判定「产物换了」并重试；**没有更早的成功身份**（这个 name 从没成功应用过）时 `ReloadRecord.artifact` 记这次尝试的那一个（失败记录不是「成功身份」） | `h1_b4_failed_reload_keeps_the_last_artifact` | v1 成功 → 身份 v1；v2 激活失败（`RolledBack`）后 `record.artifact` 仍是 v1；同一路径再变仍重试（坏产物装载 2 次），身份没被污染 |
+| H1-B5 | 服务释放先 `watcher.close()`；`Hmr.Config` 默认 `root = [.]` / `debounce = 100` / `ignored` 含 `**/node_modules` | 落地 | cleanup 第一件事是 `WatchHandle::close`：`hmr.watch` 这条 effect 注册在 timer 的 debounce 之后，fiber 按 LIFO 清理时排最前；默认值 `root = ["."]` / `debounce_ms = 100` / `ignored = ["**/node_modules", "**/.git"]`（`HmrConfig::default` / `Config::validate` / `to_raw`） | `h1_b5_release_closes_the_watcher_first`、`h1_b5_default_config_matches` | fiber 释放后 `closed()` 为真、debounce 调度清空、事件不再投递；`hmr.watch` 是 fiber effect 列表的最后一条；默认值与 `validate` / `to_raw` 断言 |
+
+> **AC-11**：`ac11_initial_files_are_not_treated_as_changes`（`ignore_initial = true`：挂上监听前的既有文件不当作变更、启动期 0 次重载；`ManualWatchDriver` 在 `ignore_initial = false` 时补投 Added —— 让这个标志有可观察的差异）。
+
+### H2 · HMR：模块分类与受影响 entry 重载（5 条）
+
+> 落点：`cordis-plugin-hmr`（API-29，M3 / T6），用例在 `crates/cordis-plugin-hmr/tests/h2.rs`。
+
+| 编号 | 账本里的 dsh 行为 | 处置 | Rust 侧的可观察结果 | 用例 | 判法 |
+| --- | --- | --- | --- | --- | --- |
+| H2-B1 | `analyzeChanges()` 以 `stashed` 与 `externals` 为种子沿 `getLinked(url)` 求闭包，得 accepted / declined，跳过 `node:` 与 `/node_modules/` | 形态替换 | 闭包由宿主的 `ArtifactIndex::owners(path)` 给（D-M3-08：Tier 1 没有模块图）；hmr 只做 name → entry id 的映射（`loader.snapshot()` 按 `name` 过滤）；忽略规则由注入的驱动按 `WatchRequest.ignored` 匹配（U-M3-02）；`node:` 概念不存在 | `h2_b1_artifacts_map_a_path_to_affected_names`（**AC-08**） | 三行装配投一次事件 → 只有受影响的那一行装载次数 +1、另两行不动；启动后不动文件时重载 0 次；`hmr/change`（`PathBuf`）先于 `hmr/reload`（1 条 `Applied` 记录）到达 |
+| H2-B2 | `partialReload()` 以 Loader entry 为原子重载单元 | 落地 | `EntryTree::reload_entry(id)`（API-26）；一条 name 命中多条 entry 时按 `loader.snapshot()` 逐条重载（每条一条 `ReloadRecord`） | `h2_b2_reload_unit_is_the_entry` | 两条同 name 的 entry 各自重装一次（装载次数 2 → 4、两条记录、`entry_id` 为 `d1` / `d2`）、都 `Active` |
+| H2-B3 | 命中 `externals` 时 `loader.exit()` 让宿主重启 | 形态替换 | 不自退进程（进程退出由宿主决定）：`replaceable = false` 的产物只记一条 `hmr` warn（提示 `host restart required`）、不重载、不产生 `ReloadRecord`（§8.4 的表 / D-M3-09） | `h2_b3_externals_ask_the_host_to_restart` | warn 文本含 `restart` 与插件名、装载次数不变、`hmr/reload` 载荷为空、hmr fiber 仍 `Active`（没自退）（方案 §10.1 该行待勘误） |
+| H2-B4 | 收尾 `ctx.emit(hmr/reload, reloads)`；事件契约 `hmr/change(url)` 与 `hmr/reload(Map<Plugin, Reload>)` | 落地（载荷形状换） | `hmr/change` 载荷 `PathBuf`（收敛结束后、分类之前逐条发，同一路径在窗口内合并）；`hmr/reload` 载荷 `Vec<ReloadRecord>`（**一个批次只发一次**，批次结束时发；只有配置通道 / 未归属 / 不可替换的批次是空表）；监听者抛错只记一条 `hmr` warn | `h2_b4_batch_emits_one_reload_event` | 窗口内两条路径 → 2 条 `hmr/change` 先到、1 条 `hmr/reload` 后到、载荷 2 条记录；顺序表 `change:a → change:b → reload:2` |
+| H2-B5 | 边界：框架模块不算变更；disposed 子实例交给替换它的父；不在 loader 下的插件不重载（`unmanaged-plugin`） | 落地 | 路径不在 `ArtifactIndex` 里 → warn「unowned change」忽略；`replaceable = false` → warn 不重载（D-M3-09）；命中 entry 的观察态是 `Disabled`（或 fiber `Disposed`）→ warn 跳过、重载 0 次；都不产生 `ReloadRecord` | `h2_b5_unmanaged_and_non_replaceable_changes_only_warn` | 三条路各一条 warn（`unowned` / `not replaceable` / `disabled`）、装载次数不变、三个批次载荷都空、共 0 条记录 |
+
+> **配置通道（D-M3-10）**：`config_changes_refresh_the_include_and_produce_no_reload_record` —— 路径 = 根文件或任一 include 文件（`Include::filename()`）→ 调现成的 `Include::refresh()`（M2 的语义）、**不产生 `ReloadRecord`**；`hmr/change` 照发、`hmr/reload` 载荷为空、树按 M2 的重挂路径更新。找不到 include 实例的根文件变更只 warn（没有可刷新的载体）。
+
+### H3 · HMR：失败回滚与构建错误展示（4 条）
+
+> 落点：`cordis-plugin-hmr`（API-29，M3 / T6），用例在 `crates/cordis-plugin-hmr/tests/h3.rs`。
+
+| 编号 | 账本里的 dsh 行为 | 处置 | Rust 侧的可观察结果 | 用例 | 判法 |
+| --- | --- | --- | --- | --- | --- |
+| H3-B1 | `partialReload()` 开头 `rollback = evict(accepted)` 备份并清 ESM / CJS 模块缓存 | 形态替换 | 没有模块缓存：对应物是「换产物前先取 `entry.current_factory()` 记下旧工厂」+ 取产物失败时不碰旧 fiber（§8.4 路径 A） | `h3_b1_artifact_failure_leaves_the_old_instance_alone` | **AC-09 的一半**：取产物失败 → 旧行装载次数不变、fiber 仍是同一份且 `Active`、观察态 `Active` |
+| H3-B2 | `import` 失败走 `handleError()` 加 `rollback` 返回 | 落地（形态替换为路径 A） | `hmr.artifact` 错误（带 `entry_id` / `name` / `artifact` / `cause`）+ `Failed` 记账；旧实例不动、上一次成功应用的产物身份不更新 | `h3_b2_missing_artifact_reports_and_keeps_old` | v1 成功后再让 v2 缺产物：`outcome = Failed`、`error.code = hmr.artifact`、`record.artifact` 仍是 v1、装载次数不变、fiber 同一份 `Active` |
+| H3-B3 | 激活失败走 `rollback`：按 attempts 逐个 `registry.delete` 新 plugin、再装回旧 plugin 并重抛 | 落地（路径 B） | 激活失败（`outcome.to = Failed`）→ `hmr.reload`（带 entry id 与 name；entry 有源位置时 `details` 带 `location=file:line:col`）→ 用**换产物前记下的旧工厂** `reload_entry_with(id, 旧工厂)` 装回（不重新解析名字，D-M3-17）→ 成功 `RolledBack`（error = 原始、warnings 空）/ 失败 `RestoreFailed`（error = 第一次、warnings 一条二次失败）；树里不留「无 fiber 且非 disabled」的半卸载状态 | `h3_b3_activation_failure_restores_the_prior_plugin`（**AC-09**）、`h3_b3_restore_failure_reports_the_original_error`（**AC-10**） | AC-09：装回后同名同配置（`options().config()` 与装回实例拿到的 config 都是同一份）的实例 `Active`、旧工厂装载次数 +1、`warnings` 空；AC-10：`error.code = hmr.reload` 且 `error` 只含第一次失败的原因、`warnings` 恰 1 条含二次失败原因、该 entry 停在 `Failed`（有 fiber 句柄） |
+| H3-B4 | `handleError()` 用 `isBuildFailure()`（esbuild 的 `errors[].text`）识别构建错误，有 `location` 时用 `@babel/code-frame` 打码框，否则只 warn | 形态替换 | esbuild / 码框都不存在：错误有 location（`EntrySnapshot::source`，loader 的 `Locate` 接缝给 `file:line:col`）就写进 `CordisError.details` 的 `location=file:line:col`，没有就只记一条 `hmr` warn、`details` 不加 location | `h3_b4_location_is_reported_without_a_code_frame` | 有源位置的 entry：`details` 含 `/proj/cordis.yaml:7:3`；没有的：`details` 无 `location=` 且有一条 warn（`no source location`） |
+
+> **失败路径（§8.4 的表）逐行落点**：产物没换（同一 name 的产物身份与上一次成功应用的一样）→ 不重装、不发记录；取产物失败 → `Failed` + `hmr.artifact`、旧实例 `Active`（`h3_b1_*` / `h3_b2_*`）；激活失败装回成功 → `RolledBack`（error = 原始、warnings 空，`h3_b3_activation_failure_restores_the_prior_plugin`）；装回也失败 → `RestoreFailed`（error = 第一次、warnings 一条，`h3_b3_restore_failure_reports_the_original_error`）；`replaceable = false` → 不产生记录只 warn（`h2_b3_*` / `h2_b5_*`）；树里不留半卸载状态（`h3_b1_*` / `h3_b3_*` 断言 `entry.fiber().is_some()` 与 `EntrySnapshot::phase()`）。
+
+> **路径 A / B 的判定（M1 的修正）**：不看 `outcome.to`（loader 的 `ReloadOutcome` 在「重装前该 entry 已是 `Failed`」的行上分不出取产物失败与激活失败，两者都是 `to = Failed`）。先按 loader 的**同一个入口 + 同一棵树**（`EntryTree::import`，用在 `entry.tree()` 上 —— `reload_entry` → `Entry::resolve_factory` 用的就是这棵树；include 子树的行按自己的 base 解析相对 / 作用域敏感名字，根行等价于根树；N1）探「产物取不取得到」：取不到 → 路径 A（不调 `reload_entry`、entry 一个字段都不动、`Failed` + `hmr.artifact`）；取得到之后 `reload_entry` 还报错才是路径 B（`hmr.reload` + 装回）。回归用例：`h3_artifact_failure_on_a_failed_entry_reports_hmr_artifact`（① 首装就失败的行 ② `RestoreFailed` 之后，两条前置状态各判一次）。另一条回归：`include_subtree_entry_resolves_its_artifact_against_its_own_tree`（include 子树里用相对 name 的行：只登记子树 base 解析出的绝对名，拿根树探会误走路径 A —— 用例断言照常 `Applied`、0 条 `hmr` error）。
+
+> **`reload_entry` 返回 `Err(TreeError)`**（entry 没了 / 树释放 / 非插件错误）：**透传 `TreeError::code()`** 记 `Failed`、不试装回（§8.4 的两路都不含这一类；契约 API-29 明写这一行）。
+
+> **两处已知边界（N3 / N4 / N5）**：① 产物探测与 `reload_entry` 各解析一次名字（宿主自备的 `PluginResolver` 应缓存 `resolve` 成功结果，或接受每次变更被问两次 —— 缓存只是 `StaticResolver` 的性质，不是 `PluginResolver` 的契约）；② 批次 panic 被收下后那一批只有 `hmr/change`、没有 `hmr/reload`（按 §8.3 第 6 步等 `hmr/reload` 的宿主在这一批上等不到）；③ 没有执行器的裸 `Context::root()` 上 worker 停在 effect 节点、`Context` 强持 `FiberCell` 成环，fiber 句柄丢光也不释放（正常用法须注入执行器）。三条都写进契约 API-29 的已知边界。
+
+> **批次 worker（m1 / m2 的修正）**：一条常驻的 `hmr.batch` effect（节点数恒为 1，不随批次数累积）串行消费收敛后的窗口；上一批没跑完时新窗口先排队。每一批经 `catch_unwind` 包住 —— 某一批 panic 只丢那一批并记一条 `hmr` error，worker 继续消费后面的窗口（不出现「表面 `Active` 却永久不重载」）。回归用例：`a_panicking_batch_is_contained_and_the_next_window_still_reloads`（`crates/cordis-plugin-hmr/tests/h2.rs`，同时断言批次数不增加 effect 节点）。
+
+### L13 · --dump-config 组合等价物（3 条）
+
+> 落点：`cordis_loader::compose`（API-27，M3 / T3），用例在 `crates/cordis-loader/tests/compose.rs`。命令行与 `--dump-config` 本身**不移植**（D14）；这一组的库级出口就是「不启动树输出生效配置」。
+
+| 编号 | 账本里的 dsh 行为 | 处置 | Rust 侧的可观察结果 | 用例 | 判法 |
+| --- | --- | --- | --- | --- | --- |
+| L13-B1 | 组合算法唯一一份（P5 把 `applyPatches` 以 `applyEntryPatches` 导出，dump 与 mount 走同一条路径） | 落地 | `compose_entry` 直接调 M2 已交付的那一批函数：解析 / 形状走 `include::parse_entry_file`（与 Include 读链**同一份外壳**）、选项校验走 `validate_options`、patch 层叠走 `apply_patches`（L13 的 `apply_entry_patches` 是它的再导出）、id 分配走 `ensure_ids` / `ensure_insert_ids`、group 子项读 `group_children`、include 行的配置读 `IncludeConfig::validate`；本模块不写第二份 patch 层叠 | `l13_b1_compose_reuses_the_single_patch_algorithm` | 源码断言（compose 里没有 `fn apply_patches`、`patch.rs` 只有一处定义、`parse_entry_file` 只有一处定义且 Include 的 `parse_content` 委派给它）+ 行为断言（compose 的 `config` 与手工跑一遍同一套函数逐值相等） |
+| L13-B2 | 「不启动树就能看到生效配置」；输出不承诺字节稳定，但必须与 mount 结果一致 | 落地 | `compose_entry(store, base, root) -> Result<Composition, ComposeError>`：不建 `Context`、不 spawn fiber、不 resolve 名字、只调 `FileStore::read`；`Composition { entries, root, files, warnings }` 的 `entries` 前序打平、`id` 用与挂载树 `EntryTree::SEP` 同一套拼接规则（只有跨 include 子树边界才加前缀）、`config` 是该 include 的 patch 层按序叠完的生效值、`disabled` 沿父链求或；与 `tree.create` → `tree.entries()` 的**对拍**就是判据（AC-12），fixture 全用显式 id | `l13_b2_composition_matches_the_mounted_tree`、`compose_only_reads_through_the_file_store_and_resolves_nothing`、`compose_is_idempotent_apart_from_anonymous_ids`、`compose_output_shape_matches_the_model`、`compose_rejects_a_row_whose_id_is_its_own_ancestor`、`compose_does_not_expand_a_disabled_include_row` | AC-12：按 id 建表比 `(id, name, config, disabled)` 四列逐项相等（patch 插入的行 / include 里的行 / group 子行都在表上）；另断言只读（写次数 0）、幂等、输出形状与 `origin` 三支 |
+| L13-B3 | dsh 的 dump 原样输出 `!!js` 节点并附 `# == 来源注释` | 落地（D9） | 不做表达式：遇 `!!js` **返回 `Err`**（`ComposeError { code: config.expression_unsupported, path, location, issues }`，`location` 是 1 基行列），**不返回 `Composition`**；来源标注用 `ComposedEntry.origin`（`EntryOrigin::{File, Patch{index}, Embedded{index, key}}`），不进输出文本 | `l13_b3_expression_is_rejected_with_a_location` | AC-13：码 + `path` + `location` 行列 + 「没有产出结果」（走 `Result` 的 `Err` 支） |
+
+> 已知边界（D-M3-13）：**匿名行的 id 由导出期分配**（`ensure_ids`），与挂载期的 `AnonymousIds` 复用表不保证相同 —— 这类行进 `Composition.warnings`（`assigned at export time`），AC-12 的 fixture 只用显式 id。递归只认 `cordis:include` 这一个名字（D-M3-12：导出不调 `PluginResolver`）；include 递归成环 → `loader.compose_cycle`（M3 的加性错误码）。树侧的「一行的局部 id 撞上自己的祖先 group 行」这条拒绝条件也复刻了（`is_own_ancestor` → 挂载报 `TreeError::AlreadyExists`、导出报 `loader.entry_invalid`）；`ComposeError` 不另开 `stage` 字段，机读的 `stage` 写在 `issues` 每条前面的 `stage=read:` / `stage=parse:` / `stage=validate:`。**生效 disabled 的 `cordis:include` 行不递归**（挂载侧那条 entry 的载体插件不被装配 —— `Entry::init` 先看 `disabled()` —— 所以它不读文件、不建子树）：导出照样不读、不展开，那一行自己仍在表里且 `disabled = true`，它文件里的行一行都不在 `entries` 里、那个文件也不进 `files`、它的 `patches` 不跑（没有未命中告警）；「沿父链 disabled」（include 行挂在一个被 disable 的 group 下面）同样算。对拍的 fixture 含这一条形状（`loader:offinc`）。

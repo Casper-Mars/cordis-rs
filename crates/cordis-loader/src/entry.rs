@@ -28,6 +28,11 @@
 //!   `equal_except_volatile` 成立）→ 只落 raw、`Entry::commit_volatile` 提交引用（K11 三条硬
 //!   规则）不重挂；其余走 `loader/partial-dispose` + `loader/patch-context`（换父指针 / 换覆盖表 /
 //!   按需刷依赖）再 `fiber.update(config, no_save)`；没有 fiber 走 `init`。
+//! - **重装入口**（API-26；D-M3-07 / D-M3-17）：`Entry::reload` 用当前选项把一条 entry 重挂一次
+//!   （`EntryTree::reload_entry` / `reload_entry_with` 转发到它）：取产物 → 发
+//!   `loader/partial-dispose`（`active = true`）→ 摘根 fiber 句柄再停掉旧实例 → 走 [`Entry::update`]
+//!   第 7 步那同一个 `Entry::init`（把这个工厂传进去）→ 等新实例收敛；[`Entry::current_factory`]
+//!   读回当前实例用的那个工厂。
 //! - **配置值校验错误的源位置**（[`Entry::trace_validation`]）：`invalid config:` 标题 + 点分路径 +
 //!   `file:line:col`（位置经 `set_entry_source` 接缝）；没有源位置时原样返回。
 //!
@@ -53,8 +58,9 @@ use crate::events;
 use crate::group::group_children;
 use crate::isolation::{self, RealmSlot, Realms};
 use crate::locate::Locate;
-use crate::resolve::ResolveError;
-use crate::tree::{EntryGroup, EntryTree, TreeError};
+use crate::observer::EntryPhase;
+use crate::resolve::{PluginFactory, ResolveError};
+use crate::tree::{EntryGroup, EntryTree, ReloadOutcome, TreeError};
 use crate::value::{ConfigObject, ConfigValue};
 use crate::yaml::{PathSeg, SourceLocation};
 
@@ -651,7 +657,8 @@ fn check_field(
 /// `EntryTree::new` 回填）；`ctx` 是带 [`ENTRY_KEY`] 注解的 entry 上下文；`scope_cell` 是
 /// 挂在该节点上的覆盖板（isolate / intercept 两张表 + 父覆盖，API-20）；`realms` 是当前所在树的
 /// 共享 realm 登记表（`GlobalRealm` 的引用与回收；跨树移动时由 `transfer_realms` 换到目标树的），
-/// `realm_slots` 是这条 entry 自己的 realm 归属。
+/// `realm_slots` 是这条 entry 自己的 realm 归属；`factory` 是「上次 spawn 出实例用的那个工厂」
+/// （API-26 / D-M3-17 的那一份额外引用，[`Entry::current_factory`] 读它）。
 pub struct Entry {
     ctx: Context,
     options: RefCell<EntryOptions>,
@@ -663,6 +670,7 @@ pub struct Entry {
     realms: RefCell<Rc<Realms>>,
     realm_slots: RefCell<BTreeMap<String, RealmSlot>>,
     error: RefCell<Option<CordisError>>,
+    factory: RefCell<Option<Rc<dyn PluginFactory>>>,
 }
 
 impl fmt::Debug for Entry {
@@ -702,6 +710,7 @@ impl Entry {
                 realms: RefCell::new(realms),
                 realm_slots: RefCell::new(BTreeMap::new()),
                 error: RefCell::new(None),
+                factory: RefCell::new(None),
             }
         });
         // `loader/entry-init`（§7.2）：Entry 构造、fiber 未建时 emit（全上下文）。
@@ -776,9 +785,27 @@ impl Entry {
         self.error.borrow().clone()
     }
 
+    /// 重装前这条 entry 的失败原因（观察面 `EntrySnapshot.error` 的 `CordisError` 形态）：entry 侧
+    /// 的导入 / 启动失败优先，其次 fiber 的最后一次失败（`Entry::last_error` 不抹旧值直到成功）。
+    fn last_failure(&self) -> Option<CordisError> {
+        self.last_error()
+            .or_else(|| self.fiber().and_then(|fiber| fiber.error()))
+    }
+
     /// 最近一次失败的错误码（没失败过 / 已经恢复就是 `None`）。
     pub fn error_code(&self) -> Option<ErrorCode> {
         self.error.borrow().as_ref().map(|error| error.code)
+    }
+
+    /// 这条 entry **当前实例** spawn 时用的那个工厂（API-26 / D-M3-17）：回滚要装回旧插件时拿的
+    /// 就是它（取到之后交给 [`EntryTree::reload_entry_with`] 装回去）。
+    ///
+    /// 取数口径：最近一次** spawn 出 fiber** 的那个工厂 —— 不管那条实例后来是 `Active` 还是
+    /// `Failed`，也不因 fiber 释放（停用 / 移除）而清（仍读得回上次装的那一个）；`spawn` 自己失败
+    /// 就不更新。还没装上过时是 `None`。**回滚要在重装前先取它**（方案 §8.4 路径 B：换了产物之后
+    /// 这个口子跟着换到新产物上了）。
+    pub fn current_factory(&self) -> Option<Rc<dyn PluginFactory>> {
+        self.factory.borrow().clone()
     }
 
     /// 完整 entry id：`父树路径 + ':' + 局部 id`（局部 id 是树内 `store` 的键）。
@@ -906,7 +933,119 @@ impl Entry {
         // 7. 没有存活 fiber（还没启动 / 已停用）：`init` 的 **import 成功之后**才跑
         //    `loader/patch-context`（换父指针 + 换覆盖表）、打 `apply` 日志、建 fiber。
         //    import 失败直接返回：不发事件、不换表（设计 §8.1 第 6 步；上游 `_init` 同序）。
-        self.init()
+        //    这条路按 `name` 解析工厂；重装（[`Entry::reload`]）指定工厂时直接调同一个 `init`。
+        self.init(None)
+    }
+
+    /// 用**当前选项**把这条 entry 重挂一次（API-26 的落地；[`EntryTree::reload_entry`] /
+    /// [`EntryTree::reload_entry_with`] 转发到这里）。
+    ///
+    /// `factory` 是这次要装的工厂：`Some` 用**显式指定的**那一个（回滚装回旧产物走这条，
+    /// D-M3-17），`None` 按 entry 的 `name` 重新解析（`reload_entry` 拿到解析器的新结果）。
+    /// **只动这一条**：不碰别的 entry、不改选项、不发 `EntryChange`（选项没变就不是配置变更）。
+    ///
+    /// 顺序即行为（重挂走的是既有的那几条路径，不另写卸载 / 装载）：
+    ///
+    /// 1. 记 `from`（重装前的观察态）与 `previous`（重装前这条 entry 的失败原因）；
+    /// 2. **停用的行**（`disabled` 沿父链）→ 什么都不做：不解析、不卸 fiber、不 spawn、不发事件，
+    ///    `to` 与 `from` 同为 `Disabled`（不是错误）；
+    /// 3. **取产物**（方案 §8.4 路径 A 的 loader 面）：只有 `factory` 缺席时才解析 `name`；
+    ///    解析不到（或没有 `name`）→ **一个字段都不改**（旧实例继续跑、不记错、不换工厂、不发
+    ///    事件），错误填进 `current`；
+    /// 4. **重挂前的部分释放**：`loader/partial-dispose`（`active = true`，载荷与 [`Entry::update`]
+    ///    第 6 步同一个发点、同一份口径）—— 宿主 / 插件在它上面做的重挂前动作（落盘、清缓存、还
+    ///    句柄）重装时一样收得到；emit-only，没有否决面。**只在重装前真有存活 fiber 时发**（与
+    ///    `Entry::update` 第 6 步同条件：`active = true` 的语义是「fiber 还在」，见
+    ///    [`crate::events::PartialDisposeEvent`]）；重装前就无存活 fiber 的行（从没装上过 / 上次就
+    ///    失败）什么都没卸，不发；
+    /// 5. **卸旧实例**：先把 entry 记的根 fiber 句柄摘下来（换实例期间旧 fiber 已经不是这条 entry 的
+    ///    根 fiber，teardown 视图不把它当成「用户手动 dispose」写 `disabled = true`），再用既有的
+    ///    dispose 停掉它（[`Entry::dispose_handle`]）；
+    /// 6. **装新实例**：走 [`Entry::update`] 第 7 步那**同一个** [`Entry::init`]（`loader/patch-context`
+    ///    的 `alive = false` 终端 + `apply` 日志 + `PluginFactory::spawn`），这次要装的工厂作为参数
+    ///    直接传进去 —— 选项一个字都没变也照样走完这一趟（不走 `Entry::update` 的判定链：没有存活
+    ///    fiber 时它第 3 步不成立、只会落到第 7 步同一个 `init`，方案里那个 `force = true` 在本路径
+    ///    上不产生行为差异，这里如实按「卸 → 第 7 步 init」落地）；
+    /// 7. **等新 fiber 这一轮收敛**（方案 §8.4 路径 B）：新实例 `apply` 失败停在 `Failed`，终态写
+    ///    进 `to`、激活失败的错误写进 `current`。一趟只有「新 → 旧」一级，不重试。
+    ///
+    /// 半卸载状态的口径：**重装前有 fiber** ⇒ 装不上时把旧句柄放回原处（entry 仍有 fiber，状态
+    /// `Disposed`）；**重装前就无 fiber** 的 entry（从没装上过 / 上一次就失败）保持无 fiber +
+    /// `to = Failed` —— 与 M2 的 `Entry::init` 失败同一形状，不是重装新造的状态。
+    ///
+    /// 插件装不上**不是** `Err`：错误在 [`ReloadOutcome::current`] 里；`Err` 只给「这条 entry 在树
+    /// 上就已经做不了」（树已释放 → [`TreeError::Detached`]）。
+    pub(crate) async fn reload(
+        self: &Rc<Self>,
+        factory: Option<Rc<dyn PluginFactory>>,
+    ) -> Result<ReloadOutcome, TreeError> {
+        let from = self.phase();
+        let previous = self.last_failure();
+        // 2. 停用的行不重挂（`to = Disabled`，不是错误）：连产物都不取、旧 fiber 都不碰。
+        if self.disabled() {
+            return Ok(self.reload_outcome(from, previous, None));
+        }
+        // 3. 取产物：失败就一个字段都不改（旧实例继续跑），错误进 `current`。
+        let factory = match factory {
+            Some(factory) => factory,
+            None => match self.resolve_factory() {
+                Ok(factory) => factory,
+                Err(TreeError::Plugin(error)) => {
+                    return Ok(self.reload_outcome(from, previous, Some(error)));
+                }
+                Err(other) => return Err(other),
+            },
+        };
+        // 4. 重挂前的部分释放：与 `Entry::update` 第 6 步**同一个发点、同一个条件、同一份载荷**
+        //    （`active = true` 的语义是「fiber 还在」）。所以只在重装前真有存活 fiber 时发：取产物
+        //    失败那条路什么都没卸（上面那条 return 就返回了），而「重装前就没有存活 fiber」的行
+        //    （从没装上过 / 上次就失败）也什么都没卸 —— 那种行不能通知宿主「部分释放」。
+        if self.alive_fiber().is_some() {
+            events::emit_partial_dispose(&self.ctx(), self.clone(), self.options(), true);
+        }
+        // 5. 卸旧实例：先摘根 fiber 句柄（换实例期间它已经不是这条 entry 的根 fiber，teardown 视图
+        //    不把它当成「用户手动 dispose」写 disabled、也不打 unload 日志），再用既有的 dispose 停掉。
+        //    句柄先取出来再停（`RefMut` 不能跨 await：teardown 视图会回头读 `entry.fiber()`）。
+        let taken = self.fiber.borrow_mut().take();
+        let previous_fiber = Self::dispose_handle(taken).await;
+        // 6. 装新实例：`Entry::update` 第 7 步那同一个 `init`，要装的工厂直接传进去（不经 `update`：
+        //    没有存活 fiber 时它只会落到这同一个 `init`，见方法文档）。
+        let result = self.init(Some(factory));
+        // 重装前有 fiber 才有旧句柄可放回：装不上时放回原处（entry 仍有 fiber，状态 `Disposed`）；
+        // 重装前就无 fiber 的 entry 保持无 fiber + `to = Failed`（与 M2 的 `init` 失败同一形状）。
+        if self.fiber.borrow().is_none() {
+            *self.fiber.borrow_mut() = previous_fiber;
+        }
+        match result {
+            Ok(()) => {}
+            Err(TreeError::Plugin(error)) => {
+                return Ok(self.reload_outcome(from, previous, Some(error)));
+            }
+            Err(other) => return Err(other),
+        }
+        // 7. 等新实例收敛：`to` 才是终态，激活失败也在这里收口（`Failed` + `current`）。
+        if let Some(fiber) = self.alive_fiber() {
+            if let Err(error) = fiber.await_settled().await {
+                return Ok(self.reload_outcome(from, previous, Some(error)));
+            }
+        }
+        Ok(self.reload_outcome(from, previous, None))
+    }
+
+    /// 拍一份 [`ReloadOutcome`]（`to` 取**调用这一刻**的观察态：失败已经落在 entry / fiber 上了）。
+    fn reload_outcome(
+        &self,
+        from: EntryPhase,
+        previous: Option<CordisError>,
+        current: Option<CordisError>,
+    ) -> ReloadOutcome {
+        ReloadOutcome {
+            id: self.id(),
+            from,
+            to: self.phase(),
+            previous,
+            current,
+        }
     }
 
     /// 当前存活的 fiber（uid 在；已 dispose 的句柄不算）。
@@ -1216,14 +1355,27 @@ impl Entry {
         *self.realms.borrow_mut() = target.clone();
     }
 
-    /// 停掉已有 fiber（已 dispose 的句柄保留在 `fiber` 上，状态可查）。
-    pub(crate) async fn dispose_fiber(&self) {
-        let fiber = self.fiber.borrow().clone();
-        if let Some(fiber) = fiber {
+    /// 停掉一条 fiber 句柄（「停 fiber」只有这一份实现）：重装与停用都走它，返回同一个句柄。
+    ///
+    /// 句柄的去留由调用方定：[`Entry::dispose_fiber`] 留它在 `fiber` 上（已 dispose 的状态可查）；
+    /// [`Entry::reload`] 先把它从 `fiber` 上摘下来再交进来 —— `internal/plugin` 的 teardown 视图按
+    /// 「这条 fiber 还是不是 entry 记的根 fiber」认身份（`crate::tree::self_dispose` 第 3 条），换实
+    /// 例期间旧 fiber 已经不是那条根 fiber，于是这次 dispose 不会被当成「用户手动 dispose」写成
+    /// `disabled = true` 并上报一条变更（重装是 loader 行为，不改选项、不发 `EntryChange`）。
+    async fn dispose_handle(fiber: Option<Fiber>) -> Option<Fiber> {
+        if let Some(fiber) = &fiber {
             if fiber.uid().is_some() {
                 fiber.dispose().await;
             }
         }
+        fiber
+    }
+
+    /// 停掉已有 fiber（已 dispose 的句柄保留在 `fiber` 上，状态可查；停用 / 移除走这条）。
+    pub(crate) async fn dispose_fiber(&self) {
+        // 借用在拿句柄那一句就结束（`Ref` 不能跨 await：teardown 视图会回头读 entry 的 fiber）。
+        let fiber = self.fiber.borrow().clone();
+        let _ = Self::dispose_handle(fiber).await;
     }
 
     /// 把父引用换成新组（跨组移动 / 跨树移动时由树改）。
@@ -1252,6 +1404,26 @@ impl Entry {
         *self.subtree.borrow_mut() = Some(tree);
     }
 
+    /// `name` → 工厂（[`Entry::init`] 与重挂共用这一份，不另写第二条解析路径）。
+    ///
+    /// 缺 `name` 与解析不到都收成 [`TreeError::Plugin`]（init 记错后照旧返回 `Ok(())`；重挂把那条
+    /// 错误填进 [`ReloadOutcome::current`]），树已释放仍是 [`TreeError::Detached`]。顺序与 init 原先
+    /// 一致：先看 `name`、再看树、最后 `import`。
+    fn resolve_factory(&self) -> Result<Rc<dyn PluginFactory>, TreeError> {
+        let options = self.options();
+        let Some(name) = options.name().map(str::to_owned) else {
+            return Err(TreeError::Plugin(CordisError::new(
+                ErrorCode::LoaderEntryInvalid,
+                "entry has no name",
+            )));
+        };
+        let Some(tree) = self.tree() else {
+            return Err(TreeError::Detached);
+        };
+        tree.import(&name)
+            .map_err(|error| TreeError::Plugin(import_failure(&name, &error)))
+    }
+
     /// 启动插件：按 `resolve_name` 的优先级解析 `name` → [`PluginFactory::spawn`] 建 fiber。
     ///
     /// 顺序照设计 §8.1 第 6 步与上游 `entry.ts` 的 `_init`（**顺序即行为**）：
@@ -1263,7 +1435,11 @@ impl Entry {
     ///    默认终端换父指针 + 换 isolate / intercept 两张表）；
     /// 3. `show_log("apply")`；
     /// 4. `PluginFactory::spawn` 建 fiber —— 失败原样上抛并记错。
-    fn init(self: &Rc<Self>) -> Result<(), TreeError> {
+    ///
+    /// **`factory` 为 `Some` 时跳过第 1 步**（不解析 `name`、不 `import`），直接用给定的工厂走第 2–4 步
+    /// —— 重装（[`Entry::reload`]）与回滚装回旧产物走这条；`None` 是 [`Entry::update`] 第 7 步的常规
+    /// 路径（按 `name` 解析）。
+    fn init(self: &Rc<Self>, factory: Option<Rc<dyn PluginFactory>>) -> Result<(), TreeError> {
         if self
             .fiber
             .borrow()
@@ -1276,22 +1452,19 @@ impl Entry {
             return Ok(());
         }
         let options = self.options();
-        let Some(name) = options.name().map(str::to_owned) else {
-            self.record_error(&CordisError::new(
-                ErrorCode::LoaderEntryInvalid,
-                "entry has no name",
-            ));
-            return Ok(());
-        };
-        let Some(tree) = self.tree() else {
-            return Err(TreeError::Detached);
-        };
-        let factory = match tree.import(&name) {
-            Ok(factory) => factory,
-            Err(error) => {
-                self.record_error(&import_failure(&name, &error));
-                return Ok(());
-            }
+        // `factory` 是调用方指定的要装的工厂：`Some` 就用它（重装 / 回滚装回旧产物走这条，
+        // [`Entry::reload`] 直接传进来）；`None` 按 `name` 解析（[`Entry::update`] 第 7 步的常规路径）。
+        let factory = match factory {
+            Some(factory) => factory,
+            // 取产物失败 / 没有 name：记错后直接返回（不发 patch-context、不换表、不 spawn）。
+            None => match self.resolve_factory() {
+                Ok(factory) => factory,
+                Err(TreeError::Plugin(error)) => {
+                    self.record_error(&error);
+                    return Ok(());
+                }
+                Err(other) => return Err(other),
+            },
         };
         // import 成功之后才跑 patch-context（上游 `_init`：`await this._patchContext([])` 在
         // `this.parent.tree.import(...)` 之后、`registry.plugin(...)` 之前）。
@@ -1301,6 +1474,8 @@ impl Entry {
         match factory.spawn(&self.ctx, config) {
             Ok(fiber) => {
                 *self.fiber.borrow_mut() = Some(fiber);
+                // 这一份就是「当前实例用的工厂」（API-26 / D-M3-17）：回滚在重装前读它、装回旧产物。
+                *self.factory.borrow_mut() = Some(factory);
                 *self.error.borrow_mut() = None;
                 Ok(())
             }

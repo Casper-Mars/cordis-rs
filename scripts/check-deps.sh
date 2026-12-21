@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 # 依赖边界门：bash scripts/check-deps.sh
 #
-# 覆盖设计里的四条断言（§5.2 三条 tree + §9.1 的代码面 grep 一条）：
+# 覆盖设计里的依赖边界断言（**脚本实际 PASS 13 条**，逐条见下面 1–8 与每次运行的 PASS 行）：
+# §5.2 / §9.1 的三条 tree（core / core-macros / loader）+ M3 的插件包与薄壳 tree 断言八条（logger-console /
+# timer 只到 core；group / include 薄壳只到 loader 各两条；hmr 只到 core / loader / timer / serde_json
+# 两条）+ §9.1 的代码面 grep 一条（std::fs / std::process / std::net）+ §9.1 的 notify 反向断言一条
+# （T7 / API-32：cargo tree -i notify 只列出 cordis-runtime）：
 #
 #   1. §5.2 / §9.1 的 tree 断言之一：cargo tree -p cordis-core -e normal 无 tokio / 异步运行时 /
 #      HTTP / fs crate；
@@ -9,15 +13,32 @@
 #      （syn / quote / proc-macro2 / unicode-ident），不依赖任何运行时 crate（尤其不依赖 core）；
 #   3. §5.2 / §9.1 的 tree 断言之三：cargo tree -p cordis-loader -e normal 无 tokio / 异步运行时 /
 #      HTTP / fs crate；
-#   4. §9.1 的代码面断言：std::fs / std::process / std::net 只命中 crates/cordis-runtime/
+#   4. §9.1 的插件包 tree 断言（M3 起逐包加，每卡自带一条）：cargo tree -p cordis-plugin-timer -e normal
+#      与 cargo tree -p cordis-plugin-logger-console -e normal 都无 tokio / 异步运行时 / HTTP / fs crate
+#      （timer：时间只从注入的 TimerDriver 来，不变式 6 的 Clock 条款；断言不验允许名单）；
+#   5. §9.1 的薄壳插件包 tree 断言（M3 工作项 1 的两个包，每包一条）：cordis-plugin-group /
+#      cordis-plugin-include 的正常依赖只到装载层 —— 正常依赖树无 tokio / 异步运行时 / HTTP / fs
+#      crate，直接依赖只有 cordis-loader（不越级依赖 core / runtime），且 cordis-loader 不得反向
+#      依赖这个包（插件包 → loader 是单向边，反向会成环）；
+#   6. §9.1 的代码面断言：std::fs / std::process / std::net 只命中 crates/cordis-runtime/
 #      （不变式 6：唯一直接碰文件系统 / 进程的库位置）。
+#   7. §9.1 / §5.2 的 hmr 插件包 tree 断言（工作项 4，M3 的最后一条正向断言）：cordis-plugin-hmr 的正常
+#      依赖只到 cordis-core / cordis-loader / cordis-plugin-timer / serde_json 这个范围 —— 深度 1 的直接
+#      依赖确实且只有这四个，整棵正常依赖树里没有别的 cordis-* 成员（不含 runtime / 其它插件），无
+#      tokio / 异步运行时 / HTTP / fs crate（notify 也不许），且三个被依赖的成员都不反向依赖 hmr
+#      （hmr 不碰文件系统：监听走注入的 WatchDriver，读配置走 Loader 已注入的 FileStore）。
+#   8. §9.1 的 notify 反向断言（M3 的 T7 / API-32：默认监听驱动 StdWatchDriver 只在 cordis-runtime）：
+#       `cargo tree -i notify -e normal,dev` 只列出 cordis-runtime 一个依赖方 —— 另外 8 个成员的**正常
+#      与开发**依赖树里都不得出现 notify（正向侧由上面的 FORBIDDEN 名单兜「正常依赖树」，这里补「反向只有
+#      一处」并把 `[dev-dependencies]` 也一起看：某个成员把 notify 放进测试依赖同样红）；notify 被删空
+#      （反向树里连 cordis-runtime 都没有）同样判失败，不许把断言悄悄变空。
 #
-# 第 4 条的匹配与已知盲区：
+# 第 6 条（代码面 grep）的匹配与已知盲区：
 #   - 匹配 std::fs / std::process / std::net 的任意出现，以及同一行内的花括号写法
 #     `use std::{..., fs/process/net, ...}`（benign 的花括号导入如 `use std::{fmt, path::Path}` 不报）。
 #   - 盖不住：花括号写法跨行（`use std::{` 与 `fs,` 分行）、经由别名 / 宏 / 生成代码的路径、
 #     以及「用 HTTP 库做语义调用」本身 —— 跨行花括号是写法约束，评审按同一口径看；HTTP 依赖由
-#     第 1、3 条 tree 断言兜（reqwest / hyper / ureq 不在允许名单）。
+#     第 1、3、4、5 条 tree 断言兜（reqwest / hyper / ureq 不在允许名单）。
 #
 # 需要 cargo（依赖树由 Cargo.lock 决定）；任一不过即非零退出。
 set -uo pipefail
@@ -76,9 +97,139 @@ check_macros_tree() {
   fi
 }
 
+# 薄壳插件包（group / include）：正常依赖只到装载层（依赖方向 插件包 → loader → core）。
+# 禁止 crate 的检查先调既有的 check_tree（同一份逻辑，不重抄 FORBIDDEN / 失败文案）；
+# 壳层只补两条：「深度 1 的直接依赖确实且只有 cordis-loader」与「cordis-loader 不反向依赖这个包」。
+check_shell_tree() {
+  local crate="$1"
+  local before=$fail
+  check_tree "$crate"
+  if [ "$fail" -ne "$before" ]; then
+    return
+  fi
+  local depth1 direct
+  if ! depth1=$(cargo tree -p "$crate" -e normal --prefix none --depth 1 --locked 2>&1); then
+    printf '%s\n' "$depth1" | tail -5 >&2
+    ng "$crate：cargo tree --depth 1 失败"
+    return
+  fi
+  direct=$(printf '%s\n' "$depth1" | awk '{print $1}')
+  if ! printf '%s\n' "$direct" | grep -qx 'cordis-loader'; then
+    ng "$crate 的正常依赖里没有 cordis-loader（薄壳必须真的只到装载层，依赖被删空不算过）"
+    return
+  fi
+  local unexpected
+  unexpected=$(printf '%s\n' "$direct" | grep -vx "$crate" | grep -vx 'cordis-loader' | sort -u || true)
+  if [ -n "$unexpected" ]; then
+    ng "$crate 的正常依赖里出现 cordis-loader 之外的直接依赖：$(printf '%s' "$unexpected" | tr '\n' ' ')"
+    return
+  fi
+  local loader_names
+  if ! loader_names=$(tree_names cordis-loader); then
+    ng "$crate：cargo tree -p cordis-loader 失败"
+    return
+  fi
+  if printf '%s\n' "$loader_names" | grep -qx "$crate"; then
+    ng "cordis-loader 反向依赖了 $crate（插件包 → loader 是单向边，反向会成环）"
+    return
+  fi
+  ok "$crate：直接依赖确实且只有 cordis-loader，cordis-loader 未反向依赖这个包"
+}
+
+# hmr 插件包（工作项 4）：正常依赖只到 core / loader / timer / serde_json 这个范围。
+# 写法与 check_shell_tree 一致：printf '%s\n' 的单引号里写反斜杠 n（不是真换行）。
+check_hmr_tree() {
+  local before=$fail
+  check_tree cordis-plugin-hmr
+  if [ "$fail" -ne "$before" ]; then
+    return
+  fi
+  local depth1 direct
+  if ! depth1=$(cargo tree -p cordis-plugin-hmr -e normal --prefix none --depth 1 --locked 2>&1); then
+    printf '%s\n' "$depth1" | tail -5 >&2
+    ng "cordis-plugin-hmr：cargo tree --depth 1 失败"
+    return
+  fi
+  direct=$(printf '%s\n' "$depth1" | awk '{print $1}')
+  local allowed_direct='cordis-core|cordis-loader|cordis-plugin-timer|serde_json'
+  local unexpected
+  unexpected=$(printf '%s\n' "$direct" | grep -vx 'cordis-plugin-hmr' | grep -Evx "$allowed_direct" | sort -u || true)
+  if [ -n "$unexpected" ]; then
+    ng "cordis-plugin-hmr 的直接依赖超出 cordis-core / cordis-loader / cordis-plugin-timer / serde_json：$(printf '%s' "$unexpected" | tr '\n' ' ')"
+    return
+  fi
+  for needed in cordis-core cordis-loader cordis-plugin-timer serde_json; do
+    if ! printf '%s\n' "$direct" | grep -qx "$needed"; then
+      ng "cordis-plugin-hmr 的直接依赖里缺 $needed（依赖被删空不算过）"
+      return
+    fi
+  done
+  local names
+  if ! names=$(tree_names cordis-plugin-hmr); then
+    ng "cordis-plugin-hmr：cargo tree 失败"
+    return
+  fi
+  local allowed_cordis='cordis-plugin-hmr|cordis-core|cordis-core-macros|cordis-loader|cordis-plugin-timer'
+  local stray
+  stray=$(printf '%s\n' "$names" | grep -E '^cordis-' | grep -Evx "$allowed_cordis" | sort -u || true)
+  if [ -n "$stray" ]; then
+    ng "cordis-plugin-hmr 的正常依赖里出现范围外的 cordis-* 成员：$(printf '%s' "$stray" | tr '\n' ' ')"
+    return
+  fi
+  local dep
+  for dep in cordis-core cordis-loader cordis-plugin-timer; do
+    local dep_names
+    if ! dep_names=$(tree_names "$dep"); then
+      ng "cordis-plugin-hmr：cargo tree -p $dep 失败"
+      return
+    fi
+    if printf '%s\n' "$dep_names" | grep -qx 'cordis-plugin-hmr'; then
+      ng "$dep 反向依赖了 cordis-plugin-hmr（插件包 → 下层是单向边，反向会成环）"
+      return
+    fi
+  done
+  ok "cordis-plugin-hmr：正常依赖只到 cordis-core / cordis-loader / cordis-plugin-timer / serde_json，且下层未反向依赖它"
+}
+
+# notify 的反向断言（§9.1 / T7 的 API-32）：`cargo tree -i notify` 只许列出 cordis-runtime。
+# 正向侧由 FORBIDDEN 名单兜「8 个成员的正**常**依赖树」（notify 在名单里，core / macros / loader /
+# 五个插件包都已断言过）；这里补的是「反向只有一处」，并且**连开发依赖一起看**（`-e normal,dev`）：
+# 谁再顺手加一条 notify 依赖（哪怕只进 `[dev-dependencies]`），这条立刻红。
+check_notify_reverse() {
+  local out names
+  if ! out=$(cargo tree -i notify -e normal,dev --prefix none --locked 2>&1); then
+    printf '%s\n' "$out" | tail -5 >&2
+    ng "notify 反向断言：cargo tree -i notify 失败（notify 依赖被删空不算过）"
+    return
+  fi
+  names=$(printf '%s\n' "$out" | awk '{print $1}' | grep -vx 'notify' | sort -u || true)
+  local unexpected
+  unexpected=$(printf '%s\n' "$names" | grep -vx 'cordis-runtime' || true)
+  if [ -n "$unexpected" ]; then
+    ng "notify 只允许 cordis-runtime 依赖，但反向树里还列出：$(printf '%s' "$unexpected" | tr '\n' ' ')"
+    return
+  fi
+  if ! printf '%s\n' "$names" | grep -qx 'cordis-runtime'; then
+    ng "cargo tree -i notify 里没有 cordis-runtime（StdWatchDriver 的 notify 依赖被删空不算过）"
+    return
+  fi
+  ok "notify 只在 cordis-runtime 的依赖树里（§9.1 反向断言，含开发依赖：其余 8 个成员都不依赖它）"
+}
+
 check_tree cordis-core
 check_macros_tree
 check_tree cordis-loader
+# M3 的插件包逐包断言（方案 §9.1：五个插件包各自的正常依赖树同口径，逐卡自带一条）：
+# timer 与 logger-console 都只到 cordis-core（+ serde_json）。
+check_tree cordis-plugin-logger-console
+check_tree cordis-plugin-timer
+# M3 工作项 1 的两个薄壳插件包：只到装载层（各自一条正向 tree 断言）。
+check_shell_tree cordis-plugin-group
+check_shell_tree cordis-plugin-include
+# M3 工作项 4 的 hmr 插件包：正常依赖只到 core / loader / timer / serde_json（一条正向 tree 断言 + 范围断言）。
+check_hmr_tree
+# M3 的 T7（API-32）：notify 只许 cordis-runtime 依赖（一条反向断言）。
+check_notify_reverse
 
 # 代码面：std::fs / std::process / std::net 只允许出现在 crates/cordis-runtime/（不变式 6）。
 PATTERN='std::(fs|process|net)|std::\{[^}]*\b(fs|process|net)\b'

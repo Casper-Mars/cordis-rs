@@ -19,6 +19,12 @@
 //! （`a_later_patch_layer_can_configure_or_disable_a_row_an_earlier_layer_inserted` /
 //! `a_group_in_the_included_file_shares_one_isolate_realm_between_its_rows`）—— 本次的两条 patch 按验收判据
 //! 是「一条 insert + 一条按 id 覆盖已有行」，不把后一层指向前一层插入的行。
+//!
+//! feature 门（T7 补）：这份装配用 `cordis-loader` 的内存 `FileStore`，而它是 `std-fs` 才有的
+//! optional 依赖 —— 关掉 `std-fs` 时这个用例文件整块不编（与 `tests/file_store.rs` 同口径）。
+//! `cargo test -p cordis-runtime --no-default-features` 因此能跑（只少了 std-fs / std-watch 两面的用例）。
+
+#![cfg(feature = "std-fs")]
 
 use std::cell::{Cell, RefCell};
 use std::future::Future;
