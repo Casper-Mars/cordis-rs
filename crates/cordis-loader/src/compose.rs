@@ -29,19 +29,28 @@
 //! - 配置值**不做表达式、不化简**：`!!js` 在解析期就按 `config.expression_unsupported` 拒绝（带
 //!   位置）；`Composition` 不复刻 dsh 的 `--dump-config` 文本（L13-B3 的形态：来源标注用
 //!   [`ComposedEntry::origin`]，不进输出文本）。
+//! - **树侧的「id 撞上自己的祖先」这条拒绝条件也复刻了**：同一棵树里一行的局部 id 等于自己祖先
+//!   group 行的 id → 导出期就报 `loader.entry_invalid`（挂载侧是 `TreeError::AlreadyExists`、那一行
+//!   不进表）。跨 include 边界的行不查（include 行在子树的 store 里不是一条 entry，树侧也不会拒）。
+//! - 这一条只查「撞上自己的祖先 group 行」（树侧 `is_own_ancestor` 那一条）。同一棵树里**重复**的
+//!   显式 id 不在导出期判错（不属 L13 的判定范围，AC-12 的 fixture 也不含重复 id）。
 //!
 //! ## 失败路径（方案 §8.5 的表）
 //!
 //! | 场景 | 错误形状 |
 //! |---|---|
 //! | `!!js` | `code = config.expression_unsupported`，`path` + `location` |
-//! | YAML 语法错 / 未解析别名 | `code = loader.config_file`，`path` + `location` |
-//! | 顶层不是数组 / 条目不是对象 | `code = loader.config_file`（`stage = validate`），带位置 |
+//! | YAML 语法错 / 未解析别名 | `code = loader.config_file`，`issues` 以 `stage=parse:` 开头，`path` + `location` |
+//! | 顶层不是数组 / 条目不是对象 | `code = loader.config_file`，`issues` 以 `stage=validate:` 开头，带位置 |
 //! | 选项非法 / include 行的 `config` 非法 | `code = loader.entry_invalid` + `issues`（与挂载同一批消息） |
-//! | include 文件读不到 | `code = loader.config_file`（`stage = read`），`path` 是那个文件 |
+//! | include 文件读不到 | `code = loader.config_file`，`issues[0]` 是 `stage=read: failed to read config file …`，`path` 是那个文件、`location` 为 `None` |
+//! | 一行的 id 等于自己的祖先 group 行（同一棵树里） | `code = loader.entry_invalid`（树侧同一条拒绝条件：`is_own_ancestor`） |
 //! | include 递归成环 | `code = loader.compose_cycle`，`issues` 带环上的路径链 |
 //! | patch 未命中（id / name 不匹配） | **不是错误**：进 [`Composition::warnings`] |
 //! | 匿名行 | 导出期分配 id，进 [`Composition::warnings`] |
+//!
+//! `stage` 的机读形式统一在 `issues` 每条前面（`stage=read:` / `stage=parse:` / `stage=validate:`）——
+//! [`ComposeError`] 只有 `code / path / location / issues` 四个字段，不另开字段。
 
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -52,12 +61,13 @@ use std::rc::Rc;
 use cordis_core::ErrorCode;
 use serde_json::Value;
 
-use crate::entry::{format_issue, format_option_path, validate_options, EntryOptions, Issue};
+use crate::entry::{validate_options, EntryOptions, EntryValidationError};
 use crate::fs::FileStore;
 use crate::group::group_children;
 use crate::include::{
     find_entry_path, format_warn, parse_entry_file, ConfigFileError, IncludeConfig,
 };
+use crate::locate::Locate;
 use crate::patch::{
     apply_patches, ensure_ids, ensure_insert_ids, EntryOwner, PatchIndex, PatchOptions, Warn,
 };
@@ -65,7 +75,7 @@ use crate::resolve::{resolve_relative, CORDIS_INCLUDE};
 use crate::tree::EntryTree;
 use crate::util::collect_explicit_ids;
 use crate::value::{ConfigObject, ConfigValue};
-use crate::yaml::{Document, SourceLocation};
+use crate::yaml::{Document, PathSeg, SourceLocation};
 
 /// 一条 entry 的来源标注（方案 §6.1 的 `origin`；取自 [`PatchIndex`] 的归属）。
 ///
@@ -191,15 +201,22 @@ impl std::error::Error for ComposeError {}
 impl From<ConfigFileError> for ComposeError {
     /// 读链的失败（`stage = read / parse / validate`；`!!js` 走 `config.expression_unsupported`）
     /// 原样搬过来：码、文件、位置、逐条文案都取自 Include 的那一份口径，不重写措辞。
+    ///
+    /// **`stage` 是可判的**：[`ComposeError`] 的四个字段形状不变（不加字段），机读就写在
+    /// `issues` 的每一条前面 —— `stage=read: failed to read config file …`，与 M2 的
+    /// [`ConfigFileError::to_cordis_error`] 在 `details` 里给 `stage=…` 同一个口径。所以
+    /// 「include 文件读不到」与「解析 / 形状失败」靠 `issues[0]` 的前缀就能分开
+    /// （读失败另外还没有 `location`）。
     fn from(error: ConfigFileError) -> Self {
+        let stage = error.stage().as_str();
         let location = error.issues().first().map(|issue| issue.location.clone());
         let issues: Vec<String> = if error.issues().is_empty() {
-            vec![error.to_string()]
+            vec![format!("stage={stage}: {error}")]
         } else {
             error
                 .issues()
                 .iter()
-                .map(|issue| format!("{} (at {})", issue.message, issue.location))
+                .map(|issue| format!("stage={stage}: {} (at {})", issue.message, issue.location))
                 .collect()
         };
         Self {
@@ -284,7 +301,17 @@ pub fn compose_entry(
     // 3. 根行自己先是一行（parent = None，origin = File）；它若是 `cordis:include` 行，
     //    同一个调用里就把它自己的文件读 → 解析 → 校验 → 叠 patch → 前序展开了（不重复展开）。
     let root_path = composer
-        .emit_row(&root_row, &root_id, "", None, false, &root_scope)?
+        .emit_row(
+            &root_row,
+            &root_id,
+            &RowPath {
+                prefix: "",
+                parent: None,
+                inherited_disabled: false,
+                ancestors: &[],
+            },
+            &root_scope,
+        )?
         .unwrap_or_else(|| base.to_path_buf());
     Ok(Composition {
         entries: composer.entries,
@@ -310,6 +337,18 @@ struct Scope {
     index: Option<PatchIndex>,
     /// 显式 id（不在这集合里的最终行 = 导出期分配的 id）。
     explicit: HashSet<String>,
+}
+
+/// 一行在 id 上的「位置账」（[`Composer::emit_row`] 的入参；参数多了才收成一个结构）。
+struct RowPath<'a> {
+    /// 这一层的 id 前缀（只有跨 include 边界才非空）。
+    prefix: &'a str,
+    /// 父 entry 的完整 id（根行为 `None`）。
+    parent: Option<&'a str>,
+    /// 父链上有没有 `disabled: true`（沿父链求或的那一半）。
+    inherited_disabled: bool,
+    /// 同一棵树里祖先 group 行的局部 id（树侧 `is_own_ancestor` 的判定用）。
+    ancestors: &'a [String],
 }
 
 struct Composer<'a> {
@@ -340,25 +379,38 @@ impl Composer<'_> {
     /// 发一行（前序），并按形状下钻：group 子项（同一棵树 → id 不加 group 路径）与
     /// `cordis:include` 的子树（跨子树边界 → id 前缀是「父 id + `:`」）。
     ///
-    /// `prefix` 是这一层的前缀（只有跨 include 边界才非空）：group 子项与父项同一棵树，沿用
+    /// `path.prefix` 是这一层的前缀（只有跨 include 边界才非空）：group 子项与父项同一棵树，沿用
     /// 同一个前缀 —— [`EntryTree::SEP`] 的拼接规则只有子树边界才加。
     /// 返回这一行若是 `cordis:include` 行、它解析到的那个文件（其余情况 `None`）。
     fn emit_row(
         &mut self,
         row: &EntryOptions,
         full_id: &str,
-        prefix: &str,
-        parent: Option<&str>,
-        inherited_disabled: bool,
+        path: &RowPath<'_>,
         scope: &Scope,
     ) -> Result<Option<PathBuf>, ComposeError> {
         let local = row.id().unwrap_or_default().to_owned();
+        // 树侧的同一条拒绝条件（`EntryGroup::create` 的 `is_own_ancestor`）：同一棵树里，一行的
+        // 局部 id 撞上自己的祖先 group 行 → 挂载侧报 `TreeError::AlreadyExists`、那一行不进表
+        // （`EntryGroup::update` 把 create 的错误记成一条 loader error 日志后继续）。导出期照样拒，
+        // 不然会安静产出一张挂载拒收的表。跨 include 边界的行不查（那是另一棵树的 store）。
+        if let Some(ancestor) = path.ancestors.iter().find(|ancestor| *ancestor == &local) {
+            return Err(ComposeError {
+                code: ErrorCode::LoaderEntryInvalid,
+                path: scope.filename.clone(),
+                location: None,
+                issues: vec![format!(
+                    "entry id {} is the id of its own ancestor {} (the tree rejects it: entry {} already exists)",
+                    local, ancestor, local
+                )],
+            });
+        }
         let group = row.group();
         let own_disabled = row.disabled();
         let disabled = if group {
             false
         } else {
-            own_disabled || inherited_disabled
+            own_disabled || path.inherited_disabled
         };
         // origin 取这一行 `config` 的归属（没被任何 patch 覆盖过就回落到整条 entry 的归属）：
         // 所以「patch 覆盖过」与「patch 内嵌进来的」两类都能一眼看出来（§6.1 的 `origin` 行）。
@@ -369,7 +421,7 @@ impl Composer<'_> {
             .unwrap_or(EntryOrigin::File);
         self.entries.push(ComposedEntry {
             id: full_id.to_owned(),
-            parent: parent.map(str::to_owned),
+            parent: path.parent.map(str::to_owned),
             name: row.name().unwrap_or_default().to_owned(),
             config: row.config().cloned(),
             disabled,
@@ -381,10 +433,20 @@ impl Composer<'_> {
         if !scope.explicit.contains(&local) {
             self.note_anonymous(full_id);
         }
-        let inherited = inherited_disabled || own_disabled;
+        let inherited = path.inherited_disabled || own_disabled;
         if group {
             let children = group_children(row.config());
-            self.emit_rows(&children, scope, prefix, Some(full_id), inherited)?;
+            // group 子项与父项同一棵树：祖先链 = 本行的祖先 + 本行的局部 id（只有这一支传下去）。
+            let mut child_ancestors = path.ancestors.to_vec();
+            child_ancestors.push(local.clone());
+            self.emit_rows(
+                &children,
+                scope,
+                path.prefix,
+                Some(full_id),
+                inherited,
+                &child_ancestors,
+            )?;
         }
         if row.name() == Some(CORDIS_INCLUDE) {
             return self
@@ -402,11 +464,18 @@ impl Composer<'_> {
         prefix: &str,
         parent: Option<&str>,
         inherited_disabled: bool,
+        ancestors: &[String],
     ) -> Result<(), ComposeError> {
         for row in rows {
             let local = row.id().unwrap_or_default();
             let full_id = format!("{prefix}{local}");
-            self.emit_row(row, &full_id, prefix, parent, inherited_disabled, scope)?;
+            let path = RowPath {
+                prefix,
+                parent,
+                inherited_disabled,
+                ancestors,
+            };
+            self.emit_row(row, &full_id, &path, scope)?;
         }
         Ok(())
     }
@@ -425,12 +494,15 @@ impl Composer<'_> {
         let scope = self.open_file(base, row, owner_file)?;
         self.stack.push(scope.path.clone());
         let prefix = format!("{owner_id}{}", EntryTree::SEP);
+        // 跨 include 边界＝进了另一棵树的 store：祖先链从空开始（树侧的 `is_own_ancestor` 走的是
+        // 本树的 entry，include 行在那棵子树的 store 里不是一条 entry）。
         let outcome = self.emit_rows(
             &scope.rows,
             &scope,
             &prefix,
             Some(owner_id),
             inherited_disabled,
+            &[],
         );
         self.stack.pop();
         outcome?;
@@ -488,6 +560,13 @@ impl Composer<'_> {
         collect_explicit_ids(&data, &mut explicit);
         collect_patch_ids(&patches, &mut explicit);
         // 7. id 分配（M2 的同一批函数）：先补 patch 内嵌行，再补文件行（避开 patch 里的 id）。
+        //
+        // **避让口径与挂载侧不同（D-M3-13 已声明匿名 id 不保证一致，这里写明差在哪）**：挂载侧的
+        // `Include::assign_ids` 只把 patch 的 `insert` 行里的显式 id 当 `blocked`，再叠
+        // `AnonymousIds` 的复用表与 `tree_contains`（已挂载条目的 id）；导出期没有复用表，也没有
+        // 「已挂载的树」，所以拿 `collect_patch_ids` 把 patch 的 `config` 子行里的 id 一并当占用
+        // （更保守：宁可避开，不指望与挂载期拿到同一个 id）。对拍日志里匿名行的 id 不同就是这条，
+        // 不是漂移；AC-12 的 fixture 只用显式 id。
         ensure_insert_ids(&mut patches, &|_| false);
         let mut blocked = HashSet::new();
         collect_patch_ids(&patches, &mut blocked);
@@ -539,6 +618,8 @@ fn collect_patch_ids(patches: &[PatchOptions], used: &mut HashSet<String>) {
 ///
 /// `source` 是文件行（`ensure_ids` 之后、`apply_patches` 之前）：按 id 找到解析文档路径，
 /// 再叠加 issue 的选项路径，得到 1 基行列。patch 独有的行在文件里查不到 → `location` 为空。
+/// 这里**只**做选项校验：匿名 id 的避让口径与挂载侧的差异在 [`Composer::open_file`] 的第 7 步写着，
+/// 不影响本函数的判定。
 fn check_rows(
     rows: &[EntryOptions],
     source: &[EntryOptions],
@@ -551,35 +632,24 @@ fn check_rows(
             continue;
         }
         let doc_path = row.id().and_then(|id| find_entry_path(source, id));
-        let mut location: Option<SourceLocation> = None;
-        let mut lines = Vec::with_capacity(issues.len());
-        for issue in &issues {
-            let at = document.and_then(|document| {
-                let mut path = doc_path.clone()?;
-                path.extend(issue.path.iter().cloned());
-                document.locate(&path)
-            });
-            if location.is_none() {
-                location.clone_from(&at);
-            }
-            lines.push(issue_line(issue, at.as_ref()));
-        }
+        // 位置查询（选项路径 → 源位置）：entry 在整个文件文档里的路径，接上 issue 的选项路径。
+        let locate = |path: &[PathSeg]| -> Option<SourceLocation> {
+            let document = document?;
+            let mut full = doc_path.clone()?;
+            full.extend(path.iter().cloned());
+            document.locate(&full)
+        };
+        // 文案不在这里拼：走 [`EntryValidationError::format`]（= [`crate::entry::format_issues`]），
+        // 与挂载侧同一份拼法 —— 标题与逐条明细改了这里跟着改。
+        let locate_ref: &Locate<'_> = &locate;
+        let validation = EntryValidationError::new(issues.clone());
+        let location = locate(&issues[0].path);
         return Err(ComposeError {
             code: ErrorCode::LoaderEntryInvalid,
             path: filename.to_owned(),
             location,
-            issues: lines,
+            issues: vec![validation.format(Some(locate_ref))],
         });
     }
     Ok(())
-}
-
-/// 一条 issue 的文案（与 `EntryValidationError` 的 `details` 同一个格式）。
-fn issue_line(issue: &Issue, location: Option<&SourceLocation>) -> String {
-    let path = format_option_path(&issue.path);
-    format_issue(
-        &issue.message,
-        location,
-        if path.is_empty() { None } else { Some(&path) },
-    )
 }

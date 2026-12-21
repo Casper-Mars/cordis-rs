@@ -721,12 +721,16 @@ fn compose_is_idempotent_apart_from_anonymous_ids() {
 // ---------------------------------------------------------------------------
 
 /// 不带 patch 的根 include 行（失败路径用：patch 不能「修好」那一行，错误才看得见）。
-fn plain_root() -> EntryOptions {
-    EntryOptions::from_json(&json!({
+fn plain_root_json() -> Value {
+    json!({
         "id": "loader",
         "name": "cordis:include",
         "config": {"path": "./cordis.yml"}
-    }))
+    })
+}
+
+fn plain_root() -> EntryOptions {
+    EntryOptions::from_json(&plain_root_json())
 }
 
 fn compose_error(store: &MemoryFileStore) -> cordis_loader::compose::ComposeError {
@@ -746,6 +750,11 @@ fn compose_failure_paths_follow_the_table() {
     assert!(
         error.issues[0].contains("config file must be a top-level array"),
         "{:?}",
+        error.issues
+    );
+    assert!(
+        error.issues[0].starts_with("stage=validate:"),
+        "形状失败走 validate 支：{:?}",
         error.issues
     );
 
@@ -834,8 +843,14 @@ fn compose_failure_paths_follow_the_table() {
         "{:?}",
         error.issues
     );
+    assert!(
+        error.issues[0].starts_with("stage=parse:"),
+        "解析失败走 parse 支：{:?}",
+        error.issues
+    );
 
-    // 7. include 文件不存在 → loader.config_file（stage = read），path 是那个文件。
+    // 7. include 文件不存在 → loader.config_file 的 read 支：issues 带机读的 stage=read、path 是那个
+    //    文件、没有位置（与解析 / 形状失败靠 issues 前缀 + location 分开）。
     let store = MemoryFileStore::new();
     store.set_file(
         ROOT_FILE,
@@ -853,6 +868,15 @@ fn compose_failure_paths_follow_the_table() {
         error.issues[0].contains("/proj/nope.yml"),
         "{:?}",
         error.issues
+    );
+    assert!(
+        error.issues[0].starts_with("stage=read:"),
+        "读失败在 ComposeError 里可判（issues[0] 的 stage=read 前缀）：{:?}",
+        error.issues
+    );
+    assert!(
+        error.location.is_none(),
+        "读失败没有行列（与 parse / validate 两支分开）"
     );
 
     // 8. include 行的 config 非法（缺 path）→ loader.entry_invalid（不静默跳过）。
@@ -1087,6 +1111,45 @@ fn compose_output_shape_matches_the_model() {
         composition.warnings
     );
     assert_eq!(anonymous.name, "./demo-plugin");
+}
+
+/// 一行的局部 id 撞上自己的祖先 group 行：树侧拒绝（`is_own_ancestor` → `AlreadyExists`），导出期
+/// 同样拒（不安静产出一张挂载拒收的表）。
+#[test]
+fn compose_rejects_a_row_whose_id_is_its_own_ancestor() {
+    let source = "- id: grp\n  name: cordis:group\n  group: true\n  config:\n    - id: grp\n      name: ./demo-plugin\n      config:\n        value: 1\n";
+    let store = MemoryFileStore::new();
+    store.set_file(ROOT_FILE, source);
+    let error = compose_entry(&store, Path::new(ROOT_FILE), &plain_root())
+        .expect_err("祖先 id 冲突要报错，不产出表");
+    assert_eq!(error.code, ErrorCode::LoaderEntryInvalid);
+    assert_eq!(error.path, ROOT_FILE);
+    assert!(
+        error.issues[0].contains("its own ancestor"),
+        "issues 说清是哪一条拒绝条件：{:?}",
+        error.issues
+    );
+    assert!(error.issues[0].contains("grp"), "{:?}", error.issues);
+
+    // 挂载侧同一份文件：树拒收那一行（create 报 AlreadyExists，只记一条 loader error 日志），
+    // 表里只有那个 group —— 导出期报错与挂载侧拒收是同一件事。
+    let fx = Fixture::new(ROOT_FILE);
+    fx.register("/proj/demo-plugin");
+    fx.file(ROOT_FILE, source);
+    let tree = fx.mount(&plain_root_json());
+    let ids: Vec<String> = tree.entries().iter().map(|entry| entry.id()).collect();
+    assert_eq!(
+        ids,
+        vec!["loader".to_owned(), "loader:grp".to_owned()],
+        "那一行不进表（没有第二条 loader:grp）"
+    );
+    assert!(
+        tree.resolve("loader:grp")
+            .expect("group entry")
+            .options()
+            .group(),
+        "表里的 loader:grp 还是那个 group 行"
+    );
 }
 
 /// include 行自己被 disable 时，它文件里的行沿父链继承 disabled（与 `Entry::disabled` 同口径）。
