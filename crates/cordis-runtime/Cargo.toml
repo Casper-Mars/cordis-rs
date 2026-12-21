@@ -6,18 +6,31 @@ edition.workspace = true
 rust-version.workspace = true
 
 [features]
-default = ["std-fs"]
+default = ["std-fs", "std-watch"]
 # M2：默认文件访问实现 StdFileStore（API-24）。关掉后不依赖 cordis-loader，本 crate 里也没有
 # 任何直接碰文件系统的代码（`cargo build -p cordis-runtime --no-default-features` 仍能编）。
 std-fs = ["dep:cordis-loader"]
+# M3（API-32）：默认文件监听驱动 StdWatchDriver（notify）。关掉后 StdWatchDriver 不编、normal
+# 依赖树里既没有 notify 也没有 cordis-plugin-hmr，其余（TokioTimerDriver / StdFileStore /
+# 执行器）不受影响；宿主自备 WatchDriver 即可（方案 §1.3.3 的退路）。
+std-watch = ["dep:notify", "dep:cordis-plugin-hmr"]
 
 [dependencies]
 # 内核对象模型（API-1 / API-8 的 Logger 门面与 LocalSpawner 接缝；core 不依赖 tokio）。
 cordis-core = { path = "../cordis-core" }
 # 只在这里（设计 §9.1）：current_thread + LocalSet + time + sync，无 io / 无多线程。
 tokio = { version = "1", default-features = false, features = ["rt", "sync", "time"] }
+# M3（API-32）：TokioTimerDriver 实现 timer 插件包的 TimerDriver 接缝（时间源不进内核，
+# D-M3-05：trait 在插件包、默认实现在本 crate，单向依赖无环）。
+cordis-plugin-timer = { path = "../cordis-plugin-timer" }
 # M2：FileStore 注入接缝（API-21）与默认实现 StdFileStore（API-24）；optional，由 std-fs 打开。
 cordis-loader = { path = "../cordis-loader", optional = true }
+# M3（API-32）：StdWatchDriver 实现 hmr 插件包的 WatchDriver 接缝（WatchRequest / WatchEvent /
+# WatchHandle 与忽略规则的唯一一份匹配实现 matches_ignore_rules 都在那里）；optional，由 std-watch 打开。
+cordis-plugin-hmr = { path = "../cordis-plugin-hmr", optional = true }
+# M3（API-32）：真文件系统监听后端（只有本 crate 依赖它，依赖边界门有反向断言）；optional，由 std-watch 打开。
+notify = { version = "9", optional = true }
+
 [dev-dependencies]
 # 测试里的插件配置是 Value（与 cordis-core 的用法一致）。
 serde_json = "1"

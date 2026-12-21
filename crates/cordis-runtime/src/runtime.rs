@@ -38,8 +38,49 @@ thread_local! {
     static REGISTRY: RefCell<HashMap<u64, Weak<Core>>> = RefCell::new(HashMap::new());
 }
 
+thread_local! {
+    /// 当前线程上**正在被驱动**的执行器（`Core::block_on` 与关停路径那一轮进入时置上、返回时恢复）。
+    ///
+    /// 两个默认驱动（API-32）用它把「要在内核线程上跑的活」投回**本 Runtime 的 `LocalSet`**：它们的
+    /// 构造入口是 `::new()`（宿主不必持 `RuntimeHandle`），而 `tokio::task::spawn_local` 那个自由函数
+    /// 要求调用点已经在 `LocalSet` 上下文里（在外面调会 panic）。这里给的是**不 panic** 的那条路：
+    /// 查不到就当成「没有执行器」，由驱动自己回错误（`TimerDriver::schedule` 的 `CordisError` /
+    /// `WatchDriver::watch` 的 `WatchError`）。
+    static DRIVING: RefCell<Option<Rc<LocalSet>>> = const { RefCell::new(None) };
+}
+
 /// Runtime 的进程内编号（诊断与登记键；进程内单调递增）。
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+/// 「正在驱动这个执行器」的上下文守卫：进入时把 `DRIVING` 置成本 Runtime 的 `LocalSet`，离开时
+/// 恢复原值（本 Runtime 的 `block_on` 本来也拒绝嵌套，这里是兜底，不丢外层的值）。
+pub(crate) struct DrivingGuard {
+    previous: Option<Rc<LocalSet>>,
+}
+
+impl DrivingGuard {
+    /// 进入一轮驱动（`Core::block_on` / 关停那一轮自驱动）。
+    fn enter(local: &Rc<LocalSet>) -> Self {
+        let previous = DRIVING.with(|cell| cell.replace(Some(local.clone())));
+        Self { previous }
+    }
+}
+
+impl Drop for DrivingGuard {
+    fn drop(&mut self) {
+        let previous = self.previous.take();
+        DRIVING.with(|cell| *cell.borrow_mut() = previous);
+    }
+}
+
+/// 当前线程上正在被驱动的执行器（没有就是 `None`：不在任何 `Runtime` 的 `block_on` 里）。
+///
+/// 同 crate 的两个默认驱动（API-32）用它：`TokioTimerDriver` 在 `set_sink`（插件激活 / 卸载那条
+/// 路径，内核线程上）记下它、之后即使 `schedule` 发生在 `block_on` 之外也能把到点任务投回同一个
+/// `LocalSet`；`StdWatchDriver` 在 `watch` 里用它起那条把事件交给 sink 的本地任务。
+pub(crate) fn driving_local() -> Option<Rc<LocalSet>> {
+    DRIVING.with(|cell| cell.borrow().clone())
+}
 
 /// 一个 Runtime 的全部状态（`!Send`，只活在内核线程上）。
 struct Core {
@@ -535,6 +576,7 @@ impl Future for Shutdown {
             // 内核线程上、当前没有任何运行时在驱动环：自己把环连同清理推到完成（总超时在这一轮
             // 里生效）再返回。
             let ShutdownRound { core, cleanup, .. } = round;
+            let _driving = DrivingGuard::enter(&core.local);
             core.local.block_on(&core.rt, cleanup);
         }
         // 清理真的跑完了才释放执行器：总超时放弃的那一路 `completed` 是 `false`，执行器照常收
@@ -574,6 +616,8 @@ impl Core {
                 "block_on was called from inside a tokio runtime context (this runtime, another runtime, or the host's own): nested block_on would panic in tokio, submit the work with spawn_local instead",
             ));
         }
+        // 这一轮里「谁是正在被驱动的执行器」对两个默认驱动（API-32）可见（见 `DRIVING`）。
+        let _driving = DrivingGuard::enter(&self.local);
         Ok(self.local.block_on(&self.rt, fut))
     }
 }
