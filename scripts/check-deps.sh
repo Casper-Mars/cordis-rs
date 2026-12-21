@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # 依赖边界门：bash scripts/check-deps.sh
 #
-# 覆盖设计里的依赖边界断言（**脚本实际 PASS 12 条**，逐条见下面 1–7 与每次运行的 PASS 行）：
+# 覆盖设计里的依赖边界断言（**脚本实际 PASS 13 条**，逐条见下面 1–8 与每次运行的 PASS 行）：
 # §5.2 / §9.1 的三条 tree（core / core-macros / loader）+ M3 的插件包与薄壳 tree 断言八条（logger-console /
 # timer 只到 core；group / include 薄壳只到 loader 各两条；hmr 只到 core / loader / timer / serde_json
-# 两条）+ §9.1 的代码面 grep 一条（std::fs / std::process / std::net）：
+# 两条）+ §9.1 的代码面 grep 一条（std::fs / std::process / std::net）+ §9.1 的 notify 反向断言一条
+# （T7 / API-32：cargo tree -i notify 只列出 cordis-runtime）：
 #
 #   1. §5.2 / §9.1 的 tree 断言之一：cargo tree -p cordis-core -e normal 无 tokio / 异步运行时 /
 #      HTTP / fs crate；
@@ -26,6 +27,11 @@
 #      依赖确实且只有这四个，整棵正常依赖树里没有别的 cordis-* 成员（不含 runtime / 其它插件），无
 #      tokio / 异步运行时 / HTTP / fs crate（notify 也不许），且三个被依赖的成员都不反向依赖 hmr
 #      （hmr 不碰文件系统：监听走注入的 WatchDriver，读配置走 Loader 已注入的 FileStore）。
+#   8. §9.1 的 notify 反向断言（M3 的 T7 / API-32：默认监听驱动 StdWatchDriver 只在 cordis-runtime）：
+#       `cargo tree -i notify -e normal,dev` 只列出 cordis-runtime 一个依赖方 —— 另外 8 个成员的**正常
+#      与开发**依赖树里都不得出现 notify（正向侧由上面的 FORBIDDEN 名单兜「正常依赖树」，这里补「反向只有
+#      一处」并把 `[dev-dependencies]` 也一起看：某个成员把 notify 放进测试依赖同样红）；notify 被删空
+#      （反向树里连 cordis-runtime 都没有）同样判失败，不许把断言悄悄变空。
 #
 # 第 6 条（代码面 grep）的匹配与已知盲区：
 #   - 匹配 std::fs / std::process / std::net 的任意出现，以及同一行内的花括号写法
@@ -185,6 +191,31 @@ check_hmr_tree() {
   ok "cordis-plugin-hmr：正常依赖只到 cordis-core / cordis-loader / cordis-plugin-timer / serde_json，且下层未反向依赖它"
 }
 
+# notify 的反向断言（§9.1 / T7 的 API-32）：`cargo tree -i notify` 只许列出 cordis-runtime。
+# 正向侧由 FORBIDDEN 名单兜「8 个成员的正**常**依赖树」（notify 在名单里，core / macros / loader /
+# 五个插件包都已断言过）；这里补的是「反向只有一处」，并且**连开发依赖一起看**（`-e normal,dev`）：
+# 谁再顺手加一条 notify 依赖（哪怕只进 `[dev-dependencies]`），这条立刻红。
+check_notify_reverse() {
+  local out names
+  if ! out=$(cargo tree -i notify -e normal,dev --prefix none --locked 2>&1); then
+    printf '%s\n' "$out" | tail -5 >&2
+    ng "notify 反向断言：cargo tree -i notify 失败（notify 依赖被删空不算过）"
+    return
+  fi
+  names=$(printf '%s\n' "$out" | awk '{print $1}' | grep -vx 'notify' | sort -u || true)
+  local unexpected
+  unexpected=$(printf '%s\n' "$names" | grep -vx 'cordis-runtime' || true)
+  if [ -n "$unexpected" ]; then
+    ng "notify 只允许 cordis-runtime 依赖，但反向树里还列出：$(printf '%s' "$unexpected" | tr '\n' ' ')"
+    return
+  fi
+  if ! printf '%s\n' "$names" | grep -qx 'cordis-runtime'; then
+    ng "cargo tree -i notify 里没有 cordis-runtime（StdWatchDriver 的 notify 依赖被删空不算过）"
+    return
+  fi
+  ok "notify 只在 cordis-runtime 的依赖树里（§9.1 反向断言，含开发依赖：其余 8 个成员都不依赖它）"
+}
+
 check_tree cordis-core
 check_macros_tree
 check_tree cordis-loader
@@ -197,6 +228,8 @@ check_shell_tree cordis-plugin-group
 check_shell_tree cordis-plugin-include
 # M3 工作项 4 的 hmr 插件包：正常依赖只到 core / loader / timer / serde_json（一条正向 tree 断言 + 范围断言）。
 check_hmr_tree
+# M3 的 T7（API-32）：notify 只许 cordis-runtime 依赖（一条反向断言）。
+check_notify_reverse
 
 # 代码面：std::fs / std::process / std::net 只允许出现在 crates/cordis-runtime/（不变式 6）。
 PATTERN='std::(fs|process|net)|std::\{[^}]*\b(fs|process|net)\b'

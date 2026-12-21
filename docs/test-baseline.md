@@ -511,7 +511,8 @@ timer 组有上游的直接用例（`scripts/cordis-timer.spec.ts` 的 4 条）�
 | T2-B3 | `t2_b3_throttle_drops_the_trailing_call_when_asked` | 同上 |
 | T2-B4 | `t2_b4_debounce_restarts_the_window` | 同上 |
 | T2-B5 | `t2_b5_scheduled_does_not_forward_callback_outputs` | 同上 |
-| 真时钟等价面 | `realtime_driver_fires_timeout_and_interval_without_a_manual_clock`（只判结果不判时刻；真时钟驱动的本体是 T7 的 cordis-runtime 活） | `crates/cordis-plugin-timer/tests/realtime.rs` |
+| 真时钟等价面 | `realtime_driver_fires_timeout_and_interval_without_a_manual_clock`（只判结果不判时刻；测试内自建一个 std 时钟驱动，只用 std） | `crates/cordis-plugin-timer/tests/realtime.rs` |
+| 真时钟等价面（真驱动，T7 / API-32） | `t1_b2_tokio_driver_fires_timeouts_and_honours_cancellation`（**T1-B2 的真时钟面**：注入 `TokioTimerDriver` 走真路径；timeout_once 到点 `Ok`、timeout 回调一次、dispose 后不再触发、interval 至少一次 tick） | `crates/cordis-runtime/tests/timer_driver.rs`（见 §4.9） |
 
 - AC-02：`t1_b2_timeout_once_rejects_on_owner_disposal` + `owner_release_settles_interval_reads_with_timer_disposed`（挂着的 timeout_once / `interval.next()` 读以 `timer.disposed` 完成、message 含 `context has been disposed`、账本 pending 归零、未到期的驱动调度被取消）；
 - AC-03：`t1_b4_interval_completes_one_read_per_tick`（两个并发读 + 三个 tick：两个读各完成一次，第三个 tick 不补发）；
@@ -581,10 +582,26 @@ hmr 组的上游用例在 `packages/boot/hmr/tests/modules.spec.ts`（16 条）�
 | include 子树里用相对 name 的行（N1） | 产物探测用 `entry.tree()`（同一入口 + 同一棵树），只登记子树 base 解析出的绝对名时仍照常 `Applied`、无假 `hmr.artifact` | `include_subtree_entry_resolves_its_artifact_against_its_own_tree`（`tests/h3.rs`） |
 
 - AC-08 = `h2_b1_artifacts_map_a_path_to_affected_names`；AC-09 = `h3_b1_artifact_failure_leaves_the_old_instance_alone` + `h3_b3_activation_failure_restores_the_prior_plugin`；AC-10 = `h3_b3_restore_failure_reports_the_original_error`；AC-11 = `ac11_initial_files_are_not_treated_as_changes`。
-- 时间 / 监听全部走手控驱动（`ManualClock` / `ManualWatchDriver`），同 A-3 的口径；真实监听驱动（`StdWatchDriver`）不是本卡的活（T7）。
+- 时间 / 监听全部走手控驱动（`ManualClock` / `ManualWatchDriver`），同 A-3 的口径；真实监听驱动（`StdWatchDriver`）由 T7 落地，真驱动面的用例见 §4.9（其中 `h1_b2_std_watch_driver_honours_roots_ignored_and_ignore_initial` 是 H1-B2 的真驱动面）。
 - 依赖边界：`scripts/check-deps.sh` 有 `cordis-plugin-hmr` 的正向 tree 断言 + 直接依赖只到 `cordis-core` / `cordis-loader` / `cordis-plugin-timer` / `serde_json` 的范围断言，且 `std::fs` / `std::process` / `std::net` 不命中 hmr。
 
-### 4.9 M3 行为项总表（40 条编号 → 用例名）与库内 smoke
+### 4.9 API-32 两个默认驱动的真驱动用例（M3 / T7）
+
+两个宿主能力的默认实现（`TokioTimerDriver` / `StdWatchDriver`，API-32）都在 `crates/cordis-runtime`，用例也落在那里：走「宿主注入驱动 → 插件 → 服务」这条真路径，**真时钟 / 真文件系统**，只判结果不判时刻（A-3 的缓解口径）。手控驱动的确定性判定仍是 §4.6 / §4.8 那批。
+
+| 面 | 用例名 | 落点 |
+| --- | --- | --- |
+| 真时钟（**T1-B2 的真时钟面**） | `t1_b2_tokio_driver_fires_timeouts_and_honours_cancellation`（`timeout_once` 到点 `Ok`、`timeout` 回调用一次、`dispose` 之后不再触发、`interval` 至少一次 tick） | `crates/cordis-runtime/tests/timer_driver.rs` |
+| 真时钟（驱动的拒绝面） | `a_driver_without_a_kernel_executor_reports_an_error_instead_of_panicking`（没有内核执行器时 `schedule` 回 `internal` 不 panic；`cancel` 幂等）、`now_advances_on_the_real_clock`（单调毫秒） | 同上 |
+| 真监听（基本链路） | `a_change_is_delivered_on_the_kernel_thread_and_close_stops_further_events`（改文件收到 `Changed` 且 **sink 在内核线程上被调用**、新建文件收到 `Added`、`close` 后 `closed()` 为真且不再回调） | `crates/cordis-runtime/tests/watch_driver.rs` |
+| 真监听（`ignore_initial`） | `pre_existing_files_are_ignored_only_when_ignore_initial_is_set`（true：既有文件不投且监听确实起着；false 对照组：既有文件补投一次 `Added`） | 同上 |
+| 真监听（**H1-B2 的真驱动面**） | `h1_b2_std_watch_driver_honours_roots_ignored_and_ignore_initial`（`roots` 之外的改动不投、`ignored` 命中的不投、根下没被忽略的照常投、既有文件不投） | 同上 |
+| 真时钟（内部回归，结构评审第 2 轮 M1 / m1） | `dropping_the_runtime_releases_the_executor_with_pending_sleeps`（驱动的执行器是 `Weak<LocalSet>`：有没跑完的 sleep 任务时 Drop 掉 Runtime，执行器仍被释放，升级失败走「没有执行器」）、`cancelling_aborts_the_sleeping_task_so_it_stops_holding_the_driver`（`cancel` 是真取消：abort 那条到点任务，它不再占到原到期时刻、也不再持着 `Rc<Inner>`） | `crates/cordis-runtime/src/timer_driver.rs` 的 `#[cfg(test)] mod tests`（2 条单测） |
+
+- 用例计数：`tests/timer_driver.rs` 3 条 + `src/timer_driver.rs` 的 2 条单测（引用不成环、cancel 会 abort）、`tests/watch_driver.rs` 3 条（后者整份按 feature `std-watch` 门起来：关掉后 `cargo test -p cordis-runtime --no-default-features` 跑 0 条并通过）；临时目录由用例自己建、自己删（`$TMPDIR/cordis-watch-*`，带 `Drop` 清理），不依赖仓库里的 fixture。
+- 命令：`cargo test -p cordis-runtime`（默认 feature）/ `cargo test -p cordis-runtime --no-default-features`（关掉 `std-fs` 与 `std-watch`：真监听与 `StdFileStore` 两面的用例文件不编，其余照跑）；依赖边界门 `bash scripts/check-deps.sh` 有 `notify` 的反向断言（只允许 `cordis-runtime` 依赖它，且连开发依赖一起看：`-e normal,dev`）。
+- 这两条编号用例的真驱动面不改手控用例的判定：T1-B2 的确定性判定仍在 `t1_b2_timeout_once_rejects_on_owner_disposal` / `t1_b2_timeout_handle_cancels`（§4.6），H1-B2 的收敛判定仍在 `h1_b2_events_are_debounced_through_the_timer`（§4.8）；这里补的是「真实现上也成立」。
+### 4.10 M3 行为项总表（40 条编号 → 用例名）与库内 smoke
 
 M3 的 40 条行为项（parity §9 的各组表：K13 7 + O1 6 + T1 5 + T2 5 + H1 5 + H2 5 + H3 4 + L13 3）逐条对到具名用例；缺项判定由 `scripts/check-parity-items.sh` 做（已接进 CI 的 `lint` job）：
 
@@ -638,7 +655,7 @@ M3 的 40 条行为项（parity §9 的各组表：K13 7 + O1 6 + T1 5 + T2 5 + 
 
 - 计数：40 条编号里 **38 条有具名用例**，2 条（O1-B5 / O1-B6）判「不适用」且用例列是「—」（豁免，原因在 parity 行里）。
 
-**库内 smoke（方案 §8.6；AC-01 / AC-14 / AC-15）**：`crates/cordis-runtime/tests/m3_smoke.rs` + `crates/cordis-runtime/tests/fixtures/m3-smoke/`（`cordis.yaml` + `worker.yaml`，全 `include_str!` 进 `MemoryFileStore`）。装配按 §9.2 的九步写，驱动用手控的 `ManualClock` / `ManualWatchDriver`（T7 的真驱动 `TokioTimerDriver` / `StdWatchDriver`，PR #40 未合，不在 M3 门禁里），五个插件行按规范名 `group` / `include` / `timer` / `logger-console` / `hmr` 引用，宿主把 `LogWriter` 与两个驱动放进注册进解析器的工厂里；关停按 §9.4（移除 hmr entry → `Include::flush()` → `shutdown()`）。与方案 §9.2 第 6 / 7 步的差异（宿主不能再对三个插件 `ctx.plugin` 一次 —— 配置行按 `timer` 引用就必然重复 provide `timer` 服务、撞 `lifecycle.service_conflict`）与两条白盒精确值（hmr 的 effect 列表、`TimerLedger.pending == 2`，接 T7 真驱动或 hmr / timer 增删 effect / slot 时要复核）都写在 `crates/cordis-runtime/tests/m3_smoke.rs` 的模块头与 `wiki/modules/plugins.md`。
+**库内 smoke（方案 §8.6；AC-01 / AC-14 / AC-15）**：`crates/cordis-runtime/tests/m3_smoke.rs` + `crates/cordis-runtime/tests/fixtures/m3-smoke/`（`cordis.yaml` + `worker.yaml`，全 `include_str!` 进 `MemoryFileStore`）。装配按 §9.2 的九步写，驱动用手控的 `ManualClock` / `ManualWatchDriver`（T7 的真驱动 `TokioTimerDriver` / `StdWatchDriver` 已随 PR #40 合入，真驱动面的用例见 §4.9；smoke 按任务口径走手控驱动，判的是确定性面），五个插件行按规范名 `group` / `include` / `timer` / `logger-console` / `hmr` 引用，宿主把 `LogWriter` 与两个驱动放进注册进解析器的工厂里；关停按 §9.4（移除 hmr entry → `Include::flush()` → `shutdown()`）。与方案 §9.2 第 6 / 7 步的差异（宿主不能再对三个插件 `ctx.plugin` 一次 —— 配置行按 `timer` 引用就必然重复 provide `timer` 服务、撞 `lifecycle.service_conflict`）与两条白盒精确值（hmr 的 effect 列表、`TimerLedger.pending == 2`，接 T7 真驱动或 hmr / timer 增删 effect / slot 时要复核）都写在 `crates/cordis-runtime/tests/m3_smoke.rs` 的模块头与 `wiki/modules/plugins.md`。
 
 | AC | 用例（`cargo test -p cordis-runtime --test m3_smoke`） | 判据 |
 | --- | --- | --- |

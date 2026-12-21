@@ -21,10 +21,11 @@
 //! `--no-default-features` 下照常能编（`drive` 只碰 `RuntimeHandle`，不带门槛）。`tests/file_store.rs`
 //! 走的是整文件 `#![cfg(feature = "std-fs")]` 的同口径。
 //!
-//! 已知边界：`tests/e2e.rs`（M2 的既有用例）自己直接 `use cordis_loader::*`、整文件没有
-//! `#![cfg(feature = "std-fs")]`，所以 `cargo test -p cordis-runtime --no-default-features --no-run`
-//! 在它上面仍会红（既有状态，本卡的改动面不含 e2e.rs）；本仓库 `--no-default-features` 的口径门是
-//! `cargo build -p cordis-runtime --no-default-features`，另可逐 test target 用同 feature 组合 check。
+//! `tests/e2e.rs`（M2 的既有用例）随后也补上了整文件 `#![cfg(feature = "std-fs")]`（T7 / PR #40 的
+//! 那一批），所以 `cargo test -p cordis-runtime --no-default-features --no-run` 现在整条能编
+//! （`tests/watch_driver.rs` 整份按 `std-watch` 门起来，`tests/m3_smoke.rs` 要 `std-fs` + `std-watch`
+//! 两个都开才编）；本仓库 `--no-default-features` 的口径门仍是
+//! `cargo build -p cordis-runtime --no-default-features`。
 
 #![allow(dead_code)]
 

@@ -4,8 +4,9 @@
 //! 两处口径差异（都记在这里，方案文档本身不在本卡的改动面）：
 //!
 //! 1. **第 3 步的两个注入物**用手控驱动 `ManualClock` / `ManualWatchDriver`（外加静态归属表
-//!    `StaticArtifactIndex`）—— T7 的真驱动 `TokioTimerDriver` / `StdWatchDriver` 不在本卡基线里
-//!    （PR #40 未合）；
+//!    `StaticArtifactIndex`）—— T7 的真驱动 `TokioTimerDriver` / `StdWatchDriver` 已随 PR #40 合入
+//!    （真驱动面的用例在 `tests/timer_driver.rs` / `tests/watch_driver.rs`，`docs/test-baseline.md` §4.9）；
+//!    smoke 按任务口径走手控驱动，判的是确定性面；
 //! 2. **第 6 / 7 步的三个插件由配置行按规范名装起来，不是宿主再 `ctx.plugin` 一次**：方案 §9.2 第 6 / 7
 //!    步写的是宿主 `ctx.plugin(ConsoleExporter…)` / `ctx.plugin(TimerPlugin…)` / `ctx.plugin(HmrPlugin…)`，
 //!    但这一条与**第 4 步的注册名 + AC-01 的五行按名字引用**互斥 —— 配置行要能按 `timer` 引用，就必然再
@@ -34,10 +35,12 @@
 //! `group: true` 子树 + 一行 `disabled: true`）与 `worker.yaml`（三行被测插件），都用 `include_str!`
 //! 读进内存 `MemoryFileStore`（loader 的测试不碰 `std::fs`）。
 //!
-//! 整文件带 `#![cfg(feature = "std-fs")]`：`cordis-loader` 是本 crate 的 optional 依赖（默认 feature
-//! `std-fs` 打开），关掉时本文件整个不编（与 `tests/file_store.rs` 同口径）。
+//! 整文件带 `#![cfg(all(feature = "std-fs", feature = "std-watch"))]`：本 smoke 要 `cordis-loader`
+//! （optional，默认 feature `std-fs` 打开）与 `cordis-plugin-hmr`（optional，默认 feature `std-watch`
+//! 打开）两个都在；关掉任一个时本文件整个不编（`tests/file_store.rs` 的 `#![cfg(feature = "std-fs")]`
+//! 与 `tests/watch_driver.rs` 的 `#![cfg(feature = "std-watch")]` 是同口径的单 feature 版）。
 
-#![cfg(feature = "std-fs")]
+#![cfg(all(feature = "std-fs", feature = "std-watch"))]
 
 mod support;
 

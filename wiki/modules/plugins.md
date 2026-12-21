@@ -1,6 +1,6 @@
 # 模块页：核心插件（五个插件包）+ 库内 smoke
 
-> M3 收尾（2026-12-21，T8）：五个插件包 + 库级组合导出 + 库内 smoke 全部已落。行为项 40 条缺项 0（`scripts/check-parity-items.sh`，已接进 CI 的 `lint` job）；逐条映射在 `docs/test-baseline.md` §4.9，行为项表在 `docs/parity.md#M3 行为项（编号用例）`。
+> M3 收尾（2026-12-21，T8）：五个插件包 + 库级组合导出 + 库内 smoke 全部已落。行为项 40 条缺项 0（`scripts/check-parity-items.sh`，已接进 CI 的 `lint` job）；逐条映射在 `docs/test-baseline.md` §4.10，行为项表在 `docs/parity.md#M3 行为项（编号用例）`。
 
 ## 五个插件包与规范名字（数据契约，API-31）
 
@@ -23,7 +23,7 @@
 
 1. `Runtime::builder(RuntimeConfig).build()` → `root_context()`；
 2. 两个注入物（M2）：`FileStore`（默认 `StdFileStore`，测试 `MemoryFileStore`）+ `PluginResolver`；
-3. 两个注入物（M3）：`TimerDriver` 与 `WatchDriver`（默认实现是 runtime 的 T7 活；测试用 `ManualClock` / `ManualWatchDriver`），外加 `ArtifactIndex`；
+3. 两个注入物（M3）：`TimerDriver` 与 `WatchDriver`（默认实现是 runtime 的 API-32 驱动 `TokioTimerDriver` / `StdWatchDriver`，T7 已合入；真驱动面用例见 `docs/test-baseline.md` §4.9；本页的 smoke 用 `ManualClock` / `ManualWatchDriver`），外加 `ArtifactIndex`；
 4. 五个规范名 `register` 进解析器（timer / logger-console / hmr 的工厂闭包着第 3 步的注入物与宿主的 `LogWriter`）；
 5. `ctx.plugin(LoaderPlugin::new(store, resolver), {"base_url": …})`；
 6–7. 让 ConsoleExporter / TimerPlugin / HmrPlugin 真的装上：**从配置行按名字装**（配置行就是 AC-01 的「五行按名字引用」），宿主把注入物放进第 4 步的工厂。
@@ -48,7 +48,7 @@
 ## 门禁（改插件 / 改行为项时先看这里）
 
 - **库内 smoke**（`cargo test -p cordis-runtime --test m3_smoke`）：`crates/cordis-runtime/tests/m3_smoke.rs#ac_01_five_plugin_rows_are_active_without_module_not_found`（AC-01）、`ac_14_hot_change_reloads_only_the_affected_entry`（AC-14）、`ac_15_shutdown_clears_timers_and_closes_the_watcher`（AC-15）；fixture 在 `crates/cordis-runtime/tests/fixtures/m3-smoke/`（全 `include_str!` 进内存 store，不碰 `std::fs`）。
-- **行为项差集**（`bash scripts/check-parity-items.sh`，CI `lint` job）：`docs/parity.md` §9 的 40 条 `<组>-B<n>` 编号 ↔ `crates/` 里以「组小写 + `_b<n>_`」开头的 test 属性用例；差集非空即红。**豁免规则**：处置「不适用」且用例列是 `—` 的行（O1-B5 / O1-B6）没有用例、不算缺项；判据按行内容，不按编号硬编码（细化说明见 `scripts/check-parity-items.sh#check-parity-items` 的头部注释与 `docs/test-baseline.md` §4.9）。
+- **行为项差集**（`bash scripts/check-parity-items.sh`，CI `lint` job）：`docs/parity.md` §9 的 40 条 `<组>-B<n>` 编号 ↔ `crates/` 里以「组小写 + `_b<n>_`」开头的 test 属性用例；差集非空即红。**豁免规则**：处置「不适用」且用例列是 `—` 的行（O1-B5 / O1-B6）没有用例、不算缺项；判据按行内容，不按编号硬编码（细化说明见 `scripts/check-parity-items.sh#check-parity-items` 的头部注释与 `docs/test-baseline.md` §4.10）。
 - **依赖边界**（`bash scripts/check-deps.sh`）：五个插件包各自的正向 tree 断言 + 薄壳只到 `cordis-loader` + hmr 只到 core / loader / timer / serde_json + `std::fs` / `std::process` / `std::net` 只命中 `crates/cordis-runtime/`。
 
 ## 别碰
@@ -62,5 +62,5 @@
 ## 相关
 
 - 设计：`docs/tech/m2-config-loader-design-v1.0.md`（loader 侧）；M3 方案 §8.6 / §9.2 / §9.4（外部文档）。
-- 账本：`docs/parity.md#M3 行为项（编号用例）`；测试清单：`docs/test-baseline.md` §4.9；契约：`docs/embedding-contract.md`（API-25–API-31）。
+- 账本：`docs/parity.md#M3 行为项（编号用例）`；测试清单：`docs/test-baseline.md` §4.10（smoke / 40 条映射）与 §4.9（T7 真驱动用例）；契约：`docs/embedding-contract.md`（API-25–API-32）。
 - 相邻页：[modules/loader-config](loader-config.md)（配置两段式 / entry / patch / Include）。
