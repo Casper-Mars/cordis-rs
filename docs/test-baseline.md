@@ -520,6 +520,27 @@ timer 组有上游的直接用例（`scripts/cordis-timer.spec.ts` 的 4 条）�
 - 时间全部用手控时钟（`ManualClock`），不靠真实 sleep；正常依赖树里没有 tokio 与异步运行时（`scripts/check-deps.sh` 有 `cordis-plugin-timer` 的正向 tree 断言）。
 - 结构评审（第 3 轮）补的回归用例（不改上面十条编号用例的判定）：`a_driver_that_reenters_the_service_during_cancel_and_schedule_does_not_panic`（驱动在 cancel / schedule 里同步回调进服务的重入：不撞借用、不提前触发）、`a_dispose_with_a_reentrant_driver_cancel_does_not_panic`、`a_fired_one_shot_releases_its_effect`（到点摘 effect 节点）、`a_dropped_read_is_skipped_by_the_next_tick`（丢弃的读不占 tick）、`huge_delays_saturate_instead_of_overflowing`（饱和算术）；第 4 轮复审再补 `a_driver_that_fires_before_schedule_returns_loses_that_tick_without_leaving_an_orphan`（违约驱动在 `schedule` 返回前同步 fire：那 tick 丢、arming 被拒、不留孤儿）、`disposed_reads_counts_only_reads_that_were_still_awaited`（`disposed_reads` 只计还活着的读）、`a_throttle_callback_that_retriggers_itself_does_not_count_a_fired_that_was_not_called`（重入那次不记 fired）。
 
+
+### 4.7 API-26 重载入口的 Rust 落点（M3 行为项，编号用例）
+
+重载单元与旧工厂读法是 HMR 回滚的机制面（方案 §7.1 的 API-26 / §7.4 的 D-M3-07 与 D-M3-17 / §8.4 的路径 A 与 B；parity §9 的 H1 / H2 / H3 行由各自的卡片记账，本节只登记 loader 侧的落点）。实现在 `crates/cordis-loader`：`tree.rs` 的 `EntryTree::reload_entry` / `EntryTree::reload_entry_with` / `ReloadOutcome`，`entry.rs` 的 `Entry::current_factory` / `Entry::reload`（`pub(crate)`，转发既有 `Entry::update` 的 `force = true` 路径）；用例全在 `crates/cordis-loader/tests/reload.rs`（用例名不占用 `h2_b2_*` 编号名，那属于 H2 的账本行）。
+
+| 判据（方案 §7.1 / §8.4） | 用例名 | 落点 |
+| --- | --- | --- |
+| 重载单元 = entry、只动这一条（装载次数 +1，另两条不变；不发 `EntryChange`） | `reload_entry_remounts_only_the_named_entry` | `crates/cordis-loader/tests/reload.rs` |
+| 选项没变也重装一次（绕过「没变就返回」；既有更新路径语义不改） | `reload_entry_remounts_even_when_the_options_did_not_change` | 同上 |
+| 按 `name` 重新解析 + `current_factory()` 互相印证 | `reload_entry_resolves_the_name_again_and_reads_the_factory_back` | 同上 |
+| 显式指定工厂重装（不查解析器） | `reload_entry_with_installs_the_given_factory_and_current_factory_reads_it_back` | 同上 |
+| 回滚装回旧工厂（§8.4 路径 B 的机制面：失败后 `to = Failed`、树不留半卸载、`reload_entry_with` 装回） | `reload_entry_with_restores_the_factory_read_before_a_failed_reload` | 同上 |
+| 取产物失败不碰旧 fiber（§8.4 路径 A：旧实例仍 `Active`、不记错、不换工厂） | `reload_entry_keeps_the_old_instance_when_the_artifact_cannot_be_resolved` | 同上 |
+| entry 不存在 → `TreeError::NotFound`、不 panic、树不动 | `reload_entry_reports_a_missing_entry_as_a_tree_error` | 同上 |
+| 停用的行 → `ReloadOutcome.to = Disabled`（不是错误；自身停用与父链停用各一条） | `reload_entry_skips_a_disabled_entry`、`reload_entry_skips_an_entry_disabled_along_the_parent_chain` | 同上 |
+| `spawn` 失败 → `current` 带错误、entry 仍有 fiber 句柄（不留半卸载） | `reload_entry_records_a_spawn_failure_without_leaving_the_tree_half_unloaded` | 同上 |
+| 子树（include）里的行：带前缀的完整 id 记账 | `reload_entry_reports_the_full_id_of_a_subtree_entry` | 同上 |
+
+- 三条「没变就返回 / 既有语义不变」的判据在 `reload_entry_remounts_even_when_the_options_did_not_change` 里就地断言（`force = false` 的 entry 更新与 `force = true` 的树更新都不重挂 fiber）；M2 的既有用例（`tests/volatile_update.rs` 的判定顺序组、`tests/tree.rs`、`tests/self_dispose.rs`）一个字未改，全绿。
+- 观察面判据照 API-16：失败态与「entry 有 fiber」用 `EntrySnapshot::phase()` 与 `entry.fiber().is_some()` 确认（`crates/cordis-loader/src/observer.rs`）；`ReloadOutcome.previous` 与 `EntrySnapshot::error` 同口径。
+
 ## 5. Schema / CLI / App-Boot 辅助基线（参考）
 
 - `scripts/test-invariants.spec.ts`：无效配置在延迟 invariant readiness 后 dispose；pending target 不等 companion readiness 就 dispose（M1/M2 可参考）。

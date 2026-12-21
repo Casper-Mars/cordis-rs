@@ -34,6 +34,10 @@
 //!   remove 与跨树移动（先查目标占用再动两棵树、报两次）、[`tree::EntryChange`] 报告形状、`ensure_id` 与
 //!   [`tree::AnonymousIds`] 的匿名 id 复用（S-LD-02）、`internal/plugin` 的 inject 合并（Pending 视图）
 //!   与 **8 分支自 dispose 判定**（Disposed 视图，§8.9 / S-LD-05）；
+//! - **重装入口**（API-26；D-M3-07 / D-M3-17）：[`tree::EntryTree::reload_entry`]（按 `name` 重新解析）
+//!   与 [`tree::EntryTree::reload_entry_with`]（装显式指定的工厂，回滚用）一次只动一条 entry，用当前
+//!   选项转发 [`entry::Entry::update`]（`force = true`）绕开「没变就返回」重挂一次，结果记在
+//!   [`tree::ReloadOutcome`]；[`entry::Entry::current_factory`] 读回当前实例用的那个工厂。
 //! - [`events`]（§7.2 / API-16）：`loader/*` 的 **5 个**事件描述符与发点（`loader/entry-init`、
 //!   `loader/patch-context`、`loader/partial-dispose`、`loader/config-update`、`loader/volatile-update`；
 //!   上游也只有这 5 个）；

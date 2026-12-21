@@ -31,6 +31,10 @@
 //! - **树操作是 async 的**：涉及 fiber 生命周期的部分（`update` 的停用、`remove` 的 dispose）
 //!   等 fiber 收敛（`Fiber::dispose`）；没有执行器时由等待点驱动（core 的无执行器口径），测试用
 //!   本地 `block_on` 轮询即可。
+//! - **重装入口**（API-26；D-M3-07 / D-M3-17）：[`EntryTree::reload_entry`]（按 `name` 重新解析）
+//!   与 [`EntryTree::reload_entry_with`]（装显式指定的工厂，回滚用），一次只动一条 entry、用当前
+//!   选项绕开「没变就返回」重挂一次，结果记在 [`ReloadOutcome`] 里；[`Entry::current_factory`] 是
+//!   「当前实例用的那个工厂」的取数口。
 //! - **更新判定在 [`Entry::update`]**（§8.2 第 1–7 步）：树只把选项合并、移动与上报送到
 //!   entry，更新本身（没变就返回、disabled 停机、volatile-only 提交、`loader/patch-context`
 //!   重挂、group 子项重排）由 entry 做（[`crate::entry`]）。树的 [`EntryTree::update`] 与
@@ -62,6 +66,7 @@ use crate::entry::{
 use crate::events;
 use crate::group::{group_children, group_factory};
 use crate::isolation::Realms;
+use crate::observer::EntryPhase;
 use crate::resolve::{
     resolve_name, BuiltinKind, Builtins, PluginFactory, PluginResolver, ResolveError,
     ResolvedModule,
@@ -728,6 +733,45 @@ impl EntryTree {
         Ok(())
     }
 
+    /// 按 entry id 把一条装配行用**当前选项**重挂一次（API-26；D-M3-07）。
+    ///
+    /// **只动这一条**：不碰别的 entry、不改选项、不报 [`EntryChange`]（选项没变就不是配置变更）。
+    /// **绕过「没变就返回」的差异比较**：选项一个字都没变也重装一次 —— 落地是把既有更新路径的
+    /// `force` 置真、转发 [`Entry::update`]（`create = false`、`force = true`），卸旧实例走
+    /// `Entry::dispose_fiber`、装新实例走 `Entry::update` 第 7 步的 `Entry::init`，不另写第二条
+    /// 卸载 / 装载路径（卸载是 `Entry::unload_instance`，装载是 `Entry::init`）。工厂按 entry 的
+    /// `name` **重新解析**（拿到解析器的新结果）；要装指定的工厂
+    /// （回滚装回旧产物）用 [`EntryTree::reload_entry_with`]。
+    ///
+    /// 停用的行（`disabled` 自身或沿父链）**不重挂**、不解析产物、不碰 fiber，结果里 `to` 是
+    /// `Disabled`（不是错误）。取产物失败时旧实例**原样继续跑**（不卸、不记错），错误进
+    /// [`ReloadOutcome::current`]。
+    ///
+    /// # Errors
+    ///
+    /// id 解析不到 → [`TreeError::NotFound`]（树不动）；树已释放 → [`TreeError::Detached`]。
+    /// 插件装不上（spawn / 激活失败）**不是** `Err`：错误在 [`ReloadOutcome::current`] 里、`to` 是
+    /// `Failed`，树不留半卸载状态（entry 有 fiber 或 disabled）。
+    pub async fn reload_entry(&self, id: &str) -> Result<ReloadOutcome, TreeError> {
+        self.resolve(id)?.reload(None).await
+    }
+
+    /// 同 [`EntryTree::reload_entry`]，但用**显式指定的工厂**重装（API-26；D-M3-17）。
+    ///
+    /// 回滚走这条：把 [`Entry::current_factory`] 取到的旧工厂交回来，装回的是**同一份工厂、同一份
+    /// 选项** —— 不是重新解析一次名字（重新解析只会又拿到那个坏产物）。
+    ///
+    /// # Errors
+    ///
+    /// 同 [`EntryTree::reload_entry`]。
+    pub async fn reload_entry_with(
+        &self,
+        id: &str,
+        factory: Rc<dyn PluginFactory>,
+    ) -> Result<ReloadOutcome, TreeError> {
+        self.resolve(id)?.reload(Some(factory)).await
+    }
+
     fn store_get(&self, id: &str) -> Option<Rc<Entry>> {
         self.inner.store.borrow().get(id).cloned()
     }
@@ -1093,6 +1137,30 @@ impl fmt::Debug for EntryGroup {
             .field("entries", &self.inner.data.borrow().len())
             .finish()
     }
+}
+
+/// 一次重装的记账（API-26；方案 §7.1 / §7.4 的 D-M3-07 与 D-M3-17 / §8.4）：
+/// [`EntryTree::reload_entry`] 与 [`EntryTree::reload_entry_with`] 的返回值。
+///
+/// - `id`：被重装 entry 的**完整 id**（[`Entry::id`]：父树路径 + [`EntryTree::SEP`] + 局部 id）；
+/// - `from` / `to`：重装前后的观察态（[`EntryPhase`]）——停用的行是 `Disabled`、装不上是 `Failed`；
+/// - `previous`：重装**前**这条 entry 的失败原因（entry 侧的导入 / 启动失败优先，其次 fiber 的最后
+///   一次失败 —— 与观察面 [`crate::observer::EntrySnapshot::error`] 同一口径；没失败过 / 已恢复是 `None`）；
+/// - `current`：**这次**重装产生的错误（成功是 `None`；spawn / 激活失败、取产物失败都在这里）。
+///
+/// 一趟重装只有「新 → 旧」一级：不重试（方案 §8.4）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReloadOutcome {
+    /// 被重装 entry 的完整 id（`Entry::id()`）。
+    pub id: String,
+    /// 重装前的观察态。
+    pub from: EntryPhase,
+    /// 重装后的观察态（停用的行是 `Disabled`、装不上是 `Failed`）。
+    pub to: EntryPhase,
+    /// 重装前这条 entry 的失败原因（重装前没失败过 / 已恢复是 `None`）。
+    pub previous: Option<CordisError>,
+    /// 这次重装产生的错误（成功是 `None`）。
+    pub current: Option<CordisError>,
 }
 
 /// 树操作的错误（设计 §7.3 的错误码口径由 [`TreeError::code`] / `From<TreeError> for CordisError` 接上）。
