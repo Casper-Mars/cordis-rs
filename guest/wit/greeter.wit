@@ -1,0 +1,15 @@
+// cordis:plugin-services/greeter@0.1.0 —— 示例服务接口（M4 / T5 的类型化路径）。
+//
+// 服务接口不在 cordis:plugin 包里（v1.1）：它由定义方发布，实现方 export、消费方 import，两边靠
+// 接口全名（含版本）对齐；宿主不编这份包（只有宿主认识的接口才进宿主绑定表）。本例里宿主认识它
+// （`crates/cordis-wasm/tests/services.rs` / 示例宿主的 `bind_service!` 登记），所以走类型化代理。
+//
+// 约定（D-M4-12 / W-12）：服务函数统一 `result<_, string>`——每个函数都有 string 错误通道。
+package cordis:plugin-services@0.1.0;
+
+interface greeter {
+  /// 打一次招呼，并记一次调用计数；返回给调用方的问候语。
+  greet: func(name: string) -> result<string, string>;
+  /// 已经打过几次招呼（调用计数，供断言）。
+  calls: func() -> result<u32, string>;
+}

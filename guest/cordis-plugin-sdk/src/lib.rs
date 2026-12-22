@@ -8,7 +8,7 @@
 //! | 面 | 落点 |
 //! | --- | --- |
 //! | 四阶段 trait | [`Plugin`]（`init` / `configure` / `start` / `stop`，与 `cordis:plugin/lifecycle@0.1.0` 一一对应） |
-//! | 桥接句柄 | [`Ctx`]（[`Ctx::log`] → [`Log`] 四级；[`Ctx::effect`] → [`EffectHandle`] 自动登记清理） |
+//! | 桥接句柄 | [`Ctx`]（[`Ctx::log`] → [`Log`] 四级；[`Ctx::effect`] → [`EffectHandle`] 自动登记清理；[`Ctx::timer`] → [`Timer`] 的 after / every / cancel） |
 //! | 配置解析 | [`Config`]（[`Config::parse`]：JSON 文本 → `serde` 类型，错误原样回给宿主） |
 //! | 导出胶水 | [`export_plugin!`]（把插件的四个阶段接到生成的 `lifecycle` / `callbacks` 导出上） |
 //! | world + 胶水生成 | [`build::generate_world`]（`build.rs` 里一行；按清单 `capabilities` 决定 world 的 import） |
@@ -57,7 +57,7 @@
 #![deny(rustdoc::broken_intra_doc_links)]
 #![forbid(unsafe_code)]
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 /// `wit-bindgen` 的再导出：`export_plugin!` 展开后的生成代码与 `build` 助手生成的胶水都经它取
 /// 绑定（插件 crate 自己不依赖 `wit-bindgen`）。**不是稳定 API**，只给生成代码用。
@@ -147,6 +147,94 @@ impl Ctx {
         });
         EffectHandle { handle }
     }
+
+    /// 定时器门面（方案 §5.6 / §7.4）：`after` 一次、`every` 周期，回调在宿主调 `callbacks::on-timer`
+    /// 时跑（W-13）。调度挂在宿主当前 `ctx` 的 effect 上（快照/卸载时随 fiber 一起取消）。
+    pub fn timer(&self) -> Timer {
+        Timer
+    }
+}
+
+/// 定时器门面（[`Ctx::timer`] 的返回）：`after` 一次 / `every` 周期，返回 [`TimerHandle`]（可取消）。
+///
+/// 每个回调在 guest 自己的回调表里占一个下标，就是宿主 `callbacks::on-timer(handle)` 里的 `handle`
+/// （宿主与 SDK 按同一次调用序编号，从 0 起）。
+///
+/// **排定时器必须经这里（`Ctx::timer()`）**：宿主按「本实例内 `after` / `every` 的调用序号」把
+/// `callbacks::on-timer(handle)` 打回 guest，SDK 用同一个序号（`NEXT_TIMER`）的回调表分派；WIT 的
+/// `scheduled` 是不透明 resource，两边**没有校验面**。直接调生成的契约函数
+/// （`cordis::plugin::timers::after` / `every`）会让宿主计数器 +1 而 SDK 计数器不动 —— 之后所有
+/// 定时器回调**静默错投或丢失**（不会报错）。所以直调不是正路，一律走 `Ctx::timer()`
+/// （见 `docs/embedding-contract.md` API-45 与 `docs/test-baseline.md` §4.13.2 第 6 条）。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Timer;
+
+impl Timer {
+    /// 排一次定时（`delay_ms` 毫秒后调一次 `callback`）。
+    pub fn after(&self, delay_ms: u64, callback: impl Fn() + 'static) -> TimerHandle {
+        self.schedule(true, delay_ms, Box::new(callback))
+    }
+
+    /// 排周期定时（每 `period_ms` 毫秒调一次 `callback`）。
+    pub fn every(&self, period_ms: u64, callback: impl Fn() + 'static) -> TimerHandle {
+        self.schedule(false, period_ms, Box::new(callback))
+    }
+
+    fn schedule(&self, once: bool, delay_ms: u64, callback: Box<dyn Fn()>) -> TimerHandle {
+        let handle = NEXT_TIMER.with(|next| {
+            let handle = next.get();
+            next.set(handle + 1);
+            handle
+        });
+        TIMERS.with(|timers| {
+            let mut table = timers.borrow_mut();
+            let index = handle as usize;
+            if index >= table.len() {
+                table.resize_with(index + 1, || None);
+            }
+            table[index] = Some(TimerEntry { callback, once });
+        });
+        if once {
+            bridge().timer_after(handle, delay_ms);
+        } else {
+            bridge().timer_every(handle, delay_ms);
+        }
+        TimerHandle { handle }
+    }
+}
+
+/// 一条定时器的句柄（[`Timer::after`] / [`Timer::every`] 的返回）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TimerHandle {
+    handle: u32,
+}
+
+impl TimerHandle {
+    /// 原始句柄（宿主 `callbacks::on-timer` 收到的那个数；日志 / 断言用）。
+    pub const fn get(self) -> u32 {
+        self.handle
+    }
+
+    /// 取消这次调度（**幂等**：重复取消 / 已到点 / 卸载之后都是 no-op；回调不会再跑）。
+    ///
+    /// 先把回调表里这条摘掉（之后同 handle 的 `on-timer` 只记 warn），再让胶水取消宿主的调度并把
+    /// 那个 `scheduled` 句柄从表里摘掉（第二次取消时表里已经没有它，什么都不做）。
+    pub fn cancel(self) {
+        TIMERS.with(|timers| {
+            let mut table = timers.borrow_mut();
+            if let Some(slot) = table.get_mut(self.handle as usize) {
+                *slot = None;
+            }
+        });
+        bridge().timer_cancel(self.handle);
+    }
+}
+
+/// 一条已登记的定时器回调（下标 = 宿主 `callbacks::on-timer` 的 handle）。
+struct TimerEntry {
+    callback: Box<dyn Fn()>,
+    /// `after`（一次）跑完即摘；`every`（周期）跑完放回表里等下一 tick。
+    once: bool,
 }
 
 /// [`Ctx::log`] 的出口（debug / info / warn / error 四级）。
@@ -254,6 +342,27 @@ pub trait Bridge {
     fn effect_dispose(&self, handle: u32) {
         panic!("cordis-plugin-sdk: disposing effect {handle} needs the 'effect' capability in manifest.yaml");
     }
+
+    /// 排一次定时（`cordis:plugin/timers@0.1.0` 的 `after`）；`handle` 是本实例的回调表下标。
+    fn timer_after(&self, handle: u32, delay_ms: u64) {
+        panic!(
+            "cordis-plugin-sdk: timer after({delay_ms}ms) (handle {handle}) needs the 'timer' capability in manifest.yaml"
+        );
+    }
+
+    /// 排周期定时（`cordis:plugin/timers@0.1.0` 的 `every`）。
+    fn timer_every(&self, handle: u32, period_ms: u64) {
+        panic!(
+            "cordis-plugin-sdk: timer every({period_ms}ms) (handle {handle}) needs the 'timer' capability in manifest.yaml"
+        );
+    }
+
+    /// 取消一次调度（`cordis:plugin/timers@0.1.0` 的 `cancel`，幂等）。
+    fn timer_cancel(&self, handle: u32) {
+        panic!(
+            "cordis-plugin-sdk: timer cancel(handle {handle}) needs the 'timer' capability in manifest.yaml"
+        );
+    }
 }
 
 thread_local! {
@@ -261,6 +370,10 @@ thread_local! {
     static BRIDGE: RefCell<Option<Box<dyn Bridge>>> = const { RefCell::new(None) };
     /// 清理闭包表（下标 = 宿主 `effects::register` 返回的句柄）。
     static CLEANUPS: RefCell<Vec<Option<Box<dyn FnOnce()>>>> = const { RefCell::new(Vec::new()) };
+    /// 定时器回调表（下标 = 宿主 `callbacks::on-timer` 的 handle = 本实例 `after` / `every` 的调用序号）。
+    static TIMERS: RefCell<Vec<Option<TimerEntry>>> = const { RefCell::new(Vec::new()) };
+    /// 下一个定时器句柄（从 0 起；与宿主按同一次调用序编号）。
+    static NEXT_TIMER: Cell<u32> = const { Cell::new(0) };
     /// 插件本体（第一次生命周期回调时用 `P::default()` 建；四个阶段都经它分派）。
     static PLUGIN: RefCell<Option<Box<dyn Plugin>>> = const { RefCell::new(None) };
 }
@@ -296,6 +409,18 @@ impl BridgeGuard {
 
     fn effect_dispose(&self, handle: u32) {
         self.with(|bridge| bridge.effect_dispose(handle));
+    }
+
+    fn timer_after(&self, handle: u32, delay_ms: u64) {
+        self.with(|bridge| bridge.timer_after(handle, delay_ms));
+    }
+
+    fn timer_every(&self, handle: u32, period_ms: u64) {
+        self.with(|bridge| bridge.timer_every(handle, period_ms));
+    }
+
+    fn timer_cancel(&self, handle: u32) {
+        self.with(|bridge| bridge.timer_cancel(handle));
     }
 }
 
@@ -392,14 +517,49 @@ pub fn __guest_run_effect(handle: u32) {
     }
 }
 
-/// `callbacks::on-timer` 的分派（生成的胶水调用）。**本期是空实现**：定时器是 T5 的事，本卡不授
-/// timer 能力，生成的胶水也不会有定时器回调。**不是稳定 API**。
+/// `callbacks::on-timer` 的分派（生成的胶水调用）：跑第 handle 条定时器回调（W-13）。
+///
+/// **回调调用期间不持表借用**（回调里可以再排期 / 取消 / 打日志）；`after` 跑完即摘（同时经
+/// `bridge().timer_cancel(handle)` 把宿主侧 / 胶水表里那条 `scheduled` 句柄一起收掉，**不是**留着
+/// 等卸载），`every` 跑完放回表里等下一 tick。
+///
+/// **回调 trap（评审 major 1）**：表项在调用**之前**就 `take` 出来了，所以回调 trap 走不到「放回」
+/// 那一步 —— 该 handle 不再留在回调表里（下次同 handle 的 `on-timer` 只记一条 warn），宿主那边
+/// `fire_timer` 也会把该 handle 摘表并取消 `TimerPort` 上的调度，两边同口径：不再往一个已经故障的
+/// 实例每个周期重打。没有这条回调（已取消 / 已到点 / 没登记）记一条 warn，不 panic。
+/// **不是稳定 API**。
 #[doc(hidden)]
 pub fn __guest_on_timer(handle: u32) {
-    bridge().log(
-        Level::Warn,
-        &format!("cordis-plugin-sdk: on-timer({handle}) is not supported in this milestone"),
-    );
+    let entry = TIMERS.with(|timers| {
+        timers
+            .borrow_mut()
+            .get_mut(handle as usize)
+            .and_then(Option::take)
+    });
+    match entry {
+        Some(entry) => {
+            (entry.callback)();
+            if entry.once {
+                // 一次性的已经到点：把宿主句柄表 / 调度与胶水表里的 `scheduled` 一起收掉（幂等）。
+                bridge().timer_cancel(handle);
+            } else {
+                TIMERS.with(|timers| {
+                    let mut table = timers.borrow_mut();
+                    let index = handle as usize;
+                    if index >= table.len() {
+                        table.resize_with(index + 1, || None);
+                    }
+                    table[index] = Some(entry);
+                });
+            }
+        }
+        None => {
+            bridge().log(
+                Level::Warn,
+                &format!("cordis-plugin-sdk: on-timer({handle}) has no registered callback"),
+            );
+        }
+    }
 }
 
 /// 把插件的四个阶段接到 `cordis:plugin` 的导出上（方案 §7.1 / §7.4）。
@@ -417,4 +577,68 @@ macro_rules! export_plugin {
         type __CordisPlugin = $ty;
         include!(concat!(env!("OUT_DIR"), "/cordis_plugin_glue.rs"));
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+    use std::rc::Rc;
+
+    /// 测试用桥：只记 warn 日志；定时器的三个 import 空实现（不碰宿主）。
+    struct TestBridge {
+        warns: Rc<RefCell<Vec<String>>>,
+    }
+
+    impl Bridge for TestBridge {
+        fn log(&self, level: Level, message: &str) {
+            if level == Level::Warn {
+                self.warns.borrow_mut().push(message.to_owned());
+            }
+        }
+
+        fn timer_after(&self, _handle: u32, _delay_ms: u64) {}
+
+        fn timer_every(&self, _handle: u32, _period_ms: u64) {}
+
+        fn timer_cancel(&self, _handle: u32) {}
+    }
+
+    /// 评审 major 1 ④：周期回调 trap 之后，SDK 的回调表里那个 handle 不再留着（表项在调用**之前**
+    /// 就 take 出来跑，trap 走不到「放回」那一步；宿主也在 fire_timer 里把该 handle 摘表 + 取消调度），
+    /// 之后同 handle 的 on-timer 只记一条 warn，不再跑回调。
+    ///
+    /// 这是一条**回归守卫**（a631c4e 的 take-在前 写法本来就满足「不放回」，所以这条在改前也是绿的）：
+    /// 若有人把 __guest_on_timer 改成「先跑回调、跑完统一放回」的写法，回调 panic 被 catch_unwind
+    /// 抓住后表项还在（left == true），这条用例就红。
+    #[test]
+    fn trapped_timer_callback_is_not_put_back_in_the_table() {
+        let warns: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+        __install_bridge(Box::new(TestBridge {
+            warns: Rc::clone(&warns),
+        }));
+
+        let handle = Ctx
+            .timer()
+            .every(100, || panic!("timer callback trapped on purpose"));
+        assert_eq!(handle.get(), 0, "第一个定时器的 handle 是 0");
+
+        // 周期回调 panic（wasm 里就是一次 trap）：表项在调用前已经 take 出来，走不到「放回」。
+        let outcome = catch_unwind(AssertUnwindSafe(|| __guest_on_timer(0)));
+        assert!(outcome.is_err(), "回调 panic 要被看见");
+        let left = TIMERS.with(|timers| {
+            timers
+                .borrow()
+                .get(0)
+                .map(|slot| slot.is_some())
+                .unwrap_or(false)
+        });
+        assert!(!left, "trap 的 handle 不再留在回调表里（every 也不会放回）");
+
+        // 之后同 handle 的 on-timer：只记一条 warn，不再跑回调。
+        __guest_on_timer(0);
+        let warnings = warns.borrow();
+        assert_eq!(warnings.len(), 1, "只记一条 warn：{warnings:?}");
+        assert!(warnings[0].contains("on-timer(0)"), "{warnings:?}");
+    }
 }

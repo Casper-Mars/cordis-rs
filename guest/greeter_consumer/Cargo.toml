@@ -1,0 +1,15 @@
+[package]
+name = "greeter_consumer"
+description = "M4 / T5 的示例服务消费方：import cordis:plugin-services/greeter@0.1.0，在 start 里调通并记调用计数"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+cordis-plugin-sdk = { path = "../cordis-plugin-sdk" }
+
+[build-dependencies]
+cordis-plugin-sdk = { path = "../cordis-plugin-sdk" }

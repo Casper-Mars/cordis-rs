@@ -1,0 +1,10 @@
+# greeter_consumer 的清单（v1.1：requires 不写——依赖从组件 import 的服务接口推导进 Inject）。
+manifest: 1
+name: greeter-consumer
+version: 0.1.0
+runtime: wasm-component
+api: ">=0.1.0 <0.2.0"
+entry: greeter_consumer.wasm
+subscribe: []
+emit: []
+capabilities: [log]

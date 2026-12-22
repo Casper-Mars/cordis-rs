@@ -2,6 +2,7 @@
 # 按 wasm32-wasip2 编（guest 的构建面与宿主 workspace 彻底分开），**不进宿主 workspace**。
 # 成员：cordis-plugin-sdk（四阶段 trait / Ctx / export_plugin! / build.rs 的 world 生成）与
 # 两个示例插件（hello = AC-12 的底本；fail_configure = 最小失败插件，W-03）。
+# M4 / T5 起再加三个：greeter_provider（服务 export）、greeter_consumer（服务 import）、timer_guest（定时器）。
 [workspace]
 resolver = "2"
 members = [
@@ -9,6 +10,10 @@ members = [
     "hello",
     "fail_configure",
     "early_dispose",
+    # M4 / T5（§6.4 / §8.2 / W-12 / W-13）：类型化服务与定时器的三个示例插件。
+    "greeter_provider",
+    "greeter_consumer",
+    "timer_guest",
 ]
 
 # 产物进仓库的两个 fixture（crates/cordis-wasm/tests/fixtures/）之前先在这一档编：

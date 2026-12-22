@@ -1,0 +1,10 @@
+# timer_guest 的清单：capabilities 声明 timer（宿主接口 cordis:plugin/timers@0.1.0 的能力）。
+manifest: 1
+name: timer-guest
+version: 0.1.0
+runtime: wasm-component
+api: ">=0.1.0 <0.2.0"
+entry: timer_guest.wasm
+subscribe: []
+emit: []
+capabilities: [log, timer]

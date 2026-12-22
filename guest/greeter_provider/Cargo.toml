@@ -1,0 +1,15 @@
+[package]
+name = "greeter_provider"
+description = "M4 / T5 的示例服务提供方：export cordis:plugin-services/greeter@0.1.0（类型化代理的来源）"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+cordis-plugin-sdk = { path = "../cordis-plugin-sdk" }
+
+[build-dependencies]
+cordis-plugin-sdk = { path = "../cordis-plugin-sdk" }

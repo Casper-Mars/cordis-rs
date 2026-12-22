@@ -17,8 +17,15 @@
 //!    的绑定、`lifecycle` / `callbacks` 两个导出实现（转发给 SDK 的四阶段分派）、`export!`，以及
 //!    宿主能力桥 `__CordisBridge`（按 capabilities 生成方法与不生成方法）。
 //!
-//! **本卡的范围**：`subscribe` / `emit`（事件双向桥）是 T7 的事、`timers` 是 T5 的事——清单里出现
-//! 非空的 `subscribe` / `emit` 或 `timer` 能力时**直接报错**（不静默生成一个装不上的 world）。
+//! **能力面**（M4 / T5 起）：`log` / `timer` / `effect` 三个能力都能生成对应的 import 与桥方法；
+//! `subscribe` / `emit`（事件双向桥）是 T7 的事——清单里出现非空的 `subscribe` / `emit` 或
+//! `event` 能力时**直接报错**（不静默生成一个装不上的 world）。
+//!
+//! **服务接口**（§6.4 / §8.2 / W-12）：服务接口不在清单里（v1.1）。作者在 `build.rs` 里用
+//! [`ServiceSet`] 声明「插件自己的服务 WIT 包 + 要 import / export 的接口全名」，交给
+//! [`generate_world_with`]：包正文以**嵌套包**写法拼进同一份 inline WIT（`package … { … }`），world 里
+//! 按接口全名 `import` / `export`。生成期顺带核对「服务函数统一 `result<_, string>`」（与宿主侧
+//! `cordis-wasm` 的加载前校验同一个约定）。
 //!
 //! 本模块只在宿主侧（build script）跑：读清单、写 `OUT_DIR`。guest 运行时不用它。
 
@@ -70,6 +77,49 @@ pub struct WorldInputs {
     pub emit: Vec<String>,
 }
 
+/// 一次 world 生成要写进去的服务接口（§6.4 / §8.2 / W-12）：插件自己的 WIT 包 + 要 import / export 的
+/// 接口全名。
+///
+/// 服务接口**不看清单**（v1.1）：作者在 `build.rs` 里声明，交给 [`generate_world_with`]。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ServiceSet {
+    /// 服务接口的 WIT 包正文（每项是一份完整的 `package <ns>:<name>@<version>; …` 文本）。
+    pub packages: Vec<String>,
+    /// 组件 import 的服务接口全名（如 `cordis:plugin-services/greeter@0.1.0`）。
+    pub imports: Vec<String>,
+    /// 组件 export 的服务接口全名。
+    pub exports: Vec<String>,
+}
+
+impl ServiceSet {
+    /// 空的服务集合。
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 加一份服务接口包正文。
+    #[must_use]
+    pub fn package(mut self, wit: impl Into<String>) -> Self {
+        self.packages.push(wit.into());
+        self
+    }
+
+    /// 声明组件要 `import` 的服务接口全名（消费方）。
+    #[must_use]
+    pub fn import(mut self, name: &str) -> Self {
+        self.imports.push(name.to_owned());
+        self
+    }
+
+    /// 声明组件要 `export` 的服务接口全名（提供方）。
+    #[must_use]
+    pub fn export(mut self, name: &str) -> Self {
+        self.exports.push(name.to_owned());
+        self
+    }
+}
+
 /// 一次生成的结果：两段文本 + 写下去的两个路径（作者自己要看时读它们）。
 #[derive(Debug, Clone)]
 pub struct GeneratedWorld {
@@ -85,13 +135,28 @@ pub struct GeneratedWorld {
     pub inputs: WorldInputs,
 }
 
-/// 按清单生成 world + 胶水，写进 `OUT_DIR`（环境变量，套件默认；测试里可用 [`generate_world_into`]）。
+/// 按清单生成 world + 胶水（不带服务接口），写进 `OUT_DIR`（环境变量，构建脚本默认；测试里可用
+/// [`generate_world_into`]）。
 ///
 /// # Errors
 ///
-/// 清单读不到 / 列表字段的写法不认识 / 出现本卡不支持的能力（`timer`）或事件面（非空
+/// 清单读不到 / 列表字段的写法不认识 / 出现本卡不支持的能力（`event`）或事件面（非空
 /// `subscribe` / `emit`），或 `OUT_DIR` 没设。
 pub fn generate_world(manifest_path: impl AsRef<Path>) -> Result<GeneratedWorld, String> {
+    generate_world_with(manifest_path, ServiceSet::default())
+}
+
+/// 同 [`generate_world`]，另带服务接口（[`ServiceSet`]）：包正文拼进 inline WIT，world 按接口全名
+/// `import` / `export`。
+///
+/// # Errors
+///
+/// 同 [`generate_world`]，外加：服务包正文缺 `package` 声明、服务函数返回不是 `result<_, string>`、
+/// 声明了 import / export 的接口全名在包里找不到。
+pub fn generate_world_with(
+    manifest_path: impl AsRef<Path>,
+    services: ServiceSet,
+) -> Result<GeneratedWorld, String> {
     let out_dir = PathBuf::from(env::var("OUT_DIR").map_err(|_| {
         "cordis-plugin-sdk: OUT_DIR is not set (generate_world runs in build.rs)".to_owned()
     })?);
@@ -101,15 +166,28 @@ pub fn generate_world(manifest_path: impl AsRef<Path>) -> Result<GeneratedWorld,
     println!("cargo:rerun-if-changed={}", manifest_path.display());
     println!("cargo:rerun-if-changed={CONTRACT_PATH}");
     println!("cargo:rerun-if-env-changed=OUT_DIR");
-    generate_world_into(manifest_path, &out_dir)
+    generate_world_into_with(manifest_path, &out_dir, services)
 }
 
-/// 同 [`generate_world`]，但不读 `OUT_DIR` 环境变量（测试里给它一个临时目录）。
+/// 同 [`generate_world_with`]，但不读 `OUT_DIR` 环境变量（测试里给它一个临时目录）。
 ///
 /// # Errors
 ///
-/// 同 [`generate_world`]（除 `OUT_DIR` 那一条）。
+/// 同 [`generate_world_with`]（除 `OUT_DIR` 那一条）。
 pub fn generate_world_into(manifest_path: &Path, out_dir: &Path) -> Result<GeneratedWorld, String> {
+    generate_world_into_with(manifest_path, out_dir, ServiceSet::default())
+}
+
+/// 同 [`generate_world_with`]，但不读 `OUT_DIR` 环境变量（测试里给它一个临时目录）。
+///
+/// # Errors
+///
+/// 同 [`generate_world_with`]（除 `OUT_DIR` 那一条）。
+pub fn generate_world_into_with(
+    manifest_path: &Path,
+    out_dir: &Path,
+    services: ServiceSet,
+) -> Result<GeneratedWorld, String> {
     let source = fs::read_to_string(manifest_path).map_err(|error| {
         format!(
             "cordis-plugin-sdk: cannot read manifest {}: {error}",
@@ -118,8 +196,9 @@ pub fn generate_world_into(manifest_path: &Path, out_dir: &Path) -> Result<Gener
     })?;
     let inputs = parse_manifest(&source)?;
     validate_inputs(&inputs)?;
-    let wit = render_wit(&inputs);
-    let glue = render_glue(&inputs);
+    validate_services(&services)?;
+    let wit = render_wit(&inputs, &services);
+    let glue = render_glue(&inputs, &services);
 
     fs::create_dir_all(out_dir).map_err(|error| {
         format!(
@@ -210,17 +289,11 @@ fn strip_comment(line: &str) -> &str {
     }
 }
 
-/// 本卡支持的能力面：`log` / `effect`；`timer`（T5）与事件（T7）明确的报错。
+/// 本卡支持的能力面：`log` / `timer` / `effect`；事件（T7）明确报错。
 fn validate_inputs(inputs: &WorldInputs) -> Result<(), String> {
     for capability in &inputs.capabilities {
         match capability.as_str() {
-            "log" | "effect" => {}
-            "timer" => {
-                return Err(
-                    "cordis-plugin-sdk: the 'timer' capability is not supported in this milestone (timers land in T5)"
-                        .to_owned(),
-                )
-            }
+            "log" | "effect" | "timer" => {}
             "event" => {
                 return Err(
                     "cordis-plugin-sdk: the 'event' capability is not supported in this milestone (the event bridge lands in T7)"
@@ -249,32 +322,177 @@ fn validate_inputs(inputs: &WorldInputs) -> Result<(), String> {
     Ok(())
 }
 
-/// 拼出「契约 + world」的 WIT 正文：契约正文原样抄（与宿主同一份），world 按 capabilities 定 import。
-fn render_wit(inputs: &WorldInputs) -> String {
+/// 服务接口包正文的加载前约定（D-M4-12 / W-12）：服务函数统一 `result<_, string>`。
+///
+/// 与宿主侧（`cordis-wasm` 的 `validate:::check_dynamic_interface`）同一个约定：两边都在构建期 /
+/// 加载前拒掉没有 string 错误通道的签名。顺便核对「声明的每个 import / export 接口全名都在包里定义」。
+fn validate_services(services: &ServiceSet) -> Result<(), String> {
+    let mut provided: Vec<String> = Vec::new();
+    for package in &services.packages {
+        let (package_name, interfaces) = check_service_package(package)?;
+        for interface in interfaces {
+            provided.push(full_interface_name(&package_name, &interface));
+        }
+    }
+    for name in services.imports.iter().chain(services.exports.iter()) {
+        if !provided.iter().any(|candidate| candidate == name) {
+            return Err(format!(
+                "cordis-plugin-sdk: service interface `{name}` is not defined by any package in the service set (defined: {})",
+                if provided.is_empty() {
+                    "none".to_owned()
+                } else {
+                    provided.join(", ")
+                }
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// 读一份服务接口包正文：返回（包名，接口名列表），并核对每个 `func` 的返回是 `result<..., string>`。
+fn check_service_package(source: &str) -> Result<(String, Vec<String>), String> {
+    let mut package: Option<String> = None;
+    let mut interfaces: Vec<String> = Vec::new();
+    for raw in source.lines() {
+        let line = match raw.find("//") {
+            Some(index) => &raw[..index],
+            None => raw,
+        }
+        .trim();
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("package ") {
+            let name = rest.trim_end_matches(';').trim();
+            if name.ends_with('{') || name.contains('{') {
+                return Err(
+                    "cordis-plugin-sdk: a service WIT package must use the standalone `package <ns>:<name>@<version>;` form (the build helper nests it into the inline world)"
+                        .to_owned(),
+                );
+            }
+            package = Some(name.to_owned());
+        } else if let Some(rest) = line.strip_prefix("interface ") {
+            let name = rest
+                .split(|c: char| c.is_whitespace() || c == '{')
+                .next()
+                .unwrap_or("");
+            if name.is_empty() {
+                return Err(format!(
+                    "cordis-plugin-sdk: cannot read the interface name in `{line}`"
+                ));
+            }
+            interfaces.push(name.to_owned());
+        } else if line.contains(": func") {
+            let Some(arrow) = line.find("->") else {
+                return Err(format!(
+                    "cordis-plugin-sdk: service function `{line}` must return `result<_, string>` (D-M4-12)"
+                ));
+            };
+            let returns = line[arrow + 2..].trim().trim_end_matches(';').trim();
+            if !(returns.starts_with("result<") && returns.ends_with(", string>")) {
+                return Err(format!(
+                    "cordis-plugin-sdk: service function `{line}` must return `result<_, string>` (got `{returns}`; D-M4-12)"
+                ));
+            }
+        }
+    }
+    let Some(package) = package else {
+        return Err(
+            "cordis-plugin-sdk: a service WIT package must declare `package <ns>:<name>@<version>;`"
+                .to_owned(),
+        );
+    };
+    Ok((package, interfaces))
+}
+
+/// 包名（`ns:name@version`）+ 接口名 → 组件模型里的接口全名（`ns:name/interface@version`）。
+fn full_interface_name(package: &str, interface: &str) -> String {
+    match package.split_once('@') {
+        Some((name, version)) => format!("{name}/{interface}@{version}"),
+        None => format!("{package}/{interface}"),
+    }
+}
+
+/// 把一份独立的 `package ns:name@ver; …` 服务包正文转成嵌套包写法（`package ns:name@ver { … }`），
+/// 好与契约正文（`package cordis:plugin@0.1.0;`）拼在同一份 inline WIT 里。
+fn nested_package(source: &str) -> Result<String, String> {
+    let mut start = None;
+    let mut offset = 0usize;
+    for line in source.split_inclusive('\n') {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("package ") {
+            start = Some(offset + (line.len() - trimmed.len()));
+            break;
+        }
+        offset += line.len();
+    }
+    let Some(start) = start else {
+        return Err(
+            "cordis-plugin-sdk: a service WIT package must declare `package <ns>:<name>@<version>;`"
+                .to_owned(),
+        );
+    };
+    let rest = &source[start..];
+    let Some(semicolon) = rest.find(';') else {
+        return Err(
+            "cordis-plugin-sdk: a service WIT package must declare `package <ns>:<name>@<version>;`"
+                .to_owned(),
+        );
+    };
+    let header = rest[..semicolon].trim_end();
+    let body = &rest[semicolon + 1..];
+    Ok(format!("{header} {{{body}\n}}\n"))
+}
+
+/// 拼出「契约 + 服务包 + world」的 WIT 正文：契约正文原样抄（与宿主同一份），服务包用嵌套包写法，
+/// world 按 capabilities 与作者声明的服务接口定 import / export。
+fn render_wit(inputs: &WorldInputs, services: &ServiceSet) -> String {
     let mut world = String::new();
+    if !services.packages.is_empty() {
+        world.push_str(
+            "\n// —— 服务接口包（插件自己的 WIT 包，嵌套包写法；宿主不编这份包，两边靠接口全名对齐）——\n",
+        );
+        for package in &services.packages {
+            match nested_package(package) {
+                Ok(nested) => {
+                    world.push_str(&nested);
+                    world.push('\n');
+                }
+                Err(error) => world.push_str(&format!("// {error}\n")),
+            }
+        }
+    }
     world.push_str(
-        "\n/// guest 的 world（由 cordis-plugin-sdk 的 build.rs 按清单 capabilities 生成）。\n",
+        "\n/// guest 的 world（由 cordis-plugin-sdk 的 build.rs 按清单 capabilities 与服务接口生成）。\n",
     );
     world.push_str(&format!("world {WORLD_NAME} {{\n"));
     for capability in &inputs.capabilities {
         match capability.as_str() {
             "log" => world.push_str("  import logs;\n"),
+            "timer" => world.push_str("  import timers;\n"),
             "effect" => world.push_str("  import effects;\n"),
             other => world.push_str(&format!(
                 "  // capability '{other}' has no host interface in v0.1.0\n"
             )),
         }
     }
+    for interface in &services.imports {
+        world.push_str(&format!("  import {interface};\n"));
+    }
     world.push_str("  export lifecycle;\n");
     world.push_str("  export callbacks;\n");
+    for interface in &services.exports {
+        world.push_str(&format!("  export {interface};\n"));
+    }
     world.push_str("}\n");
     format!("{CONTRACT_WIT}{world}")
 }
 
 /// 生成胶水：绑定 + 两个导出实现 + `export!` + 能力桥。
-fn render_glue(inputs: &WorldInputs) -> String {
+fn render_glue(inputs: &WorldInputs, services: &ServiceSet) -> String {
     let has_log = inputs.capabilities.iter().any(|c| c == "log");
     let has_effect = inputs.capabilities.iter().any(|c| c == "effect");
+    let has_timer = inputs.capabilities.iter().any(|c| c == "timer");
 
     let mut bridge_methods = String::new();
     if has_log {
@@ -302,6 +520,66 @@ fn render_glue(inputs: &WorldInputs) -> String {
 ",
         );
     }
+    if has_timer {
+        bridge_methods.push_str(
+            "    fn timer_after(&self, handle: u32, delay_ms: u64) {
+        let job = cordis::plugin::timers::after(delay_ms);
+        __cordis_store_timer(&self.timers, handle, job);
+    }
+
+    fn timer_every(&self, handle: u32, period_ms: u64) {
+        let job = cordis::plugin::timers::every(period_ms);
+        __cordis_store_timer(&self.timers, handle, job);
+    }
+
+    fn timer_cancel(&self, handle: u32) {
+        // 取消并把表项摘掉（评审 minor 3：单次 after 到点 / 取消之后不留着 Scheduled 句柄）。
+        // 幂等：第二次调用时表里已经没有它，什么都不做；drop 掉 Scheduled 会触发它自己的
+        // [resource-drop]（宿主 dtor 再取消一次，同样幂等）。
+        let job = {
+            let mut table = self.timers.borrow_mut();
+            table
+                .get_mut(handle as usize)
+                .and_then(::std::option::Option::take)
+        };
+        if let ::std::option::Option::Some(job) = job {
+            cordis::plugin::timers::cancel(&job);
+        }
+    }
+",
+        );
+    }
+
+    let (bridge_definition, bridge_init) = if has_timer {
+        (
+            "/// 宿主能力桥：只实现清单 capabilities 里声明过的那几项（没声明的走 SDK 的默认实现 = 明确报错）。
+struct __CordisBridge {
+    timers: ::std::cell::RefCell<::std::vec::Vec<::std::option::Option<cordis::plugin::timers::Scheduled>>>,
+}
+
+fn __cordis_store_timer(
+    timers: &::std::cell::RefCell<::std::vec::Vec<::std::option::Option<cordis::plugin::timers::Scheduled>>>,
+    handle: u32,
+    job: cordis::plugin::timers::Scheduled,
+) {
+    let mut table = timers.borrow_mut();
+    let index = handle as usize;
+    if index >= table.len() {
+        table.resize_with(index + 1, || None);
+    }
+    table[index] = Some(job);
+}
+",
+            "cordis_plugin_sdk::__install_bridge(Box::new(__CordisBridge { timers: ::std::cell::RefCell::new(::std::vec::Vec::new()) }));",
+        )
+    } else {
+        (
+            "/// 宿主能力桥：只实现清单 capabilities 里声明过的那几项（没声明的走 SDK 的默认实现 = 明确报错）。
+struct __CordisBridge;
+",
+            "cordis_plugin_sdk::__install_bridge(Box::new(__CordisBridge));",
+        )
+    };
 
     format!(
         r##"// 由 cordis-plugin-sdk 的 build.rs 助手生成（清单 capabilities: {caps:?}）—— 不要手改。
@@ -310,14 +588,17 @@ cordis_plugin_sdk::__wit_bindgen::generate!({{
     inline: r#"{wit}"#,
     world: "{world}",
     runtime_path: "cordis_plugin_sdk::__wit_bindgen::rt",
+    generate_all,
 }});
 
 /// 插件导出面的适配器：把生成的 Guest 接口转给 SDK 的四阶段分派。
-struct __CordisGuest;
+///
+/// 作者如果 export 了服务接口（`ServiceSet::export`），在这里补 `impl exports::…::Guest for __CordisGuest`。
+pub struct __CordisGuest;
 
 impl exports::cordis::plugin::lifecycle::Guest for __CordisGuest {{
     fn init() {{
-        cordis_plugin_sdk::__install_bridge(Box::new(__CordisBridge));
+        {bridge_init}
         cordis_plugin_sdk::__guest_init::<__CordisPlugin>();
     }}
 
@@ -346,19 +627,22 @@ impl exports::cordis::plugin::callbacks::Guest for __CordisGuest {{
 
 export!(__CordisGuest);
 
-/// 宿主能力桥：只实现清单 capabilities 里声明过的那几项（没声明的走 SDK 的默认实现 = 明确报错）。
-struct __CordisBridge;
-
+{bridge_definition}
 impl cordis_plugin_sdk::Bridge for __CordisBridge {{
 {bridge_methods}}}
 "##,
         caps = inputs.capabilities,
-        wit = render_wit(inputs),
+        wit = render_wit(inputs, services),
         world = WORLD_NAME,
+        bridge_init = bridge_init,
+        bridge_definition = bridge_definition,
         bridge_methods = bridge_methods,
     )
 }
 
+// 评审 minor 7（记账）：这 8 条 build 单测写在 `pub mod build`（`src/build.rs`）里，所以 `cargo test`
+// 真会跑。**若把本文件挪成 crate 根的 `build.rs`**（构建脚本的位置），`#[cfg(test)]` 的用例 cargo
+// 不会执行（构建脚本只编译、不跑测试）—— 账本 `docs/test-baseline.md` §4.13 里那 8 条会变成空账。
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -407,7 +691,7 @@ capabilities: [log, effect]
             subscribe: vec![],
             emit: vec![],
         };
-        let wit = render_wit(&both);
+        let wit = render_wit(&both, &ServiceSet::default());
         assert!(wit.contains(&format!("world {WORLD_NAME} {{")));
         assert!(wit.contains("  import logs;\n"));
         assert!(wit.contains("  import effects;\n"));
@@ -423,11 +707,82 @@ capabilities: [log, effect]
             subscribe: vec![],
             emit: vec![],
         };
-        let wit = render_wit(&log_only);
+        let wit = render_wit(&log_only, &ServiceSet::default());
         assert!(wit.contains("  import logs;\n"));
         assert!(
             !wit.contains("  import effects;\n"),
             "没声明 effect 就不 import effects"
+        );
+
+        let timer = WorldInputs {
+            capabilities: vec!["timer".to_owned()],
+            subscribe: vec![],
+            emit: vec![],
+        };
+        let wit = render_wit(&timer, &ServiceSet::default());
+        assert!(
+            wit.contains("  import timers;\n"),
+            "timer 能力 import timers"
+        );
+    }
+
+    /// 服务接口包与 world 的 import / export：嵌套包写法 + 接口全名；服务函数统一 result<_, string>。
+    #[test]
+    fn service_packages_are_nested_and_wired_into_the_world() {
+        const GREETER: &str = r#"package cordis:plugin-services@0.1.0;
+
+interface greeter {
+  greet: func(name: string) -> result<string, string>;
+  calls: func() -> result<u32, string>;
+}
+"#;
+        let services = ServiceSet::new()
+            .package(GREETER)
+            .export("cordis:plugin-services/greeter@0.1.0");
+        validate_services(&services).expect("服务包合法");
+        let inputs = WorldInputs {
+            capabilities: vec!["log".to_owned()],
+            subscribe: vec![],
+            emit: vec![],
+        };
+        let wit = render_wit(&inputs, &services);
+        assert!(
+            wit.contains("package cordis:plugin-services@0.1.0 {"),
+            "服务包用嵌套包写法拼进同一份 inline WIT：{wit}"
+        );
+        assert!(wit.contains("  export cordis:plugin-services/greeter@0.1.0;\n"));
+        assert!(wit.contains("  import logs;\n"));
+        assert!(wit.contains("world cordis-guest {"));
+
+        let consumer = ServiceSet::new()
+            .package(GREETER)
+            .import("cordis:plugin-services/greeter@0.1.0");
+        let wit = render_wit(&inputs, &consumer);
+        assert!(wit.contains("  import cordis:plugin-services/greeter@0.1.0;\n"));
+    }
+
+    /// 服务函数的错误通道约定（D-M4-12 / W-12）：没有 result<_, string> 的签名在生成期就拒。
+    #[test]
+    fn service_functions_without_string_error_channel_are_rejected() {
+        let bad = ServiceSet::new()
+            .package(
+                "package cordis:plugin-services@0.1.0;\ninterface greeter {\n  greet: func(name: string) -> string;\n}\n",
+            )
+            .export("cordis:plugin-services/greeter@0.1.0");
+        let error = validate_services(&bad).expect_err("没有错误通道要拒");
+        assert!(error.contains("result<_, string>"), "{error}");
+        assert!(error.contains("greet"), "{error}");
+
+        let unknown = ServiceSet::new()
+            .package(
+                "package cordis:plugin-services@0.1.0;\ninterface greeter {\n  greet: func(name: string) -> result<string, string>;\n}\n",
+            )
+            .import("cordis:plugin-services/nope@0.1.0");
+        let error = validate_services(&unknown).expect_err("接口不在包里要拒");
+        assert!(error.contains("not defined"), "{error}");
+        assert!(
+            error.contains("cordis:plugin-services/nope@0.1.0"),
+            "{error}"
         );
     }
 
@@ -439,7 +794,7 @@ capabilities: [log, effect]
             subscribe: vec![],
             emit: vec![],
         };
-        let glue = render_glue(&log_only);
+        let glue = render_glue(&log_only, &ServiceSet::default());
         assert!(glue.contains("fn log(&self, level: cordis_plugin_sdk::Level, message: &str)"));
         assert!(!glue.contains("fn effect_register"));
         assert!(glue.contains("export!(__CordisGuest);"));
@@ -450,13 +805,25 @@ capabilities: [log, effect]
             subscribe: vec![],
             emit: vec![],
         };
-        let glue = render_glue(&effect_only);
+        let glue = render_glue(&effect_only, &ServiceSet::default());
         assert!(!glue.contains("fn log(&self"));
         assert!(glue.contains("fn effect_register(&self, label: &str) -> u32"));
         assert!(glue.contains("cordis::plugin::effects::register(label)"));
+
+        let timer_only = WorldInputs {
+            capabilities: vec!["timer".to_owned()],
+            subscribe: vec![],
+            emit: vec![],
+        };
+        let glue = render_glue(&timer_only, &ServiceSet::default());
+        assert!(glue.contains("fn timer_after(&self, handle: u32, delay_ms: u64)"));
+        assert!(glue.contains("cordis::plugin::timers::after(delay_ms)"));
+        assert!(glue.contains("fn timer_cancel(&self, handle: u32)"));
+        assert!(glue.contains("struct __CordisBridge {"));
+        assert!(!glue.contains("fn log(&self"));
     }
 
-    /// 本卡不支持的面明确报错（timer 是 T5、事件是 T7），不静默生成一个装不上的 world。
+    /// 本卡不支持的面明确报错（事件是 T7），不静默生成一个装不上的 world；timer 已经支持（T5）。
     #[test]
     fn unsupported_capabilities_and_event_fields_are_rejected() {
         let timer = WorldInputs {
@@ -464,9 +831,10 @@ capabilities: [log, effect]
             subscribe: vec![],
             emit: vec![],
         };
-        let error = validate_inputs(&timer).expect_err("timer 本卡不授");
-        assert!(error.contains("timer"), "{error}");
-        assert!(error.contains("T5"), "{error}");
+        assert!(
+            validate_inputs(&timer).is_ok(),
+            "timer 能力在 T5 起支持（world import timers + 桥方法）"
+        );
 
         let event = WorldInputs {
             capabilities: vec!["event".to_owned()],

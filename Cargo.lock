@@ -179,6 +179,7 @@ version = "0.1.0"
 dependencies = [
  "cordis-core",
  "cordis-loader",
+ "cordis-plugin-timer",
  "semver",
  "serde_json",
  "wasmtime",

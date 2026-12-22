@@ -7,19 +7,19 @@
 //! | ③ 组件 import 的每个**宿主**接口宿主都认识（`cordis:plugin/` 包里的四个接口，精确到契约版本） | `wasm.interface_missing` |
 //! | ③′ 组件 import 了 `wasi:*`：**放行**（wasm32-wasip2 的 std 必然带进这些 import），但宿主一个都不绑、真调用就 trap（D-M4-11「不授 WASI」的落点） | 不拒 |
 //! | ④ 每个宿主 import 都被清单 `capabilities` 覆盖 | `wasm.capability_denied` |
-//! | ⑤ 组件 import 的服务接口能走动态路径（不含 `resource`、函数返回 `result<_, string>`） | `wasm.interface_unsupported` |
+//! | ⑤ 组件 import 的服务接口满足统一签名约定（不含 `resource`、函数返回 `result<_, string>`；类型化与动态两条路径都要求） | `wasm.interface_unsupported` |
 //! | ⑥ `subscribe` 非空时组件确实导出了 `on-events` | `wasm.interface_missing` |
 //! | ⑦ `emit` 非空时组件确实 import 了 `events-in` | `wasm.interface_missing` |
 //!
-//! **服务接口不在宿主表里**（v1.1，§5.4）：`cordis:plugin/` 之外的包是服务接口，只查「能不能走
-//! 动态路径」（⑤），不查「宿主认不认识」。**`wasi:` 前缀单列一条**（③′）：**放行 import、但
+//! **服务接口不在宿主表里**（v1.1，§5.4）：`cordis:plugin/` 之外的包是服务接口，只查「是否满足
+//! 统一签名约定」（⑤：`result<_, string>` + 不含 `resource`，宿主绑定表认识的类型化路径与 T6 的动态
+//! 路径都要求这一条），不查「宿主认不认识」。**`wasi:` 前缀单列一条**（③′）：**放行 import、但
 //! 一律不授能力**（D-M4-11）——guest 按 `--target wasm32-wasip2` 编，那套 std 在链接期必然带进
 //! 十几个 `wasi:*` import（T4 实测 16 个），所以不能在加载前按「不认识的 import」拒（那会让
 //! `wasm32-wasip2` 的任何插件都装不上）；「不授」落在宿主侧：一个 `wasi:*` 都不绑，真调用即 trap
 //! （`wasm.trap`）。**不是**动态服务接口走不通（不能把 `wasm.interface_unsupported` 甩给 WASI）。
-//! `WasmConfig.dynamic_services = false`（D-M4-27 的回退开关）时，服务接口一律按
-//! `wasm.interface_missing` 拒（回退到 v1.0 的「宿主认识所有服务接口」，而本卡还没有服务接口绑定表，
-//! T5 才有）。
+//! `WasmConfig.dynamic_services = false`（D-M4-27 的回退开关）时，**宿主绑定表不认识**的服务接口
+//! 一律按 `wasm.interface_missing` 拒（表里认识的走类型化路径，不受这个开关影响；T5）。
 
 use cordis_core::{CordisError, ErrorCode};
 use semver::Version;
@@ -120,8 +120,12 @@ pub fn validate(
             // 所以插件真去调 wasi:cli/exit 或 wasi:cli/stdout::write 只会拿到一次 wasm.trap。
             // 这条分支什么都不做（= 放行）：不留空绑定，判据在宿主侧。
         } else if name.contains(':') {
-            // 服务接口（v1.1：不在宿主表里，走动态桥；§8.1 第 2 步 ⑤）。
-            if !dynamic_services {
+            // 服务接口（v1.1：不在宿主表里；§8.1 第 2 步 ⑤）。
+            //
+            // T5 起分两档：宿主绑定表认识的（`bind_service!`）走类型化代理，**不受**
+            // `dynamic_services` 开关影响；不认识的（表里没有）才由动态桥接（T6）——
+            // `dynamic_services = false` 时一律 `wasm.interface_missing`（D-M4-27 的回退开关）。
+            if !dynamic_services && contract.service_binding(name).is_none() {
                 return Err(CordisError::new(
                     ErrorCode::WasmInterfaceMissing,
                     format!(
@@ -130,6 +134,7 @@ pub fn validate(
                     ),
                 ));
             }
+            // 服务函数统一 `result<_, string>`（D-M4-12 / W-12）：两条路径都查（含 resource → 不支持）。
             check_dynamic_interface(&manifest.name, name, &external.ty, engine)?;
         } else {
             // 既不是宿主包也不是包限定的服务接口：宿主不认识的 import（裸函数 / 裸实例）。
@@ -175,12 +180,14 @@ pub fn validate(
     Ok(())
 }
 
-/// 服务接口走动态路径的约束（§8.1 第 2 步 ⑤ / D-M4-24 / D-M4-25）：
+/// 服务接口的统一签名约定（§8.1 第 2 步 ⑤ / D-M4-12 / D-M4-24 / D-M4-25）：
 ///
 /// - 含 `resource`（resource 句柄只能在同一个 `Store` 里传）→ `wasm.interface_unsupported`；
 /// - 函数的返回类型不是 `result<_, string>`（没有 string 错误通道）→ `wasm.interface_unsupported`。
 ///
-/// 消息里带接口全名与触发它的函数 / 参数（§7.5）。
+/// 这两条对服务接口的**两条路径都成立**（宿主绑定表认识的类型化代理与 T6 的动态桥；T5 起
+/// `validate` 对表里认识的类型化服务接口 import 也跑这份检查，评审 minor 2），所以错误消息不再写
+/// 「走不通动态路径」。消息里带接口全名与触发它的函数 / 参数（§7.5）。
 fn check_dynamic_interface(
     plugin: &str,
     interface: &str,
@@ -254,12 +261,15 @@ fn check_dynamic_interface(
     Ok(())
 }
 
-/// 动态服务接口走不通的错误：`wasm.interface_unsupported`，消息带接口全名与触发点。
+/// 服务接口不满足统一签名约定的错误：`wasm.interface_unsupported`，消息带接口全名与触发点。
+///
+/// 措辞按评审 minor 2 改准：约束对**类型化与动态两条路径都成立**（不是「走不通动态路径」——
+/// 宿主绑定表认识的类型化服务接口 import 也会跑到这里）。
 fn unsupported(plugin: &str, interface: &str, detail: impl std::fmt::Display) -> CordisError {
     CordisError::new(
         ErrorCode::WasmInterfaceUnsupported,
         format!(
-            "plugin `{plugin}`: service interface `{interface}` cannot use the dynamic path: {detail}"
+            "plugin `{plugin}`: service interface `{interface}` violates the service function convention (`result<_, string>`, no `resource`; both the typed and the dynamic path require it): {detail}"
         ),
     )
 }

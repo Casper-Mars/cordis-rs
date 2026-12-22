@@ -1,0 +1,11 @@
+# greeter_provider 的清单（v1.1：provides / requires 不写——服务接口从组件 export / import 类型推导）。
+manifest: 1
+name: greeter-provider
+version: 0.1.0
+runtime: wasm-component
+api: ">=0.1.0 <0.2.0"
+entry: greeter_provider.wasm
+subscribe: []
+emit: []
+# 只用到日志（调用记录走宿主 Logger）与服务接口 export（不进 capabilities）。
+capabilities: [log]
