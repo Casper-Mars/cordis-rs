@@ -782,7 +782,8 @@ fiber `Failed` + `wasm.interface_missing`。
    这次 `run-effect` 若发生在一次 guest 调用里（`Store` 已借出、同一实例不许重入），挂起到那次调用返回后
    再跑（`InstanceSlot` 的 `pending_run_effects`，按挂起逆序 drain），不丢也不重入。
 6. **转移日志（§10.2 / API-38）**：账本每个转移在调 `transition` 的同一处打一条
-   `name=<插件> instance=<id> phase=<阶段>`（卸载那条多带 `effects=<清了几条 guest 清理>`）；装载成功一条
+   `name=<插件> instance=<id> phase=<阶段>`（卸载那条多带 `effects=<清了几条 guest 清理>`，口径是**登记成功过几条**：
+   每条登记成功的清理恰好跑一次，早注销的在 dispose 时跑、其余卸载时跑，登记被拒的那次不计数）；装载成功一条
    `name= version= artifact= api= limits=…`（**打 limits、不打 capabilities**）；装载 / 激活失败一条
    `name= phase= code= message=`。全部走内核 `Logger` 门面（label = `wasm:<插件名>`），不直接写 stdout。
 

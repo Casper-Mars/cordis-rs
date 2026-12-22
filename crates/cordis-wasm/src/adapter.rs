@@ -41,7 +41,9 @@
 //! ## 日志（§10.2 / API-38）
 //!
 //! 账本每次**转移**都在调 `transition` 的同一处打一条（[log_transition]），字段
-//! `name=… instance=… phase=…`；卸载那条（`Disposed`）多带 `effects=…`（这次清了几条 guest 清理）；
+//! `name=… instance=… phase=…`；卸载那条（`Disposed`）多带 `effects=…`（这次清了几条 guest 清理 —— 口径是
+//! **登记成功过几条**：每条登记成功的清理恰好跑一次，早注销的在 dispose 时跑、其余卸载时跑，所以到那一刻
+//! 这个数就等于「清了几条」；登记被拒的那次不计数）；
 //! 装载成功一条 `name=… version=… artifact=… api=… limits=…`（按 §10.2 的表：打 `limits`，不打
 //! `capabilities`）；装载 / 激活失败一条 `name=… phase=… code=… message=…`。全部走内核 `Logger`
 //! 门面（不直接写 stdout）。
@@ -249,7 +251,8 @@ impl WasmPlugin {
             let plugin = plugin.to_owned();
             ctx.effect("wasm:instance", move |_scope| {
                 Ok(Disposer::from_fn(move || {
-                    // 这时 guest 清理都跑完了（LIFO 最后清）：这次清了几条 = 这实例登记过几条 guest 清理。
+                    // 这时 guest 清理都跑完了（LIFO 最后清）：这个数 = 这实例**登记成功过**几条 guest 清理
+                    // = 到这一刻「清了几条」（每条恰好跑一次，含提前注销的）。
                     let effects = slot.guest_effects();
                     slot.drop_store();
                     let failed =
@@ -395,7 +398,8 @@ fn zero_artifact() -> String {
 /// 账本转移 + **在同一处**打一条日志（§6.2 的表头 / API-38 的「每个转移写一条日志」）。
 ///
 /// 日志形状：`name=<插件> instance=<账本 id> phase=<目标阶段>`，卸载那条（`Disposed`）多带
-/// `effects=<这次清了几条 guest 清理>`（§10.2 的「卸载」一行）。转移不合法（状态机不接受 / id 不在
+/// `effects=<清了几条 guest 清理>`（§10.2 的「卸载」一行）—— 口径是「登记成功过几条」：每条恰好跑
+/// 一次（早注销的在 dispose 时跑掉、其余卸载时跑），所以卸载那一刻它就等于「清了几条」。转移不合法（状态机不接受 / id 不在
 /// 账本）时不打日志，返回 `false`（与 [`WasmRegistry::transition`] 同口径）。
 fn log_transition(
     registry: &WasmRegistry,
@@ -450,7 +454,20 @@ fn drive_disposer(disposer: &Disposer) {
     }
 }
 
-/// 预检组件 import（§5.6 / 评审 minor 1）：**只放行**宿主绑了的那两个（`logs` / `effects`）与 `wasi:*`。
+/// 宿主**本卡绑了**的宿主接口（**唯一事实源**）：预检放行表（[check_unbound_imports]）与绑定表
+/// （[bind_host_imports]）都只读它 —— T5 / T7 加绑定时改这一个数组，别在另一边再抄一份
+/// （`bind_host_imports` 用 [`let [logs_name, effects_name] = …`] 解构，长度变了它当场编不过）。
+///
+/// **服务接口**（`cordis:plugin/` 之外的包）不在这个表里：它们不进「绑不绑」这套，归 T6 的动态桥
+/// （[service_imports_of]）。
+const BOUND_HOST_INTERFACES: [Capability; 2] = [Capability::Log, Capability::Effect];
+
+/// [BOUND_HOST_INTERFACES] 的接口全名表（由它算出，加绑定时只改那一个数组）。
+fn bound_host_interfaces() -> [&'static str; BOUND_HOST_INTERFACES.len()] {
+    BOUND_HOST_INTERFACES.map(Capability::interface_name)
+}
+
+/// 预检组件 import（§5.6 / 评审 minor 1）：**只放行**宿主绑了的那几个与 `wasi:*`。
 ///
 /// 为什么要有这一步：`define_unknown_imports_as_traps` 会把**所有**未绑 import 都兜成 trap stub，于是
 /// 「`timers` / `events-in` 没绑时 `instantiate` 如实失败」这条不成立（变成调用才 trap），宿主侧
@@ -466,10 +483,7 @@ fn check_unbound_imports(
     engine: &wasmtime::Engine,
     plugin: &str,
 ) -> Result<(), CordisError> {
-    let bound = [
-        Capability::Log.interface_name(),
-        Capability::Effect.interface_name(),
-    ];
+    let bound = bound_host_interfaces();
     for (name, _) in component.component_type().imports(engine) {
         if bound.contains(&name) || name.starts_with("wasi:") {
             continue;
@@ -477,7 +491,7 @@ fn check_unbound_imports(
         return Err(CordisError::new(
             ErrorCode::WasmInterfaceMissing,
             format!(
-                "plugin `{plugin}`: the component imports `{name}`, which this host does not bind in this milestone (bound: {}; `timers` lands in T5, `events-in` in T7)",
+                "plugin `{plugin}`: the component imports `{name}`, which this host does not bind in this milestone (bound: {}; `timers` lands in T5, `events-in` in T7; service interfaces outside `cordis:plugin/` go through the dynamic bridge in T6, not this list)",
                 bound.join(", ")
             ),
         ));
@@ -527,7 +541,11 @@ struct InstanceSlot {
     plugin: String,
     /// 这一实例的日志门面（推迟跑的清理回调失败时报一条；与 adapter 用同一个 label）。
     logger: Logger,
-    /// 这实例登记过几条 guest 清理（§10.2 的「卸载」那行的 `effects=` 字段）。
+    /// 这实例**登记成功过**几条 guest 清理（§10.2 的「卸载」那行的 `effects=` 字段）。
+    ///
+    /// 口径：`effects::register` 成功一次 +1（登记被拒的那次不算）—— 每条登记成功的清理**恰好跑一次**
+    /// （早注销的在 dispose 时就跑掉了，剩下的卸载时跑），所以到 `wasm:instance` 的 disposer 那一刻，
+    /// 这个数就是「清了几条」。
     guest_effects: Cell<u32>,
     inner: RefCell<SlotInner>,
 }
@@ -554,12 +572,12 @@ impl InstanceSlot {
         }
     }
 
-    /// 记一条 guest 清理登记（`effects::register` 走一次 +1）。
+    /// 记一条 guest 清理登记成功（`ctx.effect(..)` 过了之后才 +1；被拒的那次不算）。
     fn bump_guest_effects(&self) {
         self.guest_effects.set(self.guest_effects.get() + 1);
     }
 
-    /// 这实例登记过几条 guest 清理（卸载日志的 `effects=`）。
+    /// 这实例登记成功过几条 guest 清理（= 卸载那一刻「清了几条」，含提前注销的）——卸载日志的 `effects=`。
     fn guest_effects(&self) -> u32 {
         self.guest_effects.get()
     }
@@ -869,16 +887,15 @@ impl AdapterCtx {
             ));
         };
         let handle = self.next_handle.get();
-        // 账本 / 卸载日志的 `effects=`：这实例登记过几条 guest 清理。
-        slot.bump_guest_effects();
         let logger = self.logger.clone();
         let plugin = self.plugin.clone();
         let cleanup_label = label.to_owned();
+        let cleanup_slot = Rc::clone(&slot);
         let disposer = self.ctx.effect(label, move |_scope| {
             Ok(Disposer::from_fn(move || {
                 // 清理回调里 guest 可能 trap（§8.8：记错并继续清理，不中断其余 disposer）。
                 // 正在 guest 调用里（`effects::dispose` 走的那条）→ 挂起等这次调用返回再跑。
-                if let Err(error) = slot.run_effect_or_defer(handle) {
+                if let Err(error) = cleanup_slot.run_effect_or_defer(handle) {
                     logger.error(format!(
                         "name={plugin} handle={handle} cleanup={cleanup_label} code={} message={}",
                         error.code.as_str(),
@@ -887,6 +904,9 @@ impl AdapterCtx {
                 }
             }))
         })?;
+        // 计数放在 `ctx.effect(..)` **成功之后**：被拒的那次（`lifecycle.inactive_effect` 等）没登记、
+        // 也没有可跑的清理，不该算进 §10.2 的 `effects=`。
+        slot.bump_guest_effects();
         self.next_handle.set(handle + 1);
         self.disposers.borrow_mut().insert(handle, disposer);
         Ok(handle)
@@ -900,7 +920,12 @@ impl AdapterCtx {
     /// 一次 guest 调用里（`Store` 已借出），`run-effect` 会被挂起、等那次调用返回后跑（见
     /// [InstanceSlot::run_effect_or_defer]）。
     fn dispose_effect(&self, handle: u32) {
-        if let Some(disposer) = self.disposers.borrow_mut().remove(&handle) {
+        // **先把 `RefMut` 丢干净再推 disposer**：edition 2021 里 `if let Some(…) = self.disposers
+        // .borrow_mut().remove(…)` 的临时量会活到整个块结束，于是 `drive_disposer` 期间这张表还被
+        // 借着 —— 清理回调要是回到 `dispose_effect` / `register_effect`（现在挂起、以后可能有非挂起
+        // 路径），就是一次 `RefCell already borrowed` panic。所以分两步：取出来，再推。
+        let removed = self.disposers.borrow_mut().remove(&handle);
+        if let Some(disposer) = removed {
             drive_disposer(&disposer);
         }
     }
@@ -908,7 +933,12 @@ impl AdapterCtx {
 
 /// 绑宿主 import（§5.6）：`logs` 四级走内核 `Logger`；`effects` 的 register / dispose 走 adapter。
 ///
-/// `timers` / `events-in` 不在本卡（T5 / T7）：组件真 import 了它们时 `instantiate` 会如实报错。
+/// 接口名取自 [BOUND_HOST_INTERFACES]（与 [check_unbound_imports] 同一份事实源）；解构写死成两个，
+/// 所以加绑定时这里会编译不过 —— 那是提醒你把预检与绑定一起改。
+///
+/// `timers` / `events-in` 不在本卡（T5 / T7）：它们的 import 在 `instantiate` **之前**就被
+/// [check_unbound_imports] 拒成 `wasm.interface_missing`（不是 instantiate 时才失败）；只有
+/// `wasi:*` 走 trap stub。
 fn bind_host_imports(linker: &mut Linker<HostState>) -> Result<(), CordisError> {
     let setup_error = |what: &str, error: wasmtime::Error| {
         CordisError::new(
@@ -917,7 +947,7 @@ fn bind_host_imports(linker: &mut Linker<HostState>) -> Result<(), CordisError> 
         )
     };
 
-    let logs_name = Capability::Log.interface_name();
+    let [logs_name, effects_name] = bound_host_interfaces();
     let mut logs = linker
         .instance(logs_name)
         .map_err(|error| setup_error(logs_name, error))?;
@@ -962,7 +992,6 @@ fn bind_host_imports(linker: &mut Linker<HostState>) -> Result<(), CordisError> 
     )
     .map_err(|error| setup_error("cordis:plugin/logs/error", error))?;
 
-    let effects_name = Capability::Effect.interface_name();
     let mut effects = linker
         .instance(effects_name)
         .map_err(|error| setup_error(effects_name, error))?;

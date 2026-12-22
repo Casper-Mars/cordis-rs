@@ -32,13 +32,22 @@ use std::path::{Path, PathBuf};
 /// 仓库树之外单独编（少了这份 WIT 就编不过）。独立 workspace 的含义是「不在宿主 workspace 的 members
 /// 里、有自己的一套构建与 lock」，不是「能整个搬走」——要不要复制一份进 `guest/` 由后续工单定
 /// （复制就是两份事实源，本期选同源一份，见 crate 文档的「两处已知耦合」）。
+///
+/// **级数**：`include_str!` 的路径按**本文件所在目录**（`guest/cordis-plugin-sdk/src/`）算，所以是
+/// **三级** `../../../`；下面的 [`CONTRACT_PATH`] 按 **`CARGO_MANIFEST_DIR`**（`guest/cordis-plugin-sdk/`）
+/// 算，只需**两级** `../../`。两者指向同一个文件，级数不同别抄错（多写一级指到不存在的路径时 cargo
+/// 既不报错也不告警，但每次构建都会重跑 build script）。
 const CONTRACT_WIT: &str = include_str!("../../../crates/cordis-wasm/wit/cordis-plugin.wit");
 
 /// 契约正文在仓库里的路径（与上面的 `include_str!` 同一个文件）：给 build script 登记
 /// `rerun-if-changed` 用 —— 契约改了要重生成胶水，不然 world 的 import / 类型会旧。
+///
+/// 相对的是 `CARGO_MANIFEST_DIR`（`guest/cordis-plugin-sdk`），所以是 **两级** `../../`；
+/// `include_str!` 那边按源文件目录算是三级（见上条注释）。**这个路径必须存在**：`rerun-if-changed`
+/// 指到不存在的文件时 cargo 不报错，但会让 build script 每次都必须重跑（guest 构建永不命中缓存）。
 const CONTRACT_PATH: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../../../crates/cordis-wasm/wit/cordis-plugin.wit"
+    "/../../crates/cordis-wasm/wit/cordis-plugin.wit"
 );
 
 /// 生成的 world 名（`export!` 宏的名字由它派生）。
