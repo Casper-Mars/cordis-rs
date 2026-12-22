@@ -1,19 +1,19 @@
 //! M3 库内 smoke（方案 §8.6；AC-01 / AC-14 / AC-15）：五个插件按名字起树 → 热重载一次 → 关停全清。
 //!
-//! 形态：**库内装配用例**（不是 CLI、不是示例 profile）。接线按方案 §9.2 的九步走，与方案文字的
-//! 两处口径差异（都记在这里，方案文档本身不在本卡的改动面）：
+//! 形态：**库内装配用例**（不是 CLI、不是示例 profile）。接线按方案 §9.2 的九步走；下面第 1 条是与
+//! 方案文字的口径差异，第 2 条是方案 §9.2 第 6 / 7 步补正后的正式口径（方案 §0 勘误 4）：
 //!
 //! 1. **第 3 步的两个注入物**用手控驱动 `ManualClock` / `ManualWatchDriver`（外加静态归属表
 //!    `StaticArtifactIndex`）—— T7 的真驱动 `TokioTimerDriver` / `StdWatchDriver` 已随 PR #40 合入
 //!    （真驱动面的用例在 `tests/timer_driver.rs` / `tests/watch_driver.rs`，`docs/test-baseline.md` §4.9）；
 //!    smoke 按任务口径走手控驱动，判的是确定性面；
-//! 2. **第 6 / 7 步的三个插件由配置行按规范名装起来，不是宿主再 `ctx.plugin` 一次**：方案 §9.2 第 6 / 7
-//!    步写的是宿主 `ctx.plugin(ConsoleExporter…)` / `ctx.plugin(TimerPlugin…)` / `ctx.plugin(HmrPlugin…)`，
-//!    但这一条与**第 4 步的注册名 + AC-01 的五行按名字引用**互斥 —— 配置行要能按 `timer` 引用，就必然再
-//!    装一遍 `TimerPlugin`，同一个 `timer` 服务重复 provide 会撞 `lifecycle.service_conflict`（hmr 也不能
-//!    有第二份）。所以宿主改把 `LogWriter` / 时间驱动 / 监听驱动 / 归属表放进第 4 步注册的那三个工厂
-//!    里；**注入面与方案一致**：输出目的地、时间与文件监听都是宿主给的（不碰 stdout、不碰真时钟、不碰
-//!    真文件系统）。
+//! 2. **第 6 / 7 步的三个插件由配置行按规范名装起来，不是宿主再 `ctx.plugin` 一次**（方案 §9.2 第 6 / 7 步
+//!    已按这个互斥写法补正，见方案 §0 勘误 4：宿主再 `ctx.plugin(ConsoleExporter…)` /
+//!    `ctx.plugin(TimerPlugin…)` / `ctx.plugin(HmrPlugin…)` 一遍是**互斥的备选**，与**第 4 步的注册名 +
+//!    AC-01 的五行按名字引用**并用必撞）—— 配置行要能按 `timer` 引用，就必然再装一遍 `TimerPlugin`，
+//!    同一个 `timer` 服务重复 provide 会撞 `lifecycle.service_conflict`（hmr 也不能有第二份）。所以宿主把
+//!    `LogWriter` / 时间驱动 / 监听驱动 / 归属表放进第 4 步注册的那三个工厂里；**注入面与方案一致**：
+//!    输出目的地、时间与文件监听都是宿主给的（不碰 stdout、不碰真时钟、不碰真文件系统）。
 //!
 //! ## 两条白盒精确值（将来要复核，不是永久承诺）
 //!

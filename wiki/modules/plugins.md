@@ -27,7 +27,7 @@
 4. 五个规范名 `register` 进解析器（timer / logger-console / hmr 的工厂闭包着第 3 步的注入物与宿主的 `LogWriter`）；
 5. `ctx.plugin(LoaderPlugin::new(store, resolver), {"base_url": …})`；
 6–7. 让 ConsoleExporter / TimerPlugin / HmrPlugin 真的装上：**从配置行按名字装**（配置行就是 AC-01 的「五行按名字引用」），宿主把注入物放进第 4 步的工厂。
-   **与方案 §9.2 第 6 / 7 步的字面差异（已上报方案方 —— 登记在 T8 的交付回执里，仓库内无凭据；方案文档不在本卡改动面）**：方案写的是宿主 `ctx.plugin(ConsoleExporter…)` / `ctx.plugin(TimerPlugin…)` / `ctx.plugin(HmrPlugin…)`；这一条与第 4 步的注册名 + AC-01 的「五行按名字引用」互斥 —— 配置行要能按 `timer` 引用，就必然再装一遍 `TimerPlugin`，同一个 `timer` 服务重复 provide 撞 `lifecycle.service_conflict`（hmr 也不能有第二份）。所以宿主改把注入物放进第 4 步的工厂、由配置行装起来；**注入面没变**（`LogWriter` / 时间驱动 / 监听驱动 / 归属表都是宿主给的）；
+   **方案 §9.2 第 6 / 7 步的互斥写法（§0 勘误 4）**：宿主再 `ctx.plugin(ConsoleExporter…)` / `ctx.plugin(TimerPlugin…)` / `ctx.plugin(HmrPlugin…)` 一遍是**互斥的备选** —— 它与第 4 步的注册名 + AC-01 的「五行按名字引用」并用必撞：配置行要能按 `timer` 引用，就必然再装一遍 `TimerPlugin`，同一个 `timer` 服务重复 provide 撞 `lifecycle.service_conflict`（hmr 也不能有第二份）。所以这三个插件由配置行按规范名装起来，宿主把注入物放进第 4 步注册的那三个工厂闭包；**注入面没变**（`LogWriter` / 时间驱动 / 监听驱动 / 归属表都是宿主给的）；
 8. 一条 `cordis:include` entry 指向根配置（`tree.create`）；
 9. 关停按 §9.4：移除 hmr 那条 entry → `Include::flush()` → `handle.block_on(handle.shutdown())`。
 
@@ -55,7 +55,7 @@
 
 - 不改 `cordis-core` / `cordis-loader` / 五个插件包的既有语义与既有断言来「让 smoke 过」；smoke 只断言可观察面（装载次数、fiber 状态、账本、监听关闭、清理记录）。
 - 不把 `std::fs` / 真时钟 / 真监听放进内核算例：时间走 `TimerDriver`、监听走 `WatchDriver`、配置读写走 `FileStore`（不变式 6）。
-- 不给 `timer` 服务重复 provide，也不在 smoke 里对 `timer` / `logger-console` / `hmr` 另装一遍 —— 配置行与注册名是同一批插件（与方案 §9.2 第 6 / 7 步的字面差异见上一节）。
+- 不给 `timer` 服务重复 provide，也不在 smoke 里对 `timer` / `logger-console` / `hmr` 另装一遍 —— 配置行与注册名是同一批插件（方案 §9.2 第 6 / 7 步的互斥写法见上一节）。
 - smoke 里有两条**白盒精确值**（hmr 的三条 effect label 精确相等、`TimerLedger.pending == 2`）：它们依赖 effect 注册顺序与「debounce 注册即占 slot（`arm = false` 也计 pending）」的实现口径；接 T7 真驱动或 hmr / timer 增删 effect 节点 / 调度槽时要复核（按行为判据重算数值并同步用例，不是放宽 AC）。
 - 行为项改动（加 / 改 / 删 `parity.md` §9 的编号）要同步补具名用例，否则差集门禁直接红。
 
