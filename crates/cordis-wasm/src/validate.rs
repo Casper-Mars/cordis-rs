@@ -3,7 +3,9 @@
 //! | 校验 | 失败码 |
 //! | --- | --- |
 //! | ① `api` 范围覆盖 [`crate::CONTRACT_VERSION`] | `wasm.api_version` |
+//! | ①′ 宿主事件表整表的载荷绑定自洽（每行声明的分支 == 载荷类型的 `HostPayload::VARIANT`；错配的行会让宿主 → guest 静默投错分支，所以整张表逐行拒） | `wasm.interface_missing` |
 //! | ② `subscribe` / `emit` 的事件名都在宿主事件表里 | `wasm.interface_missing` |
+//! | ②′ `subscribe` / `emit` 里同一事件不重复出现（重复项会挂两条 hook、guest 的 `on-event` 被调两次） | `wasm.manifest` |
 //! | ③ 组件 import 的每个**宿主**接口宿主都认识（`cordis:plugin/` 包里的四个能力接口，精确到契约版本） | `wasm.interface_missing` |
 //! | ③a 类型接口 `cordis:plugin/event-types@0.1.0`（§7.1 的 `event-payload` 变体）：**放行**（没有函数、不要能力、宿主不绑；用了事件接口的组件会顺带 import 它） | 不拒 |
 //! | ③′ 组件 import 了 `wasi:*`：**放行**（wasm32-wasip2 的 std 必然带进这些 import），但宿主一个都不绑、真调用就 trap（D-M4-11「不授 WASI」的落点） | 不拒 |
@@ -59,9 +61,37 @@ pub fn validate(
         ));
     }
 
-    // ② subscribe / emit 的事件名都在宿主事件表里（事件归宿主，§6.1）。
+    // ①′ 宿主事件表整表的载荷绑定自洽（major 1）：每行「声明成 `variant` 的分支」必须等于它的载荷类型
+    //     实际编出的分支（`HostPayload::VARIANT`）。错配的行（把 `u32` 绑到声明成 `hello-zap` 的行上）会让
+    //     宿主 → guest 把 `HelloPing` 静默投到 `hello-ping`。这里对整张表逐行拒（不看清单引用了哪几行 ——
+    //     宿主把表配错就该响）：`wasm.interface_missing`，消息给事件名、声明的分支与载荷类型实际的分支。
+    for event in contract.events() {
+        if let Some(payload_variant) = event.misbound_branch() {
+            return Err(CordisError::new(
+                ErrorCode::WasmInterfaceMissing,
+                format!(
+                    "plugin `{}`: host event table row `{}` declares variant `{}` but its payload type encodes to variant `{payload_variant}` (the event table row is mis-bound: a payload type and the variant branch of an event table row must match)",
+                    manifest.name, event.name, event.variant
+                ),
+            ));
+        }
+    }
+
+    // ② subscribe / emit：同一事件不重复出现（minor 2：重复项会挂两条 hook、guest 的 `on-event` 被调两次），
+    //    且事件名都在宿主事件表里（事件归宿主，§6.1）。
     for (field, names) in [("subscribe", &manifest.subscribe), ("emit", &manifest.emit)] {
+        let mut seen: Vec<&str> = Vec::new();
         for event in names {
+            if seen.contains(&event.as_str()) {
+                return Err(CordisError::new(
+                    ErrorCode::WasmManifest,
+                    format!(
+                        "plugin `{}`: manifest `{field}` lists event `{event}` more than once (list each event once)",
+                        manifest.name
+                    ),
+                ));
+            }
+            seen.push(event.as_str());
             if contract.event(event).is_none() {
                 return Err(CordisError::new(
                     ErrorCode::WasmInterfaceMissing,

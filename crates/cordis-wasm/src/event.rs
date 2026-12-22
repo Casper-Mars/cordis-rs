@@ -12,8 +12,19 @@
 //!   （[`crate::Contract::event_by_variant`]）→ 解成 `T` → `ctx.emit(ev, t, EventScope::Unfiltered)`
 //!   （错误聚成字符串回给 guest，§8.3）。
 //!
-//! **新增一个事件 = 契约的 `event-payload` 加一个分支 + 事件表加一行（`bind_event!`）+ 重编宿主**
-//! （W-09 的形态替换：载荷是 WIT 类型，不是 JSON 文本）。
+//! **新增一个事件的完整改动面（五处，缺一处就有校验拦住，不静默错投）**：
+//!
+//! 1. 契约 `crates/cordis-wasm/wit/cordis-plugin.wit` 的 `variant event-payload` 加一个分支；
+//! 2. 宿主 `EventPayload` 加对应变体 + 一个**新的载荷类型** `impl HostPayload`（`encode` / `decode` +
+//!    `const VARIANT` 写死它编出的那个分支名）；
+//! 3. 事件表加一行 `bind_event!(NAME: "事件名" => "分支名": 载荷类型)`；
+//! 4. guest 胶水两处：`guest/cordis-plugin-sdk/src/build.rs` 模板里 `__cordis_event_to_wit` /
+//!    `__cordis_event_from_wit` 的 `match` 各加一支（+ SDK 的 `Event` / 标记类型）；
+//! 5. 重编宿主与 guest 组件（W-09 的形态替换：载荷是 WIT 类型，不是 JSON 文本）。
+//!
+//! **错配是响的**：`HostPayload::VARIANT` 与事件表行声明的分支名对不上时，加载前校验直接拒
+//! （`wasm.interface_missing`，消息给两个分支名），挂 hook / 从 guest emit 也会当场拒 —— 不会把
+//! `u32` 编成 `HelloPing` 之后静默投到一个声明成别的分支的事件行上。
 //!
 //! 只有 `bind_event!(NAME: "事件名" => "分支名": 载荷类型)` 这一种写法带走桥所需的转换；
 //! `bind_event!(NAME: "事件名" => "分支名")`（只登记名字与分支名，T3 起的旧写法）仍然可编、可按名字
@@ -57,6 +68,13 @@ impl EventPayload {
 /// `String` ↔ `hello-pong`）。`bind_event!(…: T)` 的载荷类型走这个 trait；事件桥挂 hook 时用
 /// `T` 造 `Event<T>`（宿主监听者与 guest 监听者在同一个内核事件总线上、同一份载荷类型）。
 pub trait HostPayload: Sized + 'static {
+    /// 这个载荷类型在 WIT `event-payload` 里对应的**那一个**分支名（如 `u32` → `hello-ping`）。
+    ///
+    /// 载荷类型与分支是 1:1 的（`encode` 只会编出这一个分支）：事件表行声明的 `variant` 必须等于它，
+    /// 否则是宿主把事件表配错了 —— 加载前校验（`validate`）与桥的入口（`subscribe_hook` / `emit_host`）
+    /// 都会拒，**不静默把载荷投到另一个分支**（major 1 的收口）。新增事件时这里加新载荷类型。
+    const VARIANT: &'static str;
+
     /// 把宿主载荷编成 WIT 变体分支（宿主 → guest）。
     fn encode(&self) -> EventPayload;
 
@@ -65,6 +83,8 @@ pub trait HostPayload: Sized + 'static {
 }
 
 impl HostPayload for u32 {
+    const VARIANT: &'static str = "hello-ping";
+
     fn encode(&self) -> EventPayload {
         EventPayload::HelloPing(*self)
     }
@@ -78,6 +98,8 @@ impl HostPayload for u32 {
 }
 
 impl HostPayload for String {
+    const VARIANT: &'static str = "hello-pong";
+
     fn encode(&self) -> EventPayload {
         EventPayload::HelloPong(self.clone())
     }
@@ -113,6 +135,10 @@ pub struct HostEvent {
     subscribe: SubscribeHook,
     /// guest → 宿主：把 `events-in::emit` 收到的变体解成宿主载荷、`ctx.emit(..., Unfiltered)`。
     emit: EmitHost,
+    /// 载荷类型自己声明的 WIT 分支（`HostPayload::VARIANT`；`new` 造的行没有载荷类型 ⇒ `None`）。
+    ///
+    /// 与 `variant` 不相等 = 宿主把这条行绑错了分支（`u32` 绑到声明为 `hello-zap` 的行上）。
+    payload_variant: Option<&'static str>,
 }
 
 /// 事件表行的**身份**是「事件名 + 变体分支」（载荷转换由 `bind::<T>` 带来，不进身份）：同名同分支的
@@ -145,18 +171,24 @@ impl HostEvent {
             variant,
             subscribe: unbound_subscribe,
             emit: unbound_emit,
+            payload_variant: None,
         }
     }
 
     /// 造一行**带载荷类型**的事件表（§6.4：事件名 ↔ 变体分支 ↔ 宿主载荷 `T` 的双向转换）。
     ///
     /// `bind_event!` 的带载荷写法展开成它；`T` 走 [`HostPayload`]（本期 `u32` / `String`）。
+    ///
+    /// 这里**不 panic**（`const` 期比不了 `&str` 也没有可读消息）：`variant` 与 `T::VARIANT` 对不对得上
+    /// 由加载前校验（`validate`：整张表逐行查）与桥的两个入口（`HostEvent::subscribe_hook` /
+    /// `HostEvent::emit_host`：绕过校验的路径也拦）拒成 `wasm.interface_missing`，消息给两个分支名。
     pub const fn bind<T: HostPayload>(name: &'static str, variant: &'static str) -> Self {
         Self {
             name,
             variant,
             subscribe: subscribe_impl::<T>,
             emit: emit_impl::<T>,
+            payload_variant: Some(T::VARIANT),
         }
     }
 
@@ -169,6 +201,9 @@ impl HostEvent {
         ctx: &Context,
         deliver: DeliverEvent,
     ) -> Result<Disposer, CordisError> {
+        if let Some(error) = self.misbound_error() {
+            return Err(error);
+        }
         (self.subscribe)(self, ctx, deliver)
     }
 
@@ -178,7 +213,32 @@ impl HostEvent {
         ctx: &Context,
         payload: &EventPayload,
     ) -> Result<(), CordisError> {
+        if let Some(error) = self.misbound_error() {
+            return Err(error);
+        }
         (self.emit)(self, ctx, payload)
+    }
+
+    /// 这条行把载荷类型绑错了分支时回 `Some(<载荷类型实际编出的分支名>)`（`new` 造的行回 `None`）。
+    ///
+    /// 「绑错」= 行声明的 `variant` ≠ `HostPayload::VARIANT`：`u32` 绑到声明为 `hello-zap` 的行上，
+    /// 挂 hook 之后 `encode` 编出来的是 `HelloPing`（分支 `hello-ping`），会把事件静默投错分支。
+    pub(crate) fn misbound_branch(&self) -> Option<&'static str> {
+        let payload_variant = self.payload_variant?;
+        (payload_variant != self.variant).then_some(payload_variant)
+    }
+
+    /// 绑错分支时的错（`wasm.interface_missing`，消息给表里声明的分支与载荷类型实际编出的分支）。
+    fn misbound_error(&self) -> Option<CordisError> {
+        self.misbound_branch().map(|payload_variant| {
+            payload_error(
+                self,
+                format!(
+                    "the event table row is mis-bound: it declares variant `{}` but its payload type encodes to variant `{payload_variant}`",
+                    self.variant
+                ),
+            )
+        })
     }
 }
 
@@ -396,5 +456,52 @@ mod tests {
         root.emit(&descriptor, 8, EventScope::Unfiltered)
             .expect("emit");
         assert_eq!(*seen.borrow(), vec![7, 8], "按载荷类型编成变体投递");
+    }
+
+    /// major 1：载荷类型 → 变体分支是 1:1（`HostPayload::VARIANT`）；把 `u32` 绑到声明为别的分支的行上
+    /// **不会**静默把 `HelloPing` 投到那个分支 —— 挂 hook 与 guest emit 都当场拒
+    /// （`wasm.interface_missing`，消息给声明的分支 + 载荷类型实际编出的分支）。修前（没有
+    /// `VARIANT` 也没有任何比较）：`ZAP.subscribe_hook` 成功、`deliver` 收到的是
+    /// `EventPayload::HelloPing`（声明成 `hello-zap` 的行静默投到了 `hello-ping`）—— 这条用例会红。
+    #[test]
+    fn a_payload_type_bound_to_a_foreign_variant_is_rejected_not_silently_delivered() {
+        assert_eq!(<u32 as HostPayload>::VARIANT, "hello-ping");
+        assert_eq!(<String as HostPayload>::VARIANT, "hello-pong");
+        crate::bind_event!(ZAP: "hello/zap" => "hello-zap": u32);
+        assert_eq!(
+            ZAP.misbound_branch(),
+            Some("hello-ping"),
+            "u32 编出来的是 hello-ping，不是行声明的 hello-zap"
+        );
+
+        // 对得上的行与没带载荷类型的旧行都不算「绑错分支」。
+        crate::bind_event!(PING: "hello/ping" => "hello-ping": u32);
+        assert_eq!(PING.misbound_branch(), None);
+        crate::bind_event!(PLAIN_ROW: "hello/ping" => "hello-ping");
+        assert_eq!(PLAIN_ROW.misbound_branch(), None);
+
+        let root = Context::root();
+        let deliver: DeliverEvent = Rc::new(|_| Ok(()));
+        let error = ZAP
+            .subscribe_hook(&root, deliver)
+            .expect_err("绑错分支的行挂不了 hook（不静默投错分支）");
+        assert_eq!(error.code, ErrorCode::WasmInterfaceMissing);
+        assert!(
+            error.message.contains("hello/zap") && error.message.contains("hello-zap"),
+            "消息指出那行声明的分支：{}",
+            error.message
+        );
+        assert!(
+            error.message.contains("hello-ping"),
+            "消息给载荷类型实际编出的分支：{}",
+            error.message
+        );
+        assert!(error.message.contains("mis-bound"), "{}", error.message);
+
+        let error = ZAP
+            .emit_host(&root, &EventPayload::HelloPing(1))
+            .expect_err("绑错分支的行也不能从 guest emit（不静默错投）");
+        assert_eq!(error.code, ErrorCode::WasmInterfaceMissing);
+        assert!(error.message.contains("mis-bound"), "{}", error.message);
     }
 }

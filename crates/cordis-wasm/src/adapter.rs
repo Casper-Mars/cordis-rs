@@ -706,6 +706,22 @@ fn register_services(
     Ok(())
 }
 
+/// 同实例重入事件的**上限**（major 2）：既是「一次最外层 drain 最多投几条排队事件」，也是「待投队列最长
+/// 几条」。
+///
+/// 为什么要有：guest 在 `on-event` 里对自己（或一个会回流的事件环）发事件会形成不终止的 FIFO drain ——
+/// 每次投递都 `reset_budgets` 重设 fuel（§5.3「预算按一次调用算」），limiter 抓不到，方案也没定这条的
+/// 判定码。本卡先给一个**有限**的上限：到上限就记一条 error 并停止 drain（剩余事件丢弃、不再投递），
+/// **不新增错误码**。上限值与错误码口径待 T8（限额触发）/ T10（账本）定；口径写在
+/// `docs/embedding-contract.md` API-47 与 `docs/test-baseline.md` §4.14.2 ④。
+///
+/// 两条触发路径：
+/// - **队列满**（`InstanceSlot::deliver_event`，guest 调用期间排队的长度到上限）：新事件丢弃 + 记一条 error
+///   （不把持续自发的 guest 算成一次 emit 失败，返回 `Ok(())`）；
+/// - **drain 超限**（`InstanceSlot::drain_pending_events`）：本次最外层 drain 已投满 `MAX_EVENT_DRAIN` 条仍有
+///   排队的，剩余的整批丢弃 + 记一条 error（带丢弃条数）+ 停止 drain。
+pub const MAX_EVENT_DRAIN: usize = 64;
+
 /// 宿主 → 插件（§8.3 / W-06 / T7）：按清单 `subscribe` 给每个事件挂一条 **plain** hook（`ctx.on`），
 /// hook 里把宿主载荷编成 `event-payload` 的对应分支、调 guest 的 `on-events::on-event`。
 ///
@@ -728,7 +744,14 @@ fn register_event_hooks(
     subscribe: &[String],
     plugin: &str,
 ) -> Result<(), CordisError> {
+    // 防御性去重（minor 2）：加载前校验 ②′ 已经把清单里重复的 `subscribe` 项拒了（`wasm.manifest`）；
+    // 绕过校验的入口（`WasmHost::factory` 直接给清单）到这里也不会挂两条 hook（guest 的 on-event 只调一次）。
+    let mut seen: Vec<&str> = Vec::new();
     for name in subscribe {
+        if seen.contains(&name.as_str()) {
+            continue;
+        }
+        seen.push(name.as_str());
         let Some(event) = contract.event(name) else {
             // 加载前校验 ② 已经拒过；走到这里说明有漏网（或有别的入口绕过校验）。
             return Err(CordisError::new(
@@ -955,6 +978,17 @@ impl InstanceSlot {
             match (inner.store.is_some(), inner.instance.is_some()) {
                 // Store 借出但实例还在 = 正在 guest 调用里 → 排队，等外层返回（不嵌套）。
                 (false, true) => {
+                    if inner.pending_events.len() >= MAX_EVENT_DRAIN {
+                        // 队列到上限（major 2）：这条丢弃 + 记一条 error，不再排（上限口径见 MAX_EVENT_DRAIN）。
+                        let logger = self.logger.clone();
+                        let plugin = self.plugin.clone();
+                        let variant = payload.variant();
+                        drop(inner);
+                        logger.error(format!(
+                            "name={plugin} event=on-event queue_limit={MAX_EVENT_DRAIN} message=queued event `{variant}` dropped: the pending event queue is full (a guest that triggers its own events does not terminate; the limit and its error-code wording are to be fixed by T8 / T10; see docs/embedding-contract.md API-47)"
+                        ));
+                        return Ok(());
+                    }
                     inner.pending_events.push_back(payload);
                     return Ok(());
                 }
@@ -997,14 +1031,38 @@ impl InstanceSlot {
     /// 一条投递期间新排进来的事件也在同一个循环里接着按 FIFO 投（顺序 = 事件到达顺序）。
     /// 失败只记一条错、不打断后面的（与清理回调的「记错并继续」同口径）：`wasm.stopped` 静默丢——
     /// 队列里剩下的投递已经是给一个停掉的实例的。
+    ///
+    /// **上限（major 2）**：这一次 drain 最多投 [`MAX_EVENT_DRAIN`] 条排队事件（队列里直接投的那一条不算）；
+    /// 投满之后队列里还有剩余的，整批丢弃 + 记一条 `drain_limit=… dropped=…` 的 error + 停止 drain。
+    /// 为什么：guest 在 `on-event` 里发一个会回流的事件（自触发环）时，`call_event` 每次都 `reset_budgets`
+    /// 重设 fuel、limiter 也不抓，**环不终止**；方案没定这条的判定码，本卡只把它变成有限的（不新增错误码），
+    /// 上限与错误码口径待 T8 / T10 定（`docs/embedding-contract.md` API-47）。
     fn drain_pending_events(&self) {
         self.draining.set(true);
+        let mut delivered = 0usize;
         loop {
+            if delivered >= MAX_EVENT_DRAIN {
+                // 投满了：队列里还排着的整批丢弃（不新增错误码，只记一条 error），停止 drain。
+                let remaining = {
+                    let mut inner = self.inner.borrow_mut();
+                    let remaining = inner.pending_events.len();
+                    inner.pending_events.clear();
+                    remaining
+                };
+                if remaining > 0 {
+                    self.logger.error(format!(
+                        "name={} event=on-event drain_limit={MAX_EVENT_DRAIN} dropped={remaining} message=the event drain limit is reached; the remaining queued events are dropped (a guest that triggers its own events does not terminate; the limit and its error-code wording are to be fixed by T8 / T10; see docs/embedding-contract.md API-47)",
+                        self.plugin
+                    ));
+                }
+                break;
+            }
             let next = {
                 let mut inner = self.inner.borrow_mut();
                 inner.pending_events.pop_front()
             };
             let Some(payload) = next else { break };
+            delivered += 1;
             if let Err(error) = self.call_event(payload) {
                 if error.code == ErrorCode::WasmStopped {
                     continue;
@@ -1608,11 +1666,27 @@ fn bind_host_imports(linker: &mut Linker<HostState>) -> Result<(), CordisError> 
                     ));
                 };
                 let variant = payload.variant();
-                let Some(event) = adapter.contract.event_by_variant(variant) else {
-                    return Ok((Err(format!(
-                        "wasm.interface_missing: plugin `{}`: event variant `{variant}` is not in the host event table (bind_event! must register the event with its payload type)",
-                        adapter.plugin
-                    )),));
+                // minor 1：同一变体分支被两行（及以上）绑上是宿主把事件表配错了 —— 不静默挑一行，回一条
+                // 指明歧义的错误串（把候选事件名都列出来）；没这一行才是 wasm.interface_missing。
+                let event = match adapter.contract.events_for_variant(variant).as_slice() {
+                    [] => {
+                        return Ok((Err(format!(
+                            "wasm.interface_missing: plugin `{}`: event variant `{variant}` is not in the host event table (bind_event! must register the event with its payload type)",
+                            adapter.plugin
+                        )),))
+                    }
+                    [event] => *event,
+                    many => {
+                        let names = many
+                            .iter()
+                            .map(|event| event.name)
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        return Ok((Err(format!(
+                            "internal: plugin `{}`: the host event table is ambiguous for variant `{variant}` (bound by events: {names}); each event-payload branch must be bound by exactly one row",
+                            adapter.plugin
+                        )),));
+                    }
                 };
                 match event.emit_host(&adapter.ctx, &payload) {
                     Ok(()) => Ok((Ok(()),)),

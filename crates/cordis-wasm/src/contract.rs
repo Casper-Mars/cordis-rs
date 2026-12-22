@@ -143,13 +143,27 @@ impl Contract {
     /// 按**变体分支名**查事件表（guest → 宿主：`events-in::emit` 收到的是 `event-payload` 的一个分支，
     /// 要把它换回宿主事件与载荷类型，§8.3 / §7.1）。
     ///
-    /// 同名字的事件后者覆盖（表按名字作键）；两行绑到同一个变体分支是宿主把事件表配错了——这里取
-    /// 事件名字典序的第一行（不 panic），歧义由宿主自己负责（`bind_event!` 照契约分支写就不会有）。
+    /// **只在唯一绑定时回 `Some`**：两行及以上绑到同一个变体分支是宿主把事件表配错了（minor 1）——这里
+    /// 不再静默取字典序第一行（修前那写法会把事件按名字顺序悄悄派给其中一行）；`None` 同时表示「没这一行」
+    /// 与「有歧义」，调用方要区分就调 [`Contract::events_for_variant`]（适配器的 `events-in::emit` 就是这么
+    /// 干的：0 行 → `wasm.interface_missing`，>1 行 → `internal` 的歧义错误串）。
     pub fn event_by_variant(&self, variant: &str) -> Option<HostEvent> {
+        match self.events_for_variant(variant).as_slice() {
+            [event] => Some(*event),
+            _ => None,
+        }
+    }
+
+    /// 绑到某个**变体分支**的所有事件表行（按事件名字典序；0 行 = 没这一行，1 行 = 唯一，>1 行 = 歧义）。
+    ///
+    /// 事件表按名字作键、不按分支作键（§6.4：名字归宿主），所以「同一分支被两行绑上」只能在这里看出来；
+    /// 契约要求每个 `event-payload` 分支**恰好**被一行绑（`bind_event!` 照契约分支写就满足）。
+    pub fn events_for_variant(&self, variant: &str) -> Vec<HostEvent> {
         self.events
             .values()
-            .find(|event| event.variant == variant)
+            .filter(|event| event.variant == variant)
             .copied()
+            .collect()
     }
 
     /// 事件表的所有行（按事件名字典序）。
@@ -228,5 +242,44 @@ mod tests {
         }
         assert_eq!(contract.host_interface("cordis:plugin/unknown@0.1.0"), None);
         assert!(contract.timer_port().is_none());
+    }
+
+    /// minor 1：**两行绑到同一个变体分支时不再静默取字典序第一行** —— `event_by_variant` 回 `None`，
+    /// 要区分「没这一行」与「有歧义」得看 `events_for_variant`（修前：`event_by_variant("hello-ping")`
+    /// 会回事件名字典序第一行，把事件悄悄派给那一行）。
+    #[test]
+    fn duplicate_variants_are_not_silently_resolved() {
+        crate::bind_event!(ZAP: "hello/zap" => "hello-ping": u32);
+        crate::bind_event!(PING: "hello/ping" => "hello-ping": u32);
+        crate::bind_event!(PONG: "hello/pong" => "hello-pong": String);
+        let contract = Contract::builder()
+            .event(ZAP)
+            .event(PING)
+            .event(PONG)
+            .build();
+
+        assert_eq!(
+            contract.event_by_variant("hello-ping"),
+            None,
+            "两行绑同一分支是歧义，不静默挑一行"
+        );
+        let ambiguous: Vec<&'static str> = contract
+            .events_for_variant("hello-ping")
+            .into_iter()
+            .map(|event| event.name)
+            .collect();
+        assert_eq!(
+            ambiguous,
+            vec!["hello/ping", "hello/zap"],
+            "歧义候选按事件名字典序"
+        );
+        assert_eq!(
+            contract
+                .event_by_variant("hello-pong")
+                .map(|event| event.name),
+            Some("hello/pong"),
+            "唯一绑定的分支照常查回"
+        );
+        assert!(contract.events_for_variant("hello-other").is_empty());
     }
 }

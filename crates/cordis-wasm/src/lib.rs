@@ -92,7 +92,7 @@ mod service;
 mod timer;
 mod validate;
 
-pub use adapter::WasmPlugin;
+pub use adapter::{WasmPlugin, MAX_EVENT_DRAIN};
 pub use artifact::artifact_fingerprint;
 pub use capability::{
     host_interface, is_host_interface, Capability, HostInterface, CONTRACT_PACKAGE,

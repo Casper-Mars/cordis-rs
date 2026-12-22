@@ -8,6 +8,10 @@
 //! | `w_m4_03_same_instance_reentry_is_queued_fifo_and_drained_before_the_outermost_bridge_returns` | AC4（W-08 / D-M4-04） | 宿主监听者（hello/pong）回头再发两条 hello/ping（目标 guest 此刻正在 on-event 调用里）→ 不嵌套：ping 7 的 `replied 7` 之后才轮到 ping 8；FIFO：8 在 9 前；且宿主这一次 `emit` 返回时 8 / 9 都已跑完（最外层桥接返回前 drain） |
 //! | `w_m4_03_manifest_and_component_checks_reject_before_load` | AC2（装载前校验） | 订阅名不在事件表 / 事件表为空 → 加载前拒（`wasm.interface_missing`）；`subscribe` 非空但没导出 `on-events` → 拒；`emit` 非空但没 import `events-in` → 拒；两份事件夹具正面对照能装 |
 //! | `w_m4_03_guest_emit_errors_are_returned_to_the_guest` | AC1 的错误路径（W-07 的 `result<_, string>`） | 事件表行没带载荷类型 / 变体不在事件表 → guest 的 `Ctx::emit` 拿到 `Err(String)`（含 `wasm.interface_missing` 与事件名），guest 把它写进日志 |
+//! | `w_m4_03_misbound_event_table_row_is_rejected_before_load` | major 1（`HostPayload::VARIANT`） | `u32` 绑到声明为 `hello-zap` 的行上（`u32` 只会编出 `hello-ping`）→ 加载前拒 `wasm.interface_missing`（消息给事件名、声明的分支、载荷类型实际编出的分支）；修前这张表能过 `load`、订阅后会静默把 `HelloPing` 投到 `hello-ping` |
+//! | `w_m4_03_event_drain_stops_at_the_limit_and_drops_the_rest` | major 2（drain 上限 `MAX_EVENT_DRAIN`） | 自触发环（guest `reply: true` + 无条件回发 `hello/ping` 的宿主 `hello/pong` 监听者）：宿主一次 `emit` 返回、guest 收到 1 + `MAX_EVENT_DRAIN` 条 ping、记一条 `drain_limit=64 dropped=1` 的 error、超限后的 ping 不投递；修前这个环不终止 |
+//! | `w_m4_03_duplicate_manifest_events_are_rejected_as_manifest_error` | minor 2（清单去重） | `subscribe: [hello/ping, hello/ping]` / `emit: [hello/pong, hello/pong]` → 加载前拒 `wasm.manifest`（消息指出字段与事件名、`more than once`）；修前会挂两条 hook、guest 的 `on-event` 被调两次 |
+//! | `w_m4_03_ambiguous_variant_in_event_table_is_reported_to_the_guest` | minor 1（变体歧义） | 两行绑到同一分支 `hello-pong`：`event_by_variant` 回 `None`（不再静默取字典序第一行）、`events_for_variant` 回两行；guest 的 `emit` 拿到 `internal` 的歧义错误串（列出候选事件名）；修前静默挑 `hello/pong` |
 //! | `w_m4_03_event_table_binds_the_two_example_events_with_payload_types` | AC5（§6.4 / §7.1 的事件表） | `bind_event!` 带载荷类型的两行：名字 ↔ 变体分支 ↔ `EventPayload` 双向；`Contract::event_by_variant` 按分支查回；没带载荷类型的行 → 订阅时（激活期）拒 `wasm.interface_missing` |
 //!
 //! 被测件是真组件：`guest/event_guest`（`subscribe: [hello/ping]`、`emit: [hello/pong]`、`capabilities: [log, event]`）
@@ -28,6 +32,7 @@ use cordis_loader::fs::MemoryFileStore;
 use cordis_loader::resolve::PluginFactory;
 use cordis_wasm::{
     bind_event, Contract, EventPayload, HostEvent, WasmConfig, WasmHost, WasmResolver,
+    MAX_EVENT_DRAIN,
 };
 use serde_json::Value;
 
@@ -706,4 +711,230 @@ fn w_m4_03_event_table_binds_the_two_example_events_with_payload_types() {
         "消息指出事件与缺的载荷绑定：{}",
         error.message
     );
+}
+
+/// major 1（修前会红）：载荷类型 → 变体分支是 1:1 的（`HostPayload::VARIANT`）—— 把 `u32` 绑到声明成
+/// `hello-zap` 的行上（`u32` 只会编出 `HelloPing` / 分支 `hello-ping`）时，加载前校验对**整张表**逐行拒
+/// （`wasm.interface_missing`，消息给事件名、声明的分支与载荷类型实际编出的分支）。
+///
+/// 修前：`bind_event!(ZAP: "hello/zap" => "hello-zap": u32)` 能编过、能挂 hook，`u32::encode` 永远回
+/// `EventPayload::HelloPing` —— 宿主 → guest 静默把事件投到 `hello-ping` 分支（这条用例会红：`load`
+/// 成功而不是 `wasm.interface_missing`）。
+#[test]
+fn w_m4_03_misbound_event_table_row_is_rejected_before_load() {
+    bind_event!(PING_OK: "hello/ping" => "hello-ping": u32);
+    bind_event!(PONG_OK: "hello/pong" => "hello-pong": String);
+    // 错配行：u32 只会编出 hello-ping，却声明成 hello-zap。
+    bind_event!(ZAP: "hello/zap" => "hello-zap": u32);
+    let contract = Rc::new(
+        Contract::builder()
+            .event(PING_OK)
+            .event(PONG_OK)
+            .event(ZAP)
+            .build(),
+    );
+    let harness = Harness::with_contract_rc(contract);
+    let error = harness
+        .load_fixture(
+            "event-guest",
+            EVENT_GUEST_MANIFEST,
+            "event_guest.wasm",
+            EVENT_GUEST_WASM,
+        )
+        .expect_err("事件表里有绑错分支的行要拒（哪怕清单没引用它）");
+    assert_eq!(error.code, ErrorCode::WasmInterfaceMissing);
+    assert!(
+        error.message.contains("hello/zap"),
+        "消息指出事件名：{}",
+        error.message
+    );
+    assert!(
+        error.message.contains("hello-zap") && error.message.contains("hello-ping"),
+        "消息给声明的分支与载荷类型实际编出的分支：{}",
+        error.message
+    );
+    assert!(
+        error.message.contains("mis-bound"),
+        "消息说明是事件表行绑错：{}",
+        error.message
+    );
+
+    // 正面对照：同一份清单与组件，去掉那一行就能装。
+    let harness = Harness::new();
+    let a = harness.spawn_event_guest("A", serde_json::json!({}));
+    dispose(&a);
+}
+
+/// major 2（修前会挂住）：guest 自触发的事件环被 drain 上限截断 —— 宿主一次 emit 返回，guest 收到
+/// 1（直接投递）+ `MAX_EVENT_DRAIN`（排队投递）条 ping，记一条 `drain_limit=64 dropped=1` 的 error，
+/// 超限之后的事件不投递（不新增错误码、不把丢弃算成 emit 失败）。
+///
+/// 场景：`event_guest`（`reply: true`）收到 ping(v) 回一条 pong(`reply-v`)；宿主 `hello/pong` 监听者
+/// 收到任何 pong 都无条件再发一条 hello/ping(v+1) —— 没有上限时这个环不终止（每次投递 `reset_budgets`
+/// 重设 fuel，limiter 也抓不到）。
+#[test]
+fn w_m4_03_event_drain_stops_at_the_limit_and_drops_the_rest() {
+    let harness = Harness::new();
+    let root = &harness.root;
+    let logger = root.logger("test");
+
+    let logger_hook = logger.clone();
+    let reemit = root.clone();
+    root.on(
+        pong(),
+        Hook::plain(move |text: &String| {
+            logger_hook.info(format!("host pong {text}"));
+            // 无条件回发：环不终止（靠 MAX_EVENT_DRAIN 截断）。
+            let next = text
+                .trim_start_matches("reply-")
+                .parse::<u32>()
+                .unwrap_or(0)
+                + 1;
+            reemit
+                .emit(&ping(), next, EventScope::Unfiltered)
+                .expect("宿主回发 hello/ping");
+            Ok(())
+        }),
+    )
+    .expect("注册无条件回发的宿主监听者");
+
+    let a = harness.spawn_event_guest("A", serde_json::json!({ "reply": true }));
+
+    root.emit(&ping(), 7, EventScope::Unfiltered)
+        .expect("宿主 emit hello/ping(7)（环被上限截断，emit 要返回）");
+
+    assert_eq!(
+        harness.sink.count_matching("event-guest: ping "),
+        1 + MAX_EVENT_DRAIN,
+        "guest 收到 1 条直接投递 + MAX_EVENT_DRAIN 条排队投递"
+    );
+    assert_eq!(
+        harness.sink.count_matching("event-guest: ping 71 [A]"),
+        1,
+        "最后一条投递是 ping 71（7 + MAX_EVENT_DRAIN）"
+    );
+    assert_eq!(
+        harness.sink.count_matching("event-guest: ping 72 [A]"),
+        0,
+        "超限之后不再投递（ping 72 没进 guest）"
+    );
+    let limit = harness.sink.matching(&["drain_limit="]);
+    assert_eq!(limit.len(), 1, "超限只记一条 error（实际：{limit:?}）");
+    assert!(
+        limit[0].contains(&format!("drain_limit={MAX_EVENT_DRAIN}")),
+        "错误行带上限：{}",
+        limit[0]
+    );
+    assert!(
+        limit[0].contains("dropped=1"),
+        "剩余 1 条被丢弃：{}",
+        limit[0]
+    );
+    assert!(
+        limit[0].contains("name=event-guest"),
+        "错误行带插件名：{}",
+        limit[0]
+    );
+    assert!(
+        harness.sink.matching(&["emit failed"]).is_empty(),
+        "丢弃对 guest 是静默的（环不算 emit 失败）"
+    );
+    dispose(&a);
+}
+
+/// minor 2（修前会红）：清单 `subscribe` / `emit` 里同一事件重复出现 → 加载前拒 `wasm.manifest`
+/// （消息指出字段与事件名、`more than once`）。修前：`subscribe: [hello/ping, hello/ping]` 会挂两条
+/// hook、guest 的 `on-event` 被调两次。
+#[test]
+fn w_m4_03_duplicate_manifest_events_are_rejected_as_manifest_error() {
+    let harness = Harness::new();
+
+    let dup_subscribe = EVENT_GUEST_MANIFEST.replace(
+        "subscribe: [hello/ping]",
+        "subscribe: [hello/ping, hello/ping]",
+    );
+    let error = harness
+        .load_fixture(
+            "event-guest",
+            &dup_subscribe,
+            "event_guest.wasm",
+            EVENT_GUEST_WASM,
+        )
+        .expect_err("subscribe 的重复项要拒");
+    assert_eq!(error.code, ErrorCode::WasmManifest);
+    assert!(
+        error.message.contains("subscribe") && error.message.contains("hello/ping"),
+        "消息指出字段与事件名：{}",
+        error.message
+    );
+    assert!(
+        error.message.contains("more than once"),
+        "消息说明是重复：{}",
+        error.message
+    );
+
+    let dup_emit =
+        EVENT_GUEST_MANIFEST.replace("emit: [hello/pong]", "emit: [hello/pong, hello/pong]");
+    let error = harness
+        .load_fixture(
+            "event-guest",
+            &dup_emit,
+            "event_guest.wasm",
+            EVENT_GUEST_WASM,
+        )
+        .expect_err("emit 的重复项要拒");
+    assert_eq!(error.code, ErrorCode::WasmManifest);
+    assert!(
+        error.message.contains("emit") && error.message.contains("hello/pong"),
+        "消息指出字段与事件名：{}",
+        error.message
+    );
+
+    // 正面对照：不重复的同一份清单能装。
+    let a = harness.spawn_event_guest("A", serde_json::json!({}));
+    dispose(&a);
+}
+
+/// minor 1（修前会红）：两行事件表行绑到同一个变体分支 → 不再静默挑字典序第一行：`event_by_variant` 回
+/// `None`、`events_for_variant` 回两行，guest 的 `Ctx::emit` 拿到一条指明歧义的错误串（列出候选事件名）。
+///
+/// 两行都带载荷类型且分支对得上（不是 major 1 的「绑错分支」），所以加载前校验放行 —— 歧义在 guest 的
+/// emit 那一刻被指出来。修前：`event_by_variant("hello-pong")` 回 `hello/pong`（字典序第一行），
+/// 事件被悄悄派给那一行。
+#[test]
+fn w_m4_03_ambiguous_variant_in_event_table_is_reported_to_the_guest() {
+    bind_event!(PING: "hello/ping" => "hello-ping": u32);
+    bind_event!(PONG: "hello/pong" => "hello-pong": String);
+    bind_event!(PONG_ALIAS: "hello/pong-alias" => "hello-pong": String);
+    let contract = Rc::new(
+        Contract::builder()
+            .event(PING)
+            .event(PONG)
+            .event(PONG_ALIAS)
+            .build(),
+    );
+    assert_eq!(
+        contract.event_by_variant("hello-pong"),
+        None,
+        "歧义分支不静默挑一行"
+    );
+    let candidates: Vec<&'static str> = contract
+        .events_for_variant("hello-pong")
+        .into_iter()
+        .map(|event| event.name)
+        .collect();
+    assert_eq!(candidates, vec!["hello/pong", "hello/pong-alias"]);
+
+    let harness = Harness::with_contract_rc(contract);
+    let a = harness.spawn_event_guest("A", serde_json::json!({ "emit_on_start": "hello" }));
+    let failed = harness.sink.matching(&["emit failed"]);
+    assert_eq!(failed.len(), 1, "歧义要在 guest 侧看到（实际：{failed:?}）");
+    assert!(failed[0].contains("ambiguous"), "{}", failed[0]);
+    assert!(failed[0].contains("hello-pong"), "{}", failed[0]);
+    assert!(
+        failed[0].contains("hello/pong") && failed[0].contains("hello/pong-alias"),
+        "错误串列出候选事件：{}",
+        failed[0]
+    );
+    dispose(&a);
 }
