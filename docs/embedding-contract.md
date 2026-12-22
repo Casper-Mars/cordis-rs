@@ -142,7 +142,7 @@
 
 | 项 | 最早时点 | 契约里现在怎么表述 |
 | --- | --- | --- |
-| 动态插件后端（`PluginLoader` / WIT / cdylib ABI） | 可选 A（触发条件见 roadmap §6） | 库 API 不暴露；内核只留插件身份 |
+| 动态插件后端（`PluginLoader` / WIT / cdylib ABI） | M4（2026-12-22 由「可选扩展 A」升为目标，D18；退出条件见 roadmap §6） | 库 API 不暴露；内核只留插件身份 |
 | 插件分发与安装 | 可选 B（roadmap §7） | 不进契约 |
 | agent 循环 / session / preset / profile | 不在本项目 | 不进契约（§3） |
 | 引擎协议 / Host Ports | 不在本项目 | 不进契约（§3） |
