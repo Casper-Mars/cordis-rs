@@ -45,7 +45,7 @@
 
 ## D9–D13 M0 决策（2026-12-17）
 
-> D9–D13 已全部由人签认（2026-12-17）。其中 **D11 不是独立问题**——按 roadmap 的 M4 / M5 门槛走；**D12 由项目定位直接决定**（项目就是 Rust），不再当待决项讨论。
+> D9–D13 已全部由人签认（2026-12-17）。其中 **D11 不是独立问题**——按 roadmap 的里程碑走（2026-12-22：动态插件运行时已升为里程碑 **M4**，见 D18；插件分发现为 `docs/roadmap.md` §7 的**可选 B**，不是里程碑）；**D12 由项目定位直接决定**（项目就是 Rust），不再当待决项讨论。
 
 - **D9 配置表达式（已签认，2026-12-17）**：**不做配置表达式**。内核不实现 `!!js`，也不实现等价的受限表达式；不提供 `!!js` 转换器。环境相关的值改走 Host 服务 / Port（platform、cwd、home、env、Clock），服务相关的值走 `inject` 与 `intercept`，条件装载走 profile 组合（每形态一份 patch），用户开关用静态 `disabled`。**接受 profile 重写**，不兼容 dsh 现有配置。
   - 依据：shipped bundle 里 92 处 `!!js`——49 处在 `disabled` 上、65 处读环境、32 处读 `ctx.*`（其中 22 处是 `ctx.get('profileContext')`）；三类需求分别有替代机制，不需要一门配置语言；Tier 1 插件静态链接后「避免 import」这条理由也不成立。
@@ -55,7 +55,8 @@
   - 依据：dsh 现在的实现就是这个形状——`@deepseek-ai/dsh-agent-preset` 行声明（`config.plugins` 是子插件 entry 列表），`agentPresets` 服务把每份定义挂成内存 entry 树并按 revision 保留，会话头 `agentPreset` 与日志 `agent-preset/selected` 只是记录；内核（Context / Fiber / Effect / Event）没有 preset 概念。
   - 代价：preset 的「revision 绑定到会话、旧会话保留旧版本」依赖 session / agent 层的 scope；没有这一层就只能降级成一次性配置组合。
   - 可逆度：低——把 preset 提进内核会让 agent 概念污染内核的通用性。退出条件：出现「非 agent 场景也必须复用 preset 语义」的硬需求。
-- **D11 Tier 2（不是独立问题，按 roadmap）**：保留动态插件这条路，官方格式 Wasm Component（同 D4）；执行与否按 `docs/roadmap.md#M4` 与 `docs/roadmap.md#M5` 的门槛——M4 的触发条件是「确认需要运行期装插件」，M5 是「确认需要插件市场」。不另立决策。
+- **D11 Tier 2（不是独立问题，按 roadmap）**：保留动态插件这条路，官方格式 Wasm Component（同 D4）；执行与否按 roadmap 的里程碑走 —— 动态插件运行时 = `docs/roadmap.md#M4`，插件分发 = `docs/roadmap.md` §7 的**可选 B**（不是里程碑）。不另立决策。
+  - **2026-12-22 变更（D18）**：上一条里的**动态插件运行时已升为里程碑 M4**（原触发条件「确认需要运行期装插件」视为满足，见 D18），不再是「待触发」的候选；**插件分发那个门槛（原编号 M5）已不在路线图**，现在就是 `docs/roadmap.md` §7 的**可选 B**，不是里程碑、触发条件仍未满足（未决 5）。
 - **D12 宿主/插件格式（已定）**：Rust 内核 + wasmtime（同 D1 / D2 / D4，仓库名就是 cordis-rs）；Go 路线不在范围内。不是待决项。
 - **D13 协议兼容（已签认，2026-12-17；随后不适用）**：暂时不做 dsh Web UI / dsh-go 的协议兼容层；预留可选 facade。退出条件：出现「必须复用现有 dsh Web UI 或 dsh-go 客户端」的硬需求时再评估。**随 D14 定案：本项目没有协议面，问题不成立。**
 
@@ -97,7 +98,8 @@
 - **代价**：wasmtime 的编译时间与二进制体积（只允许宿主侧 crate 引、内核不引，靠 `scripts/check-deps.sh` 扩断言守）；不变式 6 的落法（wasm 组件从哪读文件 —— 注入 `FileStore` 还是新注入面）与 D2 单线程下的长时执行（fuel / epoch 中断还是线程切分）要在 M4 方案里定；iOS 不能 JIT、只能解释执行，Pulley / wasmi 随 M4 方案定（未决 6）。
 - **可逆度**：中（同 D3 / D4）。M4 全是新增（`cordis-wasm`、`cordis-plugin-sdk`），内核侧只有既有的 `PluginLoader` 抽象；退回去 = 停用 wasm 后端，内核照常编译运行（不变式 4）。回退窗口在对外宣称之前是开的；一旦有外部第三方插件依赖，回退成本显著上升。若 M4 被 kill，roadmap 回到「可选 A」状态；后续要做分发再单独立项（可选 B）。
 - **退出条件**（issue #5 三条）：① 动态插件走完「加载 → 激活 → 提供/消费服务 → 事件 → 卸载清理」且不泄漏资源；② 缺接口 / 版本不兼容 / 超限 / panic 明确拦截并给可读错误；③ 内核零特化。**Kill criteria**：WIT 契约无法表达核心服务 / effect 语义，或资源开销不可接受 → 回退「仅原生插件」，或评估子进程 RPC 方案并记录结论（「不可接受」的资源阈值还没有数字）。
-- 影响落点：`docs/roadmap.md` v0.7（§0 / §1 / §6 / §7 / §9 / §10 / §11 / §12）、`wiki/ops/roadmap.md`、`AGENTS.md` §1 / §2、`README.md`、`docs/embedding-contract.md` §5、`docs/plans/m1-tasks.md` §4。决策依据见 /workspace/cordis-rs-issue5-M4-可选A升为目标-ADR-v1.0.md（§1–§5）。
+- 影响落点：`docs/roadmap.md` v0.7（§0 / §1 / §6 / §7 / §9 / §10 / §11 / §12）、`wiki/ops/roadmap.md`、`AGENTS.md` §1 / §2、`README.md`、`docs/embedding-contract.md` §5、`docs/plans/m1-tasks.md` §4。
+- 来源：issue #5（https://github.com/Casper-Mars/cordis-rs/issues/5）与负责人 2026-12-22 指示（原话见 `docs/roadmap.md` §12 的 v0.7 补记）。
 - **仍缺的（不属于本决策，留给 M4 需求 / 方案阶段）**：触发场景（谁在什么场景下要运行期装第三方插件）、资源预算阈值、验收形态（iOS / 移动外壳是否在 M4 验收内）、热换与回滚是否进验收、权限面承诺到哪一层。
 
 ## 未决问题（Open）

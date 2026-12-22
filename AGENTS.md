@@ -19,7 +19,7 @@
 |---|---|
 | `docs/technical-design.md` | 技术方案（17 章） |
 | `docs/plugin-distribution.md` | 插件构建-发布-安装（Wasm Component） |
-| `docs/embedding-contract.md` | 内核库 API 最小契约（v1.6，只含 cordis-v4） |
+| `docs/embedding-contract.md` | 内核库 API 最小契约（v1.9，只含 cordis-v4） |
 | `docs/embedding-compatibility.md` | 后置背景：外壳-协议-内核 + Host Ports（不在目标） |
 | `docs/roadmap.md` | 路线图 v0.7：M0–M4 + 可选扩展 B（目标 = cordis-v4；M1 / M2 / M3 已完成，M4 未开始） |
 | `docs/parity-schema.md` | schema 语义对照账本（M2，v0.2）：S1–S34 的 dsh 行为 → Rust 落法；施工时就地加行 |
