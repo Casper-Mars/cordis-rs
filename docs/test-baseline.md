@@ -696,9 +696,9 @@ CI 用 `CORDIS_WASM_FIXTURE_DIR` 指到刚构建的产物。测试**不做运行
 文件系统调用**：fixture 经本 crate 的 `build.rs` 定成一个常量路径，再用 `include_bytes!` / `include_str!` 编译期
 进二进制（不变式 6：`std::fs` 只在 `crates/cordis-runtime/`，依赖边界门会扫 `crates/` 下的源码）。
 
-- 命令：`cargo test -p cordis-wasm`（计数：36 条单测 + **10** 条 `tests/adapter.rs` + 7 条 `tests/host.rs` +
-  15 条 `tests/resolver.rs` + 2 条 doctest = **70** 条，全绿；其中 6 条 `adapter.rs` 是本卡主判据、4 条是评审
-  返工补的）；`cargo test -p cordis-plugin-sdk`（在 `guest/` 里，6 条）；
+- 命令：`cargo test -p cordis-wasm`（计数：36 条单测 + **11** 条 `tests/adapter.rs` + 7 条 `tests/host.rs` +
+  15 条 `tests/resolver.rs` + 2 条 doctest = **71** 条，全绿；其中 6 条 `adapter.rs` 是本卡主判据、5 条是评审
+  返工 / 复验补的）；`cargo test -p cordis-plugin-sdk`（在 `guest/` 里，6 条）；
   `cargo run -p cordis-runtime --features wasm --example wasm_host`（终端出现 `helloworld`）。
 - 缺项门：`bash scripts/check-wasm-parity-items.sh` → 本卡前「缺项 17」，本卡后「缺项 16」（W-14 的
   `w_m4_12_` 齐了；W-01 / W-03 / W-10 还要 `w_m4_11_` 那组 T10 的共享集用例，故仍缺）。
