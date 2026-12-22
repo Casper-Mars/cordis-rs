@@ -64,9 +64,6 @@ jobs:
       - name: cargo test --workspace
         run: cargo test --workspace
 
-      - name: cargo test --workspace
-        run: cargo test --workspace
-
   wasm:
     name: wasm（guest 组件 + cordis-wasm 集成用例）
     runs-on: ubuntu-latest
