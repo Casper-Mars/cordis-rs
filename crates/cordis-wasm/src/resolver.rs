@@ -19,7 +19,7 @@
 
 use std::cell::RefCell;
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::{Component as PathComponent, Path, PathBuf};
 use std::rc::Rc;
 
 use cordis_core::{CordisError, ErrorCode};
@@ -120,7 +120,10 @@ impl WasmResolver {
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
             .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
-        let component_path = directory.join(&manifest.entry);
+        // 清单允许 `entry: ./hello.wasm`（曲径段 CurDir）：拼路径前把 CurDir 段剔掉做归一
+        // （manifest 校验已拒绝对路径与 `..`），让「清单允许的形态」与「读路径 / 错误消息里的路径」
+        // 一致（评审 minor 3；`MemoryFileStore` 的键按字面 PathBuf 存，不能指望它替我们归一）。
+        let component_path = directory.join(normalize_entry(&manifest.entry));
         let component_display = component_path.display().to_string();
         let bytes = self.store.read_bytes(&component_path).map_err(|error| {
             CordisError::new(
@@ -189,6 +192,20 @@ impl PluginResolver for WasmResolver {
 /// 所以这里认全路径形态；裸注册名（`timer` / `group`）不是路径，照旧回 `ModuleNotFound`。
 fn looks_like_path(name: &str) -> bool {
     Path::new(name).is_absolute() || name.contains('/') || name.contains('\\')
+}
+
+/// `entry` 的词法归一：只保留 `Normal` 段（去掉 `./` 这类 CurDir 段；`manifest` 校验已拒绝绝对路径
+/// 与 `..`，所以这里不会越界）。
+///
+/// 例：`"./hello.wasm"` → `"hello.wasm"`；`"sub/hello.wasm"` → `"sub/hello.wasm"`。
+fn normalize_entry(entry: &str) -> PathBuf {
+    let mut normalized = PathBuf::new();
+    for component in Path::new(entry).components() {
+        if let PathComponent::Normal(part) = component {
+            normalized.push(part);
+        }
+    }
+    normalized
 }
 
 /// 插件名 → 清单路径：name 指向目录时是 `<dir>/manifest.yaml`；name 本身就是 `manifest.yaml` 时原样。

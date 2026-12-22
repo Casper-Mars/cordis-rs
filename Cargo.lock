@@ -182,6 +182,7 @@ dependencies = [
  "semver",
  "serde_json",
  "wasmtime",
+ "wit-parser",
 ]
 
 [[package]]

@@ -42,6 +42,11 @@ pub struct HostState {
 ///
 /// 上限逐条按 §5.3：`memory_size(bytes)` + `table_elements` / `tables` / `memories` / `instances` 各 1。
 /// 只管 guest 线性内存与表（宿主侧分配不在这里，见 §9.5）。
+///
+/// **limiter 拒绝统一归 `wasm.limit_memory`**（Leader 裁定，2026-12-22 评审收口）：`memory_growing`
+/// 与 `table_growing` 被拒**都**置 `Denied::Memory`（线性内存与表超限同一个标记，不落到 `wasm.trap`）；
+/// 方案 §7.5 把 `wasm.limit_memory` 写成「limiter 拒绝（内存超限）」，表超限也归这里，措辞偏差记在
+/// 任务 PR 的未覆盖项请 CTO 回填。
 #[derive(Debug)]
 pub struct HostLimits {
     limits: StoreLimits,
@@ -104,7 +109,17 @@ impl ResourceLimiter for HostLimits {
         desired: usize,
         maximum: Option<usize>,
     ) -> wasmtime::Result<bool> {
-        <StoreLimits as ResourceLimiter>::table_growing(&mut self.limits, current, desired, maximum)
+        let allowed = <StoreLimits as ResourceLimiter>::table_growing(
+            &mut self.limits,
+            current,
+            desired,
+            maximum,
+        )?;
+        if !allowed {
+            // 表超限与内存超限同一个标记：limiter 拒绝统一归 wasm.limit_memory（不落 wasm.trap）。
+            self.denied = Some(Denied::Memory);
+        }
+        Ok(allowed)
     }
 
     fn table_grow_failed(&mut self, error: wasmtime::Error) -> wasmtime::Result<()> {
@@ -327,5 +342,37 @@ mod tests {
 
         limiter.clear_denied();
         assert_eq!(limiter.denied(), None);
+    }
+
+    /// limiter 拒绝统一归 `wasm.limit_memory`：`table_growing` 被拒也置同一个标记（不落 `wasm.trap`），
+    /// 与 `fault.rs` 的 `Denied::Memory` 注释对齐（评审 minor 1 的收口）。
+    #[test]
+    fn host_limiter_denies_table_growth_and_records_the_same_mark() {
+        let mut limiter = HostLimits::new(&WasmLimits::default());
+        assert_eq!(limiter.tables(), 1, "表上限显式设成 1");
+        assert_eq!(limiter.denied(), None);
+
+        assert!(
+            limiter.table_growing(0, 1, None).expect("限额内允许"),
+            "刚好等于表上限允许"
+        );
+        assert_eq!(limiter.denied(), None, "放行不置标记");
+
+        assert!(
+            !limiter
+                .table_growing(1, 2, None)
+                .expect("超限不是 Err 是 Ok(false)"),
+            "涨过表上限要被拒"
+        );
+        assert_eq!(
+            limiter.denied(),
+            Some(Denied::Memory),
+            "表超限也要置 limiter 拒绝标记"
+        );
+        assert_eq!(
+            classify(limiter.denied(), None),
+            WasmFault::LimitMemory,
+            "表超限与内存超限一样归 wasm.limit_memory（不落 wasm.trap）"
+        );
     }
 }

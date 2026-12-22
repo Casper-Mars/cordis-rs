@@ -44,6 +44,10 @@ const UNKNOWN_HOST_COMPONENT: &str = r#"(component
   ))
 )"#;
 
+const WASI_COMPONENT: &str = r#"(component
+  (import "wasi:cli/stdout@0.2.0" (instance))
+)"#;
+
 const SERVICE_WITH_RESOURCE: &str = r#"(component
   (import "example:svc/api@0.1.0" (instance
     (export "scheduled" (type (sub resource)))
@@ -503,6 +507,79 @@ fn resolve_asks_the_inner_resolver_first_and_keeps_module_not_found_for_bare_nam
         native.scope_of(Path::new("/plugins/config.yaml"))
     );
     assert!(resolver.inner().is_some());
+}
+
+/// 评审 minor 2 / D-M4-11：组件 import `wasi:*` 不是「动态服务接口走不通」，而是「宿主不认识的
+/// import（本里程碑不授 WASI）」→ `wasm.interface_missing`，message 写「WASI is not granted」。
+#[test]
+fn wasi_imports_are_interface_missing_not_dynamic_path_unsupported() {
+    let manifest = BASE_MANIFEST.replace("capabilities: [log]", "capabilities: []");
+    let resolver = resolver_with(&manifest, WASI_COMPONENT);
+    let error = resolver
+        .load("/plugins/hello")
+        .expect_err("WASI 未授权要拒");
+    assert_eq!(error.code, ErrorCode::WasmInterfaceMissing);
+    assert!(
+        error.message.contains("wasi:cli/stdout@0.2.0"),
+        "消息指出哪个 import：{}",
+        error.message
+    );
+    assert!(
+        error.message.contains("WASI is not granted"),
+        "消息写清 WASI 未授权：{}",
+        error.message
+    );
+    assert!(
+        !error.message.contains("dynamic path"),
+        "不能把 WASI 归成动态路径问题：{}",
+        error.message
+    );
+    let message = other_message(resolve_path(&resolver, "/plugins/hello"));
+    assert!(message.starts_with("wasm.interface_missing"), "{message}");
+}
+
+/// 评审 minor 3：清单允许 `entry: ./hello.wasm`，解析器要把 CurDir 段剔掉再拼路径（归一成
+/// `<dir>/hello.wasm`）——读得到归一后的键，缺组件时错误消息里的路径也不带 `/./`。
+#[test]
+fn manifest_entry_with_curdir_prefix_is_read_from_the_normalized_path() {
+    let manifest = BASE_MANIFEST.replace("entry: hello.wasm", "entry: \"./hello.wasm\"");
+    // 存储里只有归一后的键：/plugins/hello/hello.wasm（没有 "/./" 那条）。
+    let store = MemoryFileStore::new();
+    store.set_file("/plugins/hello/manifest.yaml", &manifest);
+    store.set_file_bytes(
+        "/plugins/hello/hello.wasm",
+        LOGS_COMPONENT.as_bytes().to_vec(),
+    );
+    let resolver = host().resolver(Rc::new(store), contract());
+    let loaded = resolver
+        .load("/plugins/hello")
+        .expect("`./hello.wasm` 要能按归一后的路径读到");
+    assert_eq!(
+        loaded.manifest().entry,
+        "./hello.wasm",
+        "清单原文保留（不改写清单，只在拼读路径时归一）"
+    );
+    assert_eq!(
+        loaded.artifact(),
+        Some(artifact_fingerprint(LOGS_COMPONENT.as_bytes()).as_str())
+    );
+
+    // 组件缺字节：错误消息里的路径是归一后的（没有 `/./`）。
+    let store = MemoryFileStore::new();
+    store.set_file("/plugins/hello/manifest.yaml", &manifest);
+    let resolver = host().resolver(Rc::new(store), contract());
+    let error = resolver.load("/plugins/hello").expect_err("组件缺字节要拒");
+    assert_eq!(error.code, ErrorCode::WasmArtifact);
+    assert!(
+        error.message.contains("/plugins/hello/hello.wasm"),
+        "路径要归一：{}",
+        error.message
+    );
+    assert!(
+        !error.message.contains("/./"),
+        "错误消息里不该出现 /./：{}",
+        error.message
+    );
 }
 
 /// `WasmHost::factory`（§7.3）能直接拿现成清单 + 组件建工厂；没有字节面，产物指纹是 `None`。

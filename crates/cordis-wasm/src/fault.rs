@@ -1,6 +1,7 @@
 //! 故障分类（M4 方案 §5.3 的分类表 / §7.5 的码表）。
 //!
-//! **分类算法（§5.3，唯一一份）**：先看 `HostState` 的 limiter 拒绝标记（内存）→ `wasm.limit_memory`；
+//! **分类算法（§5.3，唯一一份）**：先看 `HostState` 的 limiter 拒绝标记（**线性内存或表超限**，
+//! 两者统一归 `wasm.limit_memory`，Leader 裁定）→ `wasm.limit_memory`；
 //! 否则看 wasmtime 的 trap：`OutOfFuel` → `wasm.limit_fuel`，`Interrupt` → `wasm.limit_time`；
 //! 其余 → `wasm.trap`。
 //!
@@ -13,17 +14,20 @@ use wasmtime::Trap;
 
 /// limiter 拒绝标记（§5.3：limiter 拒绝时在 `HostState` 里置一个 `denied = Memory` 标记）。
 ///
-/// 本期只有内存一种（线性内存 / 表超限都归这里）；要更细是加性的。
+/// 本期只有一种：**线性内存与表超限都归这里**（`StoreLimits` 的 `memory_growing` 或
+/// `table_growing` 回 `false` 都置这个标记，统一分类到 `wasm.limit_memory`；方案 §7.5 只写
+/// 「limiter 拒绝（内存超限）」，表超限也归这里的措辞偏差记在任务 PR 请 CTO 回填）；要更细是加性的。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Denied {
-    /// 内存限额拒绝（`StoreLimits` 的 `memory_growing` 回 `false`）。
+    /// limiter 拒绝（`StoreLimits` 的 `memory_growing` 或 `table_growing` 回 `false`）→ 统一归
+    /// `wasm.limit_memory`。
     Memory,
 }
 
 /// 故障四类（§5.3 的分类表）：`limit_memory` / `limit_fuel` / `limit_time` / `trap`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WasmFault {
-    /// limiter 拒绝（内存超限）→ `wasm.limit_memory`。
+    /// limiter 拒绝（线性内存或表超限）→ `wasm.limit_memory`。
     LimitMemory,
     /// 燃料耗尽 → `wasm.limit_fuel`。
     LimitFuel,
@@ -45,10 +49,21 @@ impl WasmFault {
     }
 }
 
-/// 纯函数分类（§5.3）：**先看 limiter 拒绝标记**（内存）→ `limit_memory`；否则看 trap：
+/// 纯函数分类（§5.3）：**先看 limiter 拒绝标记**（线性内存或表超限）→ `limit_memory`；否则看 trap：
 /// `OutOfFuel` → `limit_fuel`，`Interrupt` → `limit_time`，其余（含没有 trap）→ `trap`。
 ///
-/// limiter 标记优先于 trap：内存超限时 wasmtime 也可能同时报别的错，但根因是限额（§5.3）。
+/// limiter 标记优先于 trap：内存 / 表超限时 wasmtime 也可能同时报别的错，但根因是限额（§5.3）。
+///
+/// 两个分类边界（评审 minor 5 写明的口径）：
+///
+/// - **句柄超限与实例化期 trap 一律落 `wasm.trap`**：`Store::set_max_component_handles` 触发的句柄上限
+///   不是 limiter 的 `memory_growing` / `table_growing` 拒绝（不置 `Denied` 标记），也没有专门的陷阱值；
+///   实例化期的 trap（如 `CannotEnterComponent` / `StackOverflow` 等）同样不算限额——两者都走兜底
+///   `Trap`。方案 §7.5 的 `wasm.trap` 写「句柄超限以外的运行期错」，与这里的「句柄超限也归 `wasm.trap`」
+///   措辞不一致，已记在任务 PR 请 CTO 回填。
+/// - **fuel 与 epoch 同时到期**：wasmtime 一次只回**一个** trap（`OutOfFuel` 或 `Interrupt` 其中之一），
+///   分类按回来的那个 trap 值判（`OutOfFuel` → `limit_fuel`、`Interrupt` → `limit_time`），
+///   不猜「哪个先到期」、也不把两者合并成一类。
 pub fn classify(denied: Option<Denied>, trap: Option<Trap>) -> WasmFault {
     if denied == Some(Denied::Memory) {
         return WasmFault::LimitMemory;
@@ -94,6 +109,11 @@ mod tests {
             WasmFault::Trap
         );
         assert_eq!(classify(None, Some(Trap::StackOverflow)), WasmFault::Trap);
+        assert_eq!(
+            classify(None, Some(Trap::CannotEnterComponent)),
+            WasmFault::Trap,
+            "实例化期的 trap 也归 wasm.trap（不是限额）"
+        );
         assert_eq!(classify(None, None), WasmFault::Trap, "没有 trap 也归 trap");
         assert_eq!(classify(Some(Denied::Memory), None), WasmFault::LimitMemory);
     }

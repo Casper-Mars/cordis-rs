@@ -239,6 +239,177 @@ fn wit_package_has_the_documented_shape() {
     );
 }
 
+/// AC4 / §7.1（评审 minor 4）：WIT 包不只是 `include_str!` + `contains` —— **用 `wit-parser` 真解析一遍**：
+/// 语法错 / 接口重名 / `use` 路径写错都会红。`Resolve::push_str` 只解析文本（不碰文件系统）。
+#[test]
+fn wit_package_parses_with_wit_parser() {
+    use wit_parser::{Handle, Resolve, Type, TypeDefKind};
+
+    let mut resolve = Resolve::new();
+    let package_id = resolve
+        .push_str(
+            "cordis-plugin.wit",
+            include_str!("../wit/cordis-plugin.wit"),
+        )
+        .expect("WIT 包要能被 wit-parser 解析");
+    let package = &resolve.packages[package_id];
+    assert_eq!(package.name.namespace, "cordis");
+    assert_eq!(package.name.name, "plugin");
+    assert_eq!(
+        package
+            .name
+            .version
+            .as_ref()
+            .map(ToString::to_string)
+            .as_deref(),
+        Some("0.1.0")
+    );
+    let mut interfaces: Vec<&str> = package.interfaces.keys().map(String::as_str).collect();
+    interfaces.sort_unstable();
+    assert_eq!(
+        interfaces,
+        [
+            "callbacks",
+            "effects",
+            "event-types",
+            "events-in",
+            "lifecycle",
+            "logs",
+            "on-events",
+            "timers"
+        ],
+        "八个接口：五个宿主给插件的 + 三个插件给宿主的"
+    );
+    assert!(
+        package.worlds.is_empty(),
+        "world 由 cordis-plugin-sdk 的 build.rs 生成（§7.1），包里不写 world"
+    );
+
+    let interface = |name: &str| -> &wit_parser::Interface {
+        let id = package.interfaces[name];
+        &resolve.interfaces[id]
+    };
+    let assert_result_string = |func: &wit_parser::Function, what: &str| {
+        let result = func.result.unwrap_or_else(|| panic!("{what} 要有返回值"));
+        let Type::Id(id) = result else {
+            panic!("{what} 的返回类型不是 result，得到 {result:?}");
+        };
+        match &resolve.types[id].kind {
+            TypeDefKind::Result(result) => {
+                assert_eq!(
+                    result.err.as_ref(),
+                    Some(&Type::String),
+                    "{what} 的错误通道要是 string"
+                );
+            }
+            other => panic!("{what} 的返回类型不是 result，得到 {other:?}"),
+        }
+    };
+
+    // logs：四个日志函数。
+    let logs = interface("logs");
+    for func in ["debug", "info", "warn", "error"] {
+        assert!(logs.functions.contains_key(func), "logs 缺函数：{func}");
+    }
+
+    // timers：after / every 返回 scheduled（resource）、cancel 接 borrow<scheduled>。
+    let timers = interface("timers");
+    for func in ["after", "every", "cancel"] {
+        assert!(timers.functions.contains_key(func), "timers 缺函数：{func}");
+    }
+    let scheduled = timers.types["scheduled"];
+    assert_eq!(resolve.types[scheduled].kind, TypeDefKind::Resource);
+    for func in ["after", "every"] {
+        let result = timers.functions[func]
+            .result
+            .unwrap_or_else(|| panic!("{func} 要有返回值"));
+        let Type::Id(handle_id) = result else {
+            panic!("{func} 的返回类型要是 scheduled 的 own 句柄，得到 {result:?}");
+        };
+        match &resolve.types[handle_id].kind {
+            TypeDefKind::Handle(Handle::Own(target)) => {
+                assert_eq!(*target, scheduled, "{func} 要返回 own<scheduled>");
+            }
+            other => panic!("{func} 的返回类型要是 own<scheduled>，得到 {other:?}"),
+        }
+    }
+    let cancel_param = &timers.functions["cancel"].params[0];
+    assert_eq!(timers.functions["cancel"].params.len(), 1);
+    let Type::Id(handle_id) = cancel_param.ty else {
+        panic!(
+            "cancel 的参数要是 borrow<scheduled>，得到 {:?}",
+            cancel_param.ty
+        );
+    };
+    match &resolve.types[handle_id].kind {
+        TypeDefKind::Handle(Handle::Borrow(target)) => {
+            assert_eq!(*target, scheduled, "cancel 接 borrow<scheduled>");
+        }
+        other => panic!("cancel 的参数要是 borrow<scheduled>，得到 {other:?}"),
+    }
+
+    // effects：register / dispose。
+    let effects = interface("effects");
+    assert!(effects.functions.contains_key("register"));
+    assert!(effects.functions.contains_key("dispose"));
+
+    // event-types：event-payload 变体两个分支（hello-ping / hello-pong）。
+    let event_types = interface("event-types");
+    let payload = event_types.types["event-payload"];
+    match &resolve.types[payload].kind {
+        TypeDefKind::Variant(variant) => {
+            let cases: Vec<&str> = variant
+                .cases
+                .iter()
+                .map(|case| case.name.as_str())
+                .collect();
+            assert_eq!(cases, ["hello-ping", "hello-pong"]);
+        }
+        other => panic!("event-payload 要是 variant，得到 {other:?}"),
+    }
+
+    // 服务函数统一 result<_, string>：emit / configure / start 带 string 错误通道；init / stop 无返回值。
+    let events_in = interface("events-in");
+    assert_result_string(&events_in.functions["emit"], "events-in::emit");
+    let lifecycle = interface("lifecycle");
+    assert_result_string(&lifecycle.functions["configure"], "lifecycle::configure");
+    assert_result_string(&lifecycle.functions["start"], "lifecycle::start");
+    assert!(
+        lifecycle.functions["init"].result.is_none(),
+        "init 无返回值"
+    );
+    assert!(
+        lifecycle.functions["stop"].result.is_none(),
+        "stop 无返回值"
+    );
+
+    // callbacks：run-effect / on-timer。
+    let callbacks = interface("callbacks");
+    assert!(callbacks.functions.contains_key("run-effect"));
+    assert!(callbacks.functions.contains_key("on-timer"));
+
+    // on-events：on-event 接一个 event-payload 参数（\`use event-types.{event-payload}\` 在 on-events 里是
+    // 一条 type 别名，顺着 `TypeDefKind::Type` 链追到 event-types 的 payload）。
+    fn chase_alias(resolve: &Resolve, ty: Type) -> Type {
+        match ty {
+            Type::Id(id) => match &resolve.types[id].kind {
+                TypeDefKind::Type(inner) => chase_alias(resolve, *inner),
+                _ => Type::Id(id),
+            },
+            other => other,
+        }
+    }
+    let on_events = interface("on-events");
+    let on_event = &on_events.functions["on-event"];
+    assert_eq!(on_event.params.len(), 1);
+    assert_eq!(on_event.params[0].name, "payload");
+    assert_eq!(
+        chase_alias(&resolve, on_event.params[0].ty),
+        Type::Id(payload),
+        "on-event 收 event-types 的 event-payload"
+    );
+}
+
 /// AC5：guest 是**独立 workspace**（不在宿主 workspace 的 members 里），只有骨架。
 #[test]
 fn guest_is_a_separate_workspace_skeleton() {
