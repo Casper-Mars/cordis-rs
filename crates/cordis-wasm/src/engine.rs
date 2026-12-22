@@ -29,19 +29,32 @@ use crate::adapter::AdapterCtx;
 use crate::fault::Denied;
 use crate::limits::WasmLimits;
 
-/// Store 的宿主状态（§5.3 的 `HostState`）：本卡只有限额与 limiter 拒绝标记那一半。
+/// Store 的宿主状态（§5.3 的 `HostState`）：限额 / limiter 拒绝标记 + 适配器的实例上下文。
 ///
-/// 适配器（T4）会在这里加「该实例的 `Context`、桥接器、注册表句柄、契约」；限额状态与拒绝标记
-/// 的形状就是这里定的。
+/// 适配器经 `adapter` 字段带「该实例的 `Context`、桥接器、契约、绑到的服务代理与定时器表」；
+/// 类型化服务 import 的 `func_wrap` 闭包经 [`HostState::service`] 取代理（闭包本身要 `Send + Sync`，
+/// 不能捕获 `Rc`，所以状态挂在 Store 数据里）。
 #[derive(Debug)]
 pub struct HostState {
     /// 该实例生效的限额（`reset_budgets` 从这里取回 fuel 与 epoch tick 数）。
     pub limits: WasmLimits,
     /// limiter：线性内存与表的上限 + limiter 拒绝标记（§5.3）。
     pub limiter: HostLimits,
-    /// 适配器注入的实例上下文（T4）：宿主 import（`logs` / `effects`）与清理 disposer 都经它回到
-    /// 内核的 `Context` / `Logger`。`None` 只在「裸 Store」（`build_store` 的测试面）里。
+    /// 适配器注入的实例上下文：宿主 import（`logs` / `timers` / `effects`）、服务代理与清理 disposer
+    /// 都经它回到内核的 `Context` / `Logger`。`None` 只在「裸 Store」（`build_store` 的测试面）里。
     pub(crate) adapter: Option<Rc<AdapterCtx>>,
+}
+
+impl HostState {
+    /// 本实例按接口全名绑到的类型化服务代理（`Linker` 里那些 `func_wrap` 闭包经它取代理）。
+    ///
+    /// 值为 `ctx.service(接口全名)` 取出的那个对象（宿主绑定表认的类型化代理）；没绑这个接口或
+    /// 还没激活时回 `None`。
+    pub fn service(&self, name: &str) -> Option<Rc<dyn std::any::Any>> {
+        self.adapter
+            .as_ref()
+            .and_then(|adapter| adapter.service(name))
+    }
 }
 
 /// limiter 的表元素上限：一个组件实例化的表里塞的是函数引用。T4 实测 hello 组件要 ≥ 14 个（`tables`

@@ -6,10 +6,10 @@
 //! | --- | --- | --- |
 //! | 1 | 账本 `spawn`（`Loading`） | — |
 //! | 2 | 注册 `wasm:instance` effect（**注册最早** ⇒ LIFO 最后清：丢 `Store`、账本 `Disposed`） | `apply` 返回错 |
-//! | 3 | 建 `Store`（每实例一份）+ `Linker`（绑宿主 import `logs` / `effects`）+ `instantiate` | 分类成 `wasm.trap` / `wasm.limit_*` |
+//! | 3 | 建 `Store`（每实例一份）+ `Linker`（绑宿主 import `logs` / `timers` / `effects`，以及宿主绑定表认识的 service import 的类型化代理）+ `instantiate` | 分类成 `wasm.trap` / `wasm.limit_*` |
 //! | 4 | 调 `init` → 账本 `Configuring` | 同上 |
 //! | 5 | 调 `configure(config-json)` → 账本 `Starting` | guest 返回 `Err` ⇒ `config.invalid` |
-//! | 6 | 调 `start` → 注册 `wasm:stop` effect（**注册最晚** ⇒ LIFO 最先清）→ 账本 `Active` | guest 返回 `Err` ⇒ `wasm.trap` |
+//! | 6 | 调 `start` → 把组件 export 的服务接口登记进内核（类型化代理走 `ctx.provide`）→ 注册 `wasm:stop` effect（**注册最晚** ⇒ LIFO 最先清）→ 账本 `Active` | guest 返回 `Err` ⇒ `wasm.trap`；服务同名冲突 ⇒ `lifecycle.service_conflict` |
 //!
 //! 任一步失败：账本 `fail`（`Failed` + 那个错，`fiber.error()` 与账本同一个错）、`apply` 返回错，
 //! 已登记的 effect 由内核按 LIFO **回滚**——这时 `Store` 还在（**别在这里提前丢它**：内核是收到 `Err`
@@ -33,10 +33,25 @@
 //!   当前调用返回之后再跑（[InstanceSlot] 的 `pending_run_effects`），不丢、也不重入；
 //! - `logs::{debug,info,warn,error}(msg)` → 内核 `Logger` 门面（label = `<WasmConfig.label>:<插件名>`），
 //!   **不直接写 stdout**（AC-12 / W-14）；
-//! - `timers` / `events-in` 不绑（T5 / T7 的事）：`instantiate` 之前先预检 import 集合
-//!   （[check_unbound_imports]），**除 `wasi:*` 之外**的未绑 import（本期就是这两个）当场拒成
-//!   `wasm.interface_missing`；只有 `wasi:*` 走 `define_unknown_imports_as_traps` 的 trap stub
-//!   （宿主一个都不授予：真调用即 `wasm.trap`）。
+//! - `timers::{after,every,cancel}` → 注入的 `TimerPort`（`Contract::timer_port`）：一次 / 周期各排一次，`scheduled`
+//!   是宿主 resource（rep = 本实例的定时器句柄）；到点由适配器调 guest `callbacks::on-timer(handle)`，
+//!   **handle 的约定**：实例内 `after` / `every` 的调用序号（从 0 起），宿主与 SDK 各记一份、按同一
+//!   调用序对齐；`cancel` 幂等（重复 / 已到点 / 不存在都是 no-op）；`scheduled` 的 own 句柄被 guest
+//!   丢掉时 dtor 取消那条调度；
+//! - `events-in` 不绑（T7 的事）：`instantiate` 之前先预检 import 集合（[check_unbound_imports]），
+//!   未绑的宿主 import（本期就是 `events-in`）当场拒成 `wasm.interface_missing`；只有 `wasi:*` 走
+//!   `define_unknown_imports_as_traps` 的 trap stub（宿主一个都不授予：真调用即 `wasm.trap`）。
+//!
+//! ## 服务：类型化路径（§8.2 / T5）
+//!
+//! - **提供**（`start` 成功后）：组件 export 的服务接口全名（`cordis:plugin/` 与 `wasi:` 之外的包限定
+//!   接口）逐个查宿主绑定表（`Contract::service_binding`）。表里有 → 造 `GuestCall`、调绑定表的
+//!   `provide`（`ctx.provide(ServiceKey::<Proxy>, proxy)`，同名冲突 = `lifecycle.service_conflict`）；
+//!   表里没有 → `wasm.interface_missing`（宿主不认识的服务接口由 T6 的动态桥接，本卡不做）。
+//! - **消费**（`apply` 建 `Linker` 时）：组件 import 的服务接口全名逐个查绑定表；表里有 → 从
+//!   `ctx.service(全名)` 取出内核里那个代理（`inject` 已经保证有提供方），反向 downcast 过绑定表的
+//!   `accepts` 后存进本实例的 `services` 表，再调绑定的 `bind_import` 把这个接口绑进 `Linker`
+//!   （`func_wrap` 转发到代理方法）；表里没有 → `wasm.interface_missing`（T6）。
 //!
 //! ## 日志（§10.2 / API-38）
 //!
@@ -69,6 +84,7 @@
 //! （槽 + `Store` + adapter）留住——与 hmr 的 worker 环同口径的已知边界（记录在
 //! `docs/test-baseline.md` §4.12.2）。
 
+use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -82,7 +98,7 @@ use cordis_core::{
 };
 use serde_json::Value;
 use wasmtime::component::{
-    Component, ComponentNamedList, Instance, Lift, Linker, Lower, TypedFunc,
+    Component, ComponentNamedList, Instance, Lift, Linker, Lower, Resource, ResourceType, TypedFunc,
 };
 use wasmtime::{Store, StoreContextMut};
 
@@ -93,6 +109,7 @@ use crate::fault::{classify_error, fault_error};
 use crate::host::WasmHost;
 use crate::manifest::Manifest;
 use crate::registry::{InstanceId, InstancePhase, WasmRegistry};
+use crate::service::GuestCall;
 
 /// 组件导出的生命周期接口全名（§7.1）。
 const LIFECYCLE_INTERFACE: &str = "cordis:plugin/lifecycle@0.1.0";
@@ -112,6 +129,7 @@ pub struct WasmPlugin {
     contract: Rc<Contract>,
     artifact: Option<String>,
     service_imports: Vec<String>,
+    service_exports: Vec<String>,
 }
 
 impl fmt::Debug for WasmPlugin {
@@ -122,6 +140,7 @@ impl fmt::Debug for WasmPlugin {
             .field("version", &self.manifest.version)
             .field("artifact", &self.artifact)
             .field("service_imports", &self.service_imports)
+            .field("service_exports", &self.service_exports)
             .finish()
     }
 }
@@ -136,6 +155,7 @@ impl WasmPlugin {
         artifact: Option<String>,
     ) -> Self {
         let service_imports = service_imports_of(&component, host.engine());
+        let service_exports = service_exports_of(&component, host.engine());
         Self {
             host,
             manifest,
@@ -143,6 +163,7 @@ impl WasmPlugin {
             contract,
             artifact,
             service_imports,
+            service_exports,
         }
     }
 
@@ -165,6 +186,11 @@ impl WasmPlugin {
     /// 组件 import 的服务接口全名（v1.1：从组件类型推导，清单不再声明；`inject()` 用它）。
     pub fn service_imports(&self) -> &[String] {
         &self.service_imports
+    }
+
+    /// 组件 export 的服务接口全名（v1.1：从组件类型推导；`start` 成功后按宿主绑定表登记）。
+    pub fn service_exports(&self) -> &[String] {
+        &self.service_exports
     }
 
     /// 适配器钉着的宿主契约。
@@ -194,6 +220,7 @@ impl WasmPlugin {
             logger.clone(),
             Rc::downgrade(&slot),
             plugin.clone(),
+            Rc::clone(&self.contract),
         ));
 
         let outcome = self.run_activation(
@@ -277,12 +304,21 @@ impl WasmPlugin {
             })?;
         }
 
-        // ③ 预检未绑 import（只放行宿主绑了的 logs / effects 与 wasi:*），再建每实例 Store + Linker。
-        check_unbound_imports(&self.component, host.engine(), plugin)?;
+        // ③ 预检未绑 import（只放行宿主绑了的 logs / timers / effects、绑定表认识的服务接口与 wasi:*），
+        //    再建每实例 Store + Linker（宿主 import + 类型化服务 import）。
+        check_unbound_imports(&self.component, host.engine(), plugin, &self.contract)?;
         let mut store = build_store(host.engine(), &host.config().limits)?;
         store.data_mut().adapter = Some(Rc::clone(adapter));
         let mut linker = build_linker(host.engine());
         bind_host_imports(&mut linker)?;
+        bind_service_imports(
+            &mut linker,
+            &self.service_imports,
+            &self.contract,
+            ctx,
+            adapter,
+            plugin,
+        )?;
         // 只给 `wasi:*` 兜 trap stub（上一步的预检保证走到这里时，未绑的非 `wasi:*` import 已经没有了）：
         // guest 按 wasm32-wasip2 编必然带 wasi import，宿主一个都不授 —— 真调用即 `wasm.trap`。
         linker
@@ -317,8 +353,11 @@ impl WasmPlugin {
         slot.call_configure(&config_json)?;
         log_transition(registry, id, InstancePhase::Starting, logger, plugin, None);
 
-        // ⑥ start → 注册 wasm:stop（注册最晚 ⇒ LIFO 最先清）→ Active。
+        // ⑥ start → 登记组件 export 的服务接口（注册在 wasm:stop 之前、guest 清理之后：卸载按 LIFO
+        //    先停实例、再摘服务（依赖方收敛）、再跑 guest 清理，§8.4 第 2–5 步）→ 注册 wasm:stop
+        //    （注册最晚 ⇒ LIFO 最先清）→ Active。
         slot.call_start()?;
+        register_services(ctx, slot, &self.service_exports, &self.contract, plugin)?;
         {
             let slot = Rc::clone(slot);
             let registry = registry.clone();
@@ -372,8 +411,9 @@ impl Plugin for WasmPlugin {
 
     /// 依赖声明（v1.1：由组件 import 的服务接口生成，清单不再写 `requires`）。
     ///
-    /// 本卡里 hello 只 import 宿主接口（`logs` / `effects`），所以是 `Inject::none()`；有服务接口
-    /// import 时按接口全名进依赖，缺依赖 ⇒ fiber 停在 `Pending`（T6 用它）。
+    /// hello 只 import 宿主接口（`logs` / `effects`），所以是 `Inject::none()`；import 了服务接口
+    /// （如 `cordis:plugin-services/greeter@0.1.0`）时按接口全名进依赖，缺依赖 ⇒ fiber 停在
+    /// `Pending`，就绪后自动激活（W-02），提供方退役再收敛（W-05）。
     fn inject(&self) -> Inject {
         if self.service_imports.is_empty() {
             return Inject::none();
@@ -460,12 +500,14 @@ fn drive_disposer(disposer: &Disposer) {
 }
 
 /// 宿主**本卡绑了**的宿主接口（**唯一事实源**）：预检放行表（[check_unbound_imports]）与绑定表
-/// （[bind_host_imports]）都只读它 —— T5 / T7 加绑定时改这一个数组，别在另一边再抄一份
-/// （`bind_host_imports` 用 [`let [logs_name, effects_name] = …`] 解构，长度变了它当场编不过）。
+/// （[bind_host_imports]）都只读它 —— T7 加 `events-in` 时改这一个数组，别在另一边再抄一份
+/// （`bind_host_imports` 用 [`let [logs_name, timers_name, effects_name] = …`] 解构，长度变了它当场
+/// 编不过）。
 ///
-/// **服务接口**（`cordis:plugin/` 之外的包）不在这个表里：它们不进「绑不绑」这套，归 T6 的动态桥
-/// （[service_imports_of]）。
-const BOUND_HOST_INTERFACES: [Capability; 2] = [Capability::Log, Capability::Effect];
+/// **服务接口**（`cordis:plugin/` 之外的包）不在这个表里：它们走宿主绑定表（[bind_service_imports] /
+/// [register_services]），表里没有的在加载期/激活期拒（动态桥在 T6）。
+const BOUND_HOST_INTERFACES: [Capability; 3] =
+    [Capability::Log, Capability::Timer, Capability::Effect];
 
 /// [BOUND_HOST_INTERFACES] 的接口全名表（由它算出，加绑定时只改那一个数组）。
 fn bound_host_interfaces() -> [&'static str; BOUND_HOST_INTERFACES.len()] {
@@ -487,17 +529,39 @@ fn check_unbound_imports(
     component: &Component,
     engine: &wasmtime::Engine,
     plugin: &str,
+    contract: &Contract,
 ) -> Result<(), CordisError> {
     let bound = bound_host_interfaces();
     for (name, _) in component.component_type().imports(engine) {
+        if name == Capability::Timer.interface_name() && contract.timer_port().is_none() {
+            // `timers` 在绑定表里，但宿主没注入 `TimerPort`：绑定不了（宿主配置问题，指到接口）。
+            return Err(CordisError::new(
+                ErrorCode::WasmInterfaceMissing,
+                format!(
+                    "plugin `{plugin}`: the component imports `{name}`, but the host contract has no `TimerPort` to bind it (inject one via `ContractBuilder::timer`)"
+                ),
+            ));
+        }
         if bound.contains(&name) || name.starts_with("wasi:") {
             continue;
         }
+        if contract.service_binding(name).is_some() {
+            // 宿主认识的服务接口：类型化路径（`bind_service_imports` 负责绑）。
+            continue;
+        }
+        let hint = if is_host_interface(name) {
+            format!("`events-in` lands in T7; bound: {}", bound.join(", "))
+        } else if name.contains(':') {
+            format!(
+                "service interface `{name}` is not in the host service binding table (the dynamic bridge lands in T6)"
+            )
+        } else {
+            format!("bound: {}", bound.join(", "))
+        };
         return Err(CordisError::new(
             ErrorCode::WasmInterfaceMissing,
             format!(
-                "plugin `{plugin}`: the component imports `{name}`, which this host does not bind in this milestone (bound: {}; `timers` lands in T5, `events-in` in T7; service interfaces outside `cordis:plugin/` go through the dynamic bridge in T6, not this list)",
-                bound.join(", ")
+                "plugin `{plugin}`: the component imports `{name}`, which this host does not bind ({hint})"
             ),
         ));
     }
@@ -514,6 +578,96 @@ fn service_imports_of(component: &Component, engine: &wasmtime::Engine) -> Vec<S
         })
         .map(|(name, _)| name.to_owned())
         .collect()
+}
+
+/// 组件 export 的服务接口全名（v1.1）：与 [service_imports_of] 同一过滤口径（不看清单）。
+fn service_exports_of(component: &Component, engine: &wasmtime::Engine) -> Vec<String> {
+    component
+        .component_type()
+        .exports(engine)
+        .filter(|(name, _)| {
+            !is_host_interface(name) && !name.starts_with("wasi:") && name.contains(':')
+        })
+        .map(|(name, _)| name.to_owned())
+        .collect()
+}
+
+/// 消费方（§8.2 类型化路径）：对组件 import 的每个宿主认识的服务接口，把内核里已经提供的代理
+/// 存进本实例的 `services` 表，并把接口绑进 `Linker`（import 名 = 接口全名）。
+///
+/// `inject` 已经保证「有提供方」；这里再检查两件宿主侧能立刻看出来的事：
+/// - 取不到值 → `wasm.interface_missing`（依赖就绪了却没有服务：提供方不是按这个接口提供的）；
+/// - 取到的不是绑定表认识的代理 → `wasm.interface_mismatch`（反向 downcast 失败）。
+fn bind_service_imports(
+    linker: &mut Linker<HostState>,
+    imports: &[String],
+    contract: &Contract,
+    ctx: &Context,
+    adapter: &AdapterCtx,
+    plugin: &str,
+) -> Result<(), CordisError> {
+    for name in imports {
+        let Some(binding) = contract.service_binding(name) else {
+            // 预检（`check_unbound_imports`）已经拒过；走到这里说明有漏网的 import。
+            return Err(CordisError::new(
+                ErrorCode::WasmInterfaceMissing,
+                format!(
+                    "plugin `{plugin}`: service interface `{name}` is not in the host service binding table (the dynamic bridge lands in T6)"
+                ),
+            ));
+        };
+        let value = ctx.service(name).ok_or_else(|| {
+            CordisError::new(
+                ErrorCode::WasmInterfaceMissing,
+                format!(
+                    "plugin `{plugin}`: service interface `{name}` has no provider at activation"
+                ),
+            )
+        })?;
+        if !(binding.accepts)(value.as_ref()) {
+            return Err(CordisError::new(
+                ErrorCode::WasmInterfaceMismatch,
+                format!(
+                    "plugin `{plugin}`: service `{name}` is provided, but not by a host-bound guest proxy (reverse downcast failed)"
+                ),
+            ));
+        }
+        adapter.bind_service(binding.name, value);
+        (binding.bind_import)(linker)?;
+    }
+    Ok(())
+}
+
+/// 提供方（§8.2 类型化路径）：`start` 成功后，把组件 export 的每个服务接口按宿主绑定表登记进内核。
+///
+/// - 表里有 → 造 `GuestCall`，调绑定的 `provide`（`ctx.provide`；同名冲突原样回
+///   `lifecycle.service_conflict`）；
+/// - 表里没有 → `wasm.interface_missing`（宿主不认识的服务接口归 T6 的动态桥，本卡不做）。
+fn register_services(
+    ctx: &Context,
+    slot: &Rc<InstanceSlot>,
+    exports: &[String],
+    contract: &Contract,
+    plugin: &str,
+) -> Result<(), CordisError> {
+    for name in exports {
+        let Some(binding) = contract.service_binding(name) else {
+            return Err(CordisError::new(
+                ErrorCode::WasmInterfaceMissing,
+                format!(
+                    "plugin `{plugin}`: the component exports service interface `{name}`, which is not in the host service binding table (the dynamic bridge lands in T6)"
+                ),
+            ));
+        };
+        let call = Rc::new(GuestCall::new(
+            Rc::downgrade(slot),
+            plugin.to_owned(),
+            name.clone(),
+        ));
+        // `provide` 自己就是一条 effect：随这个 fiber 卸载退役，依赖方收敛（W-05）。
+        (binding.provide)(ctx, call)?;
+    }
+    Ok(())
 }
 
 /// 实例槽的阶段（生命周期门）。
@@ -542,7 +696,7 @@ struct SlotInner {
 ///
 /// 进 guest 一律经 [`InstanceSlot::call`]：它把 `Store` 借出槽（调用期间槽不持 `RefCell`
 /// 借用），所以 guest 回调宿主 import 时还能回到槽；借出期间再进一次 guest 拿 `wasm.stopped`。
-struct InstanceSlot {
+pub(crate) struct InstanceSlot {
     plugin: String,
     /// 这一实例的日志门面（推迟跑的清理回调失败时报一条；与 adapter 用同一个 label）。
     logger: Logger,
@@ -778,6 +932,49 @@ impl InstanceSlot {
         })
     }
 
+    /// 类型化服务代理 ——`进 guest`调提供方 export 的一个函数（§8.2 类型化路径）。
+    ///
+    /// `interface` / `func` 是组件 export 的全名与函数名；参数与返回值走 wasmtime 的 typed 绑定
+    /// （`typed_export` 会核对类型，不符拿 `wasm.interface_missing`）。正常期入口（`teardown = false`）：
+    /// 提供方 stop 之后拿 `wasm.stopped`。
+    pub(crate) fn call_export<Params, Results>(
+        &self,
+        interface: &str,
+        func: &str,
+        params: Params,
+    ) -> Result<Results, CordisError>
+    where
+        Params: ComponentNamedList + Lower + 'static,
+        Results: ComponentNamedList + Lift + 'static,
+    {
+        self.call(false, |store, instance| {
+            reset_budgets(store)?;
+            let typed =
+                typed_export::<Params, Results>(store, instance, &self.plugin, interface, func)?;
+            typed
+                .call(&mut *store, params)
+                .map_err(|error| self.trap_error(store, func, &error))
+        })
+    }
+
+    /// 宿主定时器到点 → 调 guest 的 `callbacks::on-timer(handle)`（W-13）。
+    ///
+    /// `handle` 是本实例内 `after` / `every` 的调用序号（宿主与 SDK 各记一份、按同一调用序对齐）。
+    fn call_timer(&self, handle: u32) -> Result<(), CordisError> {
+        self.call(false, |store, instance| {
+            reset_budgets(store)?;
+            let func = typed_export::<(u32,), ()>(
+                store,
+                instance,
+                &self.plugin,
+                CALLBACKS_INTERFACE,
+                "on-timer",
+            )?;
+            func.call(&mut *store, (handle,))
+                .map_err(|error| self.trap_error(store, "on-timer", &error))
+        })
+    }
+
     /// 宿主回调 guest 的清理回调（`callbacks::run-effect`）：卸载期也放行（§8.4 第 5 步）。
     fn call_run_effect(&self, handle: u32) -> Result<(), CordisError> {
         self.call(true, |store, instance| {
@@ -847,15 +1044,24 @@ where
     })
 }
 
-/// 适配器与内核之间的桥：宿主 import（`logs` / `effects`）与每条清理的 disposer 都经它。
+/// 适配器与内核之间的桥：宿主 import（`logs` / `timers` / `effects`）、服务代理与每条清理的
+/// disposer 都经它。
 pub(crate) struct AdapterCtx {
     ctx: Context,
     logger: Logger,
     slot: Weak<InstanceSlot>,
     plugin: String,
+    /// 宿主契约（定时器端口与宿主绑定表）。
+    contract: Rc<Contract>,
     /// 交给 guest 的句柄 → 内核那条 effect 的 `Disposer`（供 `effects::dispose` 提前注销）。
     disposers: RefCell<BTreeMap<u32, Disposer>>,
     next_handle: Cell<u32>,
+    /// 本实例绑到的类型化服务代理（接口全名 → 内核里取出的值；`Linker` 的 `func_wrap` 闭包按名字取）。
+    services: RefCell<BTreeMap<&'static str, Rc<dyn Any>>>,
+    /// 本实例的定时器：句柄（调用序号）→ `TimerPort` 的 job id。
+    timers: RefCell<BTreeMap<u32, u64>>,
+    /// 下一个定时器句柄（`after` / `every` 的调用序号，从 0 起；与 SDK 的回调表下标同序）。
+    next_timer: Cell<u32>,
 }
 
 impl fmt::Debug for AdapterCtx {
@@ -869,14 +1075,71 @@ impl fmt::Debug for AdapterCtx {
 }
 
 impl AdapterCtx {
-    fn new(ctx: Context, logger: Logger, slot: Weak<InstanceSlot>, plugin: String) -> Self {
+    fn new(
+        ctx: Context,
+        logger: Logger,
+        slot: Weak<InstanceSlot>,
+        plugin: String,
+        contract: Rc<Contract>,
+    ) -> Self {
         Self {
             ctx,
             logger,
             slot,
             plugin,
+            contract,
             disposers: RefCell::new(BTreeMap::new()),
             next_handle: Cell::new(0),
+            services: RefCell::new(BTreeMap::new()),
+            timers: RefCell::new(BTreeMap::new()),
+            next_timer: Cell::new(0),
+        }
+    }
+
+    /// 把消费方（本实例）绑到的类型化代理记进表里（`Linker` 的 `func_wrap` 闭包按接口全名取）。
+    fn bind_service(&self, name: &'static str, value: Rc<dyn Any>) {
+        self.services.borrow_mut().insert(name, value);
+    }
+
+    /// 本实例按接口全名绑到的服务（`HostState::service` 的落点）。
+    pub(crate) fn service(&self, name: &str) -> Option<Rc<dyn Any>> {
+        self.services.borrow().get(name).cloned()
+    }
+
+    /// `timers::after` / `timers::every`：经 `TimerPort` 排一次，返回本实例的定时器句柄
+    /// （= `after` / `every` 的调用序号，也是传给 guest `callbacks::on-timer` 的那个数）。
+    fn schedule_timer(&self, periodic: bool, delay_ms: u64) -> Result<u32, CordisError> {
+        let port = self.contract.timer_port().ok_or_else(|| {
+            CordisError::new(
+                ErrorCode::WasmInterfaceMissing,
+                format!(
+                    "plugin `{}`: the host contract has no `TimerPort` to bind `cordis:plugin/timers@0.1.0`",
+                    self.plugin
+                ),
+            )
+        })?;
+        let handle = self.next_timer.get();
+        self.next_timer.set(handle + 1);
+        let slot = self.slot.clone();
+        let plugin = self.plugin.clone();
+        let logger = self.logger.clone();
+        let fire: Rc<dyn Fn()> = Rc::new(move || fire_timer(&slot, handle, &plugin, &logger));
+        let job = if periodic {
+            port.every(&self.ctx, delay_ms, fire)?
+        } else {
+            port.after(&self.ctx, delay_ms, fire)?
+        };
+        self.timers.borrow_mut().insert(handle, job);
+        Ok(handle)
+    }
+
+    /// `timers::cancel` 与 `scheduled` 的 dtor：取消那条调度（幂等：不在表里就是 no-op）。
+    fn cancel_timer(&self, handle: u32) {
+        let removed = self.timers.borrow_mut().remove(&handle);
+        if let Some(job) = removed {
+            if let Some(port) = self.contract.timer_port() {
+                port.cancel(job);
+            }
         }
     }
 
@@ -936,14 +1199,36 @@ impl AdapterCtx {
     }
 }
 
-/// 绑宿主 import（§5.6）：`logs` 四级走内核 `Logger`；`effects` 的 register / dispose 走 adapter。
+/// `scheduled` resource 的宿主标记类型（`ResourceType::host::<TimerJob>()`）：rep 是本实例的定时器句柄。
+#[derive(Debug)]
+struct TimerJob;
+
+/// 宿主定时器到点：调 guest 的 `callbacks::on-timer(handle)`。
 ///
-/// 接口名取自 [BOUND_HOST_INTERFACES]（与 [check_unbound_imports] 同一份事实源）；解构写死成两个，
+/// 实例已经不在了 / 已经停了（`wasm.stopped`）就静默丢；别的错记一条（不打断定时驱动）。
+fn fire_timer(slot: &Weak<InstanceSlot>, handle: u32, plugin: &str, logger: &Logger) {
+    let Some(slot) = slot.upgrade() else {
+        return;
+    };
+    if let Err(error) = slot.call_timer(handle) {
+        if error.code != ErrorCode::WasmStopped {
+            logger.error(format!(
+                "name={plugin} timer={handle} code={} message={}",
+                error.code.as_str(),
+                error.message
+            ));
+        }
+    }
+}
+
+/// 绑宿主 import（§5.6）：`logs` 四级走内核 `Logger`；`timers` 的 after / every / cancel 走注入的
+/// `TimerPort`（`scheduled` 是宿主 resource）；`effects` 的 register / dispose 走 adapter。
+///
+/// 接口名取自 [BOUND_HOST_INTERFACES]（与 [check_unbound_imports] 同一份事实源）；解构写死成三个，
 /// 所以加绑定时这里会编译不过 —— 那是提醒你把预检与绑定一起改。
 ///
-/// `timers` / `events-in` 不在本卡（T5 / T7）：它们的 import 在 `instantiate` **之前**就被
-/// [check_unbound_imports] 拒成 `wasm.interface_missing`（不是 instantiate 时才失败）；只有
-/// `wasi:*` 走 trap stub。
+/// `events-in` 不在本卡（T7）：它的 import 在 `instantiate` **之前**就被 [check_unbound_imports]
+/// 拒成 `wasm.interface_missing`（不是 instantiate 时才失败）；只有 `wasi:*` 走 trap stub。
 fn bind_host_imports(linker: &mut Linker<HostState>) -> Result<(), CordisError> {
     let setup_error = |what: &str, error: wasmtime::Error| {
         CordisError::new(
@@ -952,7 +1237,7 @@ fn bind_host_imports(linker: &mut Linker<HostState>) -> Result<(), CordisError> 
         )
     };
 
-    let [logs_name, effects_name] = bound_host_interfaces();
+    let [logs_name, timers_name, effects_name] = bound_host_interfaces();
     let mut logs = linker
         .instance(logs_name)
         .map_err(|error| setup_error(logs_name, error))?;
@@ -996,6 +1281,73 @@ fn bind_host_imports(linker: &mut Linker<HostState>) -> Result<(), CordisError> 
         },
     )
     .map_err(|error| setup_error("cordis:plugin/logs/error", error))?;
+
+    let mut timers = linker
+        .instance(timers_name)
+        .map_err(|error| setup_error(timers_name, error))?;
+    timers
+        .resource(
+            "scheduled",
+            ResourceType::host::<TimerJob>(),
+            |store: StoreContextMut<'_, HostState>, rep: u32| -> Result<(), wasmtime::Error> {
+                // guest 丢掉 own<scheduled>（或整个实例释放）：把那条调度取消（幂等）。
+                if let Some(adapter) = store.data().adapter.as_ref().map(Rc::clone) {
+                    adapter.cancel_timer(rep);
+                }
+                Ok(())
+            },
+        )
+        .map_err(|error| setup_error("cordis:plugin/timers/scheduled", error))?;
+    timers
+        .func_wrap(
+            "after",
+            |store: StoreContextMut<'_, HostState>,
+             (delay_ms,): (u64,)|
+             -> Result<(Resource<TimerJob>,), wasmtime::Error> {
+                let Some(adapter) = store.data().adapter.as_ref().map(Rc::clone) else {
+                    return Err(wasmtime::Error::msg(
+                        "cordis-wasm: timers::after called outside an activated instance",
+                    ));
+                };
+                let handle = adapter.schedule_timer(false, delay_ms).map_err(|error| {
+                    wasmtime::Error::msg(format!("{}: {}", error.code.as_str(), error.message))
+                })?;
+                Ok((Resource::<TimerJob>::new_own(handle),))
+            },
+        )
+        .map_err(|error| setup_error("cordis:plugin/timers/after", error))?;
+    timers
+        .func_wrap(
+            "every",
+            |store: StoreContextMut<'_, HostState>,
+             (period_ms,): (u64,)|
+             -> Result<(Resource<TimerJob>,), wasmtime::Error> {
+                let Some(adapter) = store.data().adapter.as_ref().map(Rc::clone) else {
+                    return Err(wasmtime::Error::msg(
+                        "cordis-wasm: timers::every called outside an activated instance",
+                    ));
+                };
+                let handle = adapter.schedule_timer(true, period_ms).map_err(|error| {
+                    wasmtime::Error::msg(format!("{}: {}", error.code.as_str(), error.message))
+                })?;
+                Ok((Resource::<TimerJob>::new_own(handle),))
+            },
+        )
+        .map_err(|error| setup_error("cordis:plugin/timers/every", error))?;
+    timers
+        .func_wrap(
+            "cancel",
+            |store: StoreContextMut<'_, HostState>,
+             (job,): (Resource<TimerJob>,)|
+             -> Result<(), wasmtime::Error> {
+                // 幂等：重复取消 / 已到点 / 不存在都是 no-op。
+                if let Some(adapter) = store.data().adapter.as_ref().map(Rc::clone) {
+                    adapter.cancel_timer(job.rep());
+                }
+                Ok(())
+            },
+        )
+        .map_err(|error| setup_error("cordis:plugin/timers/cancel", error))?;
 
     let mut effects = linker
         .instance(effects_name)

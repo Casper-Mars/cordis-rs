@@ -50,6 +50,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
+name = "greeter_consumer"
+version = "0.1.0"
+dependencies = [
+ "cordis-plugin-sdk",
+]
+
+[[package]]
+name = "greeter_provider"
+version = "0.1.0"
+dependencies = [
+ "cordis-plugin-sdk",
+]
+
+[[package]]
 name = "hashbrown"
 version = "0.17.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -209,6 +223,13 @@ dependencies = [
  "proc-macro2",
  "quote",
  "unicode-ident",
+]
+
+[[package]]
+name = "timer_guest"
+version = "0.1.0"
+dependencies = [
+ "cordis-plugin-sdk",
 ]
 
 [[package]]

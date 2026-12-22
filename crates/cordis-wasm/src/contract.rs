@@ -5,7 +5,8 @@
 //! 宿主自己给的两样东西：**事件表**（[`HostEvent`]，用 [`crate::bind_event!`] 生成后登记）与
 //! **定时器端口**（[`TimerPort`]）。契约版本是常量 [`crate::CONTRACT_VERSION`]。
 //!
-//! 服务接口绑定表（§6.4 的「可选」那张）不在本卡：它是 T5 的活。本卡能观察的只有事件表与端口。
+//! 服务接口绑定表（§6.4 的「可选」那张，V1.1 / T5）：接口全名 → 类型化代理的绑定（[`ServiceBinding`]）。
+//! 表为空时所有服务接口都按「宿主不认识」处理（本卡一律拒，动态桥在 T6）。
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -13,6 +14,7 @@ use std::rc::Rc;
 
 use crate::capability::{host_interface, HostInterface, HOST_INTERFACES};
 use crate::event::HostEvent;
+use crate::service::ServiceBinding;
 use crate::timer::TimerPort;
 
 /// `Contract` 的构造器：先登记事件表与定时器端口，再 [`ContractBuilder::build`]。
@@ -23,6 +25,7 @@ use crate::timer::TimerPort;
 pub struct ContractBuilder {
     events: Vec<HostEvent>,
     timer: Option<Rc<dyn TimerPort>>,
+    services: Vec<ServiceBinding>,
 }
 
 impl fmt::Debug for ContractBuilder {
@@ -31,6 +34,7 @@ impl fmt::Debug for ContractBuilder {
             .debug_struct("ContractBuilder")
             .field("events", &self.events)
             .field("has_timer", &self.timer.is_some())
+            .field("services", &self.services)
             .finish()
     }
 }
@@ -55,10 +59,26 @@ impl ContractBuilder {
         self
     }
 
-    /// 注入定时器端口（宿主用 M3 的 `TimerService` 实现；测试可用手控端口）。
+    /// 注入定时器端口（宿主用 M3 的 `TimerService` 实现：[`crate::TimerServicePort`]；测试可用手控端口）。
     #[must_use]
     pub fn timer(mut self, port: Rc<dyn TimerPort>) -> Self {
         self.timer = Some(port);
+        self
+    }
+
+    /// 登记服务接口绑定表的一行（§6.4 的第二张表；`bind_service!` 生成的那个常量）。
+    ///
+    /// 同一个接口全名后者覆盖（表按接口全名作键）。
+    #[must_use]
+    pub fn service(mut self, binding: ServiceBinding) -> Self {
+        self.services.push(binding);
+        self
+    }
+
+    /// 登记一批服务接口绑定。
+    #[must_use]
+    pub fn services(mut self, bindings: impl IntoIterator<Item = ServiceBinding>) -> Self {
+        self.services.extend(bindings);
         self
     }
 
@@ -68,9 +88,14 @@ impl ContractBuilder {
         for event in self.events {
             events.insert(event.name, event);
         }
+        let mut services = BTreeMap::new();
+        for binding in self.services {
+            services.insert(binding.name, binding);
+        }
         Contract {
             events,
             timer: self.timer,
+            services,
         }
     }
 }
@@ -84,6 +109,7 @@ impl ContractBuilder {
 pub struct Contract {
     events: BTreeMap<&'static str, HostEvent>,
     timer: Option<Rc<dyn TimerPort>>,
+    services: BTreeMap<&'static str, ServiceBinding>,
 }
 
 impl fmt::Debug for Contract {
@@ -92,6 +118,7 @@ impl fmt::Debug for Contract {
             .debug_struct("Contract")
             .field("events", &self.events.values().collect::<Vec<_>>())
             .field("has_timer", &self.timer.is_some())
+            .field("services", &self.services)
             .finish()
     }
 }
@@ -121,6 +148,16 @@ impl Contract {
     /// 宿主注入的定时器端口；没注入回 `None`（适配器要在备齐端口后才能绑 `timers`）。
     pub fn timer_port(&self) -> Option<Rc<dyn TimerPort>> {
         self.timer.clone()
+    }
+
+    /// 按接口全名（含版本）查服务接口绑定表（§6.4 的第二张表）；宿主不认识回 `None`（走动态桥，T6）。
+    pub fn service_binding(&self, name: &str) -> Option<ServiceBinding> {
+        self.services.get(name).copied()
+    }
+
+    /// 服务接口绑定表的所有行（按接口全名字典序）。
+    pub fn service_bindings(&self) -> impl Iterator<Item = ServiceBinding> + '_ {
+        self.services.values().copied()
     }
 
     /// 宿主接口表（固定的四个能力接口）。

@@ -9,6 +9,9 @@ publish = false
 [dependencies]
 cordis-core = { path = "../cordis-core" }
 cordis-loader = { path = "../cordis-loader" }
+# M4 / T5（§6.4）：TimerPort 的默认实现直接用 M3 的 TimerService（宿主装上 cordis-plugin-timer 后
+# 从 ctx.get(&TIMER_KEY) 拿到它）；timer 包只依赖 cordis-core，不构成环，不引新第三方 crate。
+cordis-plugin-timer = { path = "../cordis-plugin-timer" }
 serde_json = "1"
 semver = "1"
 wasmtime = { version = "=52.0.0", default-features = false, features = ["component-model", "cranelift", "runtime", "std", "wat"] }

@@ -14,6 +14,8 @@
 //! | 宿主接口表（log / timer / effect / event）与契约（事件表 + `TimerPort`） | [`Capability`] / [`HostInterface`] / [`HOST_INTERFACES`] / [`Contract`] / [`ContractBuilder`] / `bind_event!` / [`TimerPort`] |
 //! | 实例账本与 `wasm` 服务（§6.2 / §10.3） | [`WasmRegistry`] / [`InstanceSnapshot`] / [`InstanceId`] / [`InstancePhase`] / [`WasmHostPlugin`] |
 //! | 宿主与解析器（§7.3） | [`WasmHost`] / [`WasmResolver`] / [`WasmPluginFactory`] |
+//! | 服务接口绑定表与类型化代理（§6.4 / §8.2，T5） | [`ServiceBinding`] / [`GuestCall`] / `bind_service!`；`ContractBuilder::service` |
+//! | 定时器端口与 guest 定时器（§5.6 / W-13，T5） | [`TimerPort`] / [`TimerServicePort`]（用 M3 的 `TimerService`） |
 //! | 契约版本常量（§6.5） | [`CONTRACT_VERSION`]（`0.1.0`，与 `cordis:plugin@0.1.0` 同升） |
 //!
 //! WIT 契约包 `cordis:plugin@0.1.0` 落在 `crates/cordis-wasm/wit/cordis-plugin.wit`（§7.1 的形状：
@@ -22,11 +24,10 @@
 //!
 //! ## 没落的（后续卡）
 //!
-//! - **还没有 `Plugin` 适配器**（`WasmPlugin`）：[`WasmResolver`] 能给出工厂，但
-//!   `PluginFactory::spawn` 显式返回 `internal` 错误（适配器是 T4 的垂直切片）；
-//! - 不做四阶段、不做服务 / 事件桥、不做热换、不接内核；不授 WASI、不引第二个后端；
-//! - `WasmConfig.auto_tick` 只是配置位（自动推进 epoch 的线程随适配器接上）；
-//! - 服务接口绑定表（§6.4 可选的第二张表）在 T5。
+//! - 事件双向桥（`events-in` / `on-events`，§8.3）在 T7；
+//! - 宿主**不认识**的服务接口（动态桥，§8.2 的第二条路径）在 T6：本卡只做类型化路径（绑定表）；
+//! - 四类失败与限额触发在 T8、热换与回滚在 T9；不授 WASI、不引第二个后端；
+//! - `WasmConfig.auto_tick` 只是配置位（自动推进 epoch 的线程随适配器接上）。
 //!
 //! ## 边界（每条都能查）
 //!
@@ -45,6 +46,7 @@
 //! `wasm.*` 十四个码在 `cordis-core::ErrorCode`（T2 落库）；本 crate 的触发点：
 //! `wasm.manifest` / `wasm.artifact`（加载前读文件 / 编译 / 清单）、`wasm.api_version`、
 //! `wasm.interface_missing`、`wasm.capability_denied`、`wasm.interface_unsupported`（[`validate`]）、
+//! `wasm.interface_missing` / `wasm.interface_mismatch`（类型化服务 import 的绑定 / 反向 downcast，T5）、
 //! `wasm.limit_memory` / `wasm.limit_fuel` / `wasm.limit_time` / `wasm.trap`（[`classify`]）。
 //!
 //! ## 例子：建宿主、建引擎 / Store / Linker
@@ -86,6 +88,7 @@ mod limits;
 mod manifest;
 mod registry;
 mod resolver;
+mod service;
 mod timer;
 mod validate;
 
@@ -113,8 +116,19 @@ pub use limits::{
 pub use manifest::{Manifest, MANIFEST_FILE, MANIFEST_FORMAT_VERSION, RUNTIME_WASM_COMPONENT};
 pub use registry::{InstanceId, InstancePhase, InstanceSnapshot, WasmRegistry};
 pub use resolver::WasmResolver;
-pub use timer::TimerPort;
+#[doc(hidden)]
+pub use service::__service_proxy;
+pub use service::{GuestCall, ServiceBinding};
+pub use timer::{TimerPort, TimerServicePort};
 pub use validate::validate;
+
+/// `bind_service!` 展开用的私有再导出（**不是稳定 API**：只给宏生成的代码用，不要手写依赖）。
+#[doc(hidden)]
+pub mod __private {
+    pub use cordis_core::{Context, CordisError, Disposer, ErrorCode, ServiceKey};
+    pub use wasmtime::component::Linker;
+    pub use wasmtime::{Error, StoreContextMut};
+}
 
 /// `wasmtime` 的编译产物 `Component`（[`WasmPluginFactory::component`] 与 [`WasmHost::factory`] 的入参）。
 pub use wasmtime::component::Component;

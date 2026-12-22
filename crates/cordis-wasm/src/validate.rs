@@ -17,9 +17,8 @@
 //! 十几个 `wasi:*` import（T4 实测 16 个），所以不能在加载前按「不认识的 import」拒（那会让
 //! `wasm32-wasip2` 的任何插件都装不上）；「不授」落在宿主侧：一个 `wasi:*` 都不绑，真调用即 trap
 //! （`wasm.trap`）。**不是**动态服务接口走不通（不能把 `wasm.interface_unsupported` 甩给 WASI）。
-//! `WasmConfig.dynamic_services = false`（D-M4-27 的回退开关）时，服务接口一律按
-//! `wasm.interface_missing` 拒（回退到 v1.0 的「宿主认识所有服务接口」，而本卡还没有服务接口绑定表，
-//! T5 才有）。
+//! `WasmConfig.dynamic_services = false`（D-M4-27 的回退开关）时，**宿主绑定表不认识**的服务接口
+//! 一律按 `wasm.interface_missing` 拒（表里认识的走类型化路径，不受这个开关影响；T5）。
 
 use cordis_core::{CordisError, ErrorCode};
 use semver::Version;
@@ -120,8 +119,12 @@ pub fn validate(
             // 所以插件真去调 wasi:cli/exit 或 wasi:cli/stdout::write 只会拿到一次 wasm.trap。
             // 这条分支什么都不做（= 放行）：不留空绑定，判据在宿主侧。
         } else if name.contains(':') {
-            // 服务接口（v1.1：不在宿主表里，走动态桥；§8.1 第 2 步 ⑤）。
-            if !dynamic_services {
+            // 服务接口（v1.1：不在宿主表里；§8.1 第 2 步 ⑤）。
+            //
+            // T5 起分两档：宿主绑定表认识的（`bind_service!`）走类型化代理，**不受**
+            // `dynamic_services` 开关影响；不认识的（表里没有）才由动态桥接（T6）——
+            // `dynamic_services = false` 时一律 `wasm.interface_missing`（D-M4-27 的回退开关）。
+            if !dynamic_services && contract.service_binding(name).is_none() {
                 return Err(CordisError::new(
                     ErrorCode::WasmInterfaceMissing,
                     format!(
@@ -130,6 +133,7 @@ pub fn validate(
                     ),
                 ));
             }
+            // 服务函数统一 `result<_, string>`（D-M4-12 / W-12）：两条路径都查（含 resource → 不支持）。
             check_dynamic_interface(&manifest.name, name, &external.ty, engine)?;
         } else {
             // 既不是宿主包也不是包限定的服务接口：宿主不认识的 import（裸函数 / 裸实例）。

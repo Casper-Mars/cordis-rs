@@ -4,6 +4,11 @@
 //! stdout）→ 建 `WasmHost`（`auto_tick = 5ms`）→ 装 `wasm` 服务插件 → 建 `WasmResolver` +
 //! `LoaderPlugin` → 建一条 `name: ./hello` 的 entry → 等收敛、读 entry 的 phase 与账本 → 关停。
 //!
+//! **T5 的宿主注入**（§6.4「两个宿主要给的注入物」）：装上 M3 的 `TimerPlugin`（`TokioTimerDriver`
+//! 真时钟）→ 从 `ctx.get(&TIMER_KEY)` 取 `TimerService` → 包成 `TimerServicePort` 交给
+//! `ContractBuilder::timer`（`cordis:plugin/timers@0.1.0` 的宿主实现）。guest 的 `timer` 能力走它；
+//! 测试里同一份 `TimerServicePort` 用的是手控时钟（`ManualClock`，见 `crates/cordis-wasm/tests/timers.rs`）。
+//!
 //! ## 怎么跑
 //!
 //! ```text
@@ -33,11 +38,12 @@ use cordis_loader::entry::EntryOptions;
 use cordis_loader::fs::FileStore;
 use cordis_loader::loader::{LoaderPlugin, LOADER_KEY};
 use cordis_loader::observer::EntryPhase;
+use cordis_plugin_timer::{TimerPlugin, TIMER_KEY};
 use cordis_runtime::{
-    yield_now, Runtime, RuntimeConfig, RuntimeHandle, StdFileStore, WasmConfig, WasmHost,
-    WASM_SERVICE,
+    yield_now, Runtime, RuntimeConfig, RuntimeHandle, StdFileStore, TokioTimerDriver, WasmConfig,
+    WasmHost, WASM_SERVICE,
 };
-use cordis_wasm::{Contract, WasmRegistry};
+use cordis_wasm::{Contract, TimerPort, TimerServicePort, WasmRegistry};
 use serde_json::{json, Value};
 
 /// entry 的 id（配置行里写死，观察面按它查）。
@@ -117,9 +123,23 @@ fn run(plugin_dir: &str) -> Result<Observation, CordisError> {
     let wasm_service = root.plugin(host.host_plugin(), Value::Null)?;
     drive(&handle, wasm_service.await_settled())??;
 
-    // 3 + 5. FileStore + 契约 + WasmResolver → LoaderPlugin。
+    // 4′. 定时器宿主的注入物（§6.4）：M3 的 TimerPlugin（真时钟驱动）→ TimerService → TimerServicePort。
+    let timer_fiber = root.plugin(
+        TimerPlugin::new(Rc::new(TokioTimerDriver::new())),
+        Value::Null,
+    )?;
+    drive(&handle, timer_fiber.await_settled())??;
+    let timer_service = root.get(&TIMER_KEY).ok_or_else(|| {
+        CordisError::new(
+            ErrorCode::Internal,
+            "wasm_host: the timer service is missing",
+        )
+    })?;
+    let timer_port: Rc<dyn TimerPort> = Rc::new(TimerServicePort::new(timer_service));
+
+    // 3 + 5. FileStore + 契约（带 TimerPort 注入） + WasmResolver → LoaderPlugin。
     let store: Rc<dyn FileStore> = Rc::new(StdFileStore::new());
-    let contract = Rc::new(Contract::builder().build());
+    let contract = Rc::new(Contract::builder().timer(timer_port).build());
     let resolver = host.resolver(Rc::clone(&store), contract);
     let plugin_path = absolute(Path::new(plugin_dir))?;
     let leaf = plugin_path
