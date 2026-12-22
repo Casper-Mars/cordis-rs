@@ -11,7 +11,7 @@ Rust 重写 **Cordis V4**（deepseek-harness 的 `vendor/` 七个包：`cordis` 
 
 - **内核**：`tokio` 单线程运行时（current_thread + LocalSet），Context / Fiber / Registry 状态 `!Send`，对齐 Cordis 在 JS 中的确定性语义。
 - **Tier 1 原生插件**：进程内 Rust crate，`Rc<dyn Any>` 类型化服务对象，零序列化；loader / timer / logger / hmr 等核心插件都在这一层。
-- **Tier 2 动态插件（可选扩展，非里程碑）**：Wasm Component Model（wasmtime + WIT）。
+- **Tier 2 动态插件（里程碑 M4，2026-12-22 由可选扩展 A 升为目标，D18）**：Wasm Component Model（wasmtime + WIT）。
 
 ## 必须保留的核心能力
 
@@ -25,15 +25,15 @@ Context 树（isolate / intercept）· 依赖注入与收敛 · Fiber 生命周�
 | M1 | 内核：Context / Service / Event / Fiber / Effect + 单线程 runtime |
 | M2 | 配置 + Loader：schema、惰性、volatile、entry 树 / group / include / patch / 热重读 |
 | M3 | 核心插件 + HMR：group / include / timer / logger-console / hmr |
-| 可选 A | Wasm Component 动态插件运行时（触发条件见 roadmap §6） |
-| 可选 B | 插件分发与市场链路（触发条件见 roadmap §7） |
+| M4 | Wasm Component 动态插件运行时（依赖 M3；2026-12-22 升为目标，D18；退出条件见 roadmap §6） |
+| 可选 B | 插件分发与市场链路（触发条件见 roadmap §7；不是里程碑） |
 
 ## 文档
 
-- 路线图：[docs/roadmap.md](docs/roadmap.md)（v0.3）
-- 技术方案：[docs/technical-design.md](docs/technical-design.md)（v0.2）
+- 路线图：[docs/roadmap.md](docs/roadmap.md)（v0.7）
+- 技术方案：[docs/technical-design.md](docs/technical-design.md)（v0.3）
 - 能力账本：[docs/parity.md](docs/parity.md) · 行为基线：[docs/test-baseline.md](docs/test-baseline.md)
-- 内核库 API 最小契约：[docs/embedding-contract.md](docs/embedding-contract.md)（v1.1）
+- 内核库 API 最小契约：[docs/embedding-contract.md](docs/embedding-contract.md)（v1.9）
 - M1 内核技术方案：[docs/tech/m1-kernel-design-v1.1.md](docs/tech/m1-kernel-design-v1.1.md)
 - 后置背景（不在目标）：[docs/embedding-compatibility.md](docs/embedding-compatibility.md)、[docs/plugin-distribution.md](docs/plugin-distribution.md)
 - 知识层（wiki）：[wiki/index.md](wiki/index.md)

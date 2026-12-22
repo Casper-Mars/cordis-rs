@@ -47,6 +47,6 @@
 ## 4 不在这 5 个任务里
 
 - Host Ports（含 Storage/SQLite）、引擎协议 facade、session / turn / approval：已随 D14 从 M1 撤出。
-- 配置两段式 / volatile / loader：M2；timer / logger-console / hmr：M3；wasm 后端：可选扩展。
+- 配置两段式 / volatile / loader：M2；timer / logger-console / hmr：M3；wasm 后端：M4（2026-12-22 由「可选扩展 A」升为目标，D18）。
 - `spawn_blocking`：只在方案 §11.1 A-3 的假设被推翻时加（M3 首见）。
 - `cordis-sdk` derive 宏：M1 不交付。
