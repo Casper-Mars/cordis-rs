@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # 构建 guest 组件并落成 fixture（方案 §9.2 第 3 条）：bash scripts/build-guest-fixtures.sh [输出根目录]
 #
-# 从 guest/ 这个**独立 workspace**（不在宿主 workspace 里）按 wasm32-wasip2 编出两份组件，连同各自的
-# manifest.yaml 落成 <输出根>/hello/ 与 <输出根>/fail-configure/ 两个「插件目录」：
+# 从 guest/ 这个**独立 workspace**（不在宿主 workspace 里）按 wasm32-wasip2 编出三份组件，连同各自的
+# manifest.yaml 落成 <输出根>/hello/、<输出根>/fail-configure/、<输出根>/early-dispose/ 三个「插件目录」：
 #
 #   - 默认输出根 = crates/cordis-wasm/tests/fixtures（**提交进仓库**的最小组件；cargo test --workspace
 #     在没装 wasm target、没有 guest 产物的机器上也读得到，见 crates/cordis-wasm/build.rs）；
@@ -26,15 +26,17 @@ out_dir="$target_dir/wasm32-wasip2/release"
 echo "==> building guest workspace for wasm32-wasip2 (release)"
 (cd guest && cargo build --release --target wasm32-wasip2)
 
-mkdir -p "$out_root/hello" "$out_root/fail-configure"
+mkdir -p "$out_root/hello" "$out_root/fail-configure" "$out_root/early-dispose"
 
 cp "$out_dir/hello.wasm" "$out_root/hello/hello.wasm"
 cp guest/hello/manifest.yaml "$out_root/hello/manifest.yaml"
 cp "$out_dir/fail_configure.wasm" "$out_root/fail-configure/fail_configure.wasm"
 cp guest/fail_configure/manifest.yaml "$out_root/fail-configure/manifest.yaml"
+cp "$out_dir/early_dispose.wasm" "$out_root/early-dispose/early_dispose.wasm"
+cp guest/early_dispose/manifest.yaml "$out_root/early-dispose/manifest.yaml"
 
 # examples/wasm_host 的插件目录（manifest.yaml 的 entry: hello.wasm 相对清单所在目录）。
 cp "$out_dir/hello.wasm" guest/hello/hello.wasm
 
 echo "==> fixtures written to $out_root"
-ls -la "$out_root/hello" "$out_root/fail-configure" guest/hello/hello.wasm
+ls -la "$out_root/hello" "$out_root/fail-configure" "$out_root/early-dispose" guest/hello/hello.wasm

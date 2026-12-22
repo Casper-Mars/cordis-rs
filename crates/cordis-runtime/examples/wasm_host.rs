@@ -90,8 +90,9 @@ struct Observation {
     entry_phase: EntryPhase,
     /// 激活失败时的原因（成功是 `None`）。
     entry_error: Option<String>,
-    /// 激活之后账本里的实例数。
-    live_instances: usize,
+    /// **关停之后**账本里的实例条数（取值与标签同名：读数发生在 `shutdown()` 之后 —— 账本条目
+    /// 保留到宿主查询，所以这里仍是 1，只是 phase 已经 `Disposed`）。
+    instances_after_shutdown: usize,
     /// 激活之后账本里这一实例的 phase（应为 `Active`）。
     phase_in_ledger: Option<String>,
     /// 关停之后账本里这一实例的 phase（应为 `Disposed`）。
@@ -214,7 +215,7 @@ fn run(plugin_dir: &str) -> Result<Observation, CordisError> {
     let observation = Observation {
         entry_phase: snapshot.phase(),
         entry_error: snapshot.error().map(str::to_owned),
-        live_instances: registry.snapshot().len(),
+        instances_after_shutdown: registry.snapshot().len(),
         phase_in_ledger,
         phase_after_shutdown,
     };
@@ -244,7 +245,10 @@ fn main() {
                 "账本里这一实例的 phase = {:?}（关停之后 = {:?}）",
                 observed.phase_in_ledger, observed.phase_after_shutdown
             );
-            println!("注册表里的实例数 = {}", observed.live_instances);
+            println!(
+                "关停之后账本里的实例条数 = {}",
+                observed.instances_after_shutdown
+            );
             println!("== 关停完成 ==");
         }
         Err(error) => {

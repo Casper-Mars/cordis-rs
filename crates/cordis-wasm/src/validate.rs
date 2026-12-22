@@ -116,9 +116,9 @@ pub fn validate(
             // import」拒掉，wasm32-wasip2 的任何插件都装不上（§8.7 的 hello 就是这种）。
             //
             // 「不授 WASI」的可观察口径落在**绑不绑 + 调了就怎样**，不落在「能不能 import」：
-            // 宿主一个 wasi:* 都不绑（adapter 里用 define_unknown_imports_as_traps 兜住），
-            // 所以插件真去调 wasi:cli/stdout::write 只会拿到一次 wasm.trap，写不了 stdout。
-            let _ = name;
+            // 宿主一个 wasi:* 都不绑（adapter 里只给 wasi:* 兜 trap stub，见 check_unbound_imports），
+            // 所以插件真去调 wasi:cli/exit 或 wasi:cli/stdout::write 只会拿到一次 wasm.trap。
+            // 这条分支什么都不做（= 放行）：不留空绑定，判据在宿主侧。
         } else if name.contains(':') {
             // 服务接口（v1.1：不在宿主表里，走动态桥；§8.1 第 2 步 ⑤）。
             if !dynamic_services {

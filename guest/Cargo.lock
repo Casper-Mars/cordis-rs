@@ -24,6 +24,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "early_dispose"
+version = "0.1.0"
+dependencies = [
+ "cordis-plugin-sdk",
+]
+
+[[package]]
 name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"

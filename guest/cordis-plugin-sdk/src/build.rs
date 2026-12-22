@@ -27,7 +27,19 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 /// 契约包的正文（与 `crates/cordis-wasm/wit/cordis-plugin.wit` 同一份文件）。
+///
+/// **这条 `include_str!` 是 guest 与宿主之间的一条构建期耦合**：`guest/` 这个「独立 workspace」不能在
+/// 仓库树之外单独编（少了这份 WIT 就编不过）。独立 workspace 的含义是「不在宿主 workspace 的 members
+/// 里、有自己的一套构建与 lock」，不是「能整个搬走」——要不要复制一份进 `guest/` 由后续工单定
+/// （复制就是两份事实源，本期选同源一份，见 crate 文档的「两处已知耦合」）。
 const CONTRACT_WIT: &str = include_str!("../../../crates/cordis-wasm/wit/cordis-plugin.wit");
+
+/// 契约正文在仓库里的路径（与上面的 `include_str!` 同一个文件）：给 build script 登记
+/// `rerun-if-changed` 用 —— 契约改了要重生成胶水，不然 world 的 import / 类型会旧。
+const CONTRACT_PATH: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../../crates/cordis-wasm/wit/cordis-plugin.wit"
+);
 
 /// 生成的 world 名（`export!` 宏的名字由它派生）。
 pub const WORLD_NAME: &str = "cordis-guest";
@@ -75,8 +87,10 @@ pub fn generate_world(manifest_path: impl AsRef<Path>) -> Result<GeneratedWorld,
         "cordis-plugin-sdk: OUT_DIR is not set (generate_world runs in build.rs)".to_owned()
     })?);
     let manifest_path = manifest_path.as_ref();
+    // 两个输入都要登记：清单（capabilities 决定 world 的 import）与**契约正文**（`include_str!` 进来的
+    // 那一份 `crates/cordis-wasm/wit/cordis-plugin.wit`：它改了不重生成，胶水里的 import / 类型会旧）。
     println!("cargo:rerun-if-changed={}", manifest_path.display());
-    // 契约正文是 include_str! 进来的：任何一边的 WIT 变了都要重生成（这里按契约文件的原路径说）。
+    println!("cargo:rerun-if-changed={CONTRACT_PATH}");
     println!("cargo:rerun-if-env-changed=OUT_DIR");
     generate_world_into(manifest_path, &out_dir)
 }

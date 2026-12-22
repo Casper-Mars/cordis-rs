@@ -47,6 +47,16 @@ const FAIL_WASM: &[u8] = include_bytes!(concat!(
     "/fail-configure/fail_configure.wasm"
 ));
 
+/// 评审返工的夹具（`guest/early_dispose`）：`effects::dispose` 提前注销 + 激活失败回滚。
+const EARLY_MANIFEST: &str = include_str!(concat!(
+    env!("CORDIS_WASM_FIXTURE_PATH"),
+    "/early-dispose/manifest.yaml"
+));
+const EARLY_WASM: &[u8] = include_bytes!(concat!(
+    env!("CORDIS_WASM_FIXTURE_PATH"),
+    "/early-dispose/early_dispose.wasm"
+));
+
 /// `guest/hello` 与两个 workspace 清单（纯文本编译期读进来，测试不做文件系统调用）。
 const HELLO_CARGO_TOML: &str = include_str!("../../../guest/hello/Cargo.toml");
 const GUEST_WORKSPACE_TOML: &str = include_str!("../../../guest/Cargo.toml");
@@ -178,13 +188,29 @@ impl Harness {
             .load(&format!("/plugins/{plugin}"))
     }
 
-    /// `load` → `spawn` → 驱动到收敛，返回 fiber（激活失败了也返回，调用方自己判状态）。
-    fn spawn(&self, factory: &Rc<WasmPluginFactory>) -> Fiber {
+    /// `spawn` → 驱动到收敛，返回 fiber（激活失败了也返回，调用方自己判状态）。
+    fn spawn_with(&self, factory: &Rc<WasmPluginFactory>, config: Value) -> Fiber {
         let fiber = factory
-            .spawn(&self.root, Value::Null)
+            .spawn(&self.root, config)
             .expect("spawn the wasm plugin");
         let _ = block_on(fiber.await_settled());
         fiber
+    }
+
+    /// 空配置的 `spawn_with`（entry 没写 `config` 时宿主给的就是 `Value::Null`）。
+    fn spawn(&self, factory: &Rc<WasmPluginFactory>) -> Fiber {
+        self.spawn_with(factory, Value::Null)
+    }
+
+    /// 装 early_dispose（评审返工的夹具）。
+    fn load_early(&self) -> Rc<WasmPluginFactory> {
+        self.load(
+            "early-dispose",
+            EARLY_MANIFEST,
+            "early_dispose.wasm",
+            EARLY_WASM,
+        )
+        .expect("resolve early-dispose")
     }
 
     /// 装 hello（AC-01 / AC-04 / AC-12 的公共前半段）。
@@ -593,4 +619,356 @@ fn dependency_name(line: &str) -> Option<&str> {
     }
     let (name, _rest) = trimmed.split_once('=')?;
     Some(name.trim())
+}
+
+// ---------- 评审返工的用例（三条 major + 两条 minor） ----------
+
+/// 最小 WAT 组件：import `wasi:cli/exit@0.2.12`，在 `start` 里**调它**。
+///
+/// 宿主一个 wasi 接口都不绑（只给它 trap stub）——所以这次调用应当变成 `wasm.trap`
+/// （D-M4-11「不授 WASI」的可观察判据）。`start` 的返回类型是 `result<_, string>`，flat 形态是
+/// 三个 i32（tag 0 = ok）。
+const WASI_EXIT_COMPONENT: &str = r#"(component
+  ;; 一块由独立核心模块提供、再 alias 成组件级 core memory 的内存：canon lower / canon lift 都要它
+  ;; （`(core memory …)` 在组件文本格式里不是合法字段，得有模块导出它）。
+  (core module $mem-mod (memory (export "memory") 1))
+  (core instance $mem-inst (instantiate $mem-mod))
+  (alias core export $mem-inst "memory" (core memory $mem))
+  ;; 被调用的 wasi 接口：宿主一个都不授，只有 trap stub。
+  (type $exit-ty (func (param "status" (result))))
+  (import "wasi:cli/exit@0.2.12" (instance $wasi (export "exit" (func (type $exit-ty)))))
+  (alias export $wasi "exit" (func $exit))
+  (core func $exit-lowered (canon lower (func $exit) (memory $mem)))
+  (core module $m
+    (import "env" "memory" (memory 1))
+    (import "env" "exit" (func $env-exit (param i32)))
+    (global $next (mut i32) (i32.const 1024))
+    ;; 简陋 bump allocator：canon lift 的 configure 带一个 string 参数，host 要往 guest 内存里摆它。
+    (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)
+      (local $p i32)
+      (local.set $p (global.get $next))
+      (global.set $next (i32.add (local.get $p) (local.get 2)))
+      (local.get $p))
+    (func (export "init"))
+    ;; canonical ABI 的 MAX_FLAT_RESULTS 是 1：`result<_, string>` 的结果放内存里、核心函数只回一个
+    ;; 指针（间接结果）。内存初始全零 = tag 0 = ok；这里给两个静态对齐的零区（配置 64 / start 128）。
+    (func (export "configure") (param i32 i32) (result i32)
+      i32.const 64)
+    ;; 就在 start 里调 wasi:cli/exit —— 应当 trap（走不到返回那条 i32.const 128）。
+    (func (export "start") (result i32)
+      i32.const 0
+      call $env-exit
+      i32.const 128)
+    (func (export "stop"))
+  )
+  (core instance $env
+    (export "memory" (memory $mem))
+    (export "exit" (func $exit-lowered)))
+  (core instance $i (instantiate $m (with "env" (instance $env))))
+  (alias core export $i "cabi_realloc" (core func $realloc))
+  (type $init-ty (func))
+  (type $configure-ty (func (param "config-json" string) (result (result (error string)))))
+  (type $start-ty (func (result (result (error string)))))
+  (func $init-f (type $init-ty) (canon lift (core func $i "init") (memory $mem) (realloc $realloc)))
+  (func $configure-f (type $configure-ty)
+    (canon lift (core func $i "configure") (memory $mem) (realloc $realloc)))
+  (func $start-f (type $start-ty)
+    (canon lift (core func $i "start") (memory $mem) (realloc $realloc)))
+  (func $stop-f (type $init-ty) (canon lift (core func $i "stop") (memory $mem) (realloc $realloc)))
+  (instance $lifecycle
+    (export "init" (func $init-f))
+    (export "configure" (func $configure-f))
+    (export "start" (func $start-f))
+    (export "stop" (func $stop-f)))
+  (export "cordis:plugin/lifecycle@0.1.0" (instance $lifecycle))
+)"#;
+
+/// 最小 WAT 组件：import 一个**宿主认识但本期没绑**的宿主接口（`timers`，T5 才绑）。
+const TIMERS_COMPONENT: &str = r#"(component
+  (import "cordis:plugin/timers@0.1.0" (instance
+    (export "after" (func (param "delay-ms" u64) (result u64)))
+  ))
+)"#;
+
+/// wasi 调用那条用的清单（`capabilities: []`：wasi 不是宿主给的能力，不要求声明）。
+const WASI_MANIFEST: &str = "manifest: 1
+name: wasi-caller
+version: 0.1.0
+runtime: wasm-component
+api: \">=0.1.0 <0.2.0\"
+entry: wasi.wasm
+subscribe: []
+emit: []
+capabilities: []
+";
+
+/// timers import 那条用的清单（`capabilities: [timer]`：加载前校验能过，宿主侧没绑 → 激活期预检拒）。
+const TIMERS_MANIFEST: &str = "manifest: 1
+name: timers-caller
+version: 0.1.0
+runtime: wasm-component
+api: \">=0.1.0 <0.2.0\"
+entry: timers.wasm
+subscribe: []
+emit: []
+capabilities: [timer]
+";
+
+/// major 1（评审返工）：`effects::dispose` **真的把清理跑一次**，卸载时不再重复，幂等。
+///
+/// 修复前：`dispose_effect` 只把 `disposer.dispose()` 返回的 future 丢掉 —— effect 节点还挂在 fiber
+/// 上，guest 的清理闭包一次都不跑，卸载时还多一条「没有注册清理」的 warn。这条用例就是会因此变红。
+#[test]
+fn effects_dispose_runs_the_guest_cleanup_once() {
+    let harness = Harness::new();
+    let factory = harness.load_early();
+    let fiber = harness.spawn(&factory);
+    assert_eq!(
+        fiber.state(),
+        FiberState::Active,
+        "early-dispose 要激活成功（error: {:?}）",
+        fiber.error()
+    );
+
+    // ① 激活期就跑了（`start` 里 dispose 掉 `early/b`）—— 不是等到卸载。
+    assert_eq!(
+        harness.sink.messages_matching("cleanup early/b"),
+        vec!["early-dispose: cleanup early/b".to_string()],
+        "effects::dispose 要把那条清理跑一次（不是静默空操作）"
+    );
+    // ② 那条内核 effect 也真的摘掉了（fiber 名下只剩四条，`early/b` 不在）。
+    let labels: Vec<String> = fiber
+        .effects()
+        .into_iter()
+        .map(|effect| effect.label().to_owned())
+        .collect();
+    assert_eq!(
+        labels,
+        vec![
+            "wasm:instance".to_string(),
+            "early/configure".to_string(),
+            "early/a".to_string(),
+            "wasm:stop".to_string(),
+        ],
+        "提前注销的 effect 要从内核的 effect 树上摘掉（重复 dispose 只有一次 effect）"
+    );
+    // ③ 没有「没有注册清理」的 warn（幂等：第二次 dispose / 卸载时多回调一次都不该出现）。
+    assert!(
+        harness
+            .sink
+            .messages_matching("no registered cleanup")
+            .is_empty(),
+        "提前注销之后不该再有 run-effect 落下空（实际：{:?}）",
+        harness.sink.messages_matching("no registered cleanup")
+    );
+
+    // ④ 卸载：`early/b` 不再重复跑；另外两条各 1 次。
+    dispose(&fiber);
+    assert_eq!(
+        harness.sink.messages_matching("cleanup early/b").len(),
+        1,
+        "卸载时不再重复执行已注销的那条清理"
+    );
+    assert_eq!(harness.sink.messages_matching("cleanup early/a").len(), 1);
+    assert_eq!(
+        harness
+            .sink
+            .messages_matching("cleanup early/configure")
+            .len(),
+        1
+    );
+    // ⑤ 幂等：再卸一次，各条仍是 1 次。
+    dispose(&fiber);
+    assert_eq!(harness.sink.messages_matching("cleanup early/b").len(), 1);
+    assert_eq!(harness.sink.messages_matching("cleanup early/a").len(), 1);
+}
+
+/// major 2（评审返工）：激活失败时内核按 LIFO 回滚，**已登记的 guest 清理仍各跑一次**。
+///
+/// 修复前：`apply` 在返回 `Err` 之前就 `drop_store()`，内核随后回滚到 guest 清理时 `Store` 已经没了
+/// （拿 `wasm.stopped`），清理空跑 —— 这条用例会因此变红（`cleanup early/configure` 一条都没有）。
+#[test]
+fn activation_failure_rolls_back_guest_cleanups() {
+    let harness = Harness::new();
+    let factory = harness.load_early();
+    let fiber = harness.spawn_with(&factory, serde_json::json!({ "fail": true }));
+
+    assert_eq!(
+        fiber.state(),
+        FiberState::Failed,
+        "start 返回 Err → fiber Failed"
+    );
+    let error = fiber.error().expect("fiber.error() 可读");
+    assert_eq!(error.code.as_str(), "wasm.trap");
+    assert!(
+        error.message.contains("start failed on purpose"),
+        "消息带 guest 给的那句话：{}",
+        error.message
+    );
+
+    // 回滚：configure 阶段登记的那条 guest 清理各跑一次（不是 `wasm.stopped` 空跑）。
+    assert_eq!(
+        harness.sink.messages_matching("cleanup early/configure"),
+        vec!["early-dispose: cleanup early/configure".to_string()],
+        "激活失败的内核回滚要把已登记的 guest 清理跑掉（Store 不许提前丢）"
+    );
+    assert!(
+        harness.sink.messages_matching("wasm.stopped").is_empty(),
+        "回滚不该撞上 wasm.stopped（实际：{:?}）",
+        harness.sink.messages_matching("wasm.stopped")
+    );
+
+    // 账本停在 Failed、错误与 fiber 同一个；`start` 之后不再往下走。
+    let entry = harness
+        .host
+        .registry()
+        .find("early-dispose")
+        .expect("账本里有这一条");
+    assert_eq!(entry.phase, InstancePhase::Failed);
+    assert_eq!(
+        entry.error.as_ref().map(|error| error.code),
+        Some(error.code)
+    );
+    assert_eq!(
+        harness.sink.messages_matching("phase=Disposed").len(),
+        0,
+        "失败的那条不落 Disposed 转移日志（账本停在 Failed）"
+    );
+}
+
+/// major 3（评审返工）：账本每个转移在调 `transition` 的同一处打一条日志（§6.2 / API-38），
+/// 装载成功那条打 `limits` 不打 `capabilities`，卸载那条带清理条数（§10.2）。
+#[test]
+fn lifecycle_transitions_log_every_phase_and_the_load_and_unload_lines() {
+    let harness = Harness::new();
+    let fiber = harness.activate_hello();
+
+    // 只看这个适配器打的那些行（`name=…` 开头）；guest 自己的记录是 `hello: …`。
+    let ours = |harness: &Harness| -> Vec<String> {
+        harness
+            .sink
+            .messages()
+            .into_iter()
+            .filter(|line| line.starts_with("name=hello"))
+            .collect()
+    };
+
+    let active_lines = ours(&harness);
+    assert_eq!(
+        active_lines.len(),
+        4,
+        "激活期 3 条转移 + 1 条装载成功（实际：{active_lines:?}）"
+    );
+    for (line, phase) in active_lines
+        .iter()
+        .zip(["Configuring", "Starting", "Active"])
+    {
+        assert!(
+            line.starts_with(&format!("name=hello instance=1 phase={phase}")),
+            "每条转移一条日志、字段 name / instance / phase（第 {phase} 条：{line}）"
+        );
+    }
+    let loaded = active_lines.last().expect("装载成功那一条排在转移之后");
+    for needed in [
+        "version=0.1.0",
+        "artifact=",
+        "api=>=0.1.0 <0.2.0",
+        "limits=fuel=50000000",
+        "limits=",
+    ] {
+        assert!(
+            loaded.contains(needed),
+            "§10.2 的「装载成功」要带 {needed}：{loaded}"
+        );
+    }
+    assert!(
+        !loaded.contains("capabilities="),
+        "§10.2 的装载成功那条打 limits、不打 capabilities：{loaded}"
+    );
+
+    // 卸载：Stopping → Stopped → Disposed（带 effects=3，这条实例登记过三条 guest 清理）。
+    dispose(&fiber);
+    let lines = ours(&harness);
+    let unload: Vec<&String> = lines
+        .iter()
+        .filter(|line| {
+            line.contains("phase=Stopping")
+                || line.contains("phase=Stopped")
+                || line.contains("phase=Disposed")
+        })
+        .collect();
+    assert_eq!(unload.len(), 3, "卸载三条转移：{unload:?}");
+    assert!(unload[0].contains("phase=Stopping"), "{:?}", unload[0]);
+    assert!(unload[1].contains("phase=Stopped"), "{:?}", unload[1]);
+    assert!(
+        unload[2].contains("phase=Disposed") && unload[2].contains("effects=3"),
+        "§10.2 的「卸载」要带 name / instance / effects（清了几条）：{:?}",
+        unload[2]
+    );
+
+    // 全部走内核 Logger 门面（label = wasm:hello），不是直接写 stdout。
+    let facade = harness.sink.messages_from("wasm:hello");
+    assert!(
+        facade.iter().any(|line| line.contains("phase=Disposed")),
+        "转移日志走 <WasmConfig.label>:<插件名> 这条门面名"
+    );
+}
+
+/// minor 1 + minor 3（评审返工）：`wasi:*` 调用即 `wasm.trap`；**除 wasi 之外**没绑的 import 在
+/// `instantiate` 之前就被拒（不再被 trap stub 兜成「调用才 trap」）。
+#[test]
+fn wasi_calls_trap_and_unbound_host_imports_are_rejected_before_instantiate() {
+    // ① 调 `wasi:cli/exit` → 一次 trap（宿主一个 wasi 接口都不绑、只给它 trap stub）。
+    let harness = Harness::new();
+    let factory = harness
+        .load(
+            "wasi-caller",
+            WASI_MANIFEST,
+            "wasi.wasm",
+            WASI_EXIT_COMPONENT.as_bytes(),
+        )
+        .expect("wasi:* 的 import 放行（加载前只校验宿主接口 / 能力 / 动态接口）");
+    let fiber = harness.spawn(&factory);
+    assert_eq!(
+        fiber.state(),
+        FiberState::Failed,
+        "调 wasi 的 import 要 trap 成 fiber Failed"
+    );
+    let error = fiber.error().expect("fiber.error() 可读");
+    assert_eq!(
+        error.code.as_str(),
+        "wasm.trap",
+        "不授 WASI 的判据：真调用 → wasm.trap（实际消息：{}）",
+        error.message
+    );
+    assert!(
+        error.message.contains("wasi-caller") || error.message.contains("exit"),
+        "消息带插件名或入口：{}",
+        error.message
+    );
+
+    // ② 宿主认识但本期没绑的宿主接口（timers，T5 才绑）→ instantiate 之前拒，报 wasm.interface_missing。
+    let harness = Harness::new();
+    let factory = harness
+        .load(
+            "timers-caller",
+            TIMERS_MANIFEST,
+            "timers.wasm",
+            TIMERS_COMPONENT.as_bytes(),
+        )
+        .expect("加载前校验能过（timers 是宿主认识的接口、清单也声明了 timer 能力）");
+    let fiber = harness.spawn(&factory);
+    assert_eq!(fiber.state(), FiberState::Failed);
+    let error = fiber.error().expect("fiber.error() 可读");
+    assert_eq!(
+        error.code.as_str(),
+        "wasm.interface_missing",
+        "未绑的宿主 import 要在 instantiate 之前被预检拒（不是调用才 trap）：{}",
+        error.message
+    );
+    assert!(
+        error.message.contains("cordis:plugin/timers@0.1.0"),
+        "消息指出是哪个接口：{}",
+        error.message
+    );
 }

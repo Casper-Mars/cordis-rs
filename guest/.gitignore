@@ -3,3 +3,4 @@
 target/
 hello.wasm
 fail_configure.wasm
+early_dispose.wasm

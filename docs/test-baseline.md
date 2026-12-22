@@ -679,7 +679,7 @@ M4 的语义对拍编号 W-01–W-17 由 T1 落账本（`docs/parity.md`）、T1
 | AC5 依赖边界与构建面 | `guest_is_a_separate_workspace_skeleton`、`runtime_wasm_feature_is_off_by_default`（`crates/cordis-wasm/tests/host.rs`）；命令：`cargo tree -p cordis-wasm`（wasmtime 在）vs `-p cordis-core` / `-p cordis-loader` / 五个 `-p cordis-plugin-*` / `-p cordis-runtime`（默认）均无 wasmtime（0 处）；`bash scripts/check-deps.sh`（exit 0，PASS 15 / FAIL 0）；`cargo check -p cordis-runtime --features wasm`（exit 0）；`cargo test -p cordis-runtime --no-default-features`（exit 0）；`cargo check --manifest-path guest/Cargo.toml --workspace`（exit 0，独立 workspace 能编） | wasmtime 只在 `cordis-wasm`；`cordis-runtime` 的 `wasm` feature 默认关（默认 feature 表 = `std-fs` + `std-watch`）；`guest/` 独立 workspace（members `cordis-plugin-sdk` + `hello`）不进宿主 workspace、不依赖任何宿主 crate；门禁脚本未改（仍是 15 条） |
 | AC6 文档同批 + 回归 | `docs/embedding-contract.md` §2.12 的 API-35 – API-39（只追加、编号接续 API-34，标题 v1.11 与状态行同步）与本节；`cargo test --workspace`（exit 0） | 五条 API 段覆盖 `WasmHost` / `WasmResolver` / `WasmRegistry` / `WasmLimits` / `WasmConfig` 与引擎 / 校验 / 故障面；既有断言一条未改（`git diff` 只在 `Cargo.toml` / `Cargo.lock` / `crates/cordis-runtime/{Cargo.toml,src/lib.rs,src/wasm.rs}` / `crates/cordis-wasm/` / `guest/` / 两份文档之内） |
 
-**评审收口（2026-12-22，minor 1–5）的固定用例**：minor 1 `host_limiter_denies_table_growth_and_records_the_same_mark`（表超限也置 `Denied::Memory` → `wasm.limit_memory`，不再落 `wasm.trap`）；minor 2 `wasi_imports_are_interface_missing_not_dynamic_path_unsupported`（`wasi:*` → `wasm.interface_missing`，message 写 `WASI is not granted`，且不含 `dynamic path`）；minor 3 `manifest_entry_with_curdir_prefix_is_read_from_the_normalized_path`（`entry: ./hello.wasm` 读归一后的 `/plugins/hello/hello.wasm`，错误消息里也不带 `/./`）；minor 4 `wit_package_parses_with_wit_parser`（`wit-parser` 解析 `crates/cordis-wasm/wit/cordis-plugin.wit`：包名版本 / 八接口 / `after`、`every` 返回 `own<scheduled>` / `cancel` 接 `borrow<scheduled>` / `event-payload` 两分支 / `emit`、`configure`、`start` 的 `result<_, string>` / `on-event` 收 `event-payload`）；minor 5 `classify` 的注释写明两个边界，`classify_maps_traps_and_limiter_denials_to_the_four_faults` 补 `Trap::CannotEnterComponent`（实例化期 trap → `wasm.trap`）断言。minor 6（`subscribe` / `emit` 事件名不在宿主事件表 → `wasm.interface_missing`）Leader 定不改、只记账（§7.5 未钉，请 CTO 回填）。
+**评审收口（2026-12-22，minor 1–5）的固定用例**：minor 1 `host_limiter_denies_table_growth_and_records_the_same_mark`（表超限也置 `Denied::Memory` → `wasm.limit_memory`，不再落 `wasm.trap`）；minor 2 `wasi_imports_are_interface_missing_not_dynamic_path_unsupported`（`wasi:*` → `wasm.interface_missing`，message 写 `WASI is not granted`，且不含 `dynamic path`；**T4 已改名为 `wasi_imports_are_accepted_but_never_granted`** —— `wasi:*` 的 import 放宽成「放行但一个都不授」，判据见 §4.12.1 ①）；minor 3 `manifest_entry_with_curdir_prefix_is_read_from_the_normalized_path`（`entry: ./hello.wasm` 读归一后的 `/plugins/hello/hello.wasm`，错误消息里也不带 `/./`）；minor 4 `wit_package_parses_with_wit_parser`（`wit-parser` 解析 `crates/cordis-wasm/wit/cordis-plugin.wit`：包名版本 / 八接口 / `after`、`every` 返回 `own<scheduled>` / `cancel` 接 `borrow<scheduled>` / `event-payload` 两分支 / `emit`、`configure`、`start` 的 `result<_, string>` / `on-event` 收 `event-payload`）；minor 5 `classify` 的注释写明两个边界，`classify_maps_traps_and_limiter_denials_to_the_four_faults` 补 `Trap::CannotEnterComponent`（实例化期 trap → `wasm.trap`）断言。minor 6（`subscribe` / `emit` 事件名不在宿主事件表 → `wasm.interface_missing`）Leader 定不改、只记账（§7.5 未钉，请 CTO 回填）。
 
 ### 4.12 M4 / T4 的 Rust 落点（最小语义垂直切片；W-M4-01 / 04 / 10 / 12 与 W-03）
 
@@ -688,15 +688,18 @@ M4 的语义对拍编号 W-01–W-17 的缺项由 `scripts/check-wasm-parity-ite
 W-M4 编号）。用例落点：`crates/cordis-wasm/tests/adapter.rs`（集成，跑真组件）+ `crates/cordis-wasm/src/*.rs` 的
 `#[cfg(test)]`（单测）+ `guest/cordis-plugin-sdk/src/build.rs` 的 6 条 SDK 宿主侧单测。
 
-**被测件是真组件**：`guest/hello` 与 `guest/fail_configure` 按 `--target wasm32-wasip2` 编出来的 wasm。
-fixture 默认取仓库内 `crates/cordis-wasm/tests/fixtures/{hello,fail-configure}/`（提交进仓库的最小组件，`
-`scripts/build-guest-fixtures.sh` 重生成）；CI 用 `CORDIS_WASM_FIXTURE_DIR` 指到刚构建的产物。测试**不做运行期
+**被测件是真组件**：`guest/hello`、`guest/fail_configure`、`guest/early_dispose`（评审返工加的夹具）按
+`--target wasm32-wasip2` 编出来的 wasm。fixture 默认取仓库内
+`crates/cordis-wasm/tests/fixtures/{hello,fail-configure,early-dispose}/`（提交进仓库的最小组件，
+`scripts/build-guest-fixtures.sh` 重生成；体积 hello 100517 B / fail_configure 63642 B / early_dispose 69081 B）；
+CI 用 `CORDIS_WASM_FIXTURE_DIR` 指到刚构建的产物。测试**不做运行期
 文件系统调用**：fixture 经本 crate 的 `build.rs` 定成一个常量路径，再用 `include_bytes!` / `include_str!` 编译期
 进二进制（不变式 6：`std::fs` 只在 `crates/cordis-runtime/`，依赖边界门会扫 `crates/` 下的源码）。
 
-- 命令：`cargo test -p cordis-wasm`（本卡计数：36 条单测 + 6 条 `tests/adapter.rs` + 7 条 `tests/host.rs` +
-  15 条 `tests/resolver.rs` + 2 条 doctest = 66 条，全绿）；`cargo test -p cordis-plugin-sdk`（在 `guest/` 里，
-  6 条）；`cargo run -p cordis-runtime --features wasm --example wasm_host`（终端出现 `helloworld`）。
+- 命令：`cargo test -p cordis-wasm`（计数：36 条单测 + **10** 条 `tests/adapter.rs` + 7 条 `tests/host.rs` +
+  15 条 `tests/resolver.rs` + 2 条 doctest = **70** 条，全绿；其中 6 条 `adapter.rs` 是本卡主判据、4 条是评审
+  返工补的）；`cargo test -p cordis-plugin-sdk`（在 `guest/` 里，6 条）；
+  `cargo run -p cordis-runtime --features wasm --example wasm_host`（终端出现 `helloworld`）。
 - 缺项门：`bash scripts/check-wasm-parity-items.sh` → 本卡前「缺项 17」，本卡后「缺项 16」（W-14 的
   `w_m4_12_` 齐了；W-01 / W-03 / W-10 还要 `w_m4_11_` 那组 T10 的共享集用例，故仍缺）。
 - 既有断言一条未改：`cordis-core` / `cordis-loader` / 五个插件包的断言、脚本与 `Makefile` 一字未动；
@@ -728,7 +731,9 @@ fixture 默认取仓库内 `crates/cordis-wasm/tests/fixtures/{hello,fail-config
 - 受影响的既有用例（都在本卡的 crate 里）：`tests/resolver.rs` 的
   `wasi_imports_are_interface_missing_not_dynamic_path_unsupported` 改名为
   `wasi_imports_are_accepted_but_never_granted`（判「放行 + 不进动态路径 + 不要求能力」）；
-  `tests/adapter.rs` 的 `w_m4_12_` 不再断言「组件不 import wasi」（改判「日志走宿主接口」）。
+  `tests/adapter.rs` 的 `w_m4_12_` 不再断言「组件不 import wasi」（改判「日志走宿主接口」）；
+  「不授 WASI」的正面判据由`wasi_calls_trap_and_unbound_host_imports_are_rejected_before_instantiate` 的最小 WAT
+  组件钉住（调 `wasi:cli/exit` → `wasm.trap`）。
 - 需要回填的方案措辞：§7.5 的 `wasm.interface_missing` 那一行里「组件 import 了某个宿主接口」的 wasi 说法、
   D-M4-11 的实现口径。
 
@@ -760,9 +765,44 @@ fiber `Failed` + `wasm.interface_missing`。
 2. **激活失败后账本停在 `Failed`**（不随后续回滚转 `Disposed`）：§8.1 第 6 步要求
    「`fiber.error()` 与注册表里都是这个错」，所以 `wasm:instance` 的 disposer 丢 `Store` 时若发现账本
    已经 `Failed` 就不覆盖（正常卸载仍是 `Active → Stopping → Stopped → Disposed`）。
-3. **宿主 import 只绑 `logs` 与 `effects`**（`timers` / `events-in` 是 T5 / T7）：组件真 import 了它们而宿主
-   没绑，`instantiate` 会如实失败（不是静默跳过）；本期 SDK 的 build 助手对 `timer` 能力与非空
-   `subscribe` / `emit` 直接报错，不生成装不上的 world。
+3. **宿主 import 只绑 `logs` 与 `effects`**（`timers` / `events-in` 是 T5 / T7）：`instantiate` **之前**先预检
+   组件 import（`adapter::check_unbound_imports`）—— 只放行绑了的两个与 `wasi:*`，其余（本期就是 `timers` /
+   `events-in`）当场拒成 `wasm.interface_missing`（消息指出接口全名）。**只有 `wasi:*`** 走
+   `Linker::define_unknown_imports_as_traps` 的 trap stub，所以「没绑的宿主 import 会如实失败」这条成立
+   （评审 minor 1：改之前 trap stub 兜了所有未绑 import，等于把漏绑藏起来）。上游注记：`define_unknown_imports_as_traps`
+   是**调试用途**的 API（`Val` API 重、未优化时开销大），且**接 `own<T>` 的 import 会泄漏**（值到 `Store`
+   丢掉才析构）——T5 / T7 给 `timers` / `events-in` 真绑定时**别**拿它兜底。本期 SDK 的 build 助手对 `timer`
+   能力与非空 `subscribe` / `emit` 直接报错，不生成装不上的 world。
+4. **`wasi:*` 调用的判据**：宿主一个 wasi 接口都不绑（只给 trap stub），所以真调用即 `wasm.trap`。这条有最小
+   WAT 组件断言（`wasi_calls_trap_and_unbound_host_imports_are_rejected_before_instantiate`：组件在 `start` 里
+   调 `wasi:cli/exit` → fiber `Failed` + `wasm.trap`），不是「本期不可测」。
+5. **提前注销（`effects::dispose`）的语义**：把那条内核 effect 的 disposer **推到完成**（noop waker poll
+   `DisposerFuture` 到 `Ready`，与 `cordis-plugin-timer` 的 `drive_disposer` / `cordis-loader` 的 `poll_now`
+   同套路）→ effect 从内核 effect 树摘掉、guest 清理**真的跑一次**、卸载不再重复、重复调用空操作。
+   这次 `run-effect` 若发生在一次 guest 调用里（`Store` 已借出、同一实例不许重入），挂起到那次调用返回后
+   再跑（`InstanceSlot` 的 `pending_run_effects`，按挂起逆序 drain），不丢也不重入。
+6. **转移日志（§10.2 / API-38）**：账本每个转移在调 `transition` 的同一处打一条
+   `name=<插件> instance=<id> phase=<阶段>`（卸载那条多带 `effects=<清了几条 guest 清理>`）；装载成功一条
+   `name= version= artifact= api= limits=…`（**打 limits、不打 capabilities**）；装载 / 激活失败一条
+   `name= phase= code= message=`。全部走内核 `Logger` 门面（label = `wasm:<插件名>`），不直接写 stdout。
+
+#### 4.12.3 评审返工（第 2 轮）的固定用例
+
+三条 major 各有一条**能变红**的用例（把对应修复临时退回、跑这条会红；恢复后绿 —— 逐条实测过）：
+
+| 条目 | 用例 | 修复前会怎么红 |
+| --- | --- | --- |
+| major 1 `effects::dispose` 空操作 | `effects_dispose_runs_the_guest_cleanup_once` | 退回成 `drop(disposer.dispose())` 后：`cleanup early/b` 一条都没有（`left: []` vs `["early-dispose: cleanup early/b"]`），`early/b` 那条 effect 仍挂在这个 fiber 上 |
+| major 2 激活失败提前丢 `Store` | `activation_failure_rolls_back_guest_cleanups` | 把 `apply` 失败分支里的 `slot.drop_store()` 加回去后：`cleanup early/configure` 一条都没有（`left: []`），内核回滚对 guest 清理空跑 |
+| major 3 转移日志一条没打 | `lifecycle_transitions_log_every_phase_and_the_load_and_unload_lines` | 把 `log_transition` 的日志去掉后：`name=hello` 的行只剩 1 条（装载成功），断言 `left: 1` vs `right: 4` |
+| minor 1 + minor 3 wasi/未绑 import | `wasi_calls_trap_and_unbound_host_imports_are_rejected_before_instantiate` | ① 调 `wasi:cli/exit` → `wasm.trap`；② import `timers`（宿主认识但没绑）→ 在 `instantiate` 之前被拒成 `wasm.interface_missing`（trap stub 兜全的时候这条会变成「调用才 trap」） |
+
+其余 minor 的落点：minor 2 四个 limiter 常量已 `pub use`（`cordis_wasm::{TABLE_ELEMENTS, TABLES, MEMORIES, INSTANCES}`）；
+minor 4 见 §4.11 那一行的注；minor 5 写进 SDK 的 crate 文档与 `build.rs` 的 `rerun-if-changed`（契约正文也登记了）；
+minor 6 在 `InstanceSlot::drop_store` 里解环（`HostState.adapter = None` + 清 guest 清理表的 `Disposer`；**已知边界**：
+`Runtime` 未 `shutdown` 直接 drop 时内核 effect 一个都不跑，那条激活期强引用环会把实例留住 —— 与 hmr 的 worker 环
+同口径）；minor 7 写进 `WasmRegistry::live_count` 的注释（`Failed` 的实例 `Store` 已丢却仍算「活着」，T8 做
+`max_instances` 时别直接拿它当资源占用数）；minor 8 示例宿主的字段改名 `instances_after_shutdown`（取值与标签同名）。
 
 ## 5. Schema / CLI / App-Boot 辅助基线（参考）
 

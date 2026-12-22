@@ -22,6 +22,17 @@
 //!   卸载时宿主逐条回调 `callbacks::run-effect`，各跑一次（顺序由内核 LIFO 决定 = 逆注册序）；
 //! - **能力没声明就明确报错**（不静默丢弃）：[`Bridge`] 的默认实现在被用到时 panic，报出缺哪项能力。
 //!
+//! ## 两处已知耦合 / 边界（评审已记账，别踩）
+//!
+//! 1. **契约正文是 `include_str!` 进来的**：[`build`] 模块直接读
+//!    `crates/cordis-wasm/wit/cordis-plugin.wit`（宿主 workspace 里的那份 == 契约的唯一正文）。
+//!    所以 **`guest/` 这个「独立 workspace」在仓库树之外单独编不了**（少了那份 WIT 就编不过）——
+//!    独立指的是「不在宿主 workspace 的 members 里、有自己的一套构建与 lock」，不是「能整个搬走」。
+//!    要不要把契约正文复制进 `guest/` 由后续工单定（复制就是两份事实源，本期选同源一份）。
+//! 2. **清理闭包只在两个地方跑**：宿主卸载时回调 `callbacks::run-effect`、或作者自己调
+//!    [`EffectHandle::dispose`]；两条都以宿主那条内核 effect 的 disposer 为入口（方案 §5.6），所以
+//!    「跑几次」永远由内核那条 effect 决定（恰好一次），SDK 这边不重复计数。
+//!
 //! ## 例子（hello 的全貌）
 //!
 //! ```ignore
@@ -123,7 +134,8 @@ impl Ctx {
     /// 登记一条清理（方案 §5.6 / §7.4）：1:1 换成宿主的一条内核 effect。
     ///
     /// 卸载时宿主按内核 LIFO（= 逆注册序）回调本闭包，**每条恰好一次**。返回的
-    /// [`EffectHandle`] 可以提前 [`EffectHandle::dispose`] 掉（幂等）；丢掉它不会提前注销。
+    /// [`EffectHandle`] 可以提前 [`EffectHandle::dispose`] 掉（它会立刻把这条清理跑一次并注销，
+    /// 幂等）；丢掉句柄不会提前注销（闭包留到卸载时跑）。
     pub fn effect(&self, label: &str, cleanup: impl FnOnce() + 'static) -> EffectHandle {
         let handle = bridge().effect_register(label);
         CLEANUPS.with(|cleanups| {
@@ -188,18 +200,15 @@ impl EffectHandle {
 
     /// 提前注销这条清理（幂等：重复注销 / 注销后再卸载都无副作用）。
     ///
-    /// 注销后宿主不会再回调本闭包；闭包本身在 guest 侧一并丢掉。
+    /// **清理在这里就跑掉一次**，不是「丢掉不跑」：宿主收到 `effects::dispose(handle)` 后把那条内核
+    /// effect 推到完成（方案 §5.6：disposer 里调 guest 的 `callbacks::run-effect`），于是本闭包被回调
+    /// 一次并摘表；卸载时内核那条 effect 已经不在，不会重复跑。第二次 `dispose` 宿主那边已经没有这个
+    /// 句柄，空操作。
+    ///
+    /// 注意：宿主可能把这次回调**推迟到当前 guest 调用返回之后**再跑（同一实例不许重入，§1.3.2）——
+    /// 也就是 `dispose()` 返回时闭包可能还没执行，但保证恰好执行一次。
     pub fn dispose(self) {
-        let removed = CLEANUPS.with(|cleanups| {
-            cleanups
-                .borrow_mut()
-                .get_mut(self.handle as usize)
-                .and_then(Option::take)
-                .is_some()
-        });
-        if removed {
-            bridge().effect_dispose(self.handle);
-        }
+        bridge().effect_dispose(self.handle);
     }
 }
 

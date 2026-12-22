@@ -8,6 +8,7 @@ members = [
     "cordis-plugin-sdk",
     "hello",
     "fail_configure",
+    "early_dispose",
 ]
 
 # 产物进仓库的两个 fixture（crates/cordis-wasm/tests/fixtures/）之前先在这一档编：

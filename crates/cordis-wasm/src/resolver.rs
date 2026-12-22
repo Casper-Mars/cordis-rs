@@ -135,7 +135,8 @@ impl WasmResolver {
         let component = Component::new(self.host.engine(), &bytes).map_err(|error| {
             CordisError::new(
                 ErrorCode::WasmArtifact,
-                format!("{component_display}: not a valid wasm component: {error}"),
+                // `{error:#}`：把 wasmtime 的 cause 链一起带上（§7.5 要求「wasmtime 的解析错误摘要」）。
+                format!("{component_display}: not a valid wasm component: {error:#}"),
             )
         })?;
 

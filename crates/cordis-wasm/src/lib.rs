@@ -99,6 +99,7 @@ pub use config::{WasmConfig, DEFAULT_LABEL};
 pub use contract::{Contract, ContractBuilder};
 pub use engine::{
     build_engine, build_linker, build_store, engine_config, reset_budgets, HostLimits, HostState,
+    INSTANCES, MEMORIES, TABLES, TABLE_ELEMENTS,
 };
 pub use event::HostEvent;
 pub use factory::WasmPluginFactory;
