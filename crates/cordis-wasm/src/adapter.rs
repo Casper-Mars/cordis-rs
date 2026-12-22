@@ -643,6 +643,13 @@ fn bind_service_imports(
 /// - 表里有 → 造 `GuestCall`，调绑定的 `provide`（`ctx.provide`；同名冲突原样回
 ///   `lifecycle.service_conflict`）；
 /// - 表里没有 → `wasm.interface_missing`（宿主不认识的服务接口归 T6 的动态桥，本卡不做）。
+///
+/// **失败时机与后果（评审 minor 6，记账）**：这一拒发生在 `start` 成功之后（登记服务这一步），
+/// 所以 **`start` 的副作用已经跑过**；又因为 `wasm:stop` 还没登记（它在本函数之后注册，见
+/// [WasmPlugin::run_activation] 第 ⑥ 步），内核 LIFO 回滚时**不会调 guest 的 `stop`**。回滚会跑的
+/// 是：`wasm:instance`（丢 `Store`、账本到 `Failed` 不覆盖成 `Disposed`）与 `start` 里已经登记过的
+/// guest 清理（各一次）。要「加载前就拒」得等 T6 的动态桥口径（本卡不提前收紧，见
+/// `docs/test-baseline.md` §4.13.2 第 9 条）。
 fn register_services(
     ctx: &Context,
     slot: &Rc<InstanceSlot>,
@@ -1108,7 +1115,12 @@ impl AdapterCtx {
 
     /// `timers::after` / `timers::every`：经 `TimerPort` 排一次，返回本实例的定时器句柄
     /// （= `after` / `every` 的调用序号，也是传给 guest `callbacks::on-timer` 的那个数）。
-    fn schedule_timer(&self, periodic: bool, delay_ms: u64) -> Result<u32, CordisError> {
+    ///
+    /// **句柄计数器只在端口排期成功之后 +1（评审 minor 4）**：`TimerPort::after` / `every` 失败时
+    /// 不消耗句柄、也不写 `timers` 表（不留「宿主没有 job」的半条记录）。注意 guest SDK 是先写
+    /// 回调表、再调宿主 import 的，所以端口失败那次 guest 侧已经占了一个号 —— 但那次调用会以
+    /// wasmtime 错误回到 guest（trap、实例落 `Failed`），不会带着错位的计数器继续跑。
+    fn schedule_timer(self: &Rc<Self>, periodic: bool, delay_ms: u64) -> Result<u32, CordisError> {
         let port = self.contract.timer_port().ok_or_else(|| {
             CordisError::new(
                 ErrorCode::WasmInterfaceMissing,
@@ -1119,16 +1131,14 @@ impl AdapterCtx {
             )
         })?;
         let handle = self.next_timer.get();
-        self.next_timer.set(handle + 1);
-        let slot = self.slot.clone();
-        let plugin = self.plugin.clone();
-        let logger = self.logger.clone();
-        let fire: Rc<dyn Fn()> = Rc::new(move || fire_timer(&slot, handle, &plugin, &logger));
+        let adapter = Rc::downgrade(self);
+        let fire: Rc<dyn Fn()> = Rc::new(move || fire_timer(&adapter, handle));
         let job = if periodic {
             port.every(&self.ctx, delay_ms, fire)?
         } else {
             port.after(&self.ctx, delay_ms, fire)?
         };
+        self.next_timer.set(handle + 1);
         self.timers.borrow_mut().insert(handle, job);
         Ok(handle)
     }
@@ -1205,20 +1215,40 @@ struct TimerJob;
 
 /// 宿主定时器到点：调 guest 的 `callbacks::on-timer(handle)`。
 ///
-/// 实例已经不在了 / 已经停了（`wasm.stopped`）就静默丢；别的错记一条（不打断定时驱动）。
-fn fire_timer(slot: &Weak<InstanceSlot>, handle: u32, plugin: &str, logger: &Logger) {
-    let Some(slot) = slot.upgrade() else {
+/// **故障口径（评审 major 1）**：
+///
+/// - 实例已经不在了 / 已经停了（`wasm.stopped`）就静默丢（卸载时定时器 effect 已经随 fiber 取消，
+///   这条只是竞态兜底）；
+/// - **别的错（`wasm.trap` / `wasm.limit_*`）= 实例已经故障**：记一条 error，并且**把该 handle 从
+///   本实例的定时器表摘掉、取消 `TimerPort` 上那条调度**（[AdapterCtx::cancel_timer]，幂等）——
+///   不再每个周期往一个已经故障的实例里再打进去（尤其是 `every`：guest 的周期回调 trap 一次之后
+///   宿主要自己停掉它，否则周期会无限重试同一个句柄；guest SDK 侧同一次 trap 也会把那句柄的回调
+///   条目摘掉，不再放回）。
+/// - **现状口径**：service 调用 / `on-timer` 的 trap **本卡只记日志、不把提供方 fiber 转 `Failed`**
+///   （方案 §8.8 的「运行期回调 trap → 实例 Failed」由 T8 接 §8.5；见
+///   `docs/test-baseline.md` §4.13.2 第 8 条）。服务调用那边消费方拿到的是 `Err(String)`，不级联。
+fn fire_timer(adapter: &Weak<AdapterCtx>, handle: u32) {
+    let Some(adapter) = adapter.upgrade() else {
         return;
     };
-    if let Err(error) = slot.call_timer(handle) {
-        if error.code != ErrorCode::WasmStopped {
-            logger.error(format!(
-                "name={plugin} timer={handle} code={} message={}",
-                error.code.as_str(),
-                error.message
-            ));
-        }
+    let Some(slot) = adapter.slot.upgrade() else {
+        return;
+    };
+    let Err(error) = slot.call_timer(handle) else {
+        return;
+    };
+    if error.code == ErrorCode::WasmStopped {
+        return;
     }
+    adapter.logger.error(format!(
+        "name={} timer={handle} code={} message={}",
+        adapter.plugin,
+        error.code.as_str(),
+        error.message
+    ));
+    // 最小防御：句柄摘表 + 调度取消（幂等；从定时器自己的回调里调也安全 —— TimerService 在回调
+    // 返回后会看表项还在不在，被 dispose 掉就不排下一 tick）。
+    adapter.cancel_timer(handle);
 }
 
 /// 绑宿主 import（§5.6）：`logs` 四级走内核 `Logger`；`timers` 的 after / every / cancel 走注入的

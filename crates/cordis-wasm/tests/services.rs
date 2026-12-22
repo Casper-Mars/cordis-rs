@@ -6,7 +6,9 @@
 //! | `w_m4_02_service_imports_drive_inject_and_converge_on_provider_unload` | AC2（W-02 / W-05） | 组件 import 的服务接口进 `Inject`（不看清单）：缺依赖 fiber `Pending`、就绪后自动激活；提供方卸掉 → 依赖方收敛、重搭提供方后重激活且服务调用照常 |
 //! | `w_m4_02_duplicate_provide_reports_service_conflict` | AC3（W-04） | 同名（同一个接口全名）再 provide → `lifecycle.service_conflict`，第二个提供方 fiber `Failed`，第一个仍可用 |
 //! | `typed_service_binding_table_is_part_of_the_contract` | AC5（W-12） | 宿主绑定表（`ContractBuilder::service` / `Contract::service_binding`）能查、未知接口回 `None`；服务接口 WIT 的每个函数都返回 `result<_, string>` |
-//! | `unknown_service_export_and_import_are_rejected_as_interface_missing` | AC5 边界（T6 的动态桥不在本卡） | 不在绑定表里的 service export / import 在激活期拒成 `wasm.interface_missing`（消息指向 T6） |
+//! | `unknown_service_export_and_import_are_rejected_as_interface_missing` | AC5 边界（T6 的动态桥不在本卡） | 不在绑定表里的 service export 在激活期拒成 `wasm.interface_missing`（消息指向 T6）；不在表里的 service import 只有在「有人按这个接口全名提供了值」时才在激活期预检被拒成 `wasm.interface_missing` |
+//! | `service_import_outside_binding_table_stays_pending_without_provider` | AC5 边界（major 3 口径） | 表里没有的 service import、又没人提供 → fiber `Pending`、`fiber.error()` 为 `None`（与原生 `inject` 同口径；`wasm.interface_missing` 一次都不出现） |
+//! | `service_provided_by_non_proxy_value_is_wasm_interface_mismatch` | AC5 边界（major 3 补的用例） | 绑定表认识这个接口、同名服务的值却不是绑定表认识的代理（`provide_named` 塞 `u32`）→ 激活期反向 downcast 失败 → `wasm.interface_mismatch` |
 //!
 //! 被测的是真组件：`guest/greeter_provider`（export `cordis:plugin-services/greeter@0.1.0`）与
 //! `guest/greeter_consumer`（import 同一个接口）按 wasm32-wasip2 编出来的 wasm，fixture 取
@@ -517,6 +519,70 @@ fn unknown_service_export_and_import_are_rejected_as_interface_missing() {
     assert!(
         error.message.contains(GREETER) && error.message.contains("T6"),
         "消息指出接口全名与落点：{}",
+        error.message
+    );
+}
+
+/// 评审 major 3（Leader 裁定 (a) 的口径）：表里没有的服务接口 import —— **没有提供方时按缺失依赖
+/// 停在 `Pending`（与原生 `inject` 同口径）**，`fiber.error()` 是 `None`，`wasm.interface_missing`
+/// 一次都不会出现（它要等「有人按这个接口全名提供了值」才在激活期预检里出现，见下一条）。
+#[test]
+fn service_import_outside_binding_table_stays_pending_without_provider() {
+    let harness = Harness::without_bindings();
+    let consumer_factory = harness.load_consumer();
+    let consumer = consumer_factory
+        .spawn(&harness.root, Value::Null)
+        .expect("spawn greeter-consumer");
+    let _ = block_on(consumer.await_settled());
+    assert_eq!(
+        consumer.state(),
+        FiberState::Pending,
+        "表里没有的服务接口 import、又没人提供 → 停在 Pending（与原生 inject 同口径）"
+    );
+    assert_eq!(
+        consumer.error(),
+        None,
+        "Pending 不是失败：fiber.error() 为 None"
+    );
+    let names: Vec<String> = consumer.inject().names().map(str::to_owned).collect();
+    assert_eq!(
+        names,
+        vec![GREETER.to_string()],
+        "依赖仍由组件 import 推导（表里有没有绑定都不影响 inject）"
+    );
+    assert_eq!(
+        harness.sink.messages_matching("consumer greet="),
+        Vec::<String>::new(),
+        "Pending 期间不进 apply"
+    );
+}
+
+/// 评审 major 3 的第四条：**`wasm.interface_mismatch` 的正面用例**（仓库里此前一条都没有）——
+/// 绑定表认识这个接口（类型化路径），可是内核里同名服务的值不是绑定表认识的类型化代理（这里用
+/// `provide_named` 塞了一个 `u32`）：激活期反向 downcast 失败 → `wasm.interface_mismatch`。
+#[test]
+fn service_provided_by_non_proxy_value_is_wasm_interface_mismatch() {
+    let harness = Harness::with_greeter();
+    let _disposer = harness
+        .root
+        .provide_named(GREETER, Rc::new(0u32))
+        .expect("provide a non-proxy value under the interface name");
+    let consumer = harness.spawn(&harness.load_consumer());
+    assert_eq!(
+        consumer.state(),
+        FiberState::Failed,
+        "绑定表认识但值不是代理 → 激活失败"
+    );
+    let error = consumer.error().expect("fiber.error() 可读");
+    assert_eq!(
+        error.code.as_str(),
+        "wasm.interface_mismatch",
+        "反向 downcast 失败归 wasm.interface_mismatch：{}",
+        error.message
+    );
+    assert!(
+        error.message.contains(GREETER),
+        "消息带接口全名：{}",
         error.message
     );
 }

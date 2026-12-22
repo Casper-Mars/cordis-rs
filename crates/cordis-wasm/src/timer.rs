@@ -64,13 +64,19 @@ impl TimerServicePort {
     /// 还挂着（未触发、未取消、未随 fiber 释放）的调度数。
     ///
     /// 「卸载后宿主侧还挂着的定时器计数为 0」这条判据就看它（`TimerService::ledger().pending` 是同一
-    /// 口径的服务侧读数）。
+    /// 口径的服务侧读数）。读之前顺手清掉已经 disposed 的条目（评审 minor 3）。
     pub fn pending(&self) -> usize {
+        self.prune_disposed();
+        self.jobs.borrow().len()
+    }
+
+    /// 把已经 disposed 的 job 条目从表里摘掉（评审 minor 3）：单次 `after` 到点后、或者实例卸载 /
+    /// 随 fiber 释放后，`Scheduled` 会变 disposed 而 `cancel` 不会被调用 —— 表项留着就是长跑宿主的
+    /// 单调增长。`cancel` 自己会显式摘表，这里给「没有 cancel 的到点 / 释放」兜底。
+    fn prune_disposed(&self) {
         self.jobs
-            .borrow()
-            .values()
-            .filter(|scheduled| !scheduled.is_disposed())
-            .count()
+            .borrow_mut()
+            .retain(|_, scheduled| !scheduled.is_disposed());
     }
 
     fn alloc_job(&self) -> u64 {
@@ -82,6 +88,8 @@ impl TimerServicePort {
 
 impl TimerPort for TimerServicePort {
     fn after(&self, ctx: &Context, delay_ms: u64, fire: Rc<dyn Fn()>) -> Result<u64, CordisError> {
+        // 排新的之前顺手清掉已 disposed 的（不靠 pending() 被调过）。
+        self.prune_disposed();
         let scheduled = self.service.timeout(ctx, move || fire(), delay_ms)?;
         let job = self.alloc_job();
         self.jobs.borrow_mut().insert(job, scheduled);
@@ -89,6 +97,7 @@ impl TimerPort for TimerServicePort {
     }
 
     fn every(&self, ctx: &Context, period_ms: u64, fire: Rc<dyn Fn()>) -> Result<u64, CordisError> {
+        self.prune_disposed();
         let scheduled = self
             .service
             .interval_callback(ctx, move || fire(), period_ms)?;

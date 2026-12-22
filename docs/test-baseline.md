@@ -765,7 +765,7 @@ fiber `Failed` + `wasm.interface_missing`。
 2. **激活失败后账本停在 `Failed`**（不随后续回滚转 `Disposed`）：§8.1 第 6 步要求
    「`fiber.error()` 与注册表里都是这个错」，所以 `wasm:instance` 的 disposer 丢 `Store` 时若发现账本
    已经 `Failed` 就不覆盖（正常卸载仍是 `Active → Stopping → Stopped → Disposed`）。
-3. **宿主 import 只绑 `logs` 与 `effects`**（`timers` / `events-in` 是 T5 / T7）：`instantiate` **之前**先预检
+3. **宿主 import 只绑 `logs` 与 `effects`**（`timers` / `events-in` 是 T5 / T7；**T5 起 `timers` 已绑上，这条「未绑宿主 import」的最小失败用例改指 `events-in`，见 §4.13.1 ①**）：`instantiate` **之前**先预检
    组件 import（`adapter::check_unbound_imports`）—— 只放行绑了的两个与 `wasi:*`，其余（本期就是 `timers` /
    `events-in`）当场拒成 `wasm.interface_missing`（消息指出接口全名）。**只有 `wasi:*`** 走
    `Linker::define_unknown_imports_as_traps` 的 trap stub，所以「没绑的宿主 import 会如实失败」这条成立
@@ -832,14 +832,16 @@ build 单测由 6 条涨到 8 条（加 `service_packages_are_nested_and_wired_i
 `guest/greeter_consumer`（import 同一个接口，`start` 里调 `greet` / `calls`）、`guest/timer_guest`
 （`capabilities: [log, timer]`，`Ctx::timer()` 的 after / every / cancel），按 `--target wasm32-wasip2` 编出来
 的 wasm；fixture 取 `crates/cordis-wasm/tests/fixtures/{greeter-provider,greeter-consumer,timer-guest}/`
-（`scripts/build-guest-fixtures.sh` 重生成；体积 greeter_provider 102478 B / greeter_consumer 102145 B /
-timer_guest 103319 B；hello / fail_configure / early_dispose 因 SDK 改版同批重生成：102179 / 65775 / 70824 B）。
+（`scripts/build-guest-fixtures.sh` 重生成；体积 greeter_provider 102700 B / greeter_consumer 102366 B /
+timer_guest 106552 B；hello / fail_configure / early_dispose 因 SDK 改版同批重生成：102325 / 65988 / 70970 B；
+`timer_guest` 支持可选配置 `{"trap_every": true}`（只排一条回调里 panic 的周期定时器，给评审 major 1 的用例用））。
 测试不做运行期文件系统调用（fixture 仍经本 crate 的 `build.rs` 定成一个常量路径 + `include_bytes!`）。
 
 - 命令：`cargo test -p cordis-wasm`（计数：36 条单测 + **11** 条 `tests/adapter.rs` + 7 条 `tests/host.rs` +
-  15 条 `tests/resolver.rs` + **5** 条 `tests/services.rs` + **2** 条 `tests/timers.rs` + 2 条 doctest
-  = **78** 条全过；2 条 doctest 是示例代码块（`ignore`），既有 2 条 doctest 照过）；
-  `cd guest && cargo test -p cordis-plugin-sdk` → 8 条全过；`cargo run -p cordis-runtime --features wasm
+  15 条 `tests/resolver.rs` + **7** 条 `tests/services.rs` + **3** 条 `tests/timers.rs` + 2 条 doctest
+  = **81** 条全过；2 条 doctest 是示例代码块（`ignore`），既有 2 条 doctest 照过）；
+  `cd guest && cargo test -p cordis-plugin-sdk` → **9** 条全过（8 条 build 单测 + 1 条 `tests::trapped_timer_callback_is_not_put_back_in_the_table`）；
+  `cargo run -p cordis-runtime --features wasm
   --example wasm_host` → 终端出现 `helloworld` / `phase stop` / `cleanup c/b/a`，退出 0（示例宿主按 §6.4
   装上 `TimerPlugin`（`TokioTimerDriver`）并把 `TimerServicePort` 注入 `Contract`）。
 - 缺项门：`bash scripts/check-wasm-parity-items.sh` → 本卡前「缺项 16」，本卡后「**缺项 14**」
@@ -855,10 +857,10 @@ timer_guest 103319 B；hello / fail_configure / early_dispose 因 SDK 改版同�
 | AC1 类型化服务两条消费者路径（AC-02 第一条 / W-M4-02 第一半） | `w_m4_02_typed_service_reaches_native_and_guest_consumers`（`crates/cordis-wasm/tests/services.rs`） | 宿主绑定表（`bind_service!` 生成 `GREETER_BINDING`）在契约里；提供方 `start` 成功后 `ctx.provide` 登记类型化代理 `GreeterProxy`。**原生消费者**：`root.get(&ServiceKey::<GreeterProxy>::new(GreeterProxy::SERVICE_NAME))` 拿到代理，`greet("host")` → `Ok("hello host")`、`calls()` → `Ok(1)`，再调一次 → `Ok("hello host2")` / `Ok(2)`；**另一个 guest 消费者**（`greeter_consumer` 用 import）`start` 里调通，日志 `consumer greet=hello guest` / `consumer calls=3`；两侧共享同一份提供方状态（提供方日志 `greet #1 host` / `#2 host2` / `#3 guest`）；卸载提供方后 `root.get` 为 `None` |
 | AC2 依赖推导与收敛（W-02 / W-05） | `w_m4_02_service_imports_drive_inject_and_converge_on_provider_unload` | 先装消费方：组件 import 的服务接口进 `consumer.inject().names()`（`["cordis:plugin-services/greeter@0.1.0"]`，清单没写 requires）→ fiber `Pending`（`start` 没跑）；装提供方后**不重新 spawn** 消费方自动激活（`Active`，日志 `consumer greet=hello guest`）；卸掉提供方 → 消费方收敛回 `Pending`、`effects()` 清空、`root.service(接口全名)` 为 `None`；重新装提供方（新实例）→ 消费方重激活、`start` 再跑一次（第二条 `consumer greet=hello guest`）、服务调用照常且计数从新实例的 1 开始 |
 | AC3 同名冲突（W-04） | `w_m4_02_duplicate_provide_reports_service_conflict` | 第二个提供方 export 同一个接口 → 激活期 `ctx.provide` 冲突 → fiber `Failed`，`fiber.error().code == "lifecycle.service_conflict"`、消息含接口全名；第一个提供方与它的代理不受影响（`greet("still")` → `Ok("hello still")`、`calls()` → `Ok(1)`） |
-| AC4 定时器（W-13 / W-M4-05） | `w_m4_05_guest_timer_fires_on_the_clock_and_cancel_is_idempotent`、`w_m4_05_unloading_the_guest_leaves_zero_pending_timers`（`crates/cordis-wasm/tests/timers.rs`） | 宿主装 `TimerPlugin` + **手控时钟** `ManualClock`，把 `TimerServicePort`（用 M3 的 `TimerService` 实现 `TimerPort`）注入 `Contract`。`timer_guest` 排四条：`after(100)` 到点（`clock.advance(100)`）触发 guest `callbacks::on-timer` → 日志 `timer-guest: timer fired after100` **恰好一次**；`every(200)` 在 200ms / 400ms 各 tick 一次；`after(50)` 连续 `cancel()` 两次（幂等）后到点**不**触发（`clock.pending()` 激活后是 3：100 + 200 周期 + 10_000）；卸载后 `TimerService::ledger().pending == 0`、`TimerServicePort::pending() == 0`、`ManualClock::pending() == 0`，再推进 20_000ms 没有任何回调（没有 `timer tick` / `long timer fired`） |
-| AC5 形态替换（W-12）与边界 | `typed_service_binding_table_is_part_of_the_contract`、`unknown_service_export_and_import_are_rejected_as_interface_missing`；`guest/cordis-plugin-sdk/src/build.rs` 的 `service_functions_without_string_error_channel_are_rejected` | `Contract::service_binding(接口全名)` 查到那一行、未知接口回 `None`、空契约 0 行；`guest/wit/greeter.wit` 用 `wit-parser` 真解析：包 `cordis:plugin-services@0.1.0`、接口 `greeter` 两个函数 `greet` / `calls`，**每个函数的返回都是 `result<_, string>`**（错误通道 string）；SDK 侧生成期同一个约定（没有 `result<_, string>` 的签名在 `ServiceSet` 校验里直接拒）；宿主不认识的服务接口不在本卡（T6 的动态桥）：不在绑定表里的 service export 在 `start` 后登记时拒 `wasm.interface_missing`（消息含接口全名与「T6」），service import 在 `instantiate` 前预检拒 `wasm.interface_missing`（即便内核里有人按那个名字提供了非代理解） |
+| AC4 定时器（W-13 / W-M4-05） | `w_m4_05_guest_timer_fires_on_the_clock_and_cancel_is_idempotent`、`w_m4_05_unloading_the_guest_leaves_zero_pending_timers`、`w_m4_05_trapped_timer_callback_is_dropped_and_cancelled`（`crates/cordis-wasm/tests/timers.rs`） | 宿主装 `TimerPlugin` + **手控时钟** `ManualClock`，把 `TimerServicePort`（用 M3 的 `TimerService` 实现 `TimerPort`）注入 `Contract`。`timer_guest` 排四条：`after(100)` 到点（`clock.advance(100)`）触发 guest `callbacks::on-timer` → 日志 `timer-guest: timer fired after100` **恰好一次**；`every(200)` 在 200ms / 400ms 各 tick 一次；`after(50)` 连续 `cancel()` 两次（幂等）后到点**不**触发（`clock.pending()` 激活后是 3：100 + 200 周期 + 10_000）；卸载后 `TimerService::ledger().pending == 0`、`TimerServicePort::pending() == 0`、`ManualClock::pending() == 0`，再推进 20_000ms 没有任何回调（没有 `timer tick` / `long timer fired`）。**故障路径（评审 major 1）**：`{"trap_every": true}` 让周期回调 trap 一次 → 宿主记一条 `name=timer-guest timer=0 code=wasm.trap` 的 error、把 handle 摘表 + 取消调度（`clock.pending() == 0`、`ledger().pending == 0`、`port.pending() == 0`），再推进 1000ms 也只有那一条 error（不再每周期重打） |
+| AC5 形态替换（W-12）与边界 | `typed_service_binding_table_is_part_of_the_contract`、`unknown_service_export_and_import_are_rejected_as_interface_missing`、`service_import_outside_binding_table_stays_pending_without_provider`、`service_provided_by_non_proxy_value_is_wasm_interface_mismatch`；`guest/cordis-plugin-sdk/src/build.rs` 的 `service_functions_without_string_error_channel_are_rejected` | `Contract::service_binding(接口全名)` 查到那一行、未知接口回 `None`、空契约 0 行；`guest/wit/greeter.wit` 用 `wit-parser` 真解析：包 `cordis:plugin-services@0.1.0`、接口 `greeter` 两个函数 `greet` / `calls`，**每个函数的返回都是 `result<_, string>`**（错误通道 string）；SDK 侧生成期同一个约定（没有 `result<_, string>` 的签名在 `ServiceSet` 校验里直接拒）；宿主不认识的服务接口不在本卡（T6 的动态桥）：不在绑定表里的 service export 在 `start` 后登记时拒 `wasm.interface_missing`（消息含接口全名与「T6」）；不在表里的 service import **无提供方时停在 `Pending` 且 `fiber.error()` 为 `None`**（与原生 `inject` 同口径），**有人按那个接口全名提供了值（非代理）才在 `instantiate` 前预检拒 `wasm.interface_missing`**；绑定表认识、但同名服务的值不是绑定表认识的代理 → 激活期反向 downcast 失败 `wasm.interface_mismatch` |
 | AC6 文档同批与账本 | 本节；`docs/embedding-contract.md` §2.14（API-44 – API-46，含 `TimerPort` 的宿主实现 `TimerServicePort` 一行）；`docs/embedding-contract.md` §0 只追加一条；§6 变更记录 v1.13 | W-M4-02 / W-M4-05 的用例落点在本节；`TimerPort` 一行已追加（只追加、不重排既有条目）；缺项门 16 → 14；用例名只落 `w_m4_02_` / `w_m4_05_` |
-| AC7 回归与门禁 | `cargo test --workspace`、`cargo test -p cordis-wasm`、`cd guest && cargo test -p cordis-plugin-sdk`、`bash scripts/check-deps.sh`、`cargo fmt --check` / `clippy` / `doc` | 退出码全 0（`check-deps.sh` PASS 15 / FAIL 0）；既有断言只改 §4.13.1 登记的两处口径（`adapter.rs` 的未绑 import 示例 `timers` → `events-in`、SDK build 单测「timer 不支持」→「timer 支持」），其余一字未改 |
+| AC7 回归与门禁 | `cargo test --workspace`、`cargo test -p cordis-wasm`、`cd guest && cargo test -p cordis-plugin-sdk`、`bash scripts/check-deps.sh`、`cargo fmt --check` / `clippy` / `doc` | 退出码全 0（`check-deps.sh` PASS 15 / FAIL 0）；既有断言只改 §4.13.1 登记的两处口径（`adapter.rs` 的未绑 import 示例 `timers` → `events-in`、SDK build 单测「timer 不支持」→「timer 支持」），其余一字未改；第 2 轮评审返工只加用例 / 改文档 / 加防御（不动既有断言），见 §4.13.3 |
 
 #### 4.13.1 两处口径变更（T5 落地时由 AC 直接要求；请 Leader / CTO 确认）
 
@@ -888,7 +890,7 @@ timer_guest 103319 B；hello / fail_configure / early_dispose 因 SDK 改版同�
   wit-bindgen 默认只给「world 所在包」的 import 生成绑定；不加这个选项 `cordis::plugin_services` 不生成）。
 - 需要回填的方案措辞：§7.4 / §5.6 的「timers 是 T5 的事」已成立，无口径分歧。
 
-#### 4.13.2 七处实现口径（方案没写死，本卡定的，请评审看）
+#### 4.13.2 九处实现口径（方案没写死，本卡定的，请评审看）
 
 1. **服务接口绑定表是 `Contract` 的一部分**（`ServiceBinding { name, provide, bind_import, accepts }`，
    `ContractBuilder::service(s)` 登记，`Contract::service_binding(name)` 查）：表在宿主构建期由
@@ -906,16 +908,64 @@ timer_guest 103319 B；hello / fail_configure / early_dispose 因 SDK 改版同�
 5. **代理调用的错误通道**：`GuestCall::call` 把一切失败（提供方没了 / trap / 重入被拒）变成 `Err(String)`
    （消息含提供方插件名），代理方法原样返回给调用方 —— 消费方只拿 `err`，不级联失败（D-M4-26 的类型化侧）。
    重入（A→B→A）由 `InstanceSlot::call` 的借出逻辑挡成 `wasm.stopped`（W-17 的边界同口径）。
-6. **`on-timer` 的 handle 约定**：`callbacks::on-timer(handle: u32)` 的 `handle` = **本实例内 `after` / `every`
-   的调用序号**（从 0 起）。WIT 的 `timers::after` 只返回不透明 `scheduled`（§7.1 不许加参数），所以宿主与 SDK
-   各记一份同序计数器（宿主 `AdapterCtx.next_timer`、guest `NEXT_TIMER`），按同一调用序对齐；`scheduled`
-   resource 的宿主 rep 就是那个 handle，`cancel` / own 句柄 dtor 按它查回 `TimerPort` 的 job id 并取消。
-   `TimerPort` 的 job id 是 `TimerServicePort` 自己发的 `u64`（与 `TimerService` 内部槽号无关）。
-7. **宿主不认识的 service export / import 在本卡一律拒**（`wasm.interface_missing`，消息指向 T6 的动态桥）：
+6. **`on-timer` 的 handle 约定（评审 major 2：失败模式已写明）**：`callbacks::on-timer(handle: u32)` 的
+   `handle` = **本实例内 `after` / `every` 的调用序号**（从 0 起）。WIT 的 `timers::after` 只返回不透明
+   `scheduled`（§7.1 不许加参数），所以宿主与 SDK 各记一份同序计数器（宿主 `AdapterCtx.next_timer`、guest
+   `NEXT_TIMER`），按同一调用序对齐；`scheduled` resource 的宿主 rep 就是那个 handle，`cancel` / own 句柄
+   dtor 按它查回 `TimerPort` 的 job id 并取消。`TimerPort` 的 job id 是 `TimerServicePort` 自己发的 `u64`
+   （与 `TimerService` 内部槽号无关）。**这条约定没有校验面（两边各记各的计数器）**：排定时器**必须经
+   `Ctx::timer()`**（`after` / `every`）；**直调生成的契约函数**（`cordis::plugin::timers::after` / `every`）
+   会让宿主计数器 +1 而 SDK 计数器不动 —— 之后**所有定时器回调静默错投或丢失**（不报错、不 trap，也不会有
+   任何一侧发现）。所以直调不是正路（服务绑定函数可以直调，定时器的契约函数不行）；T8 / T10 写用例时别把
+   直调当正路。同一措辞写进了 `docs/embedding-contract.md` API-45 与 SDK `Timer` 的文档
+   （`guest/cordis-plugin-sdk/src/lib.rs`）。
+7. **宿主不认识的 service export / import 在本卡一律拒**（`wasm.interface_missing`，消息指向 T6 的动态桥；口径与失败时机按评审 major 3 写准，见第 9 条）：
    `dynamic_services` 开关只对**表里没有**的服务接口 import 生效（T4 的 `dynamic_service_interfaces_pass_by_default_*`
   用例的默认空绑定表下行为不变）；表里有的类型化接口不受这个开关影响（`validate.rs` 的 ⑤ 分支改了判定条件）。
    `cordis-wasm` 新增 `cordis-plugin-timer` 正常依赖（`TimerServicePort` 用它实现 `TimerPort`；timer 包只依赖
    `cordis-core`，无环；`check-deps.sh` 15 条断言仍全绿）。
+8. **故障口径：服务调用 / `on-timer` 的 trap 现状 = 只记日志、provider 不转 `Failed`（评审 major 1 的 ①）**：
+   方案 §8.8 写的是「运行期回调 trap → 实例 Failed」，**本卡没接这一条** —— `cordis-wasm` 里服务调用的 trap
+   变成那次调用的 `Err(String)`（消费方只拿 `err`、不级联），`on-timer` 的 trap 记一条
+   `name=… timer=… code=… message=…` 的 error，**提供方 fiber 不转 `Failed`**；故障落 `Failed` 的路径由
+   T8 接 §8.5。**最小防御（评审 major 1 的 ②）**：`fire_timer` 遇非 `wasm.stopped` 的错误（`wasm.trap` /
+   `wasm.limit_*`）时把该 handle 从本实例的定时器表摘掉并取消 `TimerPort` 上的调度（`AdapterCtx::cancel_timer`，
+   幂等；可在定时器自己的回调里调 —— TimerService 在回调返回后会看表项还在不在，被 dispose 掉就不排下一 tick），
+   不再每个周期往一个已经故障的实例里再打进去（`every` 的周期回调 trap 一次之后宿主要自己停掉它）；guest SDK 侧
+   `__guest_on_timer` 在调用**之前**就 `take` 表项，trap 走不到「放回」那一步 —— 该 handle 不再留在回调表里
+   （同口径，评审 major 1 的 ④）。用例：`w_m4_05_trapped_timer_callback_is_dropped_and_cancelled` 与 SDK 单测
+   `trapped_timer_callback_is_not_put_back_in_the_table`（见 §4.13.3）。
+9. **不在绑定表的 service import 的口径（评审 major 3，Leader 裁定 (a)：写准口径、不动 `validate`、不提前收紧 T6）**：
+   - 表里没有的服务接口 **import**、**无提供方**时：按缺失依赖停在 `Pending`（`fiber.error()` 为 `None`），
+     与原生 `inject` 同口径 —— `wasm.interface_missing` 这时候一次都不会出现，这是主路径
+     （用例 `service_import_outside_binding_table_stays_pending_without_provider`）；
+   - **有提供方但不是绑定表认识的代理**（有人按这个接口全名 `provide_named` 了值）时：激活期预检拒
+     `wasm.interface_missing`（消息指向 T6；用例 `unknown_service_export_and_import_are_rejected_as_interface_missing`）；
+   - 表里**有**这个类型化接口、内核里同名服务的值却不是该绑定认识的代理 → 激活期反向 downcast 失败
+     `wasm.interface_mismatch`（用例 `service_provided_by_non_proxy_value_is_wasm_interface_mismatch`，此前仓库里
+     一条都没有）；
+   - 表里没有的 service **export**：激活期（`start` 成功后登记服务时）拒 `wasm.interface_missing`；**后果记账
+     （评审 minor 6）**：`start` 的副作用已跑过、`wasm:stop` 还没登记所以 guest 的 `stop` **不跑**（回滚跑的是
+     `wasm:instance` 与 `start` 里已登记过的 guest 清理）。
+
+#### 4.13.3 评审返工（第 2 轮：3 条 major + 7 条 minor）的固定改动
+
+用例 / 文档都在同一张卡的同一个 PR（第 2 个 commit）；既有断言一条未改（只加用例、加防御、改文档与错误消息措辞）。
+
+| 条目 | 改动落点 | 修前会怎样红 / 怎么自证 |
+| --- | --- | --- |
+| major 1 ① 故障口径记账 | `docs/test-baseline.md` §4.13.2 第 8 条；`docs/embedding-contract.md` API-44 / API-45 的 trap 现状句；`adapter.rs` 的 `fire_timer` 文档注释 | 文档写明「服务调用 / `on-timer` 的 trap 现状 = 只记日志、provider 不转 `Failed`；§8.8 的 `Failed` 由 T8 接 §8.5」 |
+| major 1 ② 最小防御（`fire_timer` 摘表 + 取消调度） | `crates/cordis-wasm/src/adapter.rs` 的 `fire_timer`（非 `wasm.stopped` 的错误 → `adapter.cancel_timer(handle)`）+ `schedule_timer` 改持 `Weak<AdapterCtx>` | 用例 `w_m4_05_trapped_timer_callback_is_dropped_and_cancelled`：`{"trap_every": true}` 的 `timer_guest` 周期回调 trap 一次后 `clock.pending() == 0` / `ledger().pending == 0` / `port.pending() == 0`、再推进 1000ms 只有一条 `timer=0` error。**实测修前会红**：把 `fire_timer` 里那行 `adapter.cancel_timer(handle)` 临时注释掉，单跑这条 → `FAILED`，`assertion left == right failed: handle 摘表 + 调度取消：不再有挂着的周期 … left: 1, right: 0`；恢复后绿 |
+| major 1 ④ SDK 侧表项 | `guest/cordis-plugin-sdk/src/lib.rs` 的 `__guest_on_timer`（`take` 在调用前；`once` 跑完调 `bridge().timer_cancel(handle)` 把胶水表里的 `scheduled` 与宿主句柄一并收掉）+ 单测 `tests::trapped_timer_callback_is_not_put_back_in_the_table` | 周期回调 panic 被 `catch_unwind` 抓住后 `TIMERS[0]` 为空、再调 `__guest_on_timer(0)` 只记一条 `on-timer(0)` warn。**准确口径**：a631c4e 的「调用前 `take`」写法本来就满足 trap 后不放回（所以这条在改前也是绿的）—— 本条是**回归守卫**（有人改成「跑完统一放回」时表项还在，断言红）；本轮新增的是 `once` 到点后调 `timer_cancel` 收句柄、trap 后不放回的文档与这条守卫 |
+| major 2 handle 计数器约定写明 | `docs/embedding-contract.md` API-45；`docs/test-baseline.md` §4.13.2 第 6 条；`guest/cordis-plugin-sdk/src/lib.rs` `Timer` 的文档；PR 未覆盖项 | 三处都写明：排定时器必须经 `Ctx::timer()`；直调 `cordis::plugin::timers::after` / `every` 会让宿主计数器 +1 而 SDK 计数器不动 → 之后所有定时器回调静默错投或丢失（无校验面）；提醒 T8 / T10 别把直调当正路 |
+| major 3 口径写准 + 用例 | `docs/embedding-contract.md` API-44；`docs/test-baseline.md` §4.13.2 第 9 条 + AC5 行；`tests/services.rs` 的 `service_import_outside_binding_table_stays_pending_without_provider` 与 `service_provided_by_non_proxy_value_is_wasm_interface_mismatch` | 无提供方 → `Pending` + `fiber.error() == None`（`wasm.interface_missing` 不出现）；有非代理提供方且表里没有 → `wasm.interface_missing`；表里有但值不是代理 → `wasm.interface_mismatch`（此前没有的用例）。`validate` 未动 |
+| minor 1 反引号配对 | `docs/embedding-contract.md` API-45 | 把 `TimerPort` 那一格的加粗与反引号改成配对写法（旧文反引号多了一个，不成对） |
+| minor 2 `unsupported` 消息 | `crates/cordis-wasm/src/validate.rs` 的 `unsupported` + `check_dynamic_interface` 文档 + 模块表 ⑤ | 消息改成「violates the service function convention（`result<_, string>`、无 `resource`；typed 与 dynamic 两条路径都要求）」；不再说「走不通动态路径」 |
+| minor 3 表单调增长 | `crates/cordis-wasm/src/timer.rs`（`prune_disposed`：`pending()` 与每次 `after` / `every` 清掉已 disposed 的 job）；`guest/cordis-plugin-sdk/src/build.rs`（胶水 `timer_cancel` 把 `Scheduled` 从表里 `take` 掉，drop 触发 own 句柄释放） | `TimerServicePort::pending()` 改成长度 = 未 disposed 条数；单次 `after` 到点 / 卸载之后表项被清 |
+| minor 4 句柄计数器顺序 | `crates/cordis-wasm/src/adapter.rs` 的 `schedule_timer` | `next_timer` 加一挪到端口排期成功之后；注释写明端口失败时 guest 已占一号但那次调用会 trap（实例 `Failed`），不会带着错位计数器继续跑 |
+| minor 5 T4 账本行 | `docs/test-baseline.md` §4.12.2 第 3 条 | 补「T5 起改指 `events-in`，见 §4.13.1 ①」 |
+| minor 6 `register_services` 失败后果 | `crates/cordis-wasm/src/adapter.rs` 的 `register_services` 文档注释 + §4.13.2 第 9 条 | 写明 `start` 副作用已跑、`wasm:stop` 未登记所以 guest `stop` 不跑（回滚跑 `wasm:instance` 与已登记的 guest 清理） |
+| minor 7 build 单测位置 | `guest/cordis-plugin-sdk/src/build.rs` 的 `mod tests` 顶部注释 | 写明 8 条 build 单测靠 `pub mod build` 才真会跑；挪成 crate 根 `build.rs` 会变空账 |
 
 ## 5. Schema / CLI / App-Boot 辅助基线（参考）
 

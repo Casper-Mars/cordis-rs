@@ -3,6 +3,7 @@
 //! | 用例 | 判定（AC / W 行） | 判据 |
 //! | --- | --- | --- |
 //! | `w_m4_05_guest_timer_fires_on_the_clock_and_cancel_is_idempotent` | AC4（W-13） | 注入 `TimerServicePort`（M3 的 `TimerService` + 手控时钟 `ManualClock`）→ guest 的 `after(100)` 到点触发 `callbacks::on-timer`（回调写日志、只一次）；`every(200)` 每 tick 一次；被取消的 `after(50)` 连取消两次（幂等）后到点**不**触发 |
+//! | `w_m4_05_trapped_timer_callback_is_dropped_and_cancelled` | AC4 的故障路径（评审 major 1 的最小防御） | 周期回调 trap 一次之后：宿主记一条 `name=… timer=0 code=wasm.trap` 的 error，并把该 handle 摘表 + 取消 `TimerPort` 调度（`clock.pending() == 0`、`ledger().pending == 0`）；再推进时钟不再每周期重打 |
 //! | `w_m4_05_unloading_the_guest_leaves_zero_pending_timers` | AC4（W-13 / 残留 0） | guest 卸掉后：宿主侧挂着的定时器计数归零（`TimerService::ledger().pending == 0`、`TimerServicePort::pending() == 0`、`ManualClock::pending() == 0`）；再推进时钟不再有回调 |
 //!
 //! 被测的是真组件 `guest/timer_guest`（`capabilities: [log, timer]` → world import `timers`），按
@@ -121,9 +122,13 @@ impl Harness {
     }
 
     fn spawn_timer_guest(&self) -> Fiber {
+        self.spawn_timer_guest_with(Value::Null)
+    }
+
+    fn spawn_timer_guest_with(&self, config: Value) -> Fiber {
         let factory = self.load_timer_guest().expect("resolve timer-guest");
         let fiber = factory
-            .spawn(&self.root, Value::Null)
+            .spawn(&self.root, config)
             .expect("spawn timer-guest");
         let _ = block_on(fiber.await_settled());
         assert_eq!(
@@ -251,4 +256,51 @@ fn w_m4_05_unloading_the_guest_leaves_zero_pending_timers() {
         Vec::<String>::new(),
         "卸载后远期定时器不再触发（已经被取消）"
     );
+}
+
+/// 评审 major 1 的最小防御（**修前会红**）：周期回调 trap 一次之后，宿主把该 handle 从定时器表
+/// 摘掉并取消 `TimerPort` 上的调度 —— 不再每个周期往一个已经故障的实例里再打进去。
+///
+/// 修前会怎样红：`fire_timer` 只 `logger.error` 一条、不摘表不取消 —— 于是 TimerService 把这次
+/// `every` 的下一 tick 排上（`clock.pending() == 1`、`ledger().pending == 1`），继续推进时钟会
+/// 每条周期再记一条 `timer=0` 的 error。修后：`clock.pending() == 0`、`port.pending() == 0`、
+/// 再推进 1000ms 也只有那一条 error。
+#[test]
+fn w_m4_05_trapped_timer_callback_is_dropped_and_cancelled() {
+    let harness = Harness::new();
+    // `{"trap_every": true}`：`timer_guest` 只排一条「回调里 panic」的周期定时器（100ms）。
+    let fiber = harness.spawn_timer_guest_with(serde_json::json!({ "trap_every": true }));
+    assert_eq!(harness.clock.pending(), 1, "只有一条 every(100) 调度挂着");
+    assert_eq!(harness.port.pending(), 1);
+    assert_eq!(harness.service.ledger().pending, 1);
+
+    harness.clock.advance(100);
+    // 回调 trap：宿主记一条 error（带插件名、句柄与码）→ 摘表 + 取消调度。
+    let errors = harness.sink.messages_matching("timer=0");
+    assert_eq!(errors.len(), 1, "trap 记一条 error（实际：{errors:?}）");
+    assert!(
+        errors[0].contains("name=timer-guest") && errors[0].contains("code=wasm.trap"),
+        "错误行带插件名与 wasm.trap 码：{}",
+        errors[0]
+    );
+    assert_eq!(
+        harness.clock.pending(),
+        0,
+        "handle 摘表 + 调度取消：不再有挂着的周期（修前 clock.pending() == 1）"
+    );
+    assert_eq!(
+        harness.service.ledger().pending,
+        0,
+        "TimerService 侧挂着的调度归零（修前仍是 1）"
+    );
+    assert_eq!(harness.port.pending(), 0, "TimerServicePort 侧也归零");
+
+    // 再推进时钟：不再往实例里打（没有第二条 error）。
+    harness.clock.advance(1000);
+    assert_eq!(
+        harness.sink.messages_matching("timer=0").len(),
+        1,
+        "不再每个周期打进去（修前会随周期累积 error）"
+    );
+    dispose(&fiber);
 }

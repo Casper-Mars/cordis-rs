@@ -533,9 +533,17 @@ fn render_glue(inputs: &WorldInputs, services: &ServiceSet) -> String {
     }
 
     fn timer_cancel(&self, handle: u32) {
-        let table = self.timers.borrow();
-        if let Some(Some(job)) = table.get(handle as usize) {
-            cordis::plugin::timers::cancel(job);
+        // 取消并把表项摘掉（评审 minor 3：单次 after 到点 / 取消之后不留着 Scheduled 句柄）。
+        // 幂等：第二次调用时表里已经没有它，什么都不做；drop 掉 Scheduled 会触发它自己的
+        // [resource-drop]（宿主 dtor 再取消一次，同样幂等）。
+        let job = {
+            let mut table = self.timers.borrow_mut();
+            table
+                .get_mut(handle as usize)
+                .and_then(::std::option::Option::take)
+        };
+        if let ::std::option::Option::Some(job) = job {
+            cordis::plugin::timers::cancel(&job);
         }
     }
 ",
@@ -632,6 +640,9 @@ impl cordis_plugin_sdk::Bridge for __CordisBridge {{
     )
 }
 
+// 评审 minor 7（记账）：这 8 条 build 单测写在 `pub mod build`（`src/build.rs`）里，所以 `cargo test`
+// 真会跑。**若把本文件挪成 crate 根的 `build.rs`**（构建脚本的位置），`#[cfg(test)]` 的用例 cargo
+// 不会执行（构建脚本只编译、不跑测试）—— 账本 `docs/test-baseline.md` §4.13 里那 8 条会变成空账。
 #[cfg(test)]
 mod tests {
     use super::*;
