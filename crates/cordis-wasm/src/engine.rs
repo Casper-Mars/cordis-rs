@@ -5,7 +5,7 @@
 //! | 机制 | 落法（§5.3 的表） |
 //! | --- | --- |
 //! | `Engine` | 一个 `WasmHost` 一份；`Config` 显式设 `consume_fuel(true)` / `epoch_interruption(true)` / `max_wasm_stack` / `wasm_component_model(true)` |
-//! | `Store` | 每个插件实例一份：`Store<HostState>`；`limiter`（`StoreLimits::memory_size` + `table_elements` / `tables` / `memories` / `instances` 各 1）；`set_fuel`；`set_max_component_handles`；`set_epoch_deadline` |
+//! | `Store` | 每个插件实例一份：`Store<HostState>`；`limiter`（`memory_size` 按限额 + 表元素 / 表 / 内存 / 实例四个常量，见 `TABLE_ELEMENTS` / `TABLES` / `MEMORIES` / `INSTANCES`）；`set_fuel`；`set_max_component_handles`；`set_epoch_deadline` |
 //! | `Linker` | 每个实例一份：`Linker<HostState>::new(engine)`（宿主 import 的绑定在适配器那半，T4） |
 //! | 每次进 guest 前 | [`reset_budgets`]：重设 fuel 与 epoch deadline、清 limiter 拒绝标记 |
 //!
@@ -17,12 +17,15 @@
 //! **limiter 拒绝标记**（§5.3）：`HostLimits` 包着 wasmtime 的 `StoreLimits`，`memory_growing`
 //! 被拒时置 `denied = Some(Denied::Memory)`，供 [`crate::classify`] 把错误归到 `wasm.limit_memory`。
 
+use std::rc::Rc;
+
 use cordis_core::{CordisError, ErrorCode};
 use wasmtime::component::Linker;
 use wasmtime::{
     Config as WasmtimeConfig, Engine, ResourceLimiter, Store, StoreLimits, StoreLimitsBuilder,
 };
 
+use crate::adapter::AdapterCtx;
 use crate::fault::Denied;
 use crate::limits::WasmLimits;
 
@@ -36,11 +39,26 @@ pub struct HostState {
     pub limits: WasmLimits,
     /// limiter：线性内存与表的上限 + limiter 拒绝标记（§5.3）。
     pub limiter: HostLimits,
+    /// 适配器注入的实例上下文（T4）：宿主 import（`logs` / `effects`）与清理 disposer 都经它回到
+    /// 内核的 `Context` / `Logger`。`None` 只在「裸 Store」（`build_store` 的测试面）里。
+    pub(crate) adapter: Option<Rc<AdapterCtx>>,
 }
+
+/// limiter 的表元素上限：一个组件实例化的表里塞的是函数引用。T4 实测 hello 组件要 ≥ 14 个（`tables`
+/// 要 ≥ 2、`instances` 要 ≥ 2）——§5.3 原表写的「各 1」装不下任何真组件，所以这四项从「各 1」放宽到
+/// 这里并留余量（口径变更记录见 `docs/test-baseline.md` §4.12）。
+pub const TABLE_ELEMENTS: usize = 1024;
+/// limiter 的表数上限（实测一个组件至少 2 张表：guest 模块 + component 的 shim）。
+pub const TABLES: usize = 4;
+/// limiter 的线性内存数上限（实测 1 够用；给 2 留余量）。
+pub const MEMORIES: usize = 2;
+/// limiter 的核心实例数上限（实测至少 2 个核心实例；给 8 留余量）。
+pub const INSTANCES: usize = 8;
 
 /// 包着 wasmtime `StoreLimits` 的 limiter：拒绝时置「内存」标记（§5.3 的 `denied = Memory`）。
 ///
-/// 上限逐条按 §5.3：`memory_size(bytes)` + `table_elements` / `tables` / `memories` / `instances` 各 1。
+/// 上限：`memory_size(bytes)`（按限额）+ 表元素 / 表 / 内存 / 实例四个常量
+/// （`TABLE_ELEMENTS` / `TABLES` / `MEMORIES` / `INSTANCES`，都有实测依据）。
 /// 只管 guest 线性内存与表（宿主侧分配不在这里，见 §9.5）。
 ///
 /// **limiter 拒绝统一归 `wasm.limit_memory`**（Leader 裁定，2026-12-22 评审收口）：`memory_growing`
@@ -58,10 +76,10 @@ impl HostLimits {
     pub fn new(limits: &WasmLimits) -> Self {
         let store_limits = StoreLimitsBuilder::new()
             .memory_size(limits.memory_bytes)
-            .table_elements(1)
-            .tables(1)
-            .memories(1)
-            .instances(1)
+            .table_elements(TABLE_ELEMENTS)
+            .tables(TABLES)
+            .memories(MEMORIES)
+            .instances(INSTANCES)
             .build();
         Self {
             limits: store_limits,
@@ -180,6 +198,7 @@ pub fn build_store(engine: &Engine, limits: &WasmLimits) -> Result<Store<HostSta
         HostState {
             limits: *limits,
             limiter: HostLimits::new(limits),
+            adapter: None,
         },
     );
     store.limiter(|state| &mut state.limiter);
@@ -306,7 +325,7 @@ mod tests {
         assert_eq!(store.data().limiter.denied(), None, "拒绝标记清掉");
     }
 
-    /// limiter 的五个上限都是显式设的：内存按限额、表元素 / 表 / 内存 / 实例各 1。
+    /// limiter 的五个上限都是显式设的：内存按限额，表元素 / 表 / 内存 / 实例按四个常量（T4 实测值）。
     #[test]
     fn host_limiter_denies_memory_growth_and_records_the_mark() {
         let limits = WasmLimits {
@@ -314,9 +333,9 @@ mod tests {
             ..WasmLimits::default()
         };
         let mut limiter = HostLimits::new(&limits);
-        assert_eq!(limiter.instances(), 1);
-        assert_eq!(limiter.tables(), 1);
-        assert_eq!(limiter.memories(), 1);
+        assert_eq!(limiter.instances(), INSTANCES);
+        assert_eq!(limiter.tables(), TABLES);
+        assert_eq!(limiter.memories(), MEMORIES);
         assert_eq!(limiter.denied(), None);
 
         assert!(
@@ -349,18 +368,20 @@ mod tests {
     #[test]
     fn host_limiter_denies_table_growth_and_records_the_same_mark() {
         let mut limiter = HostLimits::new(&WasmLimits::default());
-        assert_eq!(limiter.tables(), 1, "表上限显式设成 1");
+        assert_eq!(limiter.tables(), TABLES, "表数上限显式设（T4 实测值）");
         assert_eq!(limiter.denied(), None);
 
         assert!(
-            limiter.table_growing(0, 1, None).expect("限额内允许"),
-            "刚好等于表上限允许"
+            limiter
+                .table_growing(0, TABLE_ELEMENTS, None)
+                .expect("限额内允许"),
+            "刚好等于表元素上限允许"
         );
         assert_eq!(limiter.denied(), None, "放行不置标记");
 
         assert!(
             !limiter
-                .table_growing(1, 2, None)
+                .table_growing(TABLE_ELEMENTS, TABLE_ELEMENTS * 2, None)
                 .expect("超限不是 Err 是 Ok(false)"),
             "涨过表上限要被拒"
         );

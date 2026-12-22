@@ -63,3 +63,63 @@ jobs:
 
       - name: cargo test --workspace
         run: cargo test --workspace
+
+      - name: cargo test --workspace
+        run: cargo test --workspace
+
+  wasm:
+    name: wasm（guest 组件 + cordis-wasm 集成用例）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # 工具链同上两个 job：版本由仓库根的 rust-toolchain.toml 钉住。这里只要默认组件。
+      - name: Toolchain from rust-toolchain.toml
+        run: |
+          rustup show active-toolchain
+
+      # 方案 §9.2 第 2 条的 wasm 步骤之一。**装不上 target 不让整个 CI 常红**：按 §9.2 退成
+      # 「跳过并记录」—— 下面两步按 `target` 的输出门起来，缺 target 时只留一条 warning；
+      # 宿主 workspace 的 `test` job 照常（它不依赖 wasm target，也不依赖 guest 产物：
+      # `cargo test --workspace` 读的是仓库里提交的 fixture，见 crates/cordis-wasm/build.rs）。
+      - name: rustup target add wasm32-wasip2
+        id: target
+        run: |
+          if rustup target add wasm32-wasip2; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::warning title=wasm target unavailable::rustup target add wasm32-wasip2 失败：按方案 §9.2 跳过 guest 构建与 cordis-wasm 的组件用例（宿主 workspace 的 build + test 仍然跑，它不依赖 wasm target）"
+          fi
+
+      # guest 是独立 workspace（不进宿主 workspace 的 members）：按 wasm32-wasip2 编 hello 与
+      # fail_configure 两份组件，落成 <RUNNER_TEMP>/wasm-fixtures 下的两个插件目录。
+      - name: bash scripts/build-guest-fixtures.sh（guest 独立 workspace → wasm32-wasip2）
+        if: steps.target.outputs.available == 'true'
+        run: bash scripts/build-guest-fixtures.sh "$RUNNER_TEMP/wasm-fixtures"
+
+      # SDK 的宿主侧单测（build.rs 的 world / 胶水生成：清单解析、能力→import、拒绝不支持的面）。
+      - name: cargo test -p cordis-plugin-sdk（guest workspace 的宿主侧单测）
+        if: steps.target.outputs.available == 'true'
+        run: |
+          cd guest
+          cargo test -p cordis-plugin-sdk
+
+      # CORDIS_WASM_FIXTURE_DIR 指到**刚构建的产物**：此时 cordis-wasm 的集成用例（AC-01 / AC-04 /
+      # AC-10 / AC-12 与 W-03）跑的是这次的组件，不依赖提交的二进制是否与源码同步。
+      - name: cargo test -p cordis-wasm（CORDIS_WASM_FIXTURE_DIR → 刚构建的产物）
+        if: steps.target.outputs.available == 'true'
+        env:
+          CORDIS_WASM_FIXTURE_DIR: ${{ runner.temp }}/wasm-fixtures
+        run: cargo test -p cordis-wasm
+
+      # AC-12 的终端判据：示例宿主装 hello、终端出现 helloworld（宿主源码未改、宿主二进制没重编：
+      # 插件在 guest 独立 workspace 里编，宿主的构建图里没有它）。
+      - name: cargo run -p cordis-runtime --features wasm --example wasm_host（终端出现 helloworld）
+        if: steps.target.outputs.available == 'true'
+        run: |
+          cargo build -p cordis-runtime --features wasm --example wasm_host
+          output="$(cargo run -q -p cordis-runtime --features wasm --example wasm_host 2>&1)"
+          printf '%s\n' "$output"
+          printf '%s\n' "$output" | grep -q 'helloworld'
+

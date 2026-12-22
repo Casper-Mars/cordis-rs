@@ -1,0 +1,5 @@
+# guest 自己的构建产物：target/ 与本机编出来的组件（组件只以 fixture 形态进仓库，
+# 落点 crates/cordis-wasm/tests/fixtures/，由 scripts/build-guest-fixtures.sh 重生成）。
+target/
+hello.wasm
+fail_configure.wasm

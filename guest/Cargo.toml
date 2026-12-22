@@ -1,9 +1,20 @@
 # guest 侧独立 workspace（M4 方案 §9.2；D-M4-09）：
 # 按 wasm32-wasip2 编（guest 的构建面与宿主 workspace 彻底分开），**不进宿主 workspace**。
-# 本卡只是骨架：还没有 SDK 内容与 hello 组件（T4 落 cordis-plugin-sdk 与 hello）。
+# 成员：cordis-plugin-sdk（四阶段 trait / Ctx / export_plugin! / build.rs 的 world 生成）与
+# 两个示例插件（hello = AC-12 的底本；fail_configure = 最小失败插件，W-03）。
 [workspace]
 resolver = "2"
 members = [
     "cordis-plugin-sdk",
     "hello",
+    "fail_configure",
 ]
+
+# 产物进仓库的两个 fixture（crates/cordis-wasm/tests/fixtures/）之前先在这一档编：
+# 体积压到最小，免得二进制 fixture 占仓库。
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

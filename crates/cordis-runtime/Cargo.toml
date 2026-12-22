@@ -46,3 +46,12 @@ serde_json = "1"
 cordis-plugin-group = { path = "../cordis-plugin-group" }
 cordis-plugin-include = { path = "../cordis-plugin-include" }
 cordis-plugin-logger-console = { path = "../cordis-plugin-logger-console" }
+
+# M4 / T4（AC-12 的底本）：最小示例宿主。它要 `wasm`（cordis-wasm）与 `std-fs`（StdFileStore + loader），
+# 所以按 required-features 门起来——不开 wasm 时这个 example 不编（`cargo build --workspace` 的默认
+# feature 表里没有 wasm，宿主与 wasmtime 都不进默认构建）。
+[[example]]
+name = "wasm_host"
+path = "examples/wasm_host.rs"
+required-features = ["wasm", "std-fs"]
+

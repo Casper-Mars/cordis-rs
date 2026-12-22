@@ -1,0 +1,16 @@
+[package]
+name = "fail_configure"
+description = "最小的失败插件（M4 / T4 / W-03）：configure 返回 Err，宿主侧 fiber 落 Failed 且错误可读"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# 同 hello：只依赖插件开发包。
+cordis-plugin-sdk = { path = "../cordis-plugin-sdk" }
+
+[build-dependencies]
+cordis-plugin-sdk = { path = "../cordis-plugin-sdk" }
