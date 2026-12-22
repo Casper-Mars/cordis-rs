@@ -764,3 +764,33 @@ git -C /tmp/dsh rev-parse HEAD
 | L13-B3 | dsh 的 dump 原样输出 `!!js` 节点并附 `# == 来源注释` | 落地（D9） | 不做表达式：遇 `!!js` **返回 `Err`**（`ComposeError { code: config.expression_unsupported, path, location, issues }`，`location` 是 1 基行列），**不返回 `Composition`**；来源标注用 `ComposedEntry.origin`（`EntryOrigin::{File, Patch{index}, Embedded{index, key}}`），不进输出文本 | `l13_b3_expression_is_rejected_with_a_location` | AC-13：码 + `path` + `location` 行列 + 「没有产出结果」（走 `Result` 的 `Err` 支） |
 
 > 已知边界（D-M3-13）：**匿名行的 id 由导出期分配**（`ensure_ids`），与挂载期的 `AnonymousIds` 复用表不保证相同 —— 这类行进 `Composition.warnings`（`assigned at export time`），AC-12 的 fixture 只用显式 id。递归只认 `cordis:include` 这一个名字（D-M3-12：导出不调 `PluginResolver`）；include 递归成环 → `loader.compose_cycle`（M3 的加性错误码）。树侧的「一行的局部 id 撞上自己的祖先 group 行」这条拒绝条件也复刻了（`is_own_ancestor` → 挂载报 `TreeError::AlreadyExists`、导出报 `loader.entry_invalid`）；`ComposeError` 不另开 `stage` 字段，机读的 `stage` 写在 `issues` 每条前面的 `stage=read:` / `stage=parse:` / `stage=validate:`。**生效 disabled 的 `cordis:include` 行不递归**（挂载侧那条 entry 的载体插件不被装配 —— `Entry::init` 先看 `disabled()` —— 所以它不读文件、不建子树）：导出照样不读、不展开，那一行自己仍在表里且 `disabled = true`，它文件里的行一行都不在 `entries` 里、那个文件也不进 `files`、它的 `patches` 不跑（没有未命中告警）；「沿父链 disabled」（include 行挂在一个被 disable 的 group 下面）同样算。对拍的 fixture 含这一条形状（`loader:offinc`）。
+
+## 10. Tier 2（Wasm）语义对拍
+
+> 来源：技术方案 v1.1 §10.1 的语义对拍账本（W-01–W-17 共 17 行；W-15 / W-16 / W-17 是 v1.1 新增行，两条「不可表达」的边界行照方案保留）。处置三态：**同**（可观察结果与原生一致）/ **形态替换**（表达方式不同、语义等价，差异写在行里）/ **不可表达**（边界，触发 K-1）。
+>
+> 「判定」列登记每条行为的具名用例编号（W-M4-xx）；W-16 / W-17 是「不可表达」的边界行，判定列按方案写「无」并标明落点。缺项由 `scripts/check-wasm-parity-items.sh` 判：本节的 17 行每行都要有具名 `#[test]` 用例（W-M4-xx → 以 `w_m4_xx_` 开头的用例名；判定列为「无」的 W-16 / W-17 按行号要求 `w_16_` / `w_17_` 前缀的边界用例），缺项 0 才算齐（方案 §10.1「每条都要有一条具名用例，缺项 0」）。
+
+| 行 | 行为 | 原生基线 | Wasm 落法 | 处置 | 判定 |
+| --- | --- | --- | --- | --- | --- |
+| W-01 | 生命周期：激活四阶段、重复激活重走一遍 | `apply` 一次；重激活重跑 `apply` | `init` + `configure` + `start` 在 `apply` 里各一次；`stop` 由 effect 触发；重激活重新实例化 | 同 | W-M4-01、W-M4-11 |
+| W-02 | 依赖就绪：缺依赖 `Pending`，就绪后自动激活 | `inject` 声明 | `inject()` 由组件 import 的服务接口生成（v1.1） | 同 | W-M4-11 |
+| W-03 | 激活失败 → `Failed`，错误可读 | `apply` 返回 `Err` | `apply` 返回带 `wasm.*` 码的错 | 同 | W-M4-06、W-M4-11 |
+| W-04 | 服务提供：注册成 effect；同 label 重复 provide 报错 | `ctx.provide` | 类型化代理走 `ctx.provide`、动态接口走 `ctx.provide_named`（内核里是同一条 effect） | 同 | W-M4-02、W-M4-11、W-M4-13 |
+| W-05 | 服务消费：`get` 一次绑定；提供方退役触发依赖方收敛 | `ctx.get` + 收敛 | 类型化绑 `Rc<dyn Trait>`；动态绑转发函数；收敛触发重新激活 | 同 | W-M4-02、W-M4-07、W-M4-13 |
+| W-06 | 宿主事件 → 插件：同步派发、按注册序 | `ctx.on(Hook::plain)` | 同一 `ctx.on`，载荷编成 WIT 变体 | 同 | W-M4-03 |
+| W-07 | 插件事件 → 宿主：同步 emit | `emit` 五种派发、可选 `Filtered { ctx }` | `ctx.emit(..., Unfiltered)`；只支持 plain 监听，不参与 `serial` / `bail` / `waterfall` 的返回值协商 | 形态替换（差异：无协商、无过滤） | W-M4-03 |
+| W-08 | 重入：同一个插件被自己触发回调 | 嵌套执行 | 同实例重入排队（FIFO），最外层桥接返回前 drain | 形态替换（差异：谁先跑，见 §1.3.2） | W-M4-11（共享集不含嵌套断言） |
+| W-09 | 事件载荷类型 | Rust 类型 | WIT 变体（编译期事件表） | 形态替换（新增事件要重编宿主） | W-M4-03 |
+| W-10 | 清理：登记即 effect、逆注册序、各一次 | `ctx.effect` + LIFO | 1:1 宿主 effect + `run-effect` | 同 | W-M4-04、W-M4-11 |
+| W-11 | 失败隔离：一个插件失败不波及别的；失败实例的资源按归属清 | 内核 effect 归属 | 同（trap → fiber `Failed`，走 §8.5） | 同 | W-M4-06、W-M4-07 |
+| W-12 | 宿主认识的服务接口才能给**原生**消费者用（原生侧要类型，加接口仍要重编宿主）；服务函数统一 `result<_, string>` | 任意 Rust trait 签名 | 宿主绑定表 + 类型化代理（类型化路径） | 形态替换（Tier 2 的固有差别，§1.3.3） | W-M4-02 |
+| W-13 | 定时器：挂当前 `ctx` 的 effect；取消幂等 | `TimerService` | `TimerPort`（宿主用 `TimerService` 实现） | 同 | W-M4-05（残留 0） |
+| W-14 | 日志：走同一个门面与阈值 | `Logger` | `ctx.logger("wasm")` | 同 | W-M4-12（终端输出） |
+| W-15 | 服务接口由插件定义、宿主不参与（定义包 / 实现包 / 消费包拆开，v1.1） | dsh：TS 接口 + 抽象类，宿主不认识 | 动态桥：按接口全名匹配，激活期比类型 | 形态替换（免重编宿主；类型检查挪到激活期、只能传值） | W-M4-13 |
+| W-16 | 跨插件的活对象（resource 句柄） | 传对象引用 | 不可：resource 是 Store 作用域的 | 不可表达（边界，装载前拒） | 无（`wasm.interface_unsupported`） |
+| W-17 | 同步回调链 A→B→A（把回调传下去、对方立刻回调） | 允许（同步嵌套） | 不允许：wasmtime 组件重入检查；改建走事件 / 定时器 | 不可表达（边界，返回 `err`） | 无（账本登记） |
+
+**共享用例集（AC-11 的那「同一组」）就是 W-01–W-14 的 14 条行为**，其中 W-01 / W-04 / W-05 / W-06 / W-10 / W-11 六条是「原生形态 + 动态形态」成对跑的；两条原生用例与两条 guest 用例的断言逐条比对，一致才算通过。**共享集是否包含同实例重入（W-08）的嵌套断言由 U-M4-04 定（已按默认结案：不含，差异记账本）；W-15–W-17 是 v1.1 新增的 Wasm 专属行，不进「原生/动态成对跑」的共享集**——它们是 dsh 与 Wasm 的固有差别，不是实现差异。
+
+**缺项门禁**：`bash scripts/check-wasm-parity-items.sh` 从本节抽 17 行的判定列编号（W-M4-xx），与 `crates/` 下的 `#[test]` 具名函数做差集；本卡落库时树里还没有 `cordis-wasm`，跑出来是「缺项 17」（预期红），由 T10 补齐 W-M4 用例后判「缺项 0」（接 CI 也归 T10；本卡不接 CI）。

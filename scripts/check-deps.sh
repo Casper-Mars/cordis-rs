@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # 依赖边界门：bash scripts/check-deps.sh
 #
-# 覆盖设计里的依赖边界断言（**脚本实际 PASS 13 条**，逐条见下面 1–8 与每次运行的 PASS 行）：
+# 覆盖设计里的依赖边界断言（**脚本实际 PASS 15 条**，逐条见下面 1–10 与每次运行的 PASS 行）：
 # §5.2 / §9.1 的三条 tree（core / core-macros / loader）+ M3 的插件包与薄壳 tree 断言八条（logger-console /
 # timer 只到 core；group / include 薄壳只到 loader 各两条；hmr 只到 core / loader / timer / serde_json
 # 两条）+ §9.1 的代码面 grep 一条（std::fs / std::process / std::net）+ §9.1 的 notify 反向断言一条
-# （T7 / API-32：cargo tree -i notify 只列出 cordis-runtime）：
+# （T7 / API-32：cargo tree -i notify 只列出 cordis-runtime）+ M4 §9.1 的 wasmtime 两条（反向只到
+# cordis-wasm 以及开了 wasm feature 的 cordis-runtime；core / loader 的正常依赖树里 grep 不到）：
 #
 #   1. §5.2 / §9.1 的 tree 断言之一：cargo tree -p cordis-core -e normal 无 tokio / 异步运行时 /
 #      HTTP / fs crate；
@@ -32,6 +33,16 @@
 #      与开发**依赖树里都不得出现 notify（正向侧由上面的 FORBIDDEN 名单兜「正常依赖树」，这里补「反向只有
 #      一处」并把 `[dev-dependencies]` 也一起看：某个成员把 notify 放进测试依赖同样红）；notify 被删空
 #      （反向树里连 cordis-runtime 都没有）同样判失败，不许把断言悄悄变空。
+#   9. M4 §9.1 的 wasmtime 反向断言：`cargo tree -i wasmtime -e normal` 只许列出 cordis-wasm（以及开了
+#      wasm feature 的 cordis-runtime）。**此刻树里还没有 wasmtime**：cargo tree -i 报
+#      「package ID specification `wasmtime` did not match any packages」，这是「尚未引入」，判绿；
+#      「引入后出现在不该出现的 crate 里」（反向树里列出 cordis-wasm / cordis-runtime 之外的包）判红；
+#      「cargo tree 因别的错失败」「反向树成功却没有任何 cordis-* 依赖方（断言变空）」也判红 ——
+#      「不在树里」与「在不该在的 crate 里」分开判，不把不存在判成红，也不让断言悄悄变空；
+#  10. M4 §9.1 的 wasmtime 正向缺失断言：cordis-core / cordis-loader 的正常依赖树（`-e normal`）里
+#      grep 不到 wasmtime。两棵树都真的拉到（tree_names 失败即红、树为空也判红）才看有没有它 ——
+#      此刻树里没有 wasmtime 所以是绿的，等 cordis-wasm 引入 wasmtime 后这条开始真的咬；
+#      与第 9 条配套：反向往「只在 cordis-wasm」、正向往「core / loader 必无」。
 #
 # 第 6 条（代码面 grep）的匹配与已知盲区：
 #   - 匹配 std::fs / std::process / std::net 的任意出现，以及同一行内的花括号写法
@@ -216,6 +227,63 @@ check_notify_reverse() {
   ok "notify 只在 cordis-runtime 的依赖树里（§9.1 反向断言，含开发依赖：其余 8 个成员都不依赖它）"
 }
 
+# wasmtime 的反向断言（M4 §9.1）：`cargo tree -i wasmtime -e normal` 只许列出 cordis-wasm（以及开了
+# wasm feature 的 cordis-runtime）。此刻树里还没有 wasmtime：cargo tree -i 会报「package ID
+# specification `wasmtime` did not match any packages」—— 那是「尚未引入」，判绿；「引入后出现在不该
+# 出现的 crate 里」红；「cargo tree 因别的错失败」与「反向树成功却没有任何依赖方（断言变空）」也红。
+check_wasmtime_reverse() {
+  local out
+  if ! out=$(cargo tree -i wasmtime -e normal --prefix none --locked 2>&1); then
+    if printf '%s\n' "$out" | grep -q 'did not match any packages'; then
+      ok "wasmtime 尚未在依赖树里（cargo tree -i 报 did not match any packages：此刻没有 wasmtime，断言不空转）"
+      return
+    fi
+    printf '%s\n' "$out" | tail -5 >&2
+    ng "wasmtime 反向断言：cargo tree -i wasmtime 失败，且不是「尚未引入」的那条错误（判红）"
+    return
+  fi
+  local names unexpected
+  names=$(printf '%s\n' "$out" | awk '{print $1}' | grep -vx 'wasmtime' | sort -u || true)
+  if [ -z "$names" ]; then
+    ng "cargo tree -i wasmtime 里没有任何依赖方（wasmtime 在树里却没有 cordis-* 指向它，反向断言变空不算过）"
+    return
+  fi
+  unexpected=$(printf '%s\n' "$names" | grep -Evx 'cordis-wasm|cordis-runtime' || true)
+  if [ -n "$unexpected" ]; then
+    ng "wasmtime 只允许 cordis-wasm（以及开了 wasm feature 的 cordis-runtime）依赖，但反向树里还列出：$(printf '%s' "$unexpected" | tr '\n' ' ')"
+    return
+  fi
+  if ! printf '%s\n' "$names" | grep -qx 'cordis-wasm'; then
+    ng "cargo tree -i wasmtime 里没有 cordis-wasm（wasmtime 只能经 cordis-wasm 引入）"
+    return
+  fi
+  ok "wasmtime 只在 cordis-wasm（以及开了 wasm feature 的 cordis-runtime）的依赖树里（§9.1 反向断言）"
+}
+
+# wasmtime 的正向缺失断言（M4 §9.1）：cordis-core / cordis-loader 的正常依赖树里 grep 不到 wasmtime。
+# 两棵树都要真的拉到（tree_names 失败即红、树为空也判红）才去 grep —— 此刻树里没有 wasmtime，PASS 是
+# 「两棵树都拉到且里面确实没有它」，不是空跑；与上面的反向断言配套（反向往「只在 cordis-wasm」、
+# 正向往「core / loader 必无」）。
+check_wasmtime_absent_from_core_loader() {
+  local crate names hits
+  for crate in cordis-core cordis-loader; do
+    if ! names=$(tree_names "$crate"); then
+      ng "$crate：cargo tree 失败（wasmtime 缺失断言不空转，判红）"
+      return
+    fi
+    if [ -z "$names" ]; then
+      ng "$crate：正常依赖树是空的（wasmtime 缺失断言会空转，判红）"
+      return
+    fi
+    hits=$(printf '%s\n' "$names" | grep -x 'wasmtime' || true)
+    if [ -n "$hits" ]; then
+      ng "$crate 的正常依赖里出现 wasmtime（wasmtime 只许在 cordis-wasm）"
+      return
+    fi
+  done
+  ok "cordis-core / cordis-loader 的正常依赖树里没有 wasmtime（§9.1 正向断言）"
+}
+
 check_tree cordis-core
 check_macros_tree
 check_tree cordis-loader
@@ -230,6 +298,10 @@ check_shell_tree cordis-plugin-include
 check_hmr_tree
 # M3 的 T7（API-32）：notify 只许 cordis-runtime 依赖（一条反向断言）。
 check_notify_reverse
+# M4 §9.1 的 wasmtime 两条：反向只许 cordis-wasm（+ 开了 wasm feature 的 cordis-runtime），
+# 以及 cordis-core / cordis-loader 的正常依赖树里没有 wasmtime。此刻树里还没有 wasmtime，两条都应是绿的。
+check_wasmtime_reverse
+check_wasmtime_absent_from_core_loader
 
 # 代码面：std::fs / std::process / std::net 只允许出现在 crates/cordis-runtime/（不变式 6）。
 PATTERN='std::(fs|process|net)|std::\{[^}]*\b(fs|process|net)\b'
