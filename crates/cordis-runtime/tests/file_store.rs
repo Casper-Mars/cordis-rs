@@ -366,3 +366,43 @@ fn std_file_store_has_file_store_shape() {
     let missing = Path::new("/cordis-definitely-missing-file-4f6b2c");
     assert!(matches!(injected.read(missing), Err(FileError::NotFound)));
 }
+
+/// M4 的加性方法：`StdFileStore::read_bytes` 覆盖缺省实现，真文件按字节读（M4 方案 §6.1 / §9.1）。
+///
+/// 判据：非 UTF-8 的产物也能**原样**读回（缺省实现走 `read` 会回 Other）；缺文件回 NotFound；
+/// `read` 对同一份非 UTF-8 内容仍回 Other（既有语义不变）。
+#[test]
+fn std_file_store_reads_raw_bytes() {
+    let fixture = StdFixture {
+        store: StdFileStore::new(),
+        dir: TempDir::new("bytes"),
+    };
+    let store = &fixture.store;
+
+    let artifact = fixture.path("hello.wasm");
+    // 一段不合法的 UTF-8 字节（wasm 产物就是这种内容：`\0asm` 魔数开头 + 任意字节）。
+    let bytes: Vec<u8> = vec![0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0xff, 0xfe];
+    fs::write(&artifact, &bytes).expect("写组件产物");
+
+    assert_eq!(
+        store.read_bytes(&artifact).expect("字节读回"),
+        bytes,
+        "真文件按字节读、原样返回"
+    );
+    assert!(
+        matches!(store.read(&artifact), Err(FileError::Other(_))),
+        "同一份内容走 read 仍归一到 Other（read 的语义不变）"
+    );
+
+    // 文本文件：read_bytes 与 read 的 UTF-8 字节一致（两条路读同一个文件不打架）。
+    let text = fixture.path("config.yml");
+    store.write(&text, "a: 1\n", None).expect("写文本");
+    assert_eq!(
+        store.read_bytes(&text).expect("字节读回"),
+        b"a: 1\n".to_vec()
+    );
+
+    // 缺文件：与 read 同一个错误面。
+    let missing = fixture.path("missing.wasm");
+    assert_eq!(store.read_bytes(&missing), Err(FileError::NotFound));
+}
