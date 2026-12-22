@@ -6,7 +6,7 @@
 //! | `w_m4_02_service_imports_drive_inject_and_converge_on_provider_unload` | AC2（W-02 / W-05） | 组件 import 的服务接口进 `Inject`（不看清单）：缺依赖 fiber `Pending`、就绪后自动激活；提供方卸掉 → 依赖方收敛、重搭提供方后重激活且服务调用照常 |
 //! | `w_m4_02_duplicate_provide_reports_service_conflict` | AC3（W-04） | 同名（同一个接口全名）再 provide → `lifecycle.service_conflict`，第二个提供方 fiber `Failed`，第一个仍可用 |
 //! | `typed_service_binding_table_is_part_of_the_contract` | AC5（W-12） | 宿主绑定表（`ContractBuilder::service` / `Contract::service_binding`）能查、未知接口回 `None`；服务接口 WIT 的每个函数都返回 `result<_, string>` |
-//! | `unknown_service_export_and_import_are_rejected_as_interface_missing` | AC5 边界（T6 的动态桥不在本卡） | 不在绑定表里的 service export 在激活期拒成 `wasm.interface_missing`（消息指向 T6）；不在表里的 service import 只有在「有人按这个接口全名提供了值」时才在激活期预检被拒成 `wasm.interface_missing` |
+//! | `unknown_service_export_and_import_are_rejected_as_interface_missing` | AC5 边界（T6 起的口径：`dynamic_services` 关掉） | 关掉动态桥（退回「宿主认识所有服务接口」）时：不在绑定表里的 service export 在激活期登记服务时拒成 `wasm.interface_missing`（消息带接口全名与 `dynamic_services`）；不在表里的 service import 在**加载前**拒成 `wasm.interface_missing`。开着的口径（动态桥）在 `tests/dynamic.rs` 的 `w_m4_13_*` |
 //! | `service_import_outside_binding_table_stays_pending_without_provider` | AC5 边界（major 3 口径） | 表里没有的 service import、又没人提供 → fiber `Pending`、`fiber.error()` 为 `None`（与原生 `inject` 同口径；`wasm.interface_missing` 一次都不出现） |
 //! | `service_provided_by_non_proxy_value_is_wasm_interface_mismatch` | AC5 边界（major 3 补的用例） | 绑定表认识这个接口、同名服务的值却不是绑定表认识的代理（`provide_named` 塞 `u32`）→ 激活期反向 downcast 失败 → `wasm.interface_mismatch` |
 //!
@@ -119,16 +119,31 @@ impl Harness {
         Self::new(Some(GREETER_BINDING)).expect("the greeter binding builds a contract")
     }
 
-    /// 不带任何服务绑定的现场（宿主不认识服务接口：T6 的动态桥不在本卡）。
+    /// 不带任何服务绑定的现场（宿主不认识服务接口：动态桥开着，请求落在 `tests/dynamic.rs`）。
     fn without_bindings() -> Self {
         Self::new(None).expect("the empty contract builds")
     }
 
+    /// 不带绑定、且 `dynamic_services = false`（退回「宿主认识所有服务接口」的口径）。
+    fn without_bindings_and_dynamic_off() -> Self {
+        Self::with_dynamic_services(None, false).expect("the empty contract builds")
+    }
+
     fn new(binding: Option<ServiceBinding>) -> Option<Self> {
+        Self::with_dynamic_services(binding, true)
+    }
+
+    fn with_dynamic_services(
+        binding: Option<ServiceBinding>,
+        dynamic_services: bool,
+    ) -> Option<Self> {
         let sink = RecordingSink::new();
         let root = Context::root();
         root.install_log_sink(sink.clone());
-        let host = WasmHost::new(WasmConfig::default());
+        let host = WasmHost::new(WasmConfig {
+            dynamic_services,
+            ..WasmConfig::default()
+        });
         let mut builder = Contract::builder();
         if let Some(binding) = binding {
             builder = builder.service(binding);
@@ -481,11 +496,16 @@ fn typed_service_binding_table_is_part_of_the_contract() {
     }
 }
 
-/// AC5 的边界：不在宿主绑定表里的服务接口（T6 的动态桥不在本卡）在激活期拒成 `wasm.interface_missing`。
+/// AC5 的边界（T6 起的口径）：`dynamic_services = false` 时退回「宿主认识所有服务接口」——不在宿主
+/// 绑定表里的服务接口一律 `wasm.interface_missing`（消息带接口全名与 `dynamic_services`）。
+///
+/// **口径变更（T6，逐条记在 `docs/test-baseline.md` §4.14.1）**：T5 时这条用例用的是默认开关
+/// （`dynamic_services = true`）下的「一律拒」；T6 的动态桥把默认口径改成「表里没有就走动态桥」，
+/// 于是本条改成显式关掉开关（`without_bindings_and_dynamic_off`）验回退行为，断言的性质不变。
 #[test]
 fn unknown_service_export_and_import_are_rejected_as_interface_missing() {
     // ① service export 不在绑定表里：提供方 start 成功后登记服务时拒。
-    let harness = Harness::without_bindings();
+    let harness = Harness::without_bindings_and_dynamic_off();
     let provider = harness.spawn(&harness.load_provider());
     assert_eq!(provider.state(), FiberState::Failed);
     let error = provider.error().expect("fiber.error() 可读");
@@ -496,29 +516,29 @@ fn unknown_service_export_and_import_are_rejected_as_interface_missing() {
         error.message
     );
     assert!(
-        error.message.contains(GREETER) && error.message.contains("T6"),
-        "消息指出接口全名与落点（动态桥在 T6）：{}",
+        error.message.contains(GREETER) && error.message.contains("dynamic_services"),
+        "消息指出接口全名与开关：{}",
         error.message
     );
 
-    // ② service import 不在绑定表里：即使内核里有人按这个接口全名提供了值（不是类型化代理），
-    //    预检也先拒（宿主不认识它 → 类型化路径绑不了）。
-    let harness = Harness::without_bindings();
-    let _disposer = harness
-        .root
-        .provide_named(GREETER, Rc::new(0u32))
-        .expect("provide a non-proxy value under the interface name");
-    let consumer = harness.spawn(&harness.load_consumer());
-    let error = consumer.error().expect("fiber.error() 可读");
+    // ② service import 不在绑定表里：`dynamic_services = false` 时在加载前（validate）就拒。
+    let error = harness
+        .load(
+            "greeter-consumer",
+            CONSUMER_MANIFEST,
+            "greeter_consumer.wasm",
+            CONSUMER_WASM,
+        )
+        .expect_err("dynamic_services = false 时消费方要拒");
     assert_eq!(
         error.code.as_str(),
         "wasm.interface_missing",
-        "宿主不认识的服务接口 import 也要拒：{}",
+        "关闭动态桥后不认识的服务接口 import 也要拒：{}",
         error.message
     );
     assert!(
-        error.message.contains(GREETER) && error.message.contains("T6"),
-        "消息指出接口全名与落点：{}",
+        error.message.contains(GREETER) && error.message.contains("dynamic_services"),
+        "消息指出接口全名与开关：{}",
         error.message
     );
 }

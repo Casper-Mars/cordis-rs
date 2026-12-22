@@ -15,6 +15,7 @@
 //! | 实例账本与 `wasm` 服务（§6.2 / §10.3） | [`WasmRegistry`] / [`InstanceSnapshot`] / [`InstanceId`] / [`InstancePhase`] / [`WasmHostPlugin`] |
 //! | 宿主与解析器（§7.3） | [`WasmHost`] / [`WasmResolver`] / [`WasmPluginFactory`] |
 //! | 服务接口绑定表与类型化代理（§6.4 / §8.2，T5） | [`ServiceBinding`] / [`GuestCall`] / `bind_service!`；`ContractBuilder::service` |
+//! | 动态服务桥（§6.4 / §8.2 第二条路径 / W-15 · W-16 · W-17，T6） | [`WasmService`]（`ctx.provide_named(接口全名, 句柄)`）/ `LinkerInstance::func_new` + `Func::call(&[Val])` 转发 / 激活期结构比对（`wasm.interface_mismatch`） |
 //! | 定时器端口与 guest 定时器（§5.6 / W-13，T5） | [`TimerPort`] / [`TimerServicePort`]（用 M3 的 `TimerService`） |
 //! | 契约版本常量（§6.5） | [`CONTRACT_VERSION`]（`0.1.0`，与 `cordis:plugin@0.1.0` 同升） |
 //!
@@ -25,7 +26,6 @@
 //! ## 没落的（后续卡）
 //!
 //! - 事件双向桥（`events-in` / `on-events`，§8.3）在 T7；
-//! - 宿主**不认识**的服务接口（动态桥，§8.2 的第二条路径）在 T6：本卡只做类型化路径（绑定表）；
 //! - 四类失败与限额触发在 T8、热换与回滚在 T9；不授 WASI、不引第二个后端；
 //! - `WasmConfig.auto_tick` 只是配置位（自动推进 epoch 的线程随适配器接上）。
 //!
@@ -46,7 +46,8 @@
 //! `wasm.*` 十四个码在 `cordis-core::ErrorCode`（T2 落库）；本 crate 的触发点：
 //! `wasm.manifest` / `wasm.artifact`（加载前读文件 / 编译 / 清单）、`wasm.api_version`、
 //! `wasm.interface_missing`、`wasm.capability_denied`、`wasm.interface_unsupported`（[`validate`]）、
-//! `wasm.interface_missing` / `wasm.interface_mismatch`（类型化服务 import 的绑定 / 反向 downcast，T5）、
+//! `wasm.interface_missing` / `wasm.interface_mismatch`（类型化服务 import 的绑定 / 反向 downcast，T5；
+//! 动态桥的句柄 downcast 与激活期结构比对，T6）、
 //! `wasm.limit_memory` / `wasm.limit_fuel` / `wasm.limit_time` / `wasm.trap`（[`classify`]）。
 //!
 //! ## 例子：建宿主、建引擎 / Store / Linker
@@ -78,6 +79,7 @@ mod artifact;
 mod capability;
 mod config;
 mod contract;
+mod dynamic;
 mod engine;
 mod event;
 mod factory;
@@ -100,6 +102,7 @@ pub use capability::{
 };
 pub use config::{WasmConfig, DEFAULT_LABEL};
 pub use contract::{Contract, ContractBuilder};
+pub use dynamic::WasmService;
 pub use engine::{
     build_engine, build_linker, build_store, engine_config, reset_budgets, HostLimits, HostState,
     INSTANCES, MEMORIES, TABLES, TABLE_ELEMENTS,
@@ -134,6 +137,8 @@ pub mod __private {
 pub use wasmtime::component::Component;
 /// `wasmtime` 的组件模型 `Linker`（[`build_linker`] 的返回）。
 pub use wasmtime::component::Linker;
+/// `wasmtime` 的组件模型值（动态桥的 `Val` 面：[`WasmService::call`] 的参数与返回；T6 起加性导出）。
+pub use wasmtime::component::Val;
 /// `wasmtime` 的 `Engine`（AC1 的引擎本体）：宿主经 [`WasmHost::engine`] 拿它，[`build_store`] 也吃它。
 pub use wasmtime::Engine;
 /// `wasmtime` 的每实例 `Store`（[`build_store`] 的返回）。
