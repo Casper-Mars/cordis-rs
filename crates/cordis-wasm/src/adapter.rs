@@ -679,6 +679,9 @@ fn bind_service_imports(
             continue;
         }
         if !dynamic_services {
+            // 兜底：正常路径到不了这里——`dynamic_services = false` 时服务接口 import 在加载前就被
+            // `validate`（⑤）拒掉，`check_unbound_imports` 也会先拦一遍（评审 minor 3）。留着是防
+            // 「绕过加载前校验」的入口（例如直接用 `WasmHost::factory` 拼出来的工厂）。
             return Err(CordisError::new(
                 ErrorCode::WasmInterfaceMissing,
                 format!(
@@ -702,6 +705,18 @@ fn bind_service_imports(
                 ),
             ));
         };
+        // 评审 minor 9：句柄自带的接口全名必须就是消费方 import 的这个名字——宿主把句柄登记到别的名字下时
+        // 不能拿句柄自带的那个接口类型去比（比出来的结论会张冠李戴）。
+        if service.interface() != name {
+            return Err(CordisError::new(
+                ErrorCode::WasmInterfaceMismatch,
+                format!(
+                    "plugin `{plugin}`: service interface `{name}` is provided by a dynamic handle that declares interface `{}` (provider `{}`); the handle must declare the same interface full name",
+                    service.interface(),
+                    service.plugin()
+                ),
+            ));
+        }
         let provider = service.plugin().to_owned();
         match compare_interface_types(engine, &import_type, service.export_type()) {
             Ok(()) => {
@@ -880,6 +895,7 @@ fn register_services(
             plugin.to_owned(),
             name.clone(),
             export_type,
+            engine,
         );
         // `provide_named` 自己就是一条 effect：随本 fiber 卸载退役；同名冲突照旧
         // `lifecycle.service_conflict`（W-04 的动态侧）。
@@ -1031,8 +1047,26 @@ impl InstanceSlot {
     ) -> Result<R, CordisError> {
         let (mut store, instance) = {
             let mut inner = self.inner.borrow_mut();
-            if !teardown && inner.phase != SlotPhase::Live {
-                return Err(self.stopped_error());
+            if !teardown {
+                match inner.phase {
+                    SlotPhase::Live => {}
+                    SlotPhase::Failed => {
+                        // 评审 minor 2：`Failed` 单独一档文案（不是含糊的 stopped / busy）。
+                        let earlier = inner
+                            .failed
+                            .as_ref()
+                            .map(|error| format!("{}: {}", error.code.as_str(), error.message))
+                            .unwrap_or_else(|| "unknown failure".to_owned());
+                        return Err(CordisError::new(
+                            ErrorCode::WasmStopped,
+                            format!(
+                                "plugin `{}`: the wasm instance failed earlier ({earlier}); entry into the guest is rejected",
+                                self.plugin
+                            ),
+                        ));
+                    }
+                    SlotPhase::Stopping | SlotPhase::Stopped => return Err(self.stopped_error()),
+                }
             }
             match (inner.store.take(), inner.instance) {
                 (Some(store), Some(instance)) => (store, instance),
@@ -1243,24 +1277,24 @@ impl InstanceSlot {
                 }
             }
         }
+        // 评审 minor 1：宿主传错 `Val` 形状在 `WasmService::call` 里**进 guest 之前**就按提供方
+        // export 的签名校掉（不调 `Func::call`、不投毒 Store、不落 `Failed`）。所以走到这里的
+        // `function.call` 出错就是提供方实例自己的故障（真 trap、wasmtime 的进 guest 失败、limiter 拒绝
+        // 等）——一律落 `Failed` + `traps += 1`（wasmtime 也会把这个 `Store` 置毒，不能再进 guest）。
+        let faulted = Cell::new(false);
         let outcome = self.call(false, |store, instance| {
             reset_budgets(store)?;
             let function = export_func(store, instance, &self.plugin, interface, func)?;
             let result_count = function.ty(&*store).results().len();
             let mut results = vec![Val::Bool(false); result_count];
-            function
-                .call(&mut *store, params, &mut results)
-                .map_err(|error| self.trap_error(store, func, &error))?;
+            if let Err(error) = function.call(&mut *store, params, &mut results) {
+                faulted.set(true);
+                return Err(self.trap_error(store, func, &error));
+            }
             Ok(results)
         });
-        if let Err(error) = &outcome {
-            if matches!(
-                error.code,
-                ErrorCode::WasmTrap
-                    | ErrorCode::WasmLimitFuel
-                    | ErrorCode::WasmLimitTime
-                    | ErrorCode::WasmLimitMemory
-            ) {
+        if faulted.get() {
+            if let Err(error) = &outcome {
                 self.mark_failed(interface, func, error.clone());
             }
         }
@@ -1270,8 +1304,15 @@ impl InstanceSlot {
     /// 动态调用里的提供方 trap / 超限：把实例落 `Failed`（账本 + 槽），打一条 §10.2 的故障日志
     /// （`name` / `instance` / `code` / `call` / `message`）。之后这个实例的动态调用都回 `err`。
     ///
-    /// 只对动态路径生效（T6）；类型化路径的 trap 口径仍按 T5 记账（提供方 fiber 不转 `Failed`，
-    /// 统一归 T8 的 §8.5）。账本 `fail` 只在 `Live` 时做一次（已经 `Failed` 就不重复记）。
+    /// **触发面（评审 minor 2 写准）**：只有**动态调用里提供方自己出错**（`Func::call` 回来的 trap /
+    /// 进 guest 失败 / limiter 拒绝）会走到这里（T6）。评审 minor 1 的宿主错 `Val` 形状在
+    /// `WasmService::call` 进 guest 之前就校掉了，不落 `Failed`。置的是**实例槽**的
+    /// [`SlotPhase::Failed`]，它对**同一实例的所有入口**生效：`call_export`（类型化服务）与 `call_timer`
+    /// 走 `call(false)`，在 `Failed` 下回 `wasm.stopped`（消息写明 failed earlier）；`call_run_effect` 是
+    /// `teardown = true` 仍放行。所以同一个组件若同时 export 类型化接口与动态接口，一次动态 trap 会连带
+    /// 冻结它的类型化调用与定时器回调 —— T6 的**已知边界**，记在 `docs/test-baseline.md` §4.14.1 第 6 条。
+    /// 类型化路径自己发起的 trap 仍按 T5 口径只回 `Err(String)`、不落 `Failed`（统一归 T8 的 §8.5）。
+    /// 账本 `fail` 只在 `Live` 时做一次（已经 `Failed` 就不重复记）。
     fn mark_failed(&self, interface: &str, func: &str, error: CordisError) {
         {
             let mut inner = self.inner.borrow_mut();

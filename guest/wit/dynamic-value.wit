@@ -1,0 +1,23 @@
+// cordis:plugin-dyn@0.1.0 —— M4 / T6 的复合值动态服务接口（评审 minor 6：record / list / option / variant / tuple 走 Val）。
+//
+// 由 guest/dyn_value_provider export、guest/dyn_value_consumer import（宿主绑定表里都没有这个接口）。
+// 函数与其余动态接口同一个约定：统一 result<_, string>、不含 resource（加载前 validate ⑤ 查）。
+package cordis:plugin-dyn@0.1.0;
+
+interface shapes {
+  record point {
+    x: u32,
+    y: u32,
+  }
+
+  variant mark {
+    empty,
+    text(string),
+    number(u32),
+  }
+
+  /// 把点列逐坐标求和，返回一个 record。
+  sum: func(points: list<point>) -> result<point, string>;
+  /// 点列 + 变体 + option 一起过桥，返回 tuple<u32, string>（合计 + 人读描述）。
+  describe: func(points: list<point>, tag: mark, label: option<string>) -> result<tuple<u32, string>, string>;
+}

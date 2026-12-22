@@ -1,0 +1,15 @@
+[package]
+name = "dyn_value_consumer"
+description = "M4 / T6 的复合值动态服务消费包：import cordis:plugin-dyn/shapes@0.1.0"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+cordis-plugin-sdk = { path = "../cordis-plugin-sdk" }
+
+[build-dependencies]
+cordis-plugin-sdk = { path = "../cordis-plugin-sdk" }

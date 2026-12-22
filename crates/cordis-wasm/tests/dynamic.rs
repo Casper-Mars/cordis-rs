@@ -9,6 +9,8 @@
 //! | `w_m4_13_changed_provider_signature_breaks_the_unmodified_consumer` | AC2（W-15） | 换一个改了签名的 B′（`bump(u64)`）→ 原消费方 C（`bump(u32)`）装不上、`wasm.interface_mismatch`、两边类型摘要进消息；B′ 自己仍 `Active` |
 //! | `w_m4_13_dynamic_provider_trap_becomes_err_and_provider_fails_in_the_ledger` | AC4 | B 配 `{"trap": true}` 在 `bump` 里 trap → C 那次调用拿到 `err`（消息带 `dyn-provider` 与 `wasm.trap`）、B 的实例账本落 `Failed`（`traps == 1`）、C 仍 `Active`、第二次调用仍是 `err`（消息带 `failed earlier`、不再 trap，不级联） |
 //! | `w_m4_13_dynamic_services_off_falls_back_to_host_knows_all_service_interfaces` | AC5 | `WasmConfig.dynamic_services` 默认开；关掉后同一插件装不上：C 在加载前 `wasm.interface_missing`（消息含接口全名与 `dynamic_services`）、B 在激活期登记服务时 `wasm.interface_missing` |
+//! | `w_m4_13_dynamic_bridge_carries_composite_values` | 评审 minor 6（W-15） | 复合 `Val` 过动态桥：record（`point`，入参与返回）/ list（`list<point>`）/ option（`option<string>`）/ variant（`mark`）/ tuple（`tuple<u32, string>`）——返回值与提供方入参日志都有断言 |
+//! | `w_m4_13_dynamic_handle_wrong_val_shape_is_err_without_failing_provider` | 评审 minor 1（AC2 边界） | 宿主传错 `Val` 形状（`bump` 的参数给 string）→ 进 guest 之前被校掉、这次调用 `Err`、提供方账本仍 `Active` 且 `traps == 0`、不打故障日志、之后正确的 `bump(2)` 照常调通 |
 //! | `w_m4_13_dynamic_import_provided_by_a_non_handle_value_is_mismatch` | AC2 边界 | 动态接口名下的值不是 `WasmService` 句柄（`provide_named` 塞 `u32`）→ 激活期反向 downcast 失败 `wasm.interface_mismatch` |
 //! | `w_16_dynamic_service_interface_violations_are_unsupported_before_load` | AC3（W-16） | 含 `resource` / 函数返回不是 `result<_, string>` 的动态服务接口在**加载前** `wasm.interface_unsupported`（消息含接口全名与触发点；不实例化） |
 //! | `w_17_synchronous_callback_chain_a_b_a_returns_err_and_does_not_cascade` | AC3（W-17） | 宿主调 A（`dyn-alpha`）的 `ping` → 动态桥进 B（`dyn-provider`）的 `bump` → B 的日志回调里同步再调 A 的 `ping`（A→B→A）→ 内层拿到 `err`（消息带 `reentrant` 与 `dyn-alpha`）、不级联（A / B 仍 `Active`、账本 `traps == 0`）、外层照常返回、再调一次照常成功 |
@@ -93,8 +95,30 @@ const ALPHA_WASM: &[u8] = include_bytes!(concat!(
     "/dyn-alpha/dyn_alpha.wasm"
 ));
 
+/// 复合值实现包（评审 minor 6，`guest/dyn_value_provider`）：export `shapes`（record / list / option / variant / tuple）。
+const VALUE_PROVIDER_MANIFEST: &str = include_str!(concat!(
+    env!("CORDIS_WASM_FIXTURE_PATH"),
+    "/dyn-value-provider/manifest.yaml"
+));
+const VALUE_PROVIDER_WASM: &[u8] = include_bytes!(concat!(
+    env!("CORDIS_WASM_FIXTURE_PATH"),
+    "/dyn-value-provider/dyn_value_provider.wasm"
+));
+
+/// 复合值消费包（评审 minor 6，`guest/dyn_value_consumer`）：import `shapes`。
+const VALUE_CONSUMER_MANIFEST: &str = include_str!(concat!(
+    env!("CORDIS_WASM_FIXTURE_PATH"),
+    "/dyn-value-consumer/manifest.yaml"
+));
+const VALUE_CONSUMER_WASM: &[u8] = include_bytes!(concat!(
+    env!("CORDIS_WASM_FIXTURE_PATH"),
+    "/dyn-value-consumer/dyn_value_consumer.wasm"
+));
+
 /// 动态服务接口全名（宿主绑定表里**没有**它）。
 const COUNTER: &str = "cordis:plugin-dyn/counter@0.1.0";
+/// 复合值动态接口全名（宿主绑定表里同样没有它）。
+const SHAPES: &str = "cordis:plugin-dyn/shapes@0.1.0";
 /// W-17 的 `alpha` 接口全名（宿主绑定表里同样没有它）。
 const ALPHA: &str = "cordis:plugin-dyn/alpha@0.1.0";
 
@@ -289,6 +313,26 @@ impl<S: LogSink + 'static> Harness<S> {
     fn load_alpha(&self) -> Rc<WasmPluginFactory> {
         self.load("dyn-alpha", ALPHA_MANIFEST, "dyn_alpha.wasm", ALPHA_WASM)
             .expect("resolve dyn-alpha")
+    }
+
+    fn load_value_provider(&self) -> Rc<WasmPluginFactory> {
+        self.load(
+            "dyn-value-provider",
+            VALUE_PROVIDER_MANIFEST,
+            "dyn_value_provider.wasm",
+            VALUE_PROVIDER_WASM,
+        )
+        .expect("resolve dyn-value-provider")
+    }
+
+    fn load_value_consumer(&self) -> Rc<WasmPluginFactory> {
+        self.load(
+            "dyn-value-consumer",
+            VALUE_CONSUMER_MANIFEST,
+            "dyn_value_consumer.wasm",
+            VALUE_CONSUMER_WASM,
+        )
+        .expect("resolve dyn-value-consumer")
     }
 
     /// 内核里按接口全名取动态服务句柄（`ctx.provide_named` 登记的那一个）。
@@ -1100,5 +1144,127 @@ fn w_17_synchronous_callback_chain_a_b_a_returns_err_and_does_not_cascade() {
     );
 
     dispose(&alpha);
+    dispose(&provider);
+}
+
+/// 评审 minor 6：动态桥的 `Val` 搬运对**复合值**也通——record（`point`，作参数与返回值）、
+/// list（`list<point>`）、option（`option<string>`）、variant（`mark`）、tuple（`tuple<u32, string>`）
+/// 过同一个 `func_new` 转发；返回值与两边日志都有断言。
+#[test]
+fn w_m4_13_dynamic_bridge_carries_composite_values() {
+    let harness = Harness::new(true);
+    let provider = harness.spawn(&harness.load_value_provider());
+    assert_eq!(
+        provider.state(),
+        FiberState::Active,
+        "dyn-value-provider must be active (error: {:?})",
+        provider.error()
+    );
+    assert_eq!(
+        harness.dynamic_handle(SHAPES).plugin(),
+        "dyn-value-provider"
+    );
+
+    let consumer = harness.spawn(&harness.load_value_consumer());
+    assert_eq!(
+        consumer.state(),
+        FiberState::Active,
+        "dyn-value-consumer must be active (error: {:?})",
+        consumer.error()
+    );
+
+    // 消费方看到的返回值：sum 返回 record（(1,2)+(3,4)=(4,6)）；describe 返回 tuple（合计 10 + 描述）。
+    assert_eq!(
+        harness.sink.messages_matching("dyn-value-consumer: value "),
+        vec![
+            "dyn-value-consumer: value sum=ok (4, 6)".to_string(),
+            "dyn-value-consumer: value describe=ok 10 l:text(t)".to_string(),
+            "dyn-value-consumer: value describe2=ok 10 none:number(7)".to_string(),
+        ],
+        "record / list / option / variant / tuple 过动态桥后的返回值"
+    );
+    // 提供方收到的入参（list<point> 与 option/variant 都落到了 guest 的类型上）。
+    assert_eq!(
+        harness.sink.messages_matching("dyn-value-provider: "),
+        vec![
+            "dyn-value-provider: phase configure".to_string(),
+            "dyn-value-provider: phase start".to_string(),
+            "dyn-value-provider: sum -> (4, 6)".to_string(),
+            "dyn-value-provider: describe -> (10, l:text(t))".to_string(),
+            "dyn-value-provider: describe -> (10, none:number(7))".to_string(),
+        ],
+        "提供方收到的复合值入参（日志按调用序）"
+    );
+    assert_eq!(
+        harness
+            .host
+            .registry()
+            .find("dyn-value-provider")
+            .map(|e| e.phase),
+        Some(InstancePhase::Active)
+    );
+    assert_eq!(
+        harness
+            .host
+            .registry()
+            .find("dyn-value-consumer")
+            .map(|e| e.phase),
+        Some(InstancePhase::Active)
+    );
+
+    dispose(&consumer);
+    dispose(&provider);
+}
+
+/// 评审 minor 1：宿主传错 `Val` 形状时 `Func::call` 回来的**不是 trap**（只是这次调用的类型校验
+/// 失败）——桥接层给这次调用 `Err`，但**不把提供方落 `Failed`、不涨 `traps`**（只有真 `Trap` /
+/// limiter 拒绝才落），提供方之后还能照常调。
+///
+/// 改前会红：`call_dynamic` 按 `error.code == wasm.trap` 判 `mark_failed`（`trap_error` 对没有 trap 的
+/// 错误也兜底归 `wasm.trap`）→ 账本变 `Failed`、`traps == 1`、再调 `bump` 回 `failed earlier`。
+#[test]
+fn w_m4_13_dynamic_handle_wrong_val_shape_is_err_without_failing_provider() {
+    let harness = Harness::new(true);
+    let provider = harness.spawn_provider();
+    let handle = harness.dynamic_handle(COUNTER);
+
+    // bump 的参数是 u32；给一个 string 的 Val —— 类型校在不进 guest 的 lower 阶段就失败。
+    let message = handle
+        .call("bump", &[Val::String("not-a-u32".to_owned())])
+        .expect_err("wrong Val shape must be an Err");
+    assert!(
+        message.contains("dyn-provider"),
+        "err 消息带提供方插件名：{message}"
+    );
+
+    // 非 trap 错：提供方实例不落 Failed、traps 不涨、不打故障日志（没有 call=bump 那条）。
+    let entry = harness
+        .host
+        .registry()
+        .find("dyn-provider")
+        .expect("provider entry");
+    assert_eq!(
+        entry.phase,
+        InstancePhase::Active,
+        "wrong Val shape 不算提供方故障（评审 minor 1）"
+    );
+    assert_eq!(entry.traps, 0, "不涨 traps");
+    assert!(
+        harness.sink.messages_matching("call=bump").is_empty(),
+        "不打故障日志（实际：{:?}）",
+        harness.sink.messages_matching("call=bump")
+    );
+
+    // 提供方还活着：正确的参数照常调通（bump #1 total=2）。
+    let results = handle
+        .call("bump", &[Val::U32(2)])
+        .expect("provider must still be callable");
+    assert_eq!(result_u32(&results[0]), Ok(2));
+    assert_eq!(
+        harness.sink.messages_matching("dyn-provider: bump #"),
+        vec!["dyn-provider: bump #1 steps=2 total=2".to_string()],
+        "之后正确的调用照常进 guest"
+    );
+
     dispose(&provider);
 }

@@ -31,6 +31,7 @@
 //! （重入统一 `err`）。`dynamic_services = false`（D-M4-27 的回退开关）时两条边都不走：宿主不认识
 //! 的服务接口一律 `wasm.interface_missing`（退回「宿主认识所有服务接口」）。
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::rc::{Rc, Weak};
 
@@ -55,6 +56,18 @@ pub struct WasmService {
     interface: String,
     /// 提供方组件 export 的那个接口的类型（结构比对的右边；比对要用 `Engine` 现算）。
     export_type: ComponentItem,
+    /// 提供方 export 的每个函数的签名（参数名 + 类型 / 返回类型），构造时从 `export_type` 摘出来。
+    ///
+    /// 用来在**进 guest 之前**校宿主传进来的 `Val` 形状（评审 minor 1）：形状不对就直接回 `Err`，
+    /// 不调 `Func::call`（wasmtime 对任何一次失败的 `Func::call` 都会把那个 `Store` 置毒，之后再进
+    /// 就是 `cannot enter component instance`）——提供方实例因此不落 `Failed`、不涨 `traps`。
+    functions: BTreeMap<String, FunctionSpec>,
+}
+
+/// 一个动态服务函数的签名（参数名 + 类型、返回类型）：只给 `WasmService::call` 的 `Val` 形状校验用。
+#[derive(Debug, Clone)]
+struct FunctionSpec {
+    params: Vec<(String, Type)>,
 }
 
 impl fmt::Debug for WasmService {
@@ -68,18 +81,22 @@ impl fmt::Debug for WasmService {
 }
 
 impl WasmService {
-    /// 构造（适配器在登记动态服务 export 时建一个）。
+    /// 构造（适配器在登记动态服务 export 时建一个）：顺手从 `export_type` `engine` 摘出函数签名
+    /// （`Val` 形状校验的表）。
     pub(crate) fn new(
         slot: Weak<InstanceSlot>,
         plugin: String,
         interface: String,
         export_type: ComponentItem,
+        engine: &Engine,
     ) -> Self {
+        let functions = interface_functions(engine, &export_type);
         Self {
             slot,
             plugin,
             interface,
             export_type,
+            functions,
         }
     }
 
@@ -105,10 +122,30 @@ impl WasmService {
     ///
     /// - 提供方实例没了 / 停了 / 失败过 → `unavailable`；
     /// - 重入（A→B→A，提供方 `Store` 还在外层调用里）→ `reentrant`；
-    /// - 提供方 trap / 超限 → 这次调用是 `Err`，且提供方实例账本落 `Failed`（之后仍是 `Err`，不重复 trap）。
+    /// - 提供方调用里出错（trap / 超限 / wasmtime 的进 guest 失败）→ 这次调用是 `Err`，且提供方实例
+    ///   账本落 `Failed`（之后仍是 `Err`，不重复 trap）；
+    /// - **宿主传错 `Val` 形状 / 函数名**（评审 minor 1）→ **在进 guest 之前**按提供方 export 的签名
+    ///   校掉，直接回 `Err`：不调 `Func::call`（wasmtime 会把失败的调用之后那个 `Store` 置毒，之后
+    ///   再进是 `cannot enter component instance`）、**不落 `Failed`、不涨 `traps`**、提供方实例之后
+    ///   还能照常调，也不打故障日志。
     ///
     /// 消费方不跟着失败（D-M4-26 的隔离）：调用方看到的就是这个 `Err(String)`。
     pub fn call(&self, func: &str, params: &[Val]) -> Result<Vec<Val>, String> {
+        let Some(spec) = self.functions.get(func) else {
+            let known: Vec<&str> = self.functions.keys().map(String::as_str).collect();
+            return Err(format!(
+                "plugin `{}`: dynamic service `{}` has no function `{func}` (functions: {})",
+                self.plugin,
+                self.interface,
+                known.join(", ")
+            ));
+        };
+        if let Err(reason) = validate_params(spec, params) {
+            return Err(format!(
+                "plugin `{}`: dynamic service `{}` / `{func}` was called with a wrong `Val` shape: {reason} (the provider instance was not entered)",
+                self.plugin, self.interface
+            ));
+        }
         let Some(slot) = self.slot.upgrade() else {
             return Err(format!(
                 "{}: plugin `{}`: dynamic service `{}` / `{func}` is unavailable (the provider instance is gone)",
@@ -122,10 +159,230 @@ impl WasmService {
     }
 }
 
+/// 从提供方 export 的接口类型里摘出每个函数的签名（参数名 + 类型 / 返回类型）：`Val` 形状校验用。
+fn interface_functions(engine: &Engine, item: &ComponentItem) -> BTreeMap<String, FunctionSpec> {
+    let ComponentItem::ComponentInstance(instance) = item else {
+        return BTreeMap::new();
+    };
+    instance
+        .exports(engine)
+        .filter_map(|(name, external)| {
+            let ComponentItem::ComponentFunc(function) = external.ty else {
+                return None;
+            };
+            let params = function
+                .params()
+                .map(|(param, ty)| (param.to_owned(), ty))
+                .collect();
+            Some((name.to_owned(), FunctionSpec { params }))
+        })
+        .collect()
+}
+
+/// 校一次 `WasmService::call` 的 `Val` 形状：参数个数 + 每个参数的类型结构（评审 minor 1）。
+fn validate_params(spec: &FunctionSpec, params: &[Val]) -> Result<(), String> {
+    if spec.params.len() != params.len() {
+        return Err(format!(
+            "expected {} parameter(s), got {}",
+            spec.params.len(),
+            params.len()
+        ));
+    }
+    for ((name, ty), value) in spec.params.iter().zip(params) {
+        validate_val(value, ty).map_err(|reason| format!("parameter `{name}`: {reason}"))?;
+    }
+    Ok(())
+}
+
+/// 一个 `Val` 是否与 WIT 类型 `ty` 的结构相符（递归；只认动态路径能表达的值类型）。
+fn validate_val(value: &Val, ty: &Type) -> Result<(), String> {
+    let mismatch = || {
+        format!(
+            "expected `{}`, got {}",
+            describe_type(ty),
+            describe_val(value)
+        )
+    };
+    match (ty, value) {
+        (Type::Bool, Val::Bool(_)) => Ok(()),
+        (Type::S8, Val::S8(_)) => Ok(()),
+        (Type::U8, Val::U8(_)) => Ok(()),
+        (Type::S16, Val::S16(_)) => Ok(()),
+        (Type::U16, Val::U16(_)) => Ok(()),
+        (Type::S32, Val::S32(_)) => Ok(()),
+        (Type::U32, Val::U32(_)) => Ok(()),
+        (Type::S64, Val::S64(_)) => Ok(()),
+        (Type::U64, Val::U64(_)) => Ok(()),
+        (Type::Float32, Val::Float32(_)) => Ok(()),
+        (Type::Float64, Val::Float64(_)) => Ok(()),
+        (Type::Char, Val::Char(_)) => Ok(()),
+        (Type::String, Val::String(_)) => Ok(()),
+        (Type::List(list), Val::List(values)) => {
+            let element = list.ty();
+            for (index, value) in values.iter().enumerate() {
+                validate_val(value, &element)
+                    .map_err(|reason| format!("element {index}: {reason}"))?;
+            }
+            Ok(())
+        }
+        (Type::FixedLengthList(list), Val::FixedLengthList(values)) => {
+            let element = list.ty();
+            if values.len() != list.len() as usize {
+                return Err(format!(
+                    "expected {} element(s), got {}",
+                    list.len(),
+                    values.len()
+                ));
+            }
+            for (index, value) in values.iter().enumerate() {
+                validate_val(value, &element)
+                    .map_err(|reason| format!("element {index}: {reason}"))?;
+            }
+            Ok(())
+        }
+        (Type::Map(map), Val::Map(entries)) => {
+            for (key, value) in entries {
+                validate_val(key, &map.key()).map_err(|reason| format!("map key: {reason}"))?;
+                validate_val(value, &map.value())
+                    .map_err(|reason| format!("map value: {reason}"))?;
+            }
+            Ok(())
+        }
+        (Type::Record(record), Val::Record(fields)) => {
+            let expected: Vec<_> = record.fields().collect();
+            if expected.len() != fields.len() {
+                return Err(format!(
+                    "expected {} field(s), got {}",
+                    expected.len(),
+                    fields.len()
+                ));
+            }
+            for (field, (name, value)) in expected.iter().zip(fields) {
+                if field.name != name {
+                    return Err(format!("expected field `{}`, got `{name}`", field.name));
+                }
+                validate_val(value, &field.ty)
+                    .map_err(|reason| format!("field `{name}`: {reason}"))?;
+            }
+            Ok(())
+        }
+        (Type::Tuple(tuple), Val::Tuple(values)) => {
+            let expected: Vec<Type> = tuple.types().collect();
+            if expected.len() != values.len() {
+                return Err(format!(
+                    "expected {} element(s), got {}",
+                    expected.len(),
+                    values.len()
+                ));
+            }
+            for (index, (value, ty)) in values.iter().zip(expected.iter()).enumerate() {
+                validate_val(value, ty).map_err(|reason| format!("element {index}: {reason}"))?;
+            }
+            Ok(())
+        }
+        (Type::Variant(variant), Val::Variant(name, payload)) => {
+            let Some(case) = variant.cases().find(|case| case.name == name) else {
+                return Err(format!("unknown variant case `{name}`"));
+            };
+            match (case.ty, payload) {
+                (Some(ty), Some(value)) => validate_val(value, &ty),
+                (None, None) => Ok(()),
+                (Some(ty), None) => Err(format!(
+                    "variant case `{name}` expects a `{}` payload",
+                    describe_type(&ty)
+                )),
+                (None, Some(_)) => Err(format!("variant case `{name}` takes no payload")),
+            }
+        }
+        (Type::Enum(enum_), Val::Enum(name)) => {
+            if enum_.names().any(|case| case == name) {
+                Ok(())
+            } else {
+                Err(format!("unknown enum case `{name}`"))
+            }
+        }
+        (Type::Option(option), Val::Option(payload)) => match payload {
+            Some(value) => validate_val(value, &option.ty()),
+            None => Ok(()),
+        },
+        (Type::Result(result), Val::Result(outcome)) => match outcome {
+            Ok(payload) => match (result.ok(), payload) {
+                (Some(ty), Some(value)) => validate_val(value, &ty),
+                (None, None) => Ok(()),
+                (Some(ty), None) => Err(format!(
+                    "result ok payload expects a `{}`",
+                    describe_type(&ty)
+                )),
+                (None, Some(_)) => Err("result has no ok payload".to_owned()),
+            },
+            Err(payload) => match (result.err(), payload) {
+                (Some(ty), Some(value)) => validate_val(value, &ty),
+                (None, None) => Ok(()),
+                (Some(ty), None) => Err(format!(
+                    "result err payload expects a `{}`",
+                    describe_type(&ty)
+                )),
+                (None, Some(_)) => Err("result has no err payload".to_owned()),
+            },
+        },
+        (Type::Flags(flags), Val::Flags(names)) => {
+            for name in names {
+                if !flags.names().any(|flag| flag == name) {
+                    return Err(format!("unknown flag `{name}`"));
+                }
+            }
+            Ok(())
+        }
+        (Type::Own(_) | Type::Borrow(_), Val::Resource(_)) => Ok(()),
+        (Type::Future(_) | Type::Stream(_) | Type::ErrorContext, _) => Err(format!(
+            "type `{}` is not supported on the dynamic path",
+            describe_type(ty)
+        )),
+        _ => Err(mismatch()),
+    }
+}
+
+/// 一个 `Val` 的短名（`Val` 形状校验的错消息用）。
+fn describe_val(value: &Val) -> &'static str {
+    match value {
+        Val::Bool(_) => "bool",
+        Val::S8(_) => "s8",
+        Val::U8(_) => "u8",
+        Val::S16(_) => "s16",
+        Val::U16(_) => "u16",
+        Val::S32(_) => "s32",
+        Val::U32(_) => "u32",
+        Val::S64(_) => "s64",
+        Val::U64(_) => "u64",
+        Val::Float32(_) => "f32",
+        Val::Float64(_) => "f64",
+        Val::Char(_) => "char",
+        Val::String(_) => "string",
+        Val::List(_) => "list",
+        Val::Map(_) => "map",
+        Val::Record(_) => "record",
+        Val::Tuple(_) => "tuple",
+        Val::Variant(..) => "variant",
+        Val::Enum(_) => "enum",
+        Val::Option(_) => "option",
+        Val::Result(_) => "result",
+        Val::Flags(_) => "flags",
+        Val::Resource(_) => "resource",
+        Val::Future(_) => "future",
+        Val::Stream(_) => "stream",
+        Val::ErrorContext(_) => "error-context",
+        Val::FixedLengthList(_) => "fixed-length list",
+    }
+}
+
 /// 激活期的结构比对（§8.2 第 3 步 / D-M4-24）：consumer 的 import 类型 vs provider 的 export 类型。
 ///
 /// 逐项比：consumer **要求的**每个导出都必须在 provider 里，且函数的**名字 / 参数类型（按序）/ 返回
 /// 类型（按序）**与导出类型（`type X = …`）结构一致。参数名不参与比较（canonical ABI 只认类型）。
+///
+/// **命名类型按名对齐**（评审 minor 5）：consumer 导出的 `type X = …` 必须在 provider 的 export 里
+/// **同名**存在，再比结构（`Type` 的结构等值）；名字不同 / 缺一个都算失配（`wasm.interface_mismatch`）。
+/// 本卡只比顶层导出名（接口的 `type X`），不追嵌套名字空间。
 ///
 /// **consumer 是子集**（实现口径，评审看）：组件类型里 consumer 的 import 接口只列**它真用到的函数**
 /// （wit-bindgen 会把没调用的函数裁掉），provider 的 export 接口是完整实现——所以按 component-model 的
@@ -177,6 +434,7 @@ fn compare_export(
             compare_function(name, consumer, provider)
         }
         (ComponentItem::Type(consumer), ComponentItem::Type(provider)) => {
+            // 名字已经在 `compare_interface_types` 里按导出名对齐过（同名才走到这里）；这里比结构。
             if consumer == provider {
                 Ok(())
             } else {

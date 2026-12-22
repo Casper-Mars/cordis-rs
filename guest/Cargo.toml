@@ -23,6 +23,9 @@ members = [
     "dyn_provider_alt",
     "dyn_consumer_alt",
     "dyn_alpha",
+    # M4 / T6 评审 minor 6：复合值（record / list / option / variant / tuple）的动态服务夹具。
+    "dyn_value_provider",
+    "dyn_value_consumer",
 ]
 
 # 产物进仓库的两个 fixture（crates/cordis-wasm/tests/fixtures/）之前先在这一档编：

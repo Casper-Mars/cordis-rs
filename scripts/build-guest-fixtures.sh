@@ -5,7 +5,7 @@
 # manifest.yaml 落成 <输出根>/ 下的「插件目录」：hello / fail-configure / early-dispose（M4 / T4）、
 # greeter-provider / greeter-consumer / timer-guest（M4 / T5 的类型化服务与定时器）与
 # dyn-definition / dyn-provider / dyn-consumer / dyn-provider-alt / dyn-consumer-alt / dyn-alpha
-# （M4 / T6 的动态服务桥）：
+# 与 dyn-value-provider / dyn-value-consumer（M4 / T6 的动态服务桥，后者是复合 Val 的夹具）：
 #
 #   - 默认输出根 = crates/cordis-wasm/tests/fixtures（**提交进仓库**的最小组件；cargo test --workspace
 #     在没装 wasm target、没有 guest 产物的机器上也读得到，见 crates/cordis-wasm/build.rs）；
@@ -32,7 +32,8 @@ echo "==> building guest workspace for wasm32-wasip2 (release)"
 mkdir -p "$out_root/hello" "$out_root/fail-configure" "$out_root/early-dispose" \
   "$out_root/greeter-provider" "$out_root/greeter-consumer" "$out_root/timer-guest" \
   "$out_root/dyn-definition" "$out_root/dyn-provider" "$out_root/dyn-consumer" \
-  "$out_root/dyn-provider-alt" "$out_root/dyn-consumer-alt" "$out_root/dyn-alpha"
+  "$out_root/dyn-provider-alt" "$out_root/dyn-consumer-alt" "$out_root/dyn-alpha" \
+  "$out_root/dyn-value-provider" "$out_root/dyn-value-consumer"
 
 cp "$out_dir/hello.wasm" "$out_root/hello/hello.wasm"
 cp guest/hello/manifest.yaml "$out_root/hello/manifest.yaml"
@@ -59,6 +60,11 @@ cp "$out_dir/dyn_consumer_alt.wasm" "$out_root/dyn-consumer-alt/dyn_consumer_alt
 cp guest/dyn_consumer_alt/manifest.yaml "$out_root/dyn-consumer-alt/manifest.yaml"
 cp "$out_dir/dyn_alpha.wasm" "$out_root/dyn-alpha/dyn_alpha.wasm"
 cp guest/dyn_alpha/manifest.yaml "$out_root/dyn-alpha/manifest.yaml"
+# 评审 minor 6：复合 Val（record / list / option / variant / tuple）的提供方 / 消费方。
+cp "$out_dir/dyn_value_provider.wasm" "$out_root/dyn-value-provider/dyn_value_provider.wasm"
+cp guest/dyn_value_provider/manifest.yaml "$out_root/dyn-value-provider/manifest.yaml"
+cp "$out_dir/dyn_value_consumer.wasm" "$out_root/dyn-value-consumer/dyn_value_consumer.wasm"
+cp guest/dyn_value_consumer/manifest.yaml "$out_root/dyn-value-consumer/manifest.yaml"
 
 # examples/wasm_host 的插件目录（manifest.yaml 的 entry: hello.wasm 相对清单所在目录）。
 cp "$out_dir/hello.wasm" guest/hello/hello.wasm
@@ -67,4 +73,5 @@ echo "==> fixtures written to $out_root"
 ls -la "$out_root/hello" "$out_root/fail-configure" "$out_root/early-dispose" \
   "$out_root/greeter-provider" "$out_root/greeter-consumer" "$out_root/timer-guest" \
   "$out_root/dyn-definition" "$out_root/dyn-provider" "$out_root/dyn-consumer" \
-  "$out_root/dyn-provider-alt" "$out_root/dyn-consumer-alt" "$out_root/dyn-alpha" guest/hello/hello.wasm
+  "$out_root/dyn-provider-alt" "$out_root/dyn-consumer-alt" "$out_root/dyn-alpha" \
+  "$out_root/dyn-value-provider" "$out_root/dyn-value-consumer" guest/hello/hello.wasm
