@@ -1,0 +1,11 @@
+# event_listener 的清单（M4 / T7 的事件桥）：只订阅（hello/ping 与 hello/pong）不发事件 ——
+# subscribe 非空 → 导出 on-events；没有 event 能力 → 不 import events-in（「另一个 guest 监听者」）。
+manifest: 1
+name: event-listener
+version: 0.1.0
+runtime: wasm-component
+api: ">=0.1.0 <0.2.0"
+entry: event_listener.wasm
+subscribe: [hello/ping, hello/pong]
+emit: []
+capabilities: [log]

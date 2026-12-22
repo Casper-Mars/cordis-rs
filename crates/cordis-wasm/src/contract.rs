@@ -140,6 +140,18 @@ impl Contract {
         self.events.get(name).copied()
     }
 
+    /// 按**变体分支名**查事件表（guest → 宿主：`events-in::emit` 收到的是 `event-payload` 的一个分支，
+    /// 要把它换回宿主事件与载荷类型，§8.3 / §7.1）。
+    ///
+    /// 同名字的事件后者覆盖（表按名字作键）；两行绑到同一个变体分支是宿主把事件表配错了——这里取
+    /// 事件名字典序的第一行（不 panic），歧义由宿主自己负责（`bind_event!` 照契约分支写就不会有）。
+    pub fn event_by_variant(&self, variant: &str) -> Option<HostEvent> {
+        self.events
+            .values()
+            .find(|event| event.variant == variant)
+            .copied()
+    }
+
     /// 事件表的所有行（按事件名字典序）。
     pub fn events(&self) -> impl Iterator<Item = HostEvent> + '_ {
         self.events.values().copied()

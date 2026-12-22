@@ -1,0 +1,11 @@
+# event_guest 的清单（M4 / T7 的事件桥）：订阅 hello/ping（宿主事件 → guest，导出 on-events）、
+# 发 hello/pong（guest → 宿主总线，import events-in）。capabilities 的 event 对应 events-in 的 import。
+manifest: 1
+name: event-guest
+version: 0.1.0
+runtime: wasm-component
+api: ">=0.1.0 <0.2.0"
+entry: event_guest.wasm
+subscribe: [hello/ping]
+emit: [hello/pong]
+capabilities: [log, event]

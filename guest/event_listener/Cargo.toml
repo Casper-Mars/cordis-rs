@@ -1,0 +1,15 @@
+[package]
+name = "event_listener"
+description = "M4 / T7 的事件桥示例插件（听）：清单订阅 hello/ping 与 hello/pong，只消费事件、不发事件（不 import events-in）"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+cordis-plugin-sdk = { path = "../cordis-plugin-sdk" }
+
+[build-dependencies]
+cordis-plugin-sdk = { path = "../cordis-plugin-sdk" }

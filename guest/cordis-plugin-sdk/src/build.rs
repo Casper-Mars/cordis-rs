@@ -17,9 +17,11 @@
 //!    的绑定、`lifecycle` / `callbacks` 两个导出实现（转发给 SDK 的四阶段分派）、`export!`，以及
 //!    宿主能力桥 `__CordisBridge`（按 capabilities 生成方法与不生成方法）。
 //!
-//! **能力面**（M4 / T5 起）：`log` / `timer` / `effect` 三个能力都能生成对应的 import 与桥方法；
-//! `subscribe` / `emit`（事件双向桥）是 T7 的事——清单里出现非空的 `subscribe` / `emit` 或
-//! `event` 能力时**直接报错**（不静默生成一个装不上的 world）。
+//! **能力面**（M4 / T7 起全支持）：`log` / `timer` / `effect` / `event`（`event` → world 里
+//! `import events-in` + 桥方法 `event_emit`）；清单 `subscribe` 非空 → world 里加 `export on-events`
+//! 与对应的导出胶水（`__guest_on_event` 分派）。`emit` 非空但 `capabilities` 没声明 `event` 时**在
+//! 生成期报错**（没有 `events-in` import 就发不出事件；宿主侧加载前校验也会拒 `capabilities` 没覆盖
+//! 的 `events-in` import，这里提前到构建期给可读消息）。
 //!
 //! **服务接口**（§6.4 / §8.2 / W-12）：服务接口不在清单里（v1.1）。作者在 `build.rs` 里用
 //! [`ServiceSet`] 声明「插件自己的服务 WIT 包 + 要 import / export 的接口全名」，交给
@@ -289,17 +291,17 @@ fn strip_comment(line: &str) -> &str {
     }
 }
 
-/// 本卡支持的能力面：`log` / `timer` / `effect`；事件（T7）明确报错。
+/// 支持的能力面：`log` / `timer` / `effect` / `event`；`subscribe` / `emit` 都可以非空。
+///
+/// 唯一一条组合约束：`emit` 非空必须声明 `event` 能力（发事件要 world import `events-in`，而宿主侧
+/// 加载前校验要求 import 被清单 `capabilities` 覆盖——在这里提前报，消息指出缺哪一项）。`subscribe`
+/// 非空不要求 `event` 能力：订阅只导出 `on-events`（宿主挂 hook 回调 guest），不 import `events-in`。
 fn validate_inputs(inputs: &WorldInputs) -> Result<(), String> {
+    let mut has_event = false;
     for capability in &inputs.capabilities {
         match capability.as_str() {
             "log" | "effect" | "timer" => {}
-            "event" => {
-                return Err(
-                    "cordis-plugin-sdk: the 'event' capability is not supported in this milestone (the event bridge lands in T7)"
-                        .to_owned(),
-                )
-            }
+            "event" => has_event = true,
             other => {
                 return Err(format!(
                     "cordis-plugin-sdk: unknown capability '{other}' (expected one of log / timer / effect / event)"
@@ -307,17 +309,11 @@ fn validate_inputs(inputs: &WorldInputs) -> Result<(), String> {
             }
         }
     }
-    if !inputs.subscribe.is_empty() {
-        return Err(
-            "cordis-plugin-sdk: 'subscribe' is not supported in this milestone (the event bridge lands in T7)"
-                .to_owned(),
-        );
-    }
-    if !inputs.emit.is_empty() {
-        return Err(
-            "cordis-plugin-sdk: 'emit' is not supported in this milestone (the event bridge lands in T7)"
-                .to_owned(),
-        );
+    if !inputs.emit.is_empty() && !has_event {
+        return Err(format!(
+            "cordis-plugin-sdk: manifest 'emit' lists [{}] but capabilities do not declare 'event' (emitting needs the cordis:plugin/events-in@0.1.0 import, which the 'event' capability turns on)",
+            inputs.emit.join(", ")
+        ));
     }
     Ok(())
 }
@@ -471,6 +467,8 @@ fn render_wit(inputs: &WorldInputs, services: &ServiceSet) -> String {
             "log" => world.push_str("  import logs;\n"),
             "timer" => world.push_str("  import timers;\n"),
             "effect" => world.push_str("  import effects;\n"),
+            // 事件（§8.3 / T7）：`event` 能力 = 组件 import `events-in`（插件 → 宿主总线）。
+            "event" => world.push_str("  import events-in;\n"),
             other => world.push_str(&format!(
                 "  // capability '{other}' has no host interface in v0.1.0\n"
             )),
@@ -481,6 +479,10 @@ fn render_wit(inputs: &WorldInputs, services: &ServiceSet) -> String {
     }
     world.push_str("  export lifecycle;\n");
     world.push_str("  export callbacks;\n");
+    // 清单 `subscribe` 非空 ⇒ 导出 `on-events`（宿主事件 → guest；§7.1 / §8.3）。
+    if !inputs.subscribe.is_empty() {
+        world.push_str("  export on-events;\n");
+    }
     for interface in &services.exports {
         world.push_str(&format!("  export {interface};\n"));
     }
@@ -493,6 +495,8 @@ fn render_glue(inputs: &WorldInputs, services: &ServiceSet) -> String {
     let has_log = inputs.capabilities.iter().any(|c| c == "log");
     let has_effect = inputs.capabilities.iter().any(|c| c == "effect");
     let has_timer = inputs.capabilities.iter().any(|c| c == "timer");
+    let has_event = inputs.capabilities.iter().any(|c| c == "event");
+    let has_subscribe = !inputs.subscribe.is_empty();
 
     let mut bridge_methods = String::new();
     if has_log {
@@ -549,6 +553,64 @@ fn render_glue(inputs: &WorldInputs, services: &ServiceSet) -> String {
 ",
         );
     }
+
+    if has_event {
+        bridge_methods.push_str(
+            "    fn event_emit(&self, event: &cordis_plugin_sdk::Event) -> Result<(), String> {
+        cordis::plugin::events_in::emit(&__cordis_event_to_wit(event))
+    }
+",
+        );
+    }
+
+    // 事件（§8.3 / T7）：`subscribe` 非空时导出 `on-events` 的实现（宿主事件 → guest 的
+    // `__guest_on_event` 分派）；`event` 能力或 `subscribe` 需要 SDK 的 [`Event`] 与生成的 WIT
+    // `event-payload` 之间的互转（两个分支照契约：hello-ping ↔ HelloPing(u32)、hello-pong ↔
+    // HelloPong(String)）。
+    let on_events_impl = if has_subscribe {
+        "impl exports::cordis::plugin::on_events::Guest for __CordisGuest {
+    fn on_event(payload: exports::cordis::plugin::on_events::EventPayload) {
+        cordis_plugin_sdk::__guest_on_event(__cordis_event_from_wit(payload));
+    }
+}
+
+"
+    } else {
+        ""
+    };
+    let event_conversions = if has_subscribe || has_event {
+        "#[allow(dead_code)]
+fn __cordis_event_to_wit(
+    event: &cordis_plugin_sdk::Event,
+) -> cordis::plugin::event_types::EventPayload {
+    match event {
+        cordis_plugin_sdk::Event::HelloPing(value) => {
+            cordis::plugin::event_types::EventPayload::HelloPing(*value)
+        }
+        cordis_plugin_sdk::Event::HelloPong(value) => {
+            cordis::plugin::event_types::EventPayload::HelloPong(value.clone())
+        }
+    }
+}
+
+#[allow(dead_code)]
+fn __cordis_event_from_wit(
+    payload: cordis::plugin::event_types::EventPayload,
+) -> cordis_plugin_sdk::Event {
+    match payload {
+        cordis::plugin::event_types::EventPayload::HelloPing(value) => {
+            cordis_plugin_sdk::Event::HelloPing(value)
+        }
+        cordis::plugin::event_types::EventPayload::HelloPong(value) => {
+            cordis_plugin_sdk::Event::HelloPong(value)
+        }
+    }
+}
+
+"
+    } else {
+        ""
+    };
 
     let (bridge_definition, bridge_init) = if has_timer {
         (
@@ -625,7 +687,7 @@ impl exports::cordis::plugin::callbacks::Guest for __CordisGuest {{
     }}
 }}
 
-export!(__CordisGuest);
+{on_events_impl}{event_conversions}export!(__CordisGuest);
 
 {bridge_definition}
 impl cordis_plugin_sdk::Bridge for __CordisBridge {{
@@ -637,6 +699,8 @@ impl cordis_plugin_sdk::Bridge for __CordisBridge {{
         bridge_init = bridge_init,
         bridge_definition = bridge_definition,
         bridge_methods = bridge_methods,
+        on_events_impl = on_events_impl,
+        event_conversions = event_conversions,
     )
 }
 
@@ -723,6 +787,45 @@ capabilities: [log, effect]
         assert!(
             wit.contains("  import timers;\n"),
             "timer 能力 import timers"
+        );
+
+        let event = WorldInputs {
+            capabilities: vec!["event".to_owned()],
+            subscribe: vec!["hello/ping".to_owned()],
+            emit: vec!["hello/pong".to_owned()],
+        };
+        let wit = render_wit(&event, &ServiceSet::default());
+        assert!(
+            wit.contains("  import events-in;\n"),
+            "event 能力 import events-in"
+        );
+        assert!(
+            wit.contains("  export on-events;\n"),
+            "subscribe 非空导出 on-events"
+        );
+
+        let listener = WorldInputs {
+            capabilities: vec!["log".to_owned()],
+            subscribe: vec!["hello/ping".to_owned()],
+            emit: vec![],
+        };
+        let wit = render_wit(&listener, &ServiceSet::default());
+        assert!(
+            !wit.contains("  import events-in;\n"),
+            "只订阅不 import events-in"
+        );
+        assert!(wit.contains("  export on-events;\n"));
+
+        let emitter = WorldInputs {
+            capabilities: vec!["event".to_owned()],
+            subscribe: vec![],
+            emit: vec!["hello/pong".to_owned()],
+        };
+        let wit = render_wit(&emitter, &ServiceSet::default());
+        assert!(wit.contains("  import events-in;\n"));
+        assert!(
+            !wit.contains("  export on-events;\n"),
+            "subscribe 为空不导出 on-events"
         );
     }
 
@@ -821,11 +924,44 @@ interface greeter {
         assert!(glue.contains("fn timer_cancel(&self, handle: u32)"));
         assert!(glue.contains("struct __CordisBridge {"));
         assert!(!glue.contains("fn log(&self"));
+        assert!(
+            !glue.contains("on_events::Guest"),
+            "没订阅就不导出 on-events"
+        );
+
+        // T7：event 能力生成 emit 的桥方法；subscribe 非空生成 on-events 的导出胶水与 WIT↔SDK 互转。
+        let event = WorldInputs {
+            capabilities: vec!["event".to_owned()],
+            subscribe: vec!["hello/ping".to_owned()],
+            emit: vec!["hello/pong".to_owned()],
+        };
+        let glue = render_glue(&event, &ServiceSet::default());
+        assert!(glue.contains(
+            "fn event_emit(&self, event: &cordis_plugin_sdk::Event) -> Result<(), String>"
+        ));
+        assert!(glue.contains("cordis::plugin::events_in::emit(&__cordis_event_to_wit(event))"));
+        assert!(glue.contains("impl exports::cordis::plugin::on_events::Guest for __CordisGuest"));
+        assert!(
+            glue.contains("cordis_plugin_sdk::__guest_on_event(__cordis_event_from_wit(payload))")
+        );
+        assert!(!glue.contains("fn log(&self"));
+        assert!(!glue.contains("fn effect_register"));
+
+        // 只订阅（没有 event 能力）：导出 on-events、不要 emit 的桥方法。
+        let listener = WorldInputs {
+            capabilities: vec!["log".to_owned()],
+            subscribe: vec!["hello/ping".to_owned()],
+            emit: vec![],
+        };
+        let glue = render_glue(&listener, &ServiceSet::default());
+        assert!(glue.contains("on_events::Guest for __CordisGuest"));
+        assert!(!glue.contains("fn event_emit"));
     }
 
-    /// 本卡不支持的面明确报错（事件是 T7），不静默生成一个装不上的 world；timer 已经支持（T5）。
+    /// 能力面在 T7 起全支持：`event` / 非空 `subscribe` / 非空 `emit` 都生成得出来；唯一一条组合约束是
+    /// `emit` 非空要声明 `event` 能力（没有 events-in import 就发不出去）；不认识的能力仍然拒。
     #[test]
-    fn unsupported_capabilities_and_event_fields_are_rejected() {
+    fn unsupported_capabilities_are_rejected_and_event_fields_are_generated() {
         let timer = WorldInputs {
             capabilities: vec!["timer".to_owned()],
             subscribe: vec![],
@@ -838,21 +974,32 @@ interface greeter {
 
         let event = WorldInputs {
             capabilities: vec!["event".to_owned()],
-            subscribe: vec![],
-            emit: vec![],
+            subscribe: vec!["hello/ping".to_owned()],
+            emit: vec!["hello/pong".to_owned()],
         };
-        assert!(validate_inputs(&event)
-            .expect_err("event 本卡不授")
-            .contains("T7"));
+        assert!(
+            validate_inputs(&event).is_ok(),
+            "T7 起 event / subscribe / emit 都支持"
+        );
 
-        let subscribe = WorldInputs {
+        let subscriber_only = WorldInputs {
             capabilities: vec!["log".to_owned()],
             subscribe: vec!["hello/ping".to_owned()],
             emit: vec![],
         };
-        assert!(validate_inputs(&subscribe)
-            .expect_err("subscribe 本卡不做")
-            .contains("T7"));
+        assert!(
+            validate_inputs(&subscriber_only).is_ok(),
+            "只订阅不需要 event 能力（不 import events-in）"
+        );
+
+        let emit_without_event = WorldInputs {
+            capabilities: vec!["log".to_owned()],
+            subscribe: vec![],
+            emit: vec!["hello/pong".to_owned()],
+        };
+        let error = validate_inputs(&emit_without_event).expect_err("emit 要 event 能力");
+        assert!(error.contains("'event'"), "{error}");
+        assert!(error.contains("hello/pong"), "{error}");
 
         let unknown = WorldInputs {
             capabilities: vec!["nope".to_owned()],

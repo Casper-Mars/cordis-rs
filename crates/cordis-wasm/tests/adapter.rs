@@ -715,15 +715,19 @@ const WASI_EXIT_COMPONENT: &str = r#"(component
   (export "cordis:plugin/lifecycle@0.1.0" (instance $lifecycle))
 )"#;
 
-/// 最小 WAT 组件：import 一个**宿主认识但本期没绑**的宿主接口（`events-in`，T7 才绑）。
+/// 最小 WAT 组件：import 一个**宿主认识但这一次没绑**的宿主接口 —— `timers`（宿主没注入 `TimerPort` 时
+/// 绑不了它）。
 ///
-/// 说明（T5 口径变更）：T4 写这条时拿 `timers` 当「宿主认识但没绑」的例子（当时的注释写「`timers`
-/// T5 才绑」）；T5 把 `timers` 真绑上了（`TimerPort` + `scheduled` resource），所以这个「没绑」的判据
-/// 改用仍然没绑的 `events-in`（T7）。断言的**性质**不变：未绑的宿主 import 在 `instantiate` 之前被
-/// 预检拒成 `wasm.interface_missing`（消息指出接口全名），不是被 trap stub 兜成「调用才 trap」。
+/// 说明（T7 口径变更，逐条记在 `docs/test-baseline.md` §4.14.1 ①）：T4 写这条时拿 `timers` 当「宿主
+/// 认识但没绑」的例子（当时写「`timers` T5 才绑」）；T5 把 `timers` 真绑上后改指仍然没绑的
+/// `events-in`（「T7 才绑」）；T7 把四个宿主接口（`logs` / `timers` / `effects` / `events-in`）全绑上，
+/// 于是「宿主认识但这一次没绑」唯一还剩的可达例子是**契约里没有 `TimerPort` 时的 `timers`**
+/// （`check_unbound_imports` 里单列的那条），这里的组件与清单改回 `timers`。断言的**性质**不变：
+/// 没绑的宿主 import 在 `instantiate` 之前被预检拒成 `wasm.interface_missing`（消息指出接口全名），
+/// 不是被 trap stub 兜成「调用才 trap」。
 const UNBOUND_COMPONENT: &str = r#"(component
-  (import "cordis:plugin/events-in@0.1.0" (instance
-    (export "emit" (func (param "payload" u32) (result (result (error string)))))
+  (import "cordis:plugin/timers@0.1.0" (instance
+    (export "after" (func (param "delay-ms" u64) (result u32)))
   ))
 )"#;
 
@@ -739,7 +743,8 @@ emit: []
 capabilities: []
 ";
 
-/// 未绑宿主 import 那条用的清单（`capabilities: [event]`：加载前校验能过，宿主侧没绑 → 激活期预检拒）。
+/// 没绑宿主 import 那条用的清单（`capabilities: [timer]`：加载前校验能过 —— `timers` 是宿主接口表里的
+/// 一行且能力声明了 —— 但这份契约没有 `TimerPort`，激活期预检拒）。
 const UNBOUND_MANIFEST: &str = "manifest: 1
 name: unbound-caller
 version: 0.1.0
@@ -748,7 +753,7 @@ api: \">=0.1.0 <0.2.0\"
 entry: unbound.wasm
 subscribe: []
 emit: []
-capabilities: [event]
+capabilities: [timer]
 ";
 
 /// major 1（评审返工）：`effects::dispose` **真的把清理跑一次**，卸载时不再重复，幂等。
@@ -984,8 +989,9 @@ fn wasi_calls_trap_and_unbound_host_imports_are_rejected_before_instantiate() {
         error.message
     );
 
-    // ② 宿主认识但本期没绑的宿主接口（events-in，T7 才绑）→ instantiate 之前拒，报 wasm.interface_missing。
-    //    （T5 起 timers 已经绑上，这里改指仍然没绑的 events-in；断言性质不变，见 UNBOUND_COMPONENT 的注释。）
+    // ② 宿主认识但这一次没绑的宿主接口（没注入 `TimerPort` 的 `timers`）→ instantiate 之前拒，报
+    //    `wasm.interface_missing`。（T7 起四个宿主接口全绑，「没绑」只剩这一条可达路径；断言性质不变，
+    //    见 UNBOUND_COMPONENT 的注释与 `docs/test-baseline.md` §4.14.1 ①。）
     let harness = Harness::new();
     let factory = harness
         .load(
@@ -994,18 +1000,18 @@ fn wasi_calls_trap_and_unbound_host_imports_are_rejected_before_instantiate() {
             "unbound.wasm",
             UNBOUND_COMPONENT.as_bytes(),
         )
-        .expect("加载前校验能过（events-in 是宿主认识的接口、清单也声明了 event 能力）");
+        .expect("加载前校验能过（timers 是宿主接口表里的一行、清单也声明了 timer 能力）");
     let fiber = harness.spawn(&factory);
     assert_eq!(fiber.state(), FiberState::Failed);
     let error = fiber.error().expect("fiber.error() 可读");
     assert_eq!(
         error.code.as_str(),
         "wasm.interface_missing",
-        "未绑的宿主 import 要在 instantiate 之前被预检拒（不是调用才 trap）：{}",
+        "没绑的宿主 import 要在 instantiate 之前被预检拒（不是调用才 trap）：{}",
         error.message
     );
     assert!(
-        error.message.contains("cordis:plugin/events-in@0.1.0"),
+        error.message.contains("cordis:plugin/timers@0.1.0"),
         "消息指出是哪个接口：{}",
         error.message
     );

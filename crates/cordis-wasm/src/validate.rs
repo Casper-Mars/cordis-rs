@@ -4,7 +4,8 @@
 //! | --- | --- |
 //! | ① `api` 范围覆盖 [`crate::CONTRACT_VERSION`] | `wasm.api_version` |
 //! | ② `subscribe` / `emit` 的事件名都在宿主事件表里 | `wasm.interface_missing` |
-//! | ③ 组件 import 的每个**宿主**接口宿主都认识（`cordis:plugin/` 包里的四个接口，精确到契约版本） | `wasm.interface_missing` |
+//! | ③ 组件 import 的每个**宿主**接口宿主都认识（`cordis:plugin/` 包里的四个能力接口，精确到契约版本） | `wasm.interface_missing` |
+//! | ③a 类型接口 `cordis:plugin/event-types@0.1.0`（§7.1 的 `event-payload` 变体）：**放行**（没有函数、不要能力、宿主不绑；用了事件接口的组件会顺带 import 它） | 不拒 |
 //! | ③′ 组件 import 了 `wasi:*`：**放行**（wasm32-wasip2 的 std 必然带进这些 import），但宿主一个都不绑、真调用就 trap（D-M4-11「不授 WASI」的落点） | 不拒 |
 //! | ④ 每个宿主 import 都被清单 `capabilities` 覆盖 | `wasm.capability_denied` |
 //! | ⑤ 组件 import 的服务接口满足统一签名约定（不含 `resource`、函数返回 `result<_, string>`；类型化与动态两条路径都要求） | `wasm.interface_unsupported` |
@@ -27,7 +28,9 @@ use wasmtime::component::types::ComponentItem;
 use wasmtime::component::{Component, Type};
 use wasmtime::Engine;
 
-use crate::capability::{is_host_interface, Capability, HOST_INTERFACES, ON_EVENTS_INTERFACE};
+use crate::capability::{
+    is_host_interface, Capability, EVENT_TYPES_INTERFACE, HOST_INTERFACES, ON_EVENTS_INTERFACE,
+};
 use crate::contract::Contract;
 use crate::manifest::Manifest;
 use crate::CONTRACT_VERSION;
@@ -77,6 +80,12 @@ pub fn validate(
     // ③ + ④ + ⑤：逐条看组件的 import。
     for (name, external) in component_type.imports(engine) {
         if is_host_interface(name) {
+            // ③a 类型接口 `cordis:plugin/event-types@0.1.0`（§7.1 的 `event-payload`）：没有函数、不要求
+            //     能力声明、宿主也不用绑 —— 只要用了事件接口（import `events-in` / export `on-events`），
+            //     wit-bindgen 就会让组件顺带 import 它。放行（不是「宿主不认识的接口」）。
+            if name == EVENT_TYPES_INTERFACE {
+                continue;
+            }
             // ③ 宿主接口：必须在宿主接口表里（精确匹配含契约版本的全名）。
             let Some(interface) = contract.host_interface(name) else {
                 let known = HOST_INTERFACES

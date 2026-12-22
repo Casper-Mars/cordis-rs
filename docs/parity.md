@@ -780,10 +780,10 @@ git -C /tmp/dsh rev-parse HEAD
 | W-03 | 激活失败 → `Failed`，错误可读 | `apply` 返回 `Err` | `apply` 返回带 `wasm.*` 码的错 | 同 | W-M4-06、W-M4-11 |
 | W-04 | 服务提供：注册成 effect；同 label 重复 provide 报错 | `ctx.provide` | 类型化代理走 `ctx.provide`、动态接口走 `ctx.provide_named`（内核里是同一条 effect） | 同 | W-M4-02、W-M4-11、W-M4-13 |
 | W-05 | 服务消费：`get` 一次绑定；提供方退役触发依赖方收敛 | `ctx.get` + 收敛 | 类型化绑 `Rc<dyn Trait>`；动态绑转发函数；收敛触发重新激活 | 同 | W-M4-02、W-M4-07、W-M4-13 |
-| W-06 | 宿主事件 → 插件：同步派发、按注册序 | `ctx.on(Hook::plain)` | 同一 `ctx.on`，载荷编成 WIT 变体 | 同 | W-M4-03 |
-| W-07 | 插件事件 → 宿主：同步 emit | `emit` 五种派发、可选 `Filtered { ctx }` | `ctx.emit(..., Unfiltered)`；只支持 plain 监听，不参与 `serial` / `bail` / `waterfall` 的返回值协商 | 形态替换（差异：无协商、无过滤） | W-M4-03 |
-| W-08 | 重入：同一个插件被自己触发回调 | 嵌套执行 | 同实例重入排队（FIFO），最外层桥接返回前 drain | 形态替换（差异：谁先跑，见 §1.3.2） | W-M4-11（共享集不含嵌套断言） |
-| W-09 | 事件载荷类型 | Rust 类型 | WIT 变体（编译期事件表） | 形态替换（新增事件要重编宿主） | W-M4-03 |
+| W-06 | 宿主事件 → 插件：同步派发、按注册序 | `ctx.on(Hook::plain)` | 同一 `ctx.on`，载荷编成 WIT 变体 | 同 | W-M4-03（已落） |
+| W-07 | 插件事件 → 宿主：同步 emit | `emit` 五种派发、可选 `Filtered { ctx }` | `ctx.emit(..., Unfiltered)`；只支持 plain 监听，不参与 `serial` / `bail` / `waterfall` 的返回值协商 | 形态替换（差异：无协商、无过滤） | W-M4-03（已落） |
+| W-08 | 重入：同一个插件被自己触发回调 | 嵌套执行 | 同实例重入排队（FIFO），最外层桥接返回前 drain | 形态替换（差异：谁先跑，见 §1.3.2） | W-M4-11（共享集不含嵌套断言）（已落） |
+| W-09 | 事件载荷类型 | Rust 类型 | WIT 变体（编译期事件表） | 形态替换（新增事件要重编宿主） | W-M4-03（已落） |
 | W-10 | 清理：登记即 effect、逆注册序、各一次 | `ctx.effect` + LIFO | 1:1 宿主 effect + `run-effect` | 同 | W-M4-04、W-M4-11 |
 | W-11 | 失败隔离：一个插件失败不波及别的；失败实例的资源按归属清 | 内核 effect 归属 | 同（trap → fiber `Failed`，走 §8.5） | 同 | W-M4-06、W-M4-07 |
 | W-12 | 宿主认识的服务接口才能给**原生**消费者用（原生侧要类型，加接口仍要重编宿主）；服务函数统一 `result<_, string>` | 任意 Rust trait 签名 | 宿主绑定表 + 类型化代理（类型化路径） | 形态替换（Tier 2 的固有差别，§1.3.3） | W-M4-02 |

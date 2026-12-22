@@ -8,10 +8,10 @@
 //! | 面 | 落点 |
 //! | --- | --- |
 //! | 四阶段 trait | [`Plugin`]（`init` / `configure` / `start` / `stop`，与 `cordis:plugin/lifecycle@0.1.0` 一一对应） |
-//! | 桥接句柄 | [`Ctx`]（[`Ctx::log`] → [`Log`] 四级；[`Ctx::effect`] → [`EffectHandle`] 自动登记清理；[`Ctx::timer`] → [`Timer`] 的 after / every / cancel） |
+//! | 桥接句柄 | [`Ctx`]（[`Ctx::log`] → [`Log`] 四级；[`Ctx::effect`] → [`EffectHandle`] 自动登记清理；[`Ctx::timer`] → [`Timer`] 的 after / every / cancel；[`Ctx::on`] / [`Ctx::emit`] → 事件双向桥，见 [`HostEvent`]） |
 //! | 配置解析 | [`Config`]（[`Config::parse`]：JSON 文本 → `serde` 类型，错误原样回给宿主） |
 //! | 导出胶水 | [`export_plugin!`]（把插件的四个阶段接到生成的 `lifecycle` / `callbacks` 导出上） |
-//! | world + 胶水生成 | [`build::generate_world`]（`build.rs` 里一行；按清单 `capabilities` 决定 world 的 import） |
+//! | world + 胶水生成 | [`build::generate_world`]（`build.rs` 里一行；按清单 `capabilities` 决定 world 的 import、按 `subscribe` 加 `export on-events`） |
 //!
 //! ## 边界
 //!
@@ -58,6 +58,7 @@
 #![forbid(unsafe_code)]
 
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 /// `wit-bindgen` 的再导出：`export_plugin!` 展开后的生成代码与 `build` 助手生成的胶水都经它取
 /// 绑定（插件 crate 自己不依赖 `wit-bindgen`）。**不是稳定 API**，只给生成代码用。
@@ -152,6 +153,27 @@ impl Ctx {
     /// 时跑（W-13）。调度挂在宿主当前 `ctx` 的 effect 上（快照/卸载时随 fiber 一起取消）。
     pub fn timer(&self) -> Timer {
         Timer
+    }
+
+    /// 静态订阅一个宿主事件（§7.4 / §8.3）：**只在激活期**（`init` / `configure` / `start`）生效。
+    ///
+    /// 清单 `subscribe` 里声明过这个事件才会收到回调（宿主激活时按清单给每个事件挂一条 plain hook，
+    /// 载荷编成 WIT 变体再回调 guest）；没声明的 handler 注册了也永远不触发。
+    ///
+    /// **运行期不做动态订阅**（§8.3 / W-07 的静态订阅口径）：在事件 / 定时器 / 清理回调（或 `stop`）
+    /// 里调用这里返回 `Err`，消息说明要改清单并重新激活插件（不是 panic、不静默丢）。
+    pub fn on<E: HostEvent>(&self, handler: impl Fn(E::Payload) + 'static) -> Result<(), String> {
+        register_event_handler::<E>(handler)
+    }
+
+    /// 发一个宿主事件（§8.3 插件 → 宿主总线）：`events-in::emit` → 宿主
+    /// `ctx.emit(..., Unfiltered)`（同步：返回时宿主监听者已经跑完）。
+    ///
+    /// 清单 `emit` 要声明这个名字、`capabilities` 要含 `event`（组件 import 了 `events-in`；没声明
+    /// 时走 [`Bridge::event_emit`] 的默认实现 = 明确报错）。返回 `Err` 是宿主给的错误串（事件表没有
+    /// 这一行 / 某个监听者 trap 的聚合串）。
+    pub fn emit<E: HostEvent>(&self, payload: E::Payload) -> Result<(), String> {
+        bridge().event_emit(&E::to_event(payload))
     }
 }
 
@@ -300,6 +322,74 @@ impl EffectHandle {
     }
 }
 
+/// 宿主事件的一个载荷变体（§7.1 `event-types::event-payload` 的 guest 侧形态）。
+///
+/// 分支与契约一致：`HelloPing(u32)` ↔ `hello-ping`（宿主事件 `hello/ping`）、`HelloPong(String)` ↔
+/// `hello-pong`（宿主事件 `hello/pong`）。SDK 的 [`Ctx::on`] / [`Ctx::emit`] 用 [`HostEvent`] 的
+/// 标记类型选事件，这里只是它们的载荷载体（胶水负责与生成的 WIT 类型互转）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Event {
+    /// 宿主事件 `hello/ping`（分支 `hello-ping`，载荷 `u32`）。
+    HelloPing(u32),
+    /// 宿主事件 `hello/pong`（分支 `hello-pong`，载荷 `String`）。
+    HelloPong(String),
+}
+
+/// 宿主事件（§6.4 事件表在 guest 侧的对应）：事件名 + 载荷类型 + 与 [`Event`] 的互转。
+///
+/// 两个示例事件的标记类型是 [`HelloPing`] / [`HelloPong`]：
+/// `ctx.on::<HelloPing>(|value: u32| …)` / `ctx.emit::<HelloPong>("hi".to_string())`。
+pub trait HostEvent {
+    /// 宿主事件名（清单 `subscribe` / `emit` 里写的那个，如 `hello/ping`）。
+    const NAME: &'static str;
+    /// 事件载荷类型。
+    type Payload: 'static;
+    /// 从载荷变体取出本事件的载荷；分支不匹配回 `None`。
+    fn from_event(event: &Event) -> Option<Self::Payload>;
+    /// 把本事件的载荷编成载荷变体。
+    fn to_event(payload: Self::Payload) -> Event;
+}
+
+/// 宿主事件 `hello/ping`（载荷 `u32`）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct HelloPing;
+
+impl HostEvent for HelloPing {
+    const NAME: &'static str = "hello/ping";
+    type Payload = u32;
+
+    fn from_event(event: &Event) -> Option<u32> {
+        match event {
+            Event::HelloPing(value) => Some(*value),
+            Event::HelloPong(_) => None,
+        }
+    }
+
+    fn to_event(payload: u32) -> Event {
+        Event::HelloPing(payload)
+    }
+}
+
+/// 宿主事件 `hello/pong`（载荷 `String`）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct HelloPong;
+
+impl HostEvent for HelloPong {
+    const NAME: &'static str = "hello/pong";
+    type Payload = String;
+
+    fn from_event(event: &Event) -> Option<String> {
+        match event {
+            Event::HelloPong(value) => Some(value.clone()),
+            Event::HelloPing(_) => None,
+        }
+    }
+
+    fn to_event(payload: String) -> Event {
+        Event::HelloPong(payload)
+    }
+}
+
 /// 配置（方案 §7.4）：宿主 entry 的原始配置值序列化成的 JSON 文本。
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -363,6 +453,13 @@ pub trait Bridge {
             "cordis-plugin-sdk: timer cancel(handle {handle}) needs the 'timer' capability in manifest.yaml"
         );
     }
+
+    /// 发一个宿主事件（`cordis:plugin/events-in@0.1.0` 的 `emit`；清单要声明 `event` 能力）。
+    fn event_emit(&self, event: &Event) -> Result<(), String> {
+        panic!(
+            "cordis-plugin-sdk: emitting {event:?} needs the 'event' capability in manifest.yaml"
+        );
+    }
 }
 
 thread_local! {
@@ -374,6 +471,10 @@ thread_local! {
     static TIMERS: RefCell<Vec<Option<TimerEntry>>> = const { RefCell::new(Vec::new()) };
     /// 下一个定时器句柄（从 0 起；与宿主按同一次调用序编号）。
     static NEXT_TIMER: Cell<u32> = const { Cell::new(0) };
+    /// 事件回调表（[`Ctx::on`] 注册；宿主 `on-events::on-event` 经 [`__guest_on_event`] 分派）。
+    static EVENT_HANDLERS: RefCell<Vec<Rc<dyn Fn(&Event)>>> = const { RefCell::new(Vec::new()) };
+    /// 订阅窗口（激活期 `init` / `configure` / `start` 里 +1，返回时 −1）：为 0 时 [`Ctx::on`] 拒。
+    static ACTIVATION_DEPTH: Cell<u32> = const { Cell::new(0) };
     /// 插件本体（第一次生命周期回调时用 `P::default()` 建；四个阶段都经它分派）。
     static PLUGIN: RefCell<Option<Box<dyn Plugin>>> = const { RefCell::new(None) };
 }
@@ -422,6 +523,10 @@ impl BridgeGuard {
     fn timer_cancel(&self, handle: u32) {
         self.with(|bridge| bridge.timer_cancel(handle));
     }
+
+    fn event_emit(&self, event: &Event) -> Result<(), String> {
+        self.with(|bridge| bridge.event_emit(event))
+    }
 }
 
 /// 装宿主能力桥（生成的胶水在 `lifecycle::init` 里调一次）。**不是稳定 API**。
@@ -458,8 +563,61 @@ pub fn __guest_init<P>()
 where
     P: Plugin + Default + 'static,
 {
+    let _activation = ActivationGuard::enter();
     let ctx = Ctx;
     with_plugin::<P, _>(|plugin| plugin.init(&ctx));
+}
+
+/// 激活期窗口的守卫：`init` / `configure` / `start` 各开一层，离开时 −1（panic 也 −1）。
+struct ActivationGuard;
+
+impl ActivationGuard {
+    fn enter() -> Self {
+        ACTIVATION_DEPTH.with(|depth| depth.set(depth.get() + 1));
+        Self
+    }
+}
+
+impl Drop for ActivationGuard {
+    fn drop(&mut self) {
+        ACTIVATION_DEPTH.with(|depth| depth.set(depth.get().saturating_sub(1)));
+    }
+}
+
+/// 注册一条事件回调（[`Ctx::on`] 的落点）：只在激活期受理；运行期返回「需重新激活」的错误。
+///
+/// **运行期不做动态订阅**（§8.3）：订阅是静态的（清单 `subscribe` + 激活时宿主挂 hook），要加事件得
+/// 改清单并重新激活。这里返回错误串、不 panic（调用方把它当普通 `Result` 处理）。
+fn register_event_handler<E: HostEvent>(
+    handler: impl Fn(E::Payload) + 'static,
+) -> Result<(), String> {
+    if ACTIVATION_DEPTH.with(Cell::get) == 0 {
+        return Err(format!(
+            "cordis-plugin-sdk: subscribing to `{}` at runtime is not supported (static subscription only): add it to the manifest `subscribe` list and reactivate the plugin",
+            E::NAME
+        ));
+    }
+    EVENT_HANDLERS.with(|handlers| {
+        handlers.borrow_mut().push(Rc::new(move |event: &Event| {
+            if let Some(payload) = E::from_event(event) {
+                handler(payload);
+            }
+        }));
+    });
+    Ok(())
+}
+
+/// `on-events::on-event` 的分派（生成的胶水调用）：把宿主事件投给 [`Ctx::on`] 注册过的回调。
+///
+/// **回调调用期间不持表借用**（回调里可以再发事件 / 打日志 / 改表）；没注册任何回调时静默（清单
+/// `subscribe` 是宿主侧的事实，guest 这边只是没接）。**不是稳定 API**。
+#[doc(hidden)]
+pub fn __guest_on_event(event: Event) {
+    let handlers: Vec<Rc<dyn Fn(&Event)>> =
+        EVENT_HANDLERS.with(|handlers| handlers.borrow().clone());
+    for handler in handlers {
+        handler(&event);
+    }
 }
 
 /// `lifecycle::configure` 的分派（生成的胶水调用）。**不是稳定 API**。
@@ -468,6 +626,7 @@ pub fn __guest_configure<P>(config_json: &str) -> Result<(), String>
 where
     P: Plugin + Default + 'static,
 {
+    let _activation = ActivationGuard::enter();
     let ctx = Ctx;
     let config = Config {
         raw: config_json.to_owned(),
@@ -481,6 +640,7 @@ pub fn __guest_start<P>() -> Result<(), String>
 where
     P: Plugin + Default + 'static,
 {
+    let _activation = ActivationGuard::enter();
     let ctx = Ctx;
     with_plugin::<P, _>(|plugin| plugin.start(&ctx))
 }
@@ -640,5 +800,91 @@ mod tests {
         let warnings = warns.borrow();
         assert_eq!(warnings.len(), 1, "只记一条 warn：{warnings:?}");
         assert!(warnings[0].contains("on-timer(0)"), "{warnings:?}");
+    }
+
+    /// 事件面（T7）：激活期 `Ctx::on` 受理、运行期被拒（需重新激活）；宿主 `on-event` 按分支分派；
+    /// `Ctx::emit` 走桥（`Bridge::event_emit` 记下发出的事件）。
+    #[test]
+    fn event_handlers_dispatch_by_variant_and_runtime_subscribe_is_rejected() {
+        struct EventBridge {
+            emitted: Rc<RefCell<Vec<Event>>>,
+            warns: Rc<RefCell<Vec<String>>>,
+        }
+
+        impl Bridge for EventBridge {
+            fn log(&self, level: Level, message: &str) {
+                if level == Level::Warn {
+                    self.warns.borrow_mut().push(message.to_owned());
+                }
+            }
+
+            fn event_emit(&self, event: &Event) -> Result<(), String> {
+                self.emitted.borrow_mut().push(event.clone());
+                Ok(())
+            }
+        }
+
+        // 干净的事件状态（同线程里别的用例可能注册过回调）。
+        EVENT_HANDLERS.with(|handlers| handlers.borrow_mut().clear());
+        let emitted: Rc<RefCell<Vec<Event>>> = Rc::new(RefCell::new(Vec::new()));
+        __install_bridge(Box::new(EventBridge {
+            emitted: Rc::clone(&emitted),
+            warns: Rc::new(RefCell::new(Vec::new())),
+        }));
+
+        // 运行期（不在激活窗口里）订阅 → Err（需重新激活）。
+        let error = Ctx
+            .on::<HelloPing>(|_| {})
+            .expect_err("运行期订阅要拒（不做运行期动态订阅）");
+        assert!(error.contains("reactivate the plugin"), "{error}");
+        assert!(error.contains("hello/ping"), "{error}");
+        assert!(
+            EVENT_HANDLERS.with(|handlers| handlers.borrow().is_empty()),
+            "被拒的订阅不进回调表"
+        );
+
+        // 激活窗口里（`__guest_init` 的分派）订阅 → 受理；handler 收到 ping 就发一条 pong。
+        #[derive(Default)]
+        struct Subscriber;
+        impl Plugin for Subscriber {
+            fn init(&mut self, ctx: &Ctx) {
+                let ctx = *ctx;
+                ctx.on::<HelloPing>(move |value: u32| {
+                    let _ = ctx.emit::<HelloPong>(format!("got-{value}"));
+                })
+                .expect("激活期订阅要受理");
+            }
+
+            fn start(&mut self, _ctx: &Ctx) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        __guest_init::<Subscriber>();
+        assert_eq!(
+            EVENT_HANDLERS.with(|handlers| handlers.borrow().len()),
+            1,
+            "激活期订阅登记进回调表"
+        );
+
+        // 分支不匹配不触发 handler。
+        __guest_on_event(Event::HelloPong("ignored".to_string()));
+        assert!(emitted.borrow().is_empty(), "pong 不触发 ping 的 handler");
+
+        // 宿主 on-event(hello/ping 7) → handler 经 `Ctx::emit` 发一条 hello/pong。
+        __guest_on_event(Event::HelloPing(7));
+        assert_eq!(
+            *emitted.borrow(),
+            vec![Event::HelloPong("got-7".to_string())],
+            "ping 的 handler 发出了一条 pong"
+        );
+
+        // 激活窗口之外（`__guest_init` 返回之后）再订阅 → 又被拒。
+        let error = Ctx.on::<HelloPong>(|_| {}).expect_err("激活结束后订阅要拒");
+        assert!(error.contains("hello/pong"), "{error}");
+        assert_eq!(
+            EVENT_HANDLERS.with(|handlers| handlers.borrow().len()),
+            1,
+            "被拒的订阅没有登记"
+        );
     }
 }

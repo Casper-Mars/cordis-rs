@@ -9,7 +9,7 @@
 //! | 3 | 建 `Store`（每实例一份）+ `Linker`（绑宿主 import `logs` / `timers` / `effects`，以及宿主绑定表认识的 service import 的类型化代理）+ `instantiate` | 分类成 `wasm.trap` / `wasm.limit_*` |
 //! | 4 | 调 `init` → 账本 `Configuring` | 同上 |
 //! | 5 | 调 `configure(config-json)` → 账本 `Starting` | guest 返回 `Err` ⇒ `config.invalid` |
-//! | 6 | 调 `start` → 把组件 export 的服务接口登记进内核（类型化代理走 `ctx.provide`）→ 注册 `wasm:stop` effect（**注册最晚** ⇒ LIFO 最先清）→ 账本 `Active` | guest 返回 `Err` ⇒ `wasm.trap`；服务同名冲突 ⇒ `lifecycle.service_conflict` |
+//! | 6 | 调 `start` → 把组件 export 的服务接口登记进内核（类型化代理走 `ctx.provide`）→ 按清单 `subscribe` 挂事件 hook（`ctx.on`，§8.3 / T7）→ 注册 `wasm:stop` effect（**注册最晚** ⇒ LIFO 最先清）→ 账本 `Active` | guest 返回 `Err` ⇒ `wasm.trap`；服务同名冲突 ⇒ `lifecycle.service_conflict` |
 //!
 //! 任一步失败：账本 `fail`（`Failed` + 那个错，`fiber.error()` 与账本同一个错）、`apply` 返回错，
 //! 已登记的 effect 由内核按 LIFO **回滚**——这时 `Store` 还在（**别在这里提前丢它**：内核是收到 `Err`
@@ -30,7 +30,8 @@
 //!   仓库现成写法：noop waker 把 `DisposerFuture` poll 到 `Ready`）：effect 从内核的 effect 树上摘掉、
 //!   它的清理（= 回调 guest 的 `run-effect`）**真的跑一次**，卸载时不会再跑第二次；重复调用空操作；
 //!   若此刻正在 guest 调用里（`Store` 已借出，同一实例不许重入，§1.3.2），这次 `run-effect` 挂起到
-//!   当前调用返回之后再跑（[InstanceSlot] 的 `pending_run_effects`），不丢、也不重入；
+//!   当前调用返回之后再跑（[InstanceSlot] 的 `pending_run_effects`），不丢、也不重入；进 guest 的事件
+//!   投递同理 —— 排进 `pending_events` 的 FIFO 队列，最外层桥接返回前 drain（W-08 / D-M4-04）；
 //! - `logs::{debug,info,warn,error}(msg)` → 内核 `Logger` 门面（label = `<WasmConfig.label>:<插件名>`），
 //!   **不直接写 stdout**（AC-12 / W-14）；
 //! - `timers::{after,every,cancel}` → 注入的 `TimerPort`（`Contract::timer_port`）：一次 / 周期各排一次，`scheduled`
@@ -38,8 +39,15 @@
 //!   **handle 的约定**：实例内 `after` / `every` 的调用序号（从 0 起），宿主与 SDK 各记一份、按同一
 //!   调用序对齐；`cancel` 幂等（重复 / 已到点 / 不存在都是 no-op）；`scheduled` 的 own 句柄被 guest
 //!   丢掉时 dtor 取消那条调度；
-//! - `events-in` 不绑（T7 的事）：`instantiate` 之前先预检 import 集合（[check_unbound_imports]），
-//!   未绑的宿主 import（本期就是 `events-in`）当场拒成 `wasm.interface_missing`；只有 `wasi:*` 走
+//! - 事件双向桥（§8.3 / T7）：`events-in::emit(payload)` → 按变体分支查事件表
+//!   （[crate::Contract::event_by_variant]）→ `ctx.emit(..., Unfiltered)`（错误聚成字符串回给 guest）；
+//!   激活时按清单 `subscribe` 给每个事件挂一条 `ctx.on` 的 **plain** hook（注册在服务之后、`wasm:stop`
+//!   之前 ⇒ 卸载 LIFO 是 `wasm:stop` → 事件 hook → 服务下线 → guest 清理 → 丢 `Store`，§8.4 第 2–6 步），
+//!   hook 里调 guest `on-events::on-event`。**同实例重入不嵌套**（W-08 / D-M4-04）：guest 调用期间到的
+//!   事件排进实例槽的 FIFO 队列，最外层桥接返回前 drain。
+//! - 四个宿主 import（`logs` / `timers` / `effects` / `events-in`）T7 起**全都绑了**：`instantiate` 之前
+//!   仍先预检 import 集合（[check_unbound_imports]），唯一还能被它拒的宿主接口是**宿主没注入
+//!   `TimerPort` 时的 `timers`**（`wasm.interface_missing`）；只有 `wasi:*` 走
 //!   `define_unknown_imports_as_traps` 的 trap stub（宿主一个都不授予：真调用即 `wasm.trap`）。
 //!
 //! ## 服务：类型化路径（§8.2 / T5）
@@ -86,7 +94,7 @@
 
 use std::any::Any;
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
@@ -102,9 +110,12 @@ use wasmtime::component::{
 };
 use wasmtime::{Store, StoreContextMut};
 
-use crate::capability::{is_host_interface, Capability};
+use crate::capability::{
+    is_host_interface, Capability, EVENT_TYPES_INTERFACE, ON_EVENTS_INTERFACE,
+};
 use crate::contract::Contract;
 use crate::engine::{build_linker, build_store, reset_budgets, HostState};
+use crate::event::EventPayload;
 use crate::fault::{classify_error, fault_error};
 use crate::host::WasmHost;
 use crate::manifest::Manifest;
@@ -358,6 +369,10 @@ impl WasmPlugin {
         //    （注册最晚 ⇒ LIFO 最先清）→ Active。
         slot.call_start()?;
         register_services(ctx, slot, &self.service_exports, &self.contract, plugin)?;
+        // 宿主 → 插件（§8.3 / T7）：按清单 `subscribe` 给每个事件挂一条 plain hook（`ctx.on`）。注册在服务
+        // 之后、`wasm:stop` 之前 ⇒ 卸载 LIFO 是 wasm:stop → 事件 hook → 服务下线 → guest 清理 → 丢 Store
+        // （§8.4 第 2–6 步）。
+        register_event_hooks(ctx, slot, &self.contract, &self.manifest.subscribe, plugin)?;
         {
             let slot = Rc::clone(slot);
             let registry = registry.clone();
@@ -499,15 +514,19 @@ fn drive_disposer(disposer: &Disposer) {
     }
 }
 
-/// 宿主**本卡绑了**的宿主接口（**唯一事实源**）：预检放行表（[check_unbound_imports]）与绑定表
-/// （[bind_host_imports]）都只读它 —— T7 加 `events-in` 时改这一个数组，别在另一边再抄一份
-/// （`bind_host_imports` 用 [`let [logs_name, timers_name, effects_name] = …`] 解构，长度变了它当场
-/// 编不过）。
+/// 宿主**绑了**的宿主接口（**唯一事实源**）：预检放行表（[check_unbound_imports]）与绑定表
+/// （[bind_host_imports]）都只读它。T7 起四个宿主接口（`logs` / `timers` / `effects` / `events-in`）
+/// 全在表里；加 / 减一项只改这一个数组，别在另一边再抄一份（`bind_host_imports` 用
+/// `let [logs_name, timers_name, effects_name, events_name] = …` 解构，长度变了它当场编不过）。
 ///
 /// **服务接口**（`cordis:plugin/` 之外的包）不在这个表里：它们走宿主绑定表（[bind_service_imports] /
 /// [register_services]），表里没有的在加载期/激活期拒（动态桥在 T6）。
-const BOUND_HOST_INTERFACES: [Capability; 3] =
-    [Capability::Log, Capability::Timer, Capability::Effect];
+const BOUND_HOST_INTERFACES: [Capability; 4] = [
+    Capability::Log,
+    Capability::Timer,
+    Capability::Effect,
+    Capability::Event,
+];
 
 /// [BOUND_HOST_INTERFACES] 的接口全名表（由它算出，加绑定时只改那一个数组）。
 fn bound_host_interfaces() -> [&'static str; BOUND_HOST_INTERFACES.len()] {
@@ -517,14 +536,16 @@ fn bound_host_interfaces() -> [&'static str; BOUND_HOST_INTERFACES.len()] {
 /// 预检组件 import（§5.6 / 评审 minor 1）：**只放行**宿主绑了的那几个与 `wasi:*`。
 ///
 /// 为什么要有这一步：`define_unknown_imports_as_traps` 会把**所有**未绑 import 都兜成 trap stub，于是
-/// 「`timers` / `events-in` 没绑时 `instantiate` 如实失败」这条不成立（变成调用才 trap），宿主侧
-/// 漏绑也暴露不出来。这里先把「不是 `wasi:*` 又没绑」的 import 挡在 `instantiate` 之前，给一条能指到
-/// 接口全名的 `wasm.interface_missing`；剩下的未绑 import 只有 `wasi:*`，trap stub 因此只作用在 wasi 上。
+/// 「`timers` 没绑时 `instantiate` 如实失败」这条不成立（变成调用才 trap），宿主侧漏绑也暴露不出来。
+/// 这里先把「不是 `wasi:*` 又没绑」的 import 挡在 `instantiate` 之前，给一条能指到接口全名的
+/// `wasm.interface_missing`；剩下的未绑 import 只有 `wasi:*`，trap stub 因此只作用在 wasi 上。
+/// T7 起四个宿主接口全绑，「宿主认识但这一次没绑」的可达例子只剩**没注入 `TimerPort` 的 `timers`**
+/// （下面单列的那条）。
 ///
-/// 上游注意事项（T5 / T7 接手时看）：`define_unknown_imports_as_traps` 是 **调试用途**（`Val` API 很重、
-/// 编译器未优化时开销大），且**接 `own<T>` 的 import 会泄漏**（值要到 `Store` 丢掉才析构）——本期
-/// wasi stub 只是「调用就 trap」，不真传资源；T5 / T7 给 `timers` / `events-in` 真绑定时**别**顺手用
-/// 这个方法给它们兜底。
+/// 上游注意事项：`define_unknown_imports_as_traps` 是 **调试用途**（`Val` API 很重、编译器未优化时
+/// 开销大），且**接 `own<T>` 的 import 会泄漏**（值要到 `Store` 丢掉才析构）——本期 wasi stub 只是
+/// 「调用就 trap」，不真传资源；给 `timers` / `events-in` 真绑定时**别**顺手用这个方法给它们兜底
+/// （T5 / T7 都是真绑的）。
 fn check_unbound_imports(
     component: &Component,
     engine: &wasmtime::Engine,
@@ -533,6 +554,11 @@ fn check_unbound_imports(
 ) -> Result<(), CordisError> {
     let bound = bound_host_interfaces();
     for (name, _) in component.component_type().imports(engine) {
+        if name == EVENT_TYPES_INTERFACE {
+            // 类型接口（§7.1 的 `event-payload`）：只有类型、没有函数 —— 不限能力、宿主不用绑（wasmtime
+            // 对「只导出类型的实例 import」允许 Linker 里没有它）。用了事件接口的组件会顺带 import 它。
+            continue;
+        }
         if name == Capability::Timer.interface_name() && contract.timer_port().is_none() {
             // `timers` 在绑定表里，但宿主没注入 `TimerPort`：绑定不了（宿主配置问题，指到接口）。
             return Err(CordisError::new(
@@ -550,7 +576,10 @@ fn check_unbound_imports(
             continue;
         }
         let hint = if is_host_interface(name) {
-            format!("`events-in` lands in T7; bound: {}", bound.join(", "))
+            format!(
+                "the host interface table does not know this contract version; bound: {}",
+                bound.join(", ")
+            )
         } else if name.contains(':') {
             format!(
                 "service interface `{name}` is not in the host service binding table (the dynamic bridge lands in T6)"
@@ -677,6 +706,58 @@ fn register_services(
     Ok(())
 }
 
+/// 宿主 → 插件（§8.3 / W-06 / T7）：按清单 `subscribe` 给每个事件挂一条 **plain** hook（`ctx.on`），
+/// hook 里把宿主载荷编成 `event-payload` 的对应分支、调 guest 的 `on-events::on-event`。
+///
+/// **注册时机**：`start` 成功、服务登记之后，`wasm:stop` 之前 —— 与 §8.4 的卸载顺序对齐：LIFO 是
+/// `wasm:stop`（第 2 步）→ 事件 hook（第 3 步）→ 服务下线（第 4 步）→ guest 清理（第 5 步）→ 丢
+/// `Store`（第 6 步）。`ctx.on` 自己是一条 effect（label `event:<事件名>`，hook 归 fiber），返回的
+/// `Disposer` 直接丢掉 —— 不提前摘，卸载由内核 LIFO 做。
+///
+/// **只支持 plain 监听**（W-07 的边界）：hook 形态是 `Hook::plain`，guest 不参与 `serial` / `bail` /
+/// `waterfall` 的返回值协商（那三种派发按形态筛 hook，这条会被跳过并记一条
+/// `lifecycle.event_signature_mismatch` 告警）。
+///
+/// **失败**（事件表配错：行没带载荷类型 / 名字不在表里）：返回错，`apply` 失败、fiber `Failed`；
+/// 失败时机与 [register_services] 同一条口径 —— `start` 的副作用已跑过、`wasm:stop` 还没登记所以
+/// guest 的 `stop` 不跑（回滚跑 `wasm:instance` 与 `start` 里已登记的 guest 清理）。
+fn register_event_hooks(
+    ctx: &Context,
+    slot: &Rc<InstanceSlot>,
+    contract: &Contract,
+    subscribe: &[String],
+    plugin: &str,
+) -> Result<(), CordisError> {
+    for name in subscribe {
+        let Some(event) = contract.event(name) else {
+            // 加载前校验 ② 已经拒过；走到这里说明有漏网（或有别的入口绕过校验）。
+            return Err(CordisError::new(
+                ErrorCode::WasmInterfaceMissing,
+                format!(
+                    "plugin `{plugin}`: manifest subscribes to `{name}` which is not in the host event table"
+                ),
+            ));
+        };
+        let weak = Rc::downgrade(slot);
+        let deliver: Rc<dyn Fn(EventPayload) -> Result<(), CordisError>> =
+            Rc::new(move |payload: EventPayload| {
+                let Some(slot) = weak.upgrade() else {
+                    // 槽已经没了（`wasm:instance` 跑过）：这条 hook 只是还没来得及被摘（兜底），静默丢。
+                    return Ok(());
+                };
+                // 同实例重入不嵌套：正在 guest 调用里时这里只是排队（W-08），最外层桥接返回前投完。
+                // 实例停了（`wasm.stopped`）也是静默丢 —— hook 在 `wasm:stop` 之后按 LIFO 摘掉，这条
+                // 投递已经不该送进 guest 了（静默丢，不把停掉的实例算成一次 emit 失败）。
+                match slot.deliver_event(payload) {
+                    Err(error) if error.code == ErrorCode::WasmStopped => Ok(()),
+                    other => other,
+                }
+            });
+        let _hook = event.subscribe_hook(ctx, deliver)?;
+    }
+    Ok(())
+}
+
 /// 实例槽的阶段（生命周期门）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum SlotPhase {
@@ -697,6 +778,9 @@ struct SlotInner {
     /// 被要求「现在就跑」但当时正处在 guest 调用里的清理回调（`effects::dispose`）：挂起到这次调用
     /// 返回之后再跑（同一实例不许重入，§1.3.2）。
     pending_run_effects: Vec<u32>,
+    /// 同实例重入的宿主事件（W-08 / D-M4-04）：guest 调用期间到的 `on-events::on-event` 不嵌套，排进
+    /// 这条 **FIFO** 队列，由最外层 [InstanceSlot::call] 在返回前 drain。
+    pending_events: VecDeque<EventPayload>,
 }
 
 /// 一个 Wasm 插件实例的槽（`Store` + `Instance`；取用即「进 guest」）。
@@ -713,6 +797,9 @@ pub(crate) struct InstanceSlot {
     /// （早注销的在 dispose 时就跑掉了，剩下的卸载时跑），所以到 `wasm:instance` 的 disposer 那一刻，
     /// 这个数就是「清了几条」。
     guest_effects: Cell<u32>,
+    /// 收尾阶段正在跑（挂起清理 / 排队事件的 drain）——期间再进来的一次 [InstanceSlot::call] 只跑它自己的
+    /// 挂起清理，不重入 drain（队列由最外层那个循环按 FIFO 投完，W-08）。
+    draining: Cell<bool>,
     inner: RefCell<SlotInner>,
 }
 
@@ -734,6 +821,7 @@ impl InstanceSlot {
             plugin,
             logger,
             guest_effects: Cell::new(0),
+            draining: Cell::new(false),
             inner: RefCell::new(SlotInner::default()),
         }
     }
@@ -765,6 +853,7 @@ impl InstanceSlot {
         let mut inner = self.inner.borrow_mut();
         inner.phase = SlotPhase::Stopped;
         inner.pending_run_effects.clear();
+        inner.pending_events.clear();
         let dropped = match inner.store.take() {
             Some(mut store) => {
                 if let Some(adapter) = store.data_mut().adapter.take() {
@@ -832,6 +921,10 @@ impl InstanceSlot {
         };
         // 这次调用期间被要求「立刻跑」的清理回调（`effects::dispose` 走的那条路）：现在跑（逆序 ——
         // 几次 dispose 的先后按挂起序反过来，与内核 LIFO 同向）。失败只记一条错，不打断后面的。
+        //
+        // 收尾阶段（`draining` 为真）里再进来的调用只跑自己的挂起清理、不重入事件 drain：排队事件由
+        // 最外层那个循环按 FIFO 投完（W-08）。
+        let outer = !self.draining.replace(true);
         for handle in pending.into_iter().rev() {
             if let Err(error) = self.call_run_effect(handle) {
                 self.logger.error(format!(
@@ -842,7 +935,89 @@ impl InstanceSlot {
                 ));
             }
         }
+        if outer {
+            self.draining.set(false);
+            // 这次调用期间排进来的同实例重入事件（W-08）：**最外层桥接返回前**按 FIFO 投完（D-M4-04）。
+            self.drain_pending_events();
+        }
         outcome
+    }
+
+    /// 把一条宿主事件投进 guest（`on-events::on-event`，§8.3 / W-06）：事件 hook 落到这里。
+    ///
+    /// **同实例重入不嵌套**（W-08 / D-M4-04）：此刻正有一次 guest 调用（`Store` 已借出、实例还在）时，
+    /// 这次投递排进 `pending_events` 的 **FIFO** 队列并当场返回 `Ok`（投递被受理了），由最外层
+    /// [InstanceSlot::call] 在放回 `Store` 之后 drain（见 [InstanceSlot::drain_pending_events]）。
+    /// 实例已经没了（`wasm:instance` 跑过）回 `wasm.stopped`（hook 只在实例活着时挂着，这条路是兜底）。
+    fn deliver_event(&self, payload: EventPayload) -> Result<(), CordisError> {
+        {
+            let mut inner = self.inner.borrow_mut();
+            match (inner.store.is_some(), inner.instance.is_some()) {
+                // Store 借出但实例还在 = 正在 guest 调用里 → 排队，等外层返回（不嵌套）。
+                (false, true) => {
+                    inner.pending_events.push_back(payload);
+                    return Ok(());
+                }
+                // 实例已经没了（`wasm:instance` 跑过）：没得投了。
+                (_, false) => return Err(self.stopped_error()),
+                (true, true) => {}
+            }
+        }
+        self.call_event(payload)
+    }
+
+    /// 调 guest 的 `on-events::on-event(payload)`（宿主事件 → guest，W-06）。
+    ///
+    /// 正常期入口（`teardown = false`）：停用之后回 `wasm.stopped`——对事件 hook 来说那只是「这条已经
+    /// 不该投了」（hook 在 `wasm:stop` 之后按 LIFO 摘掉），[InstanceSlot::drain_pending_events] 与适配器
+    /// 的 hook 都把 `wasm.stopped` 当静默丢弃，不当错误。
+    ///
+    /// guest 回调 trap：错误原样回给派发方（`ctx.emit` 聚合成 `EmitError`；从 guest 的
+    /// `events-in::emit` 进来时那个错误被聚成字符串回给 guest）。**实例 fiber 不转 `Failed`**
+    /// （§8.8 的「运行期回调 trap → Failed」由 T8 接 §8.5，口径与 T5 的 `on-timer` / 服务调用一致）。
+    fn call_event(&self, payload: EventPayload) -> Result<(), CordisError> {
+        self.call(false, |store, instance| {
+            reset_budgets(store)?;
+            let func = typed_export::<(EventPayload,), ()>(
+                store,
+                instance,
+                &self.plugin,
+                ON_EVENTS_INTERFACE,
+                "on-event",
+            )?;
+            func.call(&mut *store, (payload,))
+                .map_err(|error| self.trap_error(store, "on-event", &error))
+        })
+    }
+
+    /// 把排队的同实例重入事件按 **FIFO** 投完（W-08 / D-M4-04）：在**最外层** [InstanceSlot::call] 放回
+    /// `Store` 之后调，所以「最外层桥接返回前」它们都已经跑完。
+    ///
+    /// 进来时 `draining` 已由调用方置真（每条投递都是一次 guest 调用，收尾不会再重入这条循环）；
+    /// 一条投递期间新排进来的事件也在同一个循环里接着按 FIFO 投（顺序 = 事件到达顺序）。
+    /// 失败只记一条错、不打断后面的（与清理回调的「记错并继续」同口径）：`wasm.stopped` 静默丢——
+    /// 队列里剩下的投递已经是给一个停掉的实例的。
+    fn drain_pending_events(&self) {
+        self.draining.set(true);
+        loop {
+            let next = {
+                let mut inner = self.inner.borrow_mut();
+                inner.pending_events.pop_front()
+            };
+            let Some(payload) = next else { break };
+            if let Err(error) = self.call_event(payload) {
+                if error.code == ErrorCode::WasmStopped {
+                    continue;
+                }
+                self.logger.error(format!(
+                    "name={} event=on-event code={} message={}",
+                    self.plugin,
+                    error.code.as_str(),
+                    error.message
+                ));
+            }
+        }
+        self.draining.set(false);
     }
 
     /// 回调 guest 的清理回调；**若此刻正在一次 guest 调用里**（`Store` 已借出，同一实例不许重入），
@@ -1252,13 +1427,12 @@ fn fire_timer(adapter: &Weak<AdapterCtx>, handle: u32) {
 }
 
 /// 绑宿主 import（§5.6）：`logs` 四级走内核 `Logger`；`timers` 的 after / every / cancel 走注入的
-/// `TimerPort`（`scheduled` 是宿主 resource）；`effects` 的 register / dispose 走 adapter。
+/// `TimerPort`（`scheduled` 是宿主 resource）；`effects` 的 register / dispose 走 adapter；
+/// `events-in` 的 emit 走事件桥（§8.3 / T7：按变体分支查事件表 → `ctx.emit(..., Unfiltered)`，
+/// 结果与错误都经 `result<_, string>` 回给 guest）。
 ///
-/// 接口名取自 [BOUND_HOST_INTERFACES]（与 [check_unbound_imports] 同一份事实源）；解构写死成三个，
+/// 接口名取自 [BOUND_HOST_INTERFACES]（与 [check_unbound_imports] 同一份事实源）；解构写死成四个，
 /// 所以加绑定时这里会编译不过 —— 那是提醒你把预检与绑定一起改。
-///
-/// `events-in` 不在本卡（T7）：它的 import 在 `instantiate` **之前**就被 [check_unbound_imports]
-/// 拒成 `wasm.interface_missing`（不是 instantiate 时才失败）；只有 `wasi:*` 走 trap stub。
 fn bind_host_imports(linker: &mut Linker<HostState>) -> Result<(), CordisError> {
     let setup_error = |what: &str, error: wasmtime::Error| {
         CordisError::new(
@@ -1267,7 +1441,7 @@ fn bind_host_imports(linker: &mut Linker<HostState>) -> Result<(), CordisError> 
         )
     };
 
-    let [logs_name, timers_name, effects_name] = bound_host_interfaces();
+    let [logs_name, timers_name, effects_name, events_name] = bound_host_interfaces();
     let mut logs = linker
         .instance(logs_name)
         .map_err(|error| setup_error(logs_name, error))?;
@@ -1415,6 +1589,40 @@ fn bind_host_imports(linker: &mut Linker<HostState>) -> Result<(), CordisError> 
             },
         )
         .map_err(|error| setup_error("cordis:plugin/effects/dispose", error))?;
+
+    // 插件 → 宿主总线（§8.3 / W-07）：`events-in::emit(payload)` → 按**变体分支**查事件表 → 解成宿主
+    // 载荷 → `ctx.emit(..., Unfiltered)`。错误聚成字符串回给 guest（WIT 的 `result<_, string>`）：
+    // 事件表没有这一行 / 行没带载荷类型 / 某个监听者 trap 的聚合串都在里面（`<code>: <message>`）。
+    let mut events_in = linker
+        .instance(events_name)
+        .map_err(|error| setup_error(events_name, error))?;
+    events_in
+        .func_wrap(
+            "emit",
+            |store: StoreContextMut<'_, HostState>,
+             (payload,): (EventPayload,)|
+             -> Result<(Result<(), String>,), wasmtime::Error> {
+                let Some(adapter) = store.data().adapter.as_ref().map(Rc::clone) else {
+                    return Err(wasmtime::Error::msg(
+                        "cordis-wasm: events-in::emit called outside an activated instance",
+                    ));
+                };
+                let variant = payload.variant();
+                let Some(event) = adapter.contract.event_by_variant(variant) else {
+                    return Ok((Err(format!(
+                        "wasm.interface_missing: plugin `{}`: event variant `{variant}` is not in the host event table (bind_event! must register the event with its payload type)",
+                        adapter.plugin
+                    )),));
+                };
+                match event.emit_host(&adapter.ctx, &payload) {
+                    Ok(()) => Ok((Ok(()),)),
+                    Err(error) => Ok((
+                        Err(format!("{}: {}", error.code.as_str(), error.message)),
+                    )),
+                }
+            },
+        )
+        .map_err(|error| setup_error("cordis:plugin/events-in/emit", error))?;
 
     Ok(())
 }
