@@ -1,0 +1,285 @@
+//! 加载前校验（M4 方案 §8.1 第 2 步；全部在进激活之前做完）。
+//!
+//! | 校验 | 失败码 |
+//! | --- | --- |
+//! | ① `api` 范围覆盖 [`crate::CONTRACT_VERSION`] | `wasm.api_version` |
+//! | ② `subscribe` / `emit` 的事件名都在宿主事件表里 | `wasm.interface_missing` |
+//! | ③ 组件 import 的每个**宿主**接口宿主都认识（`cordis:plugin/` 包里的四个接口，精确到契约版本） | `wasm.interface_missing` |
+//! | ③′ 组件 import 了 `wasi:*`（本里程碑不授 WASI，D-M4-11；不是动态路径的问题） | `wasm.interface_missing`（message 写「WASI is not granted」） |
+//! | ④ 每个宿主 import 都被清单 `capabilities` 覆盖 | `wasm.capability_denied` |
+//! | ⑤ 组件 import 的服务接口能走动态路径（不含 `resource`、函数返回 `result<_, string>`） | `wasm.interface_unsupported` |
+//! | ⑥ `subscribe` 非空时组件确实导出了 `on-events` | `wasm.interface_missing` |
+//! | ⑦ `emit` 非空时组件确实 import 了 `events-in` | `wasm.interface_missing` |
+//!
+//! **服务接口不在宿主表里**（v1.1，§5.4）：`cordis:plugin/` 之外的包是服务接口，只查「能不能走
+//! 动态路径」（⑤），不查「宿主认不认识」。**`wasi:` 前缀单列一条**（③′）：WASI 是宿主没给的能力
+//! （D-M4-11：本里程碑不授任何 `wasi:*` import，不引 `wasmtime-wasi`），所以它按「宿主不认识的
+//! import」回 `wasm.interface_missing`，message 写明「WASI is not granted」——**不是**动态服务接口
+//! 走不通（不能把 `wasm.interface_unsupported` 的「cannot use the dynamic path」甩给 WASI）。
+//! `WasmConfig.dynamic_services = false`（D-M4-27 的回退开关）时，服务接口一律按
+//! `wasm.interface_missing` 拒（回退到 v1.0 的「宿主认识所有服务接口」，而本卡还没有服务接口绑定表，
+//! T5 才有）。
+
+use cordis_core::{CordisError, ErrorCode};
+use semver::Version;
+use wasmtime::component::types::ComponentItem;
+use wasmtime::component::{Component, Type};
+use wasmtime::Engine;
+
+use crate::capability::{is_host_interface, Capability, HOST_INTERFACES, ON_EVENTS_INTERFACE};
+use crate::contract::Contract;
+use crate::manifest::Manifest;
+use crate::CONTRACT_VERSION;
+
+/// 加载前校验（§8.1 第 2 步）：`manifest` + 编译好的 `component` 对 `contract` 逐条查，任一不过返回
+/// 对应的 `wasm.*` 错（见模块文档的表）。
+///
+/// `dynamic_services` 是 [`crate::WasmConfig::dynamic_services`]（默认 `true`）。
+pub fn validate(
+    manifest: &Manifest,
+    component: &Component,
+    engine: &Engine,
+    contract: &Contract,
+    dynamic_services: bool,
+) -> Result<(), CordisError> {
+    // ① api 范围覆盖宿主契约版本（§6.5：范围覆盖才算兼容；消息给「插件要求范围 + 宿主版本」）。
+    let host_version =
+        Version::parse(CONTRACT_VERSION).expect("CONTRACT_VERSION must be a valid semver version");
+    if !manifest.api_matches(&host_version) {
+        return Err(CordisError::new(
+            ErrorCode::WasmApiVersion,
+            format!(
+                "plugin `{}`: manifest api range `{}` does not cover host contract version {}",
+                manifest.name, manifest.api_range, CONTRACT_VERSION
+            ),
+        ));
+    }
+
+    // ② subscribe / emit 的事件名都在宿主事件表里（事件归宿主，§6.1）。
+    for (field, names) in [("subscribe", &manifest.subscribe), ("emit", &manifest.emit)] {
+        for event in names {
+            if contract.event(event).is_none() {
+                return Err(CordisError::new(
+                    ErrorCode::WasmInterfaceMissing,
+                    format!(
+                        "plugin `{}`: manifest `{field}` names event `{event}` which is not in the host event table",
+                        manifest.name
+                    ),
+                ));
+            }
+        }
+    }
+
+    let component_type = component.component_type();
+    let mut imports_events_in = false;
+
+    // ③ + ④ + ⑤：逐条看组件的 import。
+    for (name, external) in component_type.imports(engine) {
+        if is_host_interface(name) {
+            // ③ 宿主接口：必须在宿主接口表里（精确匹配含契约版本的全名）。
+            let Some(interface) = contract.host_interface(name) else {
+                let known = HOST_INTERFACES
+                    .iter()
+                    .map(|iface| iface.name)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return Err(CordisError::new(
+                    ErrorCode::WasmInterfaceMissing,
+                    format!(
+                        "plugin `{}`: component imports host interface `{name}` which the host does not know (host contract {} knows: {known})",
+                        manifest.name, CONTRACT_VERSION
+                    ),
+                ));
+            };
+            if name == Capability::Event.interface_name() {
+                imports_events_in = true;
+            }
+            // ④ 能力覆盖：清单 `capabilities` 必须声明这个接口对应的能力。
+            if !manifest.has_capability(interface.capability) {
+                return Err(CordisError::new(
+                    ErrorCode::WasmCapabilityDenied,
+                    format!(
+                        "plugin `{}`: component imports host interface `{name}` but manifest capabilities do not declare `{}` (add `{}` to capabilities)",
+                        manifest.name,
+                        interface.capability.as_str(),
+                        interface.capability.as_str()
+                    ),
+                ));
+            }
+        } else if name.starts_with("wasi:") {
+            // ③′ WASI 单列（D-M4-11：本里程碑不授 WASI）：归「宿主不认识的 import」，
+            // 不是动态服务接口走不通（不甩 wasm.interface_unsupported 的「动态路径」错因）。
+            return Err(CordisError::new(
+                ErrorCode::WasmInterfaceMissing,
+                format!(
+                    "plugin `{}`: component imports `{name}`, but WASI is not granted in this milestone (no wasi:* imports are allowed; D-M4-11)",
+                    manifest.name
+                ),
+            ));
+        } else if name.contains(':') {
+            // 服务接口（v1.1：不在宿主表里，走动态桥；§8.1 第 2 步 ⑤）。
+            if !dynamic_services {
+                return Err(CordisError::new(
+                    ErrorCode::WasmInterfaceMissing,
+                    format!(
+                        "plugin `{}`: component imports service interface `{name}` but dynamic_services is disabled and the host has no binding for it",
+                        manifest.name
+                    ),
+                ));
+            }
+            check_dynamic_interface(&manifest.name, name, &external.ty, engine)?;
+        } else {
+            // 既不是宿主包也不是包限定的服务接口：宿主不认识的 import（裸函数 / 裸实例）。
+            return Err(CordisError::new(
+                ErrorCode::WasmInterfaceMissing,
+                format!(
+                    "plugin `{}`: component imports unknown interface `{name}`",
+                    manifest.name
+                ),
+            ));
+        }
+    }
+
+    // ⑥ subscribe 非空 ⇒ 组件确实导出了 on-events。
+    if !manifest.subscribe.is_empty()
+        && component_type
+            .get_export(engine, ON_EVENTS_INTERFACE)
+            .is_none()
+    {
+        return Err(CordisError::new(
+            ErrorCode::WasmInterfaceMissing,
+            format!(
+                "plugin `{}`: manifest subscribes to [{}] but component does not export `{ON_EVENTS_INTERFACE}`",
+                manifest.name,
+                manifest.subscribe.join(", ")
+            ),
+        ));
+    }
+
+    // ⑦ emit 非空 ⇒ 组件确实 import 了 events-in。
+    if !manifest.emit.is_empty() && !imports_events_in {
+        return Err(CordisError::new(
+            ErrorCode::WasmInterfaceMissing,
+            format!(
+                "plugin `{}`: manifest emits [{}] but component does not import `{}`",
+                manifest.name,
+                manifest.emit.join(", "),
+                Capability::Event.interface_name()
+            ),
+        ));
+    }
+
+    Ok(())
+}
+
+/// 服务接口走动态路径的约束（§8.1 第 2 步 ⑤ / D-M4-24 / D-M4-25）：
+///
+/// - 含 `resource`（resource 句柄只能在同一个 `Store` 里传）→ `wasm.interface_unsupported`；
+/// - 函数的返回类型不是 `result<_, string>`（没有 string 错误通道）→ `wasm.interface_unsupported`。
+///
+/// 消息里带接口全名与触发它的函数 / 参数（§7.5）。
+fn check_dynamic_interface(
+    plugin: &str,
+    interface: &str,
+    item: &ComponentItem,
+    engine: &Engine,
+) -> Result<(), CordisError> {
+    let ComponentItem::ComponentInstance(instance) = item else {
+        return Err(unsupported(
+            plugin,
+            interface,
+            "the import is not an interface instance",
+        ));
+    };
+    for (name, external) in instance.exports(engine) {
+        match &external.ty {
+            ComponentItem::Resource(_) => {
+                return Err(unsupported(plugin, interface, format!("resource `{name}`")));
+            }
+            ComponentItem::ComponentFunc(function) => {
+                for (param, ty) in function.params() {
+                    if contains_resource(&ty) {
+                        return Err(unsupported(
+                            plugin,
+                            interface,
+                            format!("function `{name}` parameter `{param}` uses a resource"),
+                        ));
+                    }
+                }
+                let results: Vec<Type> = function.results().collect();
+                for ty in &results {
+                    if contains_resource(ty) {
+                        return Err(unsupported(
+                            plugin,
+                            interface,
+                            format!("function `{name}` result uses a resource"),
+                        ));
+                    }
+                }
+                let has_error_channel = results.len() == 1
+                    && matches!(&results[0], Type::Result(result) if result.err() == Some(Type::String));
+                if !has_error_channel {
+                    return Err(unsupported(
+                        plugin,
+                        interface,
+                        format!(
+                            "function `{name}` does not return `result<_, string>` (no string error channel)"
+                        ),
+                    ));
+                }
+            }
+            ComponentItem::Type(ty) => {
+                if contains_resource(ty) {
+                    return Err(unsupported(
+                        plugin,
+                        interface,
+                        format!("type `{name}` uses a resource"),
+                    ));
+                }
+            }
+            ComponentItem::ComponentInstance(inner) => {
+                check_dynamic_interface(
+                    plugin,
+                    interface,
+                    &ComponentItem::ComponentInstance(inner.clone()),
+                    engine,
+                )?;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// 动态服务接口走不通的错误：`wasm.interface_unsupported`，消息带接口全名与触发点。
+fn unsupported(plugin: &str, interface: &str, detail: impl std::fmt::Display) -> CordisError {
+    CordisError::new(
+        ErrorCode::WasmInterfaceUnsupported,
+        format!(
+            "plugin `{plugin}`: service interface `{interface}` cannot use the dynamic path: {detail}"
+        ),
+    )
+}
+
+/// 类型里是否含 resource（`own<T>` / `borrow<T>` 或任意嵌套里的 resource）。
+fn contains_resource(ty: &Type) -> bool {
+    match ty {
+        Type::Own(_) | Type::Borrow(_) => true,
+        Type::List(list) => contains_resource(&list.ty()),
+        Type::Map(map) => contains_resource(&map.key()) || contains_resource(&map.value()),
+        Type::Record(record) => record.fields().any(|field| contains_resource(&field.ty)),
+        Type::Tuple(tuple) => tuple.types().any(|ty| contains_resource(&ty)),
+        Type::Variant(variant) => variant
+            .cases()
+            .any(|case| case.ty.as_ref().is_some_and(contains_resource)),
+        Type::Option(option) => contains_resource(&option.ty()),
+        Type::Result(result) => {
+            result.ok().is_some_and(|ty| contains_resource(&ty))
+                || result.err().is_some_and(|ty| contains_resource(&ty))
+        }
+        Type::FixedLengthList(list) => contains_resource(&list.ty()),
+        Type::Future(future) => future.ty().is_some_and(|ty| contains_resource(&ty)),
+        Type::Stream(stream) => stream.ty().is_some_and(|ty| contains_resource(&ty)),
+        _ => false,
+    }
+}

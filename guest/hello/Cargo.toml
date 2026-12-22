@@ -1,0 +1,10 @@
+[package]
+name = "hello"
+description = "Cordis V4 的 Wasm 示例插件骨架（M4 / T4 落 hello.wasm 与 helloworld）"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+# 示例插件只依赖插件开发包（方案 §5.2 / AC-10）；宿主 crate 一个都不出现。
+cordis-plugin-sdk = { path = "../cordis-plugin-sdk" }

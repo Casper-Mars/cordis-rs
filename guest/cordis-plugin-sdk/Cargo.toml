@@ -1,0 +1,9 @@
+[package]
+name = "cordis-plugin-sdk"
+description = "Cordis V4 的 Wasm 插件 guest SDK 骨架（M4 / T4 落四阶段 trait、Ctx、export_plugin! 与 build.rs 的 world 生成）"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+# T4 才引 wit-bindgen（只依赖它；方案 §5.2 的 guest 边界）。
