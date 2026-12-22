@@ -26,6 +26,11 @@ const TEMP_NAME_ATTEMPTS: u32 = 8;
 ///
 /// - `read`：读整个文件为 UTF-8 文本；不存在回 [`FileError::NotFound`]；无权限回
 ///   [`FileError::PermissionDenied`]；其余（含非 UTF-8 内容）回 [`FileError::Other`]。
+/// - `read_bytes`（M4 的加性方法，覆盖 [`FileStore::read_bytes`] 的缺省实现）：读整个文件为**原始
+///   字节**（`std::fs::read`），不要求内容合法 UTF-8 —— 组件产物那条路径走它；不存在回
+///   [`FileError::NotFound`]、无权限回 [`FileError::PermissionDenied`]、其余回 [`FileError::Other`]
+///   （同一份归一 `map_io_error`）。本文件仍是全仓库唯一碰 `std::fs` 的库位置（不变式 6）；
+///   `read` / `write` 的语义一个字不改。
 /// - `write`：先复核 `expected` → 在同目录写临时文件 → `rename` 前再复核 `expected` → `rename` 覆盖
 ///   目标。`rename` 失败时目标文件保持原样，临时文件会被清掉（失败不落半截文件）。
 /// - `expected = Some(text)`：目标不存在、或内容不等于 `text` 时回 [`WriteOutcome::Stale`]，不写文件。
@@ -50,6 +55,11 @@ impl StdFileStore {
 impl FileStore for StdFileStore {
     fn read(&self, path: &Path) -> Result<String, FileError> {
         std::fs::read_to_string(path).map_err(map_io_error)
+    }
+
+    /// 覆盖缺省实现（缺省 = `read` 的 UTF-8 字节）：真文件按字节读，不强求 UTF-8（M4；D-M4-08）。
+    fn read_bytes(&self, path: &Path) -> Result<Vec<u8>, FileError> {
+        std::fs::read(path).map_err(map_io_error)
     }
 
     fn write(

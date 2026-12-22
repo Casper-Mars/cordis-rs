@@ -1,8 +1,9 @@
 //! 文件访问注入接缝（API-21，设计 §1.3.2 / §6.6）。
 //!
-//! [`FileStore`] 是 loader 唯一碰文件的方式：读整文件（[`FileStore::read`]）与写整文件
+//! [`FileStore`] 是 loader 唯一碰文件的方式：读整文件为文本（[`FileStore::read`]）、读整文件为
+//! 原始字节（[`FileStore::read_bytes`]，M4 的加性方法，带缺省实现）与写整文件
 //! （[`FileStore::write`]，带 `expected` 的原子比较并写）。原子替换与临时文件策略由宿主实现在
-//! `write` 内部保证，重试策略不进接口（接口只有两个方法）。
+//! `write` 内部保证，重试策略不进接口（接口三个方法，其中一个有缺省实现）。
 //!
 //! 默认实现是 `cordis_runtime::StdFileStore`；测试与构造分支用本模块的 [`MemoryFileStore`]。
 
@@ -49,7 +50,9 @@ impl std::error::Error for FileError {}
 
 /// 文件访问接口：loader 唯一碰文件的方式（不变式 6）。
 ///
-/// 方法数固定为 2：原子替换、临时文件与重试策略都不进接口（设计 §1.3.2 的退出条件）。
+/// 方法数固定为 3：文本读 [`FileStore::read`]、写 [`FileStore::write`] 与**带缺省实现**的字节读
+/// [`FileStore::read_bytes`]（M4 的加性方法）；原子替换、临时文件与重试策略都不进接口
+/// （设计 §1.3.2 的退出条件）。
 /// 宿主构造 Loader 插件时注入 `Rc<dyn FileStore>`。
 pub trait FileStore {
     /// 读整个文件为 UTF-8 文本；文件不存在回 [`FileError::NotFound`]。
@@ -72,24 +75,52 @@ pub trait FileStore {
         content: &str,
         expected: Option<&str>,
     ) -> Result<WriteOutcome, FileError>;
+
+    /// 读整个文件为**原始字节**（M4；D-M4-08 / 方案 §6.1、§9.1）：组件产物（`.wasm`）读不了文本，又不想
+    /// 另起第二条文件接缝，所以在同一条接缝上加一个方法。
+    ///
+    /// **缺省实现 = [`FileStore::read`] 的 UTF-8 字节**（`read(path).map(String::into_bytes)`）：既有实现
+    /// 一个字不改也能编、也能用在这一条上（读文本文件得到的字节与 `read` 一致）。要真读非文本内容的
+    /// 实现（`StdFileStore` / `MemoryFileStore`）覆盖它。
+    ///
+    /// 失败面与 [`FileStore::read`] 同形：文件不存在回 [`FileError::NotFound`]；读不到回
+    /// [`FileError::PermissionDenied`] / [`FileError::Other`]；缺省实现把 `read` 的失败原样上抛
+    /// （含「内容不是合法 UTF-8」那一支）。`read` / `write` 的语义一个字不改。
+    fn read_bytes(&self, path: &Path) -> Result<Vec<u8>, FileError> {
+        self.read(path).map(String::into_bytes)
+    }
 }
 
 /// 内存文件存储：测试与给 include / journal 的实现构造分支用的 [`FileStore`] 实现。
 ///
-/// 内容只存在内存里；路径按 [`Path`] 原样当键，不解析相对路径。可按需配置四件事：
+/// 内容只存在内存里；路径按 [`Path`] 原样当键，不解析相对路径。可按需配置五件事：
 ///
 /// - **下一次写失败**：[`MemoryFileStore::fail_next_write`]（一次性，消费后自动清除，不改文件内容）；
 /// - **下一次读失败**：[`MemoryFileStore::fail_next_read`]（一次性，消费后自动清除；优先于正常读，
-///   即使文件存在也回配置的错）；
+///   即使文件存在也回配置的错；`read` 与 `read_bytes` 共用这一条）；
 /// - **内容被外部改**：[`MemoryFileStore::set_file`] 直接改内容（绕过 `expected` 检查，模拟别的进程写了文件）；
+/// - **二进制条目**：[`MemoryFileStore::set_file_bytes`]（M4）存一段原始字节（可以不是合法 UTF-8），
+///   [`FileStore::read_bytes`] 原样读回；内容不是合法 UTF-8 时 `read` 回 [`FileError::Other`]
+///   （与 `StdFileStore::read` 同口径）。文本与字节条目同一个表：一个路径一份内容，后写的整条替换前者；
 /// - **只读**：[`MemoryFileStore::set_read_only`]（写回 [`FileError::PermissionDenied`]，读不受影响；
 ///   `expected` 不符的 `Stale` 先于只读判断，与 [`FileStore::write`] 的优先序一致）。
 #[derive(Debug, Default)]
 pub struct MemoryFileStore {
-    files: RefCell<BTreeMap<PathBuf, String>>,
+    files: RefCell<BTreeMap<PathBuf, Entry>>,
     read_only: RefCell<BTreeSet<PathBuf>>,
     next_write_error: RefCell<Option<FileError>>,
     next_read_error: RefCell<Option<FileError>>,
+}
+
+/// 存储里的一个条目：`write` / `set_file` 落的文本，或 `set_file_bytes` 落的原始字节（M4）。
+///
+/// 两种条目同一个表：一个路径一份内容（后写的整条替换前者），`read` 读文本面、`read_bytes` 读字节面。
+#[derive(Debug, Clone)]
+enum Entry {
+    /// 文本条目（合法 UTF-8）。
+    Text(String),
+    /// 原始字节条目（可以不是合法 UTF-8）。
+    Bytes(Vec<u8>),
 }
 
 impl MemoryFileStore {
@@ -103,12 +134,32 @@ impl MemoryFileStore {
     /// 用于预置文件，或模拟外部进程改了（或新建了）文件：之后带旧内容 `expected` 的写会回
     /// [`WriteOutcome::Stale`]。
     pub fn set_file(&self, path: impl Into<PathBuf>, content: impl Into<String>) {
-        self.files.borrow_mut().insert(path.into(), content.into());
+        self.files
+            .borrow_mut()
+            .insert(path.into(), Entry::Text(content.into()));
+    }
+
+    /// 直接设置一个**二进制条目**（M4）：存一段原始字节，不经过 `write` 的 `expected` 检查。
+    ///
+    /// 用来预置组件产物那类读不了文本的内容：[`FileStore::read_bytes`] 原样读回；内容不是合法 UTF-8 时
+    /// [`FileStore::read`] 回 [`FileError::Other`]（与 `StdFileStore::read` 同口径）。
+    /// 同一个路径下旧内容被整条替换（文本与字节条目同一个表）。
+    pub fn set_file_bytes(&self, path: impl Into<PathBuf>, content: impl Into<Vec<u8>>) {
+        self.files
+            .borrow_mut()
+            .insert(path.into(), Entry::Bytes(content.into()));
     }
 
     /// 查看当前内容（测试断言用，不经过 `read` 的错误路径）：不存在回 `None`。
+    ///
+    /// 只给文本面：文本条目原样给；字节条目只有内容是合法 UTF-8 时给文本，否则回 `None`
+    /// （字节面用 [`FileStore::read_bytes`]）。
     pub fn snapshot(&self, path: &Path) -> Option<String> {
-        self.files.borrow().get(path).cloned()
+        match self.files.borrow().get(path) {
+            Some(Entry::Text(text)) => Some(text.clone()),
+            Some(Entry::Bytes(bytes)) => String::from_utf8(bytes.clone()).ok(),
+            None => None,
+        }
     }
 
     /// 把路径标成只读（`read_only = true`）或取消只读：只读时 `write` 回
@@ -130,7 +181,8 @@ impl MemoryFileStore {
         *self.next_write_error.borrow_mut() = Some(error);
     }
 
-    /// 让下一次 `read` 失败并回 `error`。一次性：被消费后自动清除，之后照常读。
+    /// 让下一次读（`read` / `read_bytes` 共用这一条）失败并回 `error`。一次性：被消费后自动清除，
+    /// 之后照常读。
     ///
     /// 优先于正常读：即使文件存在也回配置的错（给 include 写回路径的「读失败不把目录覆盖成配置」那一支用）。
     pub fn fail_next_read(&self, error: FileError) {
@@ -143,11 +195,25 @@ impl FileStore for MemoryFileStore {
         if let Some(error) = self.next_read_error.borrow_mut().take() {
             return Err(error);
         }
-        self.files
-            .borrow()
-            .get(path)
-            .cloned()
-            .ok_or(FileError::NotFound)
+        match self.files.borrow().get(path) {
+            None => Err(FileError::NotFound),
+            Some(Entry::Text(text)) => Ok(text.clone()),
+            // 二进制条目读文本面：与 StdFileStore::read 同口径（非 UTF-8 回 Other，不静默丢字节）。
+            Some(Entry::Bytes(bytes)) => String::from_utf8(bytes.clone())
+                .map_err(|_| FileError::Other("file content is not valid UTF-8".to_owned())),
+        }
+    }
+
+    fn read_bytes(&self, path: &Path) -> Result<Vec<u8>, FileError> {
+        // 一次性读失败与 read 共用一条（读这一面只有这一个错误注入口）。
+        if let Some(error) = self.next_read_error.borrow_mut().take() {
+            return Err(error);
+        }
+        match self.files.borrow().get(path) {
+            None => Err(FileError::NotFound),
+            Some(Entry::Text(text)) => Ok(text.clone().into_bytes()),
+            Some(Entry::Bytes(bytes)) => Ok(bytes.clone()),
+        }
     }
 
     fn write(
@@ -159,9 +225,14 @@ impl FileStore for MemoryFileStore {
         // 优先序与 FileStore::write 的契约一致：expected 不符（Stale）先于只读与一次性写失败。
         let mut files = self.files.borrow_mut();
         if let Some(expected) = expected {
-            match files.get(path) {
-                Some(current) if current == expected => {}
-                _ => return Ok(WriteOutcome::Stale),
+            // 当前内容按字节与 expected 比：文本条目就是字符串相等，二进制条目比它的字节。
+            let current = match files.get(path) {
+                Some(Entry::Text(text)) => text.as_bytes() == expected.as_bytes(),
+                Some(Entry::Bytes(bytes)) => bytes.as_slice() == expected.as_bytes(),
+                None => false,
+            };
+            if !current {
+                return Ok(WriteOutcome::Stale);
             }
         }
         if self.read_only.borrow().contains(path) {
@@ -170,7 +241,7 @@ impl FileStore for MemoryFileStore {
         if let Some(error) = self.next_write_error.borrow_mut().take() {
             return Err(error);
         }
-        files.insert(path.to_path_buf(), content.to_owned());
+        files.insert(path.to_path_buf(), Entry::Text(content.to_owned()));
         Ok(WriteOutcome::Written)
     }
 }

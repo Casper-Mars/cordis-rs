@@ -620,6 +620,42 @@ impl Context {
         service::provide(self, &Rc::from(key.name()), value, None)
     }
 
+    /// 按**运行期名字**提供服务的加性入口（M4；D-M4-22 / 方案 §1.3.1）。
+    ///
+    /// [`Context::provide`] 的名字从 [`ServiceKey<T>`] 来，是 `&'static str` —— 装不下装载时才知道的
+    /// 名字（动态服务接口名）。这个入口只是把名字从静态生命周期放宽到 `&str`：**里面走的是
+    /// [`Context::provide`] 同一条路**（同一个 `service::provide`：注册成 effect、作用域标签解析、
+    /// 同 label 冲突检查、提供方 Active 就 notify、disposer 退役等待，一条不少）。
+    ///
+    /// 因此**同一个名字在两条入口下是同一份登记**（互斥，不并存两套）：`provide_named("x", ..)`
+    /// 之后再 `provide(ServiceKey::new("x"), ..)`（或反过来）回 `lifecycle.service_conflict`；
+    /// 查侧不用动 —— [`Context::service`] 与 [`Context::get`] 本来就按这个名字查。
+    /// 名字不驻留（没有 `Box::leak`）：名字的 `Rc<str>` 随这次登记走，fiber 卸载 / dispose 后不留。
+    ///
+    /// **不带可用性谓词**：要谓词的入口仍是 [`Context::provide_with_check`] 与
+    /// [`Context::provide_with_intercept_check`]（它们吃静态 `ServiceKey`）；需要时再加性补。
+    ///
+    /// # Errors
+    ///
+    /// 同 [`Context::provide`]：
+    ///
+    /// - `lifecycle.inactive_effect`：fiber 正在卸载或已 dispose（注册门拒绝）。
+    /// - `lifecycle.service_conflict`：同一个隔离标签上已经有人提供（**不改表**）。
+    ///
+    /// ```
+    /// use cordis_core::Context;
+    /// use std::rc::Rc;
+    ///
+    /// let root = Context::root();
+    /// let disposer = root.provide_named("dyn/service", Rc::new(7u32)).expect("provide");
+    /// let value = root.service("dyn/service").expect("动态查询读得到");
+    /// assert_eq!(value.downcast_ref::<u32>(), Some(&7));
+    /// drop(disposer);
+    /// ```
+    pub fn provide_named(&self, name: &str, value: Rc<dyn Any>) -> Result<Disposer, CordisError> {
+        service::provide(self, &Rc::from(name), value, None)
+    }
+
     /// 带可用性谓词的 provide（K3 的 `impl.check`，超出契约最小集，见 D-M1-19）。
     ///
     /// 谓词返回 `false` 时，**依赖方**把它当成「这个服务还没有」：epoch 停在 `Inactive`（`Pending`），
