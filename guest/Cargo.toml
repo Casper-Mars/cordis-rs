@@ -1,0 +1,9 @@
+# guest 侧独立 workspace（M4 方案 §9.2；D-M4-09）：
+# 按 wasm32-wasip2 编（guest 的构建面与宿主 workspace 彻底分开），**不进宿主 workspace**。
+# 本卡只是骨架：还没有 SDK 内容与 hello 组件（T4 落 cordis-plugin-sdk 与 hello）。
+[workspace]
+resolver = "2"
+members = [
+    "cordis-plugin-sdk",
+    "hello",
+]

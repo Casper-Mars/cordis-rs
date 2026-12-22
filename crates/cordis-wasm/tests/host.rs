@@ -1,0 +1,290 @@
+//! WasmHost / wasm 服务 / 实例账本端到端（AC1 / AC3 / AC4）与 WIT 包、guest 骨架的形状断言。
+//!
+//! 账本的状态机与 `snapshot` 字段的单测在 `registry.rs` 的 `#[cfg(test)]`（纯函数级）；这里验的是
+//! 「宿主 + `wasm` 服务 + 账本」装得起来、观察面读得到，以及 `bind_event!` / `TimerPort` / `Contract`。
+
+use std::future::Future;
+use std::rc::Rc;
+use std::task::{Context as TaskContext, Poll, Waker};
+
+use cordis_core::{Context, FiberState};
+use cordis_wasm::{
+    bind_event, Contract, ContractBuilder, InstancePhase, TimerPort, WasmConfig, WasmHost,
+    WasmLimits, WasmRegistry, WASM_SERVICE,
+};
+use serde_json::Value;
+
+/// 最小的单线程驱动（同 core 的 doctest 写法）：内核没有执行器时空转等待方就能推进转移。
+fn block_on<F: Future>(fut: F) -> F::Output {
+    let waker: &Waker = Waker::noop();
+    let mut cx = TaskContext::from_waker(waker);
+    let mut fut = Box::pin(fut);
+    for _ in 0..10_000 {
+        if let Poll::Ready(value) = fut.as_mut().poll(&mut cx) {
+            return value;
+        }
+    }
+    panic!("block_on: 未来在 10000 次轮询内没有完成");
+}
+
+/// AC1 / §7.3：`WasmHost` 建得起来，限额与配置按给的值生效，`advance_epoch` 可手动推进。
+#[test]
+fn wasm_host_keeps_limits_and_config_and_can_advance_epoch() {
+    let config = WasmConfig {
+        limits: WasmLimits {
+            fuel: 7,
+            time_ms: 80,
+            tick_ms: 8,
+            memory_bytes: 1024 * 1024,
+            max_handles: 3,
+            max_stack_bytes: 128 * 1024,
+            max_instances: 2,
+        },
+        auto_tick: None,
+        label: "wasm-test".to_string(),
+        dynamic_services: false,
+    };
+    let host = WasmHost::new(config.clone());
+    assert_eq!(host.config(), &config);
+    assert_eq!(host.limits(), &config.limits);
+    assert_eq!(host.registry().count(), 0);
+    assert!(host.engine().get_consume_fuel());
+    assert!(host.engine().get_epoch_interruption());
+    assert_eq!(host.engine().get_max_wasm_stack(), 128 * 1024);
+
+    // 手动推进 epoch（auto_tick = None 时的确定性口径，§5.2）：能推、不 panic。
+    host.advance_epoch();
+    host.advance_epoch();
+
+    // 配置非法回 config.invalid（不 panic 的入口是 try_new）。
+    let bad = WasmConfig {
+        limits: WasmLimits {
+            max_stack_bytes: 0,
+            ..WasmLimits::default()
+        },
+        ..WasmConfig::default()
+    };
+    let error = WasmHost::try_new(bad).expect_err("0 栈上限要拒");
+    assert_eq!(error.code.as_str(), "config.invalid");
+}
+
+/// AC4 / §10.3：`wasm` 服务插件装上后提供 `wasm` 服务，服务查到的账本就是宿主那份，`snapshot` /
+/// `find` / `count` 可用；卸掉 fiber 之后服务退役。
+#[test]
+fn wasm_service_plugin_provides_the_registry_snapshot() {
+    let host = WasmHost::new(WasmConfig::default());
+    let root = Context::root();
+    let fiber = root
+        .plugin(host.host_plugin(), Value::Null)
+        .expect("装 wasm 服务插件");
+    block_on(fiber.await_settled()).expect("wasm 服务插件要激活");
+    assert_eq!(fiber.state(), FiberState::Active);
+    assert_eq!(fiber.name(), "wasm");
+
+    let service = root.service(WASM_SERVICE).expect("wasm 服务要提供");
+    let registry = service
+        .downcast_ref::<WasmRegistry>()
+        .expect("wasm 服务是 WasmRegistry");
+    assert_eq!(registry.count(), 0);
+
+    // 宿主的 registry 句柄与服务给的是同一份账本（Rc 共享）。
+    let id = host
+        .registry()
+        .spawn("hello", "0.1.0", "artifact-1", WasmLimits::default());
+    assert_eq!(registry.count(), 1, "宿主登记后服务立刻看得见");
+    let snapshot = registry.snapshot();
+    assert_eq!(snapshot.len(), 1);
+    assert_eq!(snapshot[0].id, id);
+    assert_eq!(snapshot[0].name, "hello");
+    assert_eq!(snapshot[0].phase, InstancePhase::Loading);
+    assert_eq!(registry.find("hello").map(|entry| entry.id), Some(id));
+    assert_eq!(registry.find("nope"), None);
+
+    // 走一次状态机（账本由适配器驱动，T3 用账本 API 直接推）。
+    assert!(registry.transition(id, InstancePhase::Configuring));
+    assert!(registry.transition(id, InstancePhase::Starting));
+    assert!(registry.transition(id, InstancePhase::Active));
+    assert_eq!(
+        registry.find("hello").map(|entry| entry.phase),
+        Some(InstancePhase::Active)
+    );
+
+    // 卸载 fiber：`provide` 的 effect 随 fiber 退役，`wasm` 服务不再在表里。
+    block_on(fiber.dispose());
+    assert_eq!(fiber.state(), FiberState::Disposed);
+    assert!(
+        root.service(WASM_SERVICE).is_none(),
+        "fiber 卸掉后 wasm 服务要退表"
+    );
+}
+
+/// AC4 / §6.4：`bind_event!` 宏 + `Contract` 事件表 + `TimerPort` 端口都落库。
+#[test]
+fn bind_event_macro_and_timer_port_are_part_of_the_contract() {
+    bind_event!(pub HELLO_PING: "hello/ping" => "hello-ping");
+    bind_event!(pub HELLO_PONG: "hello/pong" => "hello-pong");
+
+    struct Countdown(std::cell::Cell<u64>);
+    impl TimerPort for Countdown {
+        fn after(
+            &self,
+            _ctx: &Context,
+            _delay_ms: u64,
+            _fire: Rc<dyn Fn()>,
+        ) -> Result<u64, cordis_core::CordisError> {
+            let job = self.0.get() + 1;
+            self.0.set(job);
+            Ok(job)
+        }
+        fn every(
+            &self,
+            _ctx: &Context,
+            _period_ms: u64,
+            _fire: Rc<dyn Fn()>,
+        ) -> Result<u64, cordis_core::CordisError> {
+            let job = self.0.get() + 1;
+            self.0.set(job);
+            Ok(job)
+        }
+        fn cancel(&self, _job: u64) {}
+    }
+
+    let port: Rc<dyn TimerPort> = Rc::new(Countdown(std::cell::Cell::new(0)));
+    let builder: ContractBuilder = Contract::builder()
+        .event(HELLO_PING)
+        .events([HELLO_PONG])
+        .timer(port.clone());
+    let contract = builder.build();
+    assert_eq!(contract.contract_version(), "0.1.0");
+    assert_eq!(
+        contract.event("hello/ping").map(|event| event.variant),
+        Some("hello-ping")
+    );
+    assert_eq!(
+        contract.event("hello/pong").map(|event| event.variant),
+        Some("hello-pong")
+    );
+    assert_eq!(contract.events().count(), 2);
+    assert!(contract.timer_port().is_some());
+
+    // 端口真的能排期（签名与 §7.3 一致：after / every / cancel）。
+    let root = Context::root();
+    let job = contract
+        .timer_port()
+        .expect("port")
+        .after(&root, 10, Rc::new(|| {}))
+        .expect("after");
+    assert_eq!(job, 1);
+    let port = port;
+    assert_eq!(port.every(&root, 20, Rc::new(|| {})).expect("every"), 2);
+    port.cancel(job);
+}
+
+/// AC4 / §7.1：`cordis:plugin@0.1.0` WIT 包落库——五个宿主给插件的接口（logs / timers / effects /
+/// events-in / event-types）+ 三个插件给宿主的接口（lifecycle / callbacks / on-events），服务接口
+/// 不在包里（v1.1）。
+#[test]
+fn wit_package_has_the_documented_shape() {
+    let wit = include_str!("../wit/cordis-plugin.wit");
+    assert!(wit.contains("package cordis:plugin@0.1.0;"), "包名与版本");
+    for iface in [
+        "interface logs",
+        "interface timers",
+        "interface effects",
+        "interface events-in",
+        "interface event-types",
+        "interface lifecycle",
+        "interface callbacks",
+        "interface on-events",
+    ] {
+        assert!(wit.contains(iface), "WIT 包缺接口：{iface}");
+    }
+    assert!(
+        !wit.contains("interface greeter"),
+        "服务接口不在 cordis:plugin 包里（v1.1）"
+    );
+
+    // 五个宿主接口的函数面（§7.1 的形状）。
+    for func in ["debug: func", "info: func", "warn: func", "error: func"] {
+        assert!(wit.contains(func), "logs 缺函数：{func}");
+    }
+    for func in [
+        "after: func",
+        "every: func",
+        "cancel: func",
+        "resource scheduled",
+    ] {
+        assert!(wit.contains(func), "timers 缺：{func}");
+    }
+    assert!(
+        wit.contains("register: func") && wit.contains("dispose: func"),
+        "effects 两个函数"
+    );
+    assert!(wit.contains("emit: func"), "events-in::emit");
+    for func in ["init: func", "configure: func", "start: func", "stop: func"] {
+        assert!(wit.contains(func), "lifecycle 缺：{func}");
+    }
+    for func in ["run-effect: func", "on-timer: func"] {
+        assert!(wit.contains(func), "callbacks 缺：{func}");
+    }
+    assert!(wit.contains("on-event: func"), "on-events::on-event");
+    assert!(wit.contains("variant event-payload"), "事件载荷是 WIT 变体");
+    assert!(
+        wit.contains("hello-ping") && wit.contains("hello-pong"),
+        "本期两个示例事件分支"
+    );
+    assert!(
+        wit.contains("-> result<_, string>"),
+        "服务函数统一 result<_, string>（emit 也带错误通道）"
+    );
+}
+
+/// AC5：guest 是**独立 workspace**（不在宿主 workspace 的 members 里），只有骨架。
+#[test]
+fn guest_is_a_separate_workspace_skeleton() {
+    let root_manifest = include_str!("../../../Cargo.toml");
+    assert!(
+        root_manifest.contains("crates/cordis-wasm"),
+        "cordis-wasm 是宿主 workspace 成员"
+    );
+    assert!(
+        !root_manifest.contains("guest/cordis-plugin-sdk") && !root_manifest.contains("\"guest\""),
+        "guest 不进宿主 workspace 的 members"
+    );
+
+    let guest_manifest = include_str!("../../../guest/Cargo.toml");
+    assert!(guest_manifest.contains("[workspace]"));
+    assert!(guest_manifest.contains("cordis-plugin-sdk"));
+    assert!(guest_manifest.contains("hello"));
+
+    let sdk_manifest = include_str!("../../../guest/cordis-plugin-sdk/Cargo.toml");
+    assert!(sdk_manifest.contains("name = \"cordis-plugin-sdk\""));
+    assert!(
+        !sdk_manifest.contains("cordis-core"),
+        "guest SDK 不依赖任何宿主 crate"
+    );
+    let hello_manifest = include_str!("../../../guest/hello/Cargo.toml");
+    assert!(hello_manifest.contains("name = \"hello\""));
+    assert!(
+        hello_manifest.contains("cordis-plugin-sdk"),
+        "hello 只依赖插件开发包"
+    );
+    assert!(
+        !hello_manifest.contains("cordis-core"),
+        "hello 不依赖宿主 crate"
+    );
+}
+
+/// AC5：`cordis-runtime` 的 `wasm` feature 默认关（默认 feature 表里没有 wasm；`wasm = ["dep:cordis-wasm"]`）。
+#[test]
+fn runtime_wasm_feature_is_off_by_default() {
+    let runtime_manifest = include_str!("../../../crates/cordis-runtime/Cargo.toml");
+    assert!(
+        runtime_manifest.contains("default = [\"std-fs\", \"std-watch\"]"),
+        "默认 feature 表不含 wasm"
+    );
+    assert!(runtime_manifest.contains("wasm = [\"dep:cordis-wasm\"]"));
+    assert!(
+        runtime_manifest.contains("cordis-wasm = { path = \"../cordis-wasm\", optional = true }")
+    );
+}

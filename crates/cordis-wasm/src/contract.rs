@@ -1,0 +1,183 @@
+//! 宿主侧契约（§6.4 / §7.3）：宿主事件表 + `TimerPort` + 宿主接口表（固定的四个能力接口）。
+//!
+//! 【两层表怎么分】`cordis-wasm` 内置的宿主接口表（[`crate::HOST_INTERFACES`]：log / timer /
+//! effect / event 四个接口）**由宿主构建期固化**，不在 `Contract` 里重复一份；`Contract` 装的是
+//! 宿主自己给的两样东西：**事件表**（[`HostEvent`]，用 [`crate::bind_event!`] 生成后登记）与
+//! **定时器端口**（[`TimerPort`]）。契约版本是常量 [`crate::CONTRACT_VERSION`]。
+//!
+//! 服务接口绑定表（§6.4 的「可选」那张）不在本卡：它是 T5 的活。本卡能观察的只有事件表与端口。
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::rc::Rc;
+
+use crate::capability::{host_interface, HostInterface, HOST_INTERFACES};
+use crate::event::HostEvent;
+use crate::timer::TimerPort;
+
+/// `Contract` 的构造器：先登记事件表与定时器端口，再 [`ContractBuilder::build`]。
+///
+/// 同名事件后者覆盖（事件表按名字作键）；不登记事件表就是空表（那时清单里任何 `subscribe` /
+/// `emit` 都会以 `wasm.interface_missing` 被拒，因为名字不在宿主事件表里）。
+#[derive(Default)]
+pub struct ContractBuilder {
+    events: Vec<HostEvent>,
+    timer: Option<Rc<dyn TimerPort>>,
+}
+
+impl fmt::Debug for ContractBuilder {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ContractBuilder")
+            .field("events", &self.events)
+            .field("has_timer", &self.timer.is_some())
+            .finish()
+    }
+}
+
+impl ContractBuilder {
+    /// 空构造器。
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 登记一个宿主事件（[`HostEvent`]，常由 [`crate::bind_event!`] 生成）。
+    #[must_use]
+    pub fn event(mut self, event: HostEvent) -> Self {
+        self.events.push(event);
+        self
+    }
+
+    /// 登记一批宿主事件。
+    #[must_use]
+    pub fn events(mut self, events: impl IntoIterator<Item = HostEvent>) -> Self {
+        self.events.extend(events);
+        self
+    }
+
+    /// 注入定时器端口（宿主用 M3 的 `TimerService` 实现；测试可用手控端口）。
+    #[must_use]
+    pub fn timer(mut self, port: Rc<dyn TimerPort>) -> Self {
+        self.timer = Some(port);
+        self
+    }
+
+    /// 收尾成 [`Contract`]。
+    pub fn build(self) -> Contract {
+        let mut events = BTreeMap::new();
+        for event in self.events {
+            events.insert(event.name, event);
+        }
+        Contract {
+            events,
+            timer: self.timer,
+        }
+    }
+}
+
+/// 宿主侧契约（§7.3）：事件表 + 定时器端口。
+///
+/// 用 [`Contract::builder`] 构造；[`crate::WasmHost::resolver`] 与 [`crate::WasmHost::factory`] 吃
+/// 一个 `Rc<Contract>`。宿主接口表（四个能力接口）是内置常量（[`crate::HOST_INTERFACES`]），
+/// 经 [`Contract::host_interface`] / [`Contract::host_interfaces`] 观察。
+#[derive(Clone)]
+pub struct Contract {
+    events: BTreeMap<&'static str, HostEvent>,
+    timer: Option<Rc<dyn TimerPort>>,
+}
+
+impl fmt::Debug for Contract {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Contract")
+            .field("events", &self.events.values().collect::<Vec<_>>())
+            .field("has_timer", &self.timer.is_some())
+            .finish()
+    }
+}
+
+impl Default for Contract {
+    fn default() -> Self {
+        Self::builder().build()
+    }
+}
+
+impl Contract {
+    /// 空契约的构造器。
+    pub fn builder() -> ContractBuilder {
+        ContractBuilder::new()
+    }
+
+    /// 按事件名查宿主事件表（清单 `subscribe` / `emit` 的校验用，§8.1 第 2 步 ②）。
+    pub fn event(&self, name: &str) -> Option<HostEvent> {
+        self.events.get(name).copied()
+    }
+
+    /// 事件表的所有行（按事件名字典序）。
+    pub fn events(&self) -> impl Iterator<Item = HostEvent> + '_ {
+        self.events.values().copied()
+    }
+
+    /// 宿主注入的定时器端口；没注入回 `None`（适配器要在备齐端口后才能绑 `timers`）。
+    pub fn timer_port(&self) -> Option<Rc<dyn TimerPort>> {
+        self.timer.clone()
+    }
+
+    /// 宿主接口表（固定的四个能力接口）。
+    pub fn host_interfaces(&self) -> &'static [HostInterface] {
+        &HOST_INTERFACES
+    }
+
+    /// 按接口全名（含版本）查宿主接口表；宿主不认识回 `None`。
+    pub fn host_interface(&self, name: &str) -> Option<HostInterface> {
+        host_interface(name)
+    }
+
+    /// 宿主支持的契约版本（[`crate::CONTRACT_VERSION`]）。
+    pub fn contract_version(&self) -> &'static str {
+        crate::CONTRACT_VERSION
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::capability::Capability;
+
+    /// 事件表：`bind_event!` 生成的常量登记后能按名字查回（名字与变体分支都对得上）。
+    #[test]
+    fn event_table_indexes_bound_events_by_name() {
+        crate::bind_event!(HELLO_PING: "hello/ping" => "hello-ping");
+        crate::bind_event!(HELLO_PONG: "hello/pong" => "hello-pong");
+        let contract = Contract::builder()
+            .event(HELLO_PING)
+            .event(HELLO_PONG)
+            .build();
+        assert_eq!(
+            contract.event("hello/ping"),
+            Some(HostEvent::new("hello/ping", "hello-ping"))
+        );
+        assert_eq!(
+            contract.event("hello/pong"),
+            Some(HostEvent::new("hello/pong", "hello-pong"))
+        );
+        assert_eq!(contract.event("hello/other"), None);
+        assert_eq!(contract.events().count(), 2);
+    }
+
+    /// 宿主接口表是内置的四行（log / timer / effect / event），按全名精确查。
+    #[test]
+    fn host_interface_table_is_built_in() {
+        let contract = Contract::default();
+        assert_eq!(contract.host_interfaces().len(), 4);
+        assert_eq!(contract.contract_version(), "0.1.0");
+        for cap in Capability::ALL {
+            let iface = contract
+                .host_interface(cap.interface_name())
+                .expect("四个能力接口都要在表里");
+            assert_eq!(iface.capability, cap);
+        }
+        assert_eq!(contract.host_interface("cordis:plugin/unknown@0.1.0"), None);
+        assert!(contract.timer_port().is_none());
+    }
+}

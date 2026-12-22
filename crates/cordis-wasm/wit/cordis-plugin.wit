@@ -1,0 +1,77 @@
+// cordis:plugin@0.1.0 —— Cordis V4 的 Wasm Component 插件契约（M4 方案 §7.1）。
+//
+// 三个边界（方案 §7.1）：
+//   1. 事件的载荷是 WIT 类型（event-payload 变体），不是 JSON 文本；
+//   2. 配置是 JSON 文本（lifecycle::configure(config-json)）；
+//   3. timers 的 scheduled 是宿主接口里唯一的 resource（跨 Store 传不了；
+//      含 resource 的服务接口不走动态路径，装载前判掉）。
+//
+// 本包只放「宿主给的接口」与「插件给宿主的接口」；
+// 服务接口（插件之间约定的接口，如 greeter）是插件自己的 WIT 包，不在这份包里（v1.1）。
+// world 不在这里写：由 cordis-plugin-sdk 的 build.rs 按清单 + 作者声明生成（方案 §7.1）。
+
+package cordis:plugin@0.1.0;
+
+/// 宿主给插件：日志（清单 capability: log）。
+interface logs {
+  debug: func(message: string);
+  info: func(message: string);
+  warn: func(message: string);
+  error: func(message: string);
+}
+
+/// 宿主给插件：定时器（清单 capability: timer）。
+/// scheduled 是宿主接口里唯一的 resource：句柄生命周期跟实例（同一个 Store）走。
+interface timers {
+  /// 一次性：delay-ms 后触发。
+  after: func(delay-ms: u64) -> scheduled;
+  /// 周期性：每 period-ms 触发。
+  every: func(period-ms: u64) -> scheduled;
+  /// 取消（幂等）。
+  cancel: func(job: borrow<scheduled>);
+  resource scheduled {}
+}
+
+/// 宿主给插件：清理登记（清单 capability: effect）。
+interface effects {
+  /// 登记一条清理，返回句柄。
+  register: func(label: string) -> u32;
+  /// 提前注销（幂等）。
+  dispose: func(handle: u32);
+}
+
+/// 事件载荷变体：每个分支对应一个宿主事件（按宿主事件表生成；本期两个示例事件）。
+interface event-types {
+  variant event-payload {
+    /// 宿主事件 hello/ping。
+    hello-ping(u32),
+    /// 宿主事件 hello/pong。
+    hello-pong(string),
+  }
+}
+
+/// 宿主给插件：插件 → 宿主总线（emit；清单 capability: event）。
+interface events-in {
+  use event-types.{event-payload};
+  emit: func(payload: event-payload) -> result<_, string>;
+}
+
+/// 插件给宿主：生命周期四阶段。
+interface lifecycle {
+  init: func();
+  configure: func(config-json: string) -> result<_, string>;
+  start: func() -> result<_, string>;
+  stop: func();
+}
+
+/// 插件给宿主：宿主回调 guest（清理 / 定时器）。
+interface callbacks {
+  run-effect: func(handle: u32);
+  on-timer: func(handle: u32);
+}
+
+/// 插件给宿主：宿主事件 → guest（subscribe）。
+interface on-events {
+  use event-types.{event-payload};
+  on-event: func(payload: event-payload);
+}
