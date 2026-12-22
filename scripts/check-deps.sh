@@ -33,16 +33,19 @@
 #      与开发**依赖树里都不得出现 notify（正向侧由上面的 FORBIDDEN 名单兜「正常依赖树」，这里补「反向只有
 #      一处」并把 `[dev-dependencies]` 也一起看：某个成员把 notify 放进测试依赖同样红）；notify 被删空
 #      （反向树里连 cordis-runtime 都没有）同样判失败，不许把断言悄悄变空。
-#   9. M4 §9.1 的 wasmtime 反向断言：`cargo tree -i wasmtime -e normal` 只许列出 cordis-wasm（以及开了
-#      wasm feature 的 cordis-runtime）。**此刻树里还没有 wasmtime**：cargo tree -i 报
+#   9. M4 §9.1 的 wasmtime 反向断言：`cargo tree -i wasmtime -e normal,dev` 只许列出 cordis-wasm（以及
+#      开了 wasm feature 的 cordis-runtime）。**比方案 §9.1 原文更严**：方案只写「正常依赖树」，这里
+#      与 notify 那条（第 8 条）同口径把 `[dev-dependencies]` 也一起看（`-e normal,dev`）—— 否则
+#      wasmtime 进树后别的成员把它放进开发依赖就测不出来。**此刻树里还没有 wasmtime**：cargo tree -i 报
 #      「package ID specification `wasmtime` did not match any packages」，这是「尚未引入」，判绿；
 #      「引入后出现在不该出现的 crate 里」（反向树里列出 cordis-wasm / cordis-runtime 之外的包）判红；
 #      「cargo tree 因别的错失败」「反向树成功却没有任何 cordis-* 依赖方（断言变空）」也判红 ——
 #      「不在树里」与「在不该在的 crate 里」分开判，不把不存在判成红，也不让断言悄悄变空；
-#  10. M4 §9.1 的 wasmtime 正向缺失断言：cordis-core / cordis-loader 的正常依赖树（`-e normal`）里
-#      grep 不到 wasmtime。两棵树都真的拉到（tree_names 失败即红、树为空也判红）才看有没有它 ——
-#      此刻树里没有 wasmtime 所以是绿的，等 cordis-wasm 引入 wasmtime 后这条开始真的咬；
-#      与第 9 条配套：反向往「只在 cordis-wasm」、正向往「core / loader 必无」。
+#  10. M4 §9.1 的 wasmtime 正向缺失断言：cordis-core / cordis-loader 的依赖树里 grep 不到 wasmtime。
+#      **同第 9 条，比方案 §9.1 原文更严**：连开发依赖一起看（`-e normal,dev`，不是只 `-e normal`）。
+#      两棵树都真的拉到（tree_names 失败即红、树为空也判红）才看有没有它 —— 此刻树里没有 wasmtime
+#      所以是绿的，等 cordis-wasm 引入 wasmtime 后这条开始真的咬；与第 9 条配套：反向往「只在
+#      cordis-wasm」、正向往「core / loader 必无（含开发依赖）」。
 #
 # 第 6 条（代码面 grep）的匹配与已知盲区：
 #   - 匹配 std::fs / std::process / std::net 的任意出现，以及同一行内的花括号写法
@@ -69,6 +72,18 @@ tree_names() {
   local crate="$1"
   local tree
   if ! tree=$(cargo tree -p "$crate" -e normal --prefix none --locked 2>&1); then
+    printf '%s\n' "$tree" | tail -5 >&2
+    return 1
+  fi
+  printf '%s\n' "$tree" | awk '{print $1}'
+}
+
+# 拉一棵含开发依赖的依赖树（-e normal,dev），输出「每行第一个词」（crate 名）；失败时返回非零并打尾部。
+# 只给 wasmtime 的正向缺失断言用（M4 §9.1 比原文更严的一处：连 [dev-dependencies] 一起看，与 notify 同口径）。
+tree_names_with_dev() {
+  local crate="$1"
+  local tree
+  if ! tree=$(cargo tree -p "$crate" -e normal,dev --prefix none --locked 2>&1); then
     printf '%s\n' "$tree" | tail -5 >&2
     return 1
   fi
@@ -227,13 +242,14 @@ check_notify_reverse() {
   ok "notify 只在 cordis-runtime 的依赖树里（§9.1 反向断言，含开发依赖：其余 8 个成员都不依赖它）"
 }
 
-# wasmtime 的反向断言（M4 §9.1）：`cargo tree -i wasmtime -e normal` 只许列出 cordis-wasm（以及开了
-# wasm feature 的 cordis-runtime）。此刻树里还没有 wasmtime：cargo tree -i 会报「package ID
-# specification `wasmtime` did not match any packages」—— 那是「尚未引入」，判绿；「引入后出现在不该
-# 出现的 crate 里」红；「cargo tree 因别的错失败」与「反向树成功却没有任何依赖方（断言变空）」也红。
+# wasmtime 的反向断言（M4 §9.1，比方案原文更严：连开发依赖一起看，-e normal,dev，与 notify 那条同口径）：
+# `cargo tree -i wasmtime -e normal,dev` 只许列出 cordis-wasm（以及开了 wasm feature 的 cordis-runtime）。
+# 此刻树里还没有 wasmtime：cargo tree -i 会报「package ID specification `wasmtime` did not match any
+# packages」—— 那是「尚未引入」，判绿；「引入后出现在不该出现的 crate 里」红；「cargo tree 因别的错
+# 失败」与「反向树成功却没有任何依赖方（断言变空）」也红。
 check_wasmtime_reverse() {
   local out
-  if ! out=$(cargo tree -i wasmtime -e normal --prefix none --locked 2>&1); then
+  if ! out=$(cargo tree -i wasmtime -e normal,dev --prefix none --locked 2>&1); then
     if printf '%s\n' "$out" | grep -q 'did not match any packages'; then
       ok "wasmtime 尚未在依赖树里（cargo tree -i 报 did not match any packages：此刻没有 wasmtime，断言不空转）"
       return
@@ -257,31 +273,32 @@ check_wasmtime_reverse() {
     ng "cargo tree -i wasmtime 里没有 cordis-wasm（wasmtime 只能经 cordis-wasm 引入）"
     return
   fi
-  ok "wasmtime 只在 cordis-wasm（以及开了 wasm feature 的 cordis-runtime）的依赖树里（§9.1 反向断言）"
+  ok "wasmtime 只在 cordis-wasm（以及开了 wasm feature 的 cordis-runtime）的依赖树里（§9.1 反向断言，含开发依赖 -e normal,dev）"
 }
 
-# wasmtime 的正向缺失断言（M4 §9.1）：cordis-core / cordis-loader 的正常依赖树里 grep 不到 wasmtime。
-# 两棵树都要真的拉到（tree_names 失败即红、树为空也判红）才去 grep —— 此刻树里没有 wasmtime，PASS 是
-# 「两棵树都拉到且里面确实没有它」，不是空跑；与上面的反向断言配套（反向往「只在 cordis-wasm」、
-# 正向往「core / loader 必无」）。
+# wasmtime 的正向缺失断言（M4 §9.1，比方案原文更严：连开发依赖一起看，-e normal,dev，与 notify 同口径）：
+# cordis-core / cordis-loader 的依赖树（含 [dev-dependencies]）里 grep 不到 wasmtime。两棵树都要真的拉到
+# （tree_names_with_dev 失败即红、树为空也判红）才去 grep —— 此刻树里没有 wasmtime，PASS 是「两棵树都
+# 拉到且里面确实没有它」，不是空跑；与上面的反向断言配套（反向往「只在 cordis-wasm」、正向往
+# 「core / loader 必无（含开发依赖）」）。
 check_wasmtime_absent_from_core_loader() {
   local crate names hits
   for crate in cordis-core cordis-loader; do
-    if ! names=$(tree_names "$crate"); then
+    if ! names=$(tree_names_with_dev "$crate"); then
       ng "$crate：cargo tree 失败（wasmtime 缺失断言不空转，判红）"
       return
     fi
     if [ -z "$names" ]; then
-      ng "$crate：正常依赖树是空的（wasmtime 缺失断言会空转，判红）"
+      ng "$crate：依赖树是空的（wasmtime 缺失断言会空转，判红）"
       return
     fi
     hits=$(printf '%s\n' "$names" | grep -x 'wasmtime' || true)
     if [ -n "$hits" ]; then
-      ng "$crate 的正常依赖里出现 wasmtime（wasmtime 只许在 cordis-wasm）"
+      ng "$crate 的依赖里出现 wasmtime（wasmtime 只许在 cordis-wasm；含开发依赖）"
       return
     fi
   done
-  ok "cordis-core / cordis-loader 的正常依赖树里没有 wasmtime（§9.1 正向断言）"
+  ok "cordis-core / cordis-loader 的依赖树（含开发依赖 -e normal,dev）里没有 wasmtime（§9.1 正向断言）"
 }
 
 check_tree cordis-core
