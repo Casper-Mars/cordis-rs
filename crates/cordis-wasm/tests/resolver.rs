@@ -6,7 +6,7 @@
 use std::path::Path;
 use std::rc::Rc;
 
-use cordis_core::{Context, ErrorCode};
+use cordis_core::{Context, ErrorCode, FiberState};
 use cordis_loader::fs::MemoryFileStore;
 use cordis_loader::resolve::{
     plugin_factory, PluginResolver, ResolveError, ScopeKey, StaticResolver,
@@ -104,6 +104,19 @@ fn resolver_with(manifest: &str, component: &str) -> Rc<WasmResolver> {
     host().resolver(store_with(manifest, component), contract())
 }
 
+/// 最小的单线程驱动（同 core 的 doctest 写法；本文件要用它把 fiber 推到收敛）。
+fn block_on<F: std::future::Future>(fut: F) -> F::Output {
+    let waker: &std::task::Waker = std::task::Waker::noop();
+    let mut cx = std::task::Context::from_waker(waker);
+    let mut fut = Box::pin(fut);
+    for _ in 0..10_000 {
+        if let std::task::Poll::Ready(value) = fut.as_mut().poll(&mut cx) {
+            return value;
+        }
+    }
+    panic!("block_on: the future did not settle within 10000 polls");
+}
+
 fn resolve_path(
     resolver: &WasmResolver,
     name: &str,
@@ -139,18 +152,24 @@ fn resolve_reads_manifest_and_component_bytes_and_returns_a_factory() {
     let factory = resolver
         .resolve(&scope, "/plugins/hello")
         .expect("合法清单 + 合法组件要能解析出工厂");
-    // 还没有 Plugin 适配器：spawn 显式失败（不是 Ok 空 fiber）。
-    let spawn = factory.spawn(&Context::root(), Value::Null);
-    let error = spawn.expect_err("T3 还没有 Plugin 适配器，spawn 要失败");
-    assert_eq!(error.code, ErrorCode::Internal);
+    // T4 起 spawn 装的是真适配器（`WasmPlugin`）：签名返回 `Ok(Fiber)`，fiber 名 = 清单名。
+    // 这份 fixture 只 import 了 logs、没有导出 lifecycle —— 所以激活在 init 那一步就失败，
+    // 错误落到 fiber（wasm.interface_missing），不是 spawn 自己报错（解析期 / 激活期分得开，§8.1）。
+    let root = Context::root();
+    let fiber = factory
+        .spawn(&root, Value::Null)
+        .expect("spawn 装 WasmPlugin");
+    assert_eq!(fiber.name(), "hello");
     assert!(
-        error.message.contains("hello"),
-        "消息带插件名：{}",
-        error.message
+        block_on(fiber.await_settled()).is_err(),
+        "缺 lifecycle 导出要失败"
     );
+    assert_eq!(fiber.state(), FiberState::Failed);
+    let error = fiber.error().expect("fiber.error() 可读");
+    assert_eq!(error.code, ErrorCode::WasmInterfaceMissing);
     assert!(
-        error.message.contains("T4"),
-        "消息说明适配器在 T4：{}",
+        error.message.contains("lifecycle") && error.message.contains("hello"),
+        "消息指出缺的是哪个导出与哪个插件：{}",
         error.message
     );
 
@@ -496,10 +515,11 @@ fn resolve_asks_the_inner_resolver_first_and_keeps_module_not_found_for_bare_nam
     let factory = resolver
         .resolve(&scope, "/plugins/hello")
         .expect("路径走 Wasm");
-    let error = factory
+    // T4 起 `spawn` 装的是真适配器：签名返回 `Ok(Fiber)`（fiber 名 = 清单名）。
+    let fiber = factory
         .spawn(&Context::root(), Value::Null)
-        .expect_err("T3 的 wasm 工厂 spawn 失败");
-    assert_eq!(error.code, ErrorCode::Internal);
+        .expect("spawn 装 WasmPlugin");
+    assert_eq!(fiber.name(), "hello");
 
     // scope_of 委派给内层。
     assert_eq!(
@@ -509,33 +529,42 @@ fn resolve_asks_the_inner_resolver_first_and_keeps_module_not_found_for_bare_nam
     assert!(resolver.inner().is_some());
 }
 
-/// 评审 minor 2 / D-M4-11：组件 import `wasi:*` 不是「动态服务接口走不通」，而是「宿主不认识的
-/// import（本里程碑不授 WASI）」→ `wasm.interface_missing`，message 写「WASI is not granted」。
+/// D-M4-11 / T4 改准：组件 import `wasi:*` **放行**（guest 按 wasm32-wasip2 编，那套 std 必然带进
+/// 十几个 `wasi:*` import；在加载前拒会让任何 wasm32-wasip2 插件都装不上），但宿主**一个都不绑**
+/// ——「不授 WASI」的口径落在「绑不绑 + 调了就怎样」上（真调用 → `wasm.trap`，见
+/// `crates/cordis-wasm/tests/adapter.rs` 的 `w_m4_12_`）。这里判三件事：
+///
+/// 1. `wasi:*` 的 import 不是加载前的拒绝面（`load` 通过）；
+/// 2. 它也不被当成**服务接口**走动态路径检查（含 resource 的 `wasi:io/poll` 不会报
+///    `wasm.interface_unsupported`）；
+/// 3. 清单 `capabilities` 不必为 `wasi:*` 声明任何能力（它不是宿主给的能力，是 guest 自带的 std）。
+///
+/// **口径变更记录**（T3 的这条用例原本要求 `wasm.interface_missing` + 「WASI is not granted」）：
+/// T4 落地真组件时发现 `--target wasm32-wasip2` 的 std 必然带 16 个 `wasi:*` import，两条要求
+/// 互斥；按「不授 WASI」的本意把落点从「import 层拒」挪到「能力层不绑 + 调用即 trap」。
 #[test]
-fn wasi_imports_are_interface_missing_not_dynamic_path_unsupported() {
+fn wasi_imports_are_accepted_but_never_granted() {
     let manifest = BASE_MANIFEST.replace("capabilities: [log]", "capabilities: []");
     let resolver = resolver_with(&manifest, WASI_COMPONENT);
-    let error = resolver
+    let factory = resolver
         .load("/plugins/hello")
-        .expect_err("WASI 未授权要拒");
-    assert_eq!(error.code, ErrorCode::WasmInterfaceMissing);
-    assert!(
-        error.message.contains("wasi:cli/stdout@0.2.0"),
-        "消息指出哪个 import：{}",
-        error.message
+        .expect("wasi:* 的 import 放行（不授能力落在宿主侧：不绑 + 调用即 trap）");
+    assert_eq!(factory.manifest().name, "hello", "拿到的还是这份清单的工厂");
+
+    // ② 不走动态服务接口那条路：含 resource 的 wasi:io/poll 也不该报 interface_unsupported。
+    let with_resource = WASI_COMPONENT.replace(
+        "(import \"wasi:cli/stdout@0.2.0\" (instance))",
+        "(import \"wasi:io/poll@0.2.12\" (instance (export \"pollable\" (type (sub resource))) (export \"poll\" (func (param \"list\" (list u32)) (result (list u32))))))",
     );
-    assert!(
-        error.message.contains("WASI is not granted"),
-        "消息写清 WASI 未授权：{}",
-        error.message
+    assert_ne!(
+        with_resource, WASI_COMPONENT,
+        "测试要真的换成含 resource 的 wasi import"
     );
+    let resolver = resolver_with(&manifest, &with_resource);
     assert!(
-        !error.message.contains("dynamic path"),
-        "不能把 WASI 归成动态路径问题：{}",
-        error.message
+        resolver.load("/plugins/hello").is_ok(),
+        "wasi:* 的接口不进动态路径检查（不报 wasm.interface_unsupported）"
     );
-    let message = other_message(resolve_path(&resolver, "/plugins/hello"));
-    assert!(message.starts_with("wasm.interface_missing"), "{message}");
 }
 
 /// 评审 minor 3：清单允许 `entry: ./hello.wasm`，解析器要把 CurDir 段剔掉再拼路径（归一成
@@ -589,10 +618,12 @@ fn host_factory_wraps_manifest_and_component_without_byte_fingerprint() {
     let manifest = Manifest::parse(BASE_MANIFEST, "/p/manifest.yaml").expect("清单");
     let component = cordis_wasm::Component::new(host.engine(), EMPTY_COMPONENT).expect("组件");
     let factory = host.factory(manifest, component, contract());
-    let error = factory
+    // T4 起 `spawn` 装的是真适配器（`WasmPlugin`），返回 `Ok(Fiber)`；这条 `(component)` 空组件
+    // 没有 lifecycle 导出，所以激活失败、fiber 名仍是清单名。
+    let fiber = factory
         .spawn(&Context::root(), Value::Null)
-        .expect_err("T3 没有适配器");
-    assert_eq!(error.code, ErrorCode::Internal);
+        .expect("spawn 装 WasmPlugin");
+    assert_eq!(fiber.name(), "hello");
 }
 
 /// 存储里 `read` 失败（不是 NotFound）也要归 `wasm.manifest`，不静默。

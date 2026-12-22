@@ -1,0 +1,1051 @@
+//! 适配器（§5.5 / §5.6 / §7.3 / §8.1 / §8.4 / §8.7）：[`WasmPlugin`] 把动态插件接进内核的 entry 树。
+//!
+//! ## 一次激活走的路（§8.1 第 5 步）
+//!
+//! | 步 | 做什么 | 失败 |
+//! | --- | --- | --- |
+//! | 1 | 账本 `spawn`（`Loading`） | — |
+//! | 2 | 注册 `wasm:instance` effect（**注册最早** ⇒ LIFO 最后清：丢 `Store`、账本 `Disposed`） | `apply` 返回错 |
+//! | 3 | 建 `Store`（每实例一份）+ `Linker`（绑宿主 import `logs` / `effects`）+ `instantiate` | 分类成 `wasm.trap` / `wasm.limit_*` |
+//! | 4 | 调 `init` → 账本 `Configuring` | 同上 |
+//! | 5 | 调 `configure(config-json)` → 账本 `Starting` | guest 返回 `Err` ⇒ `config.invalid` |
+//! | 6 | 调 `start` → 注册 `wasm:stop` effect（**注册最晚** ⇒ LIFO 最先清）→ 账本 `Active` | guest 返回 `Err` ⇒ `wasm.trap` |
+//!
+//! 任一步失败：账本 `fail`（`Failed` + 那个错，`fiber.error()` 与账本同一个错）、`apply` 返回错，
+//! 已登记的 effect 由内核按 LIFO **回滚**——这时 `Store` 还在（**别在这里提前丢它**：内核是收到 `Err`
+//! 之后才 `run_unload` 回滚的，提前丢会让「已登记的 guest 清理」全部空跑成 `wasm.stopped`），于是
+//! 先登记的 guest 清理照常各跑一次，`wasm:instance` 最后丢 `Store`；账本已 `Failed` 时不覆盖成
+//! `Disposed`（好让「错误可见」撑到查询那一刻）。
+//!
+//! ## 卸载（§8.4）
+//!
+//! 内核 LIFO：`wasm:stop` 的 disposer 调 guest `stop` 并把实例置 `Stopping` → 每条 guest 清理
+//! 各跑一次（逆注册序）→ `wasm:instance` 丢 `Store`、账本 `Disposed`。
+//!
+//! ## 宿主能力（§5.6 的三行）
+//!
+//! - `effects::register(label)` → **1:1** 换成一条内核 `ctx.effect(label, ..)`，disposer 里调 guest
+//!   `callbacks::run-effect(handle)`（所以清理顺序就是内核 LIFO = 逆注册序，AC-04）；
+//! - `effects::dispose(handle)` → 把那条内核 effect 的 disposer **推到完成**（[drive_disposer]，
+//!   仓库现成写法：noop waker 把 `DisposerFuture` poll 到 `Ready`）：effect 从内核的 effect 树上摘掉、
+//!   它的清理（= 回调 guest 的 `run-effect`）**真的跑一次**，卸载时不会再跑第二次；重复调用空操作；
+//!   若此刻正在 guest 调用里（`Store` 已借出，同一实例不许重入，§1.3.2），这次 `run-effect` 挂起到
+//!   当前调用返回之后再跑（[InstanceSlot] 的 `pending_run_effects`），不丢、也不重入；
+//! - `logs::{debug,info,warn,error}(msg)` → 内核 `Logger` 门面（label = `<WasmConfig.label>:<插件名>`），
+//!   **不直接写 stdout**（AC-12 / W-14）；
+//! - `timers` / `events-in` 不绑（T5 / T7 的事）：`instantiate` 之前先预检 import 集合
+//!   （[check_unbound_imports]），**除 `wasi:*` 之外**的未绑 import（本期就是这两个）当场拒成
+//!   `wasm.interface_missing`；只有 `wasi:*` 走 `define_unknown_imports_as_traps` 的 trap stub
+//!   （宿主一个都不授予：真调用即 `wasm.trap`）。
+//!
+//! ## 日志（§10.2 / API-38）
+//!
+//! 账本每次**转移**都在调 `transition` 的同一处打一条（[log_transition]），字段
+//! `name=… instance=… phase=…`；卸载那条（`Disposed`）多带 `effects=…`（这次清了几条 guest 清理 —— 口径是
+//! **登记成功过几条**：每条登记成功的清理恰好跑一次，早注销的在 dispose 时跑、其余卸载时跑，所以到那一刻
+//! 这个数就等于「清了几条」；登记被拒的那次不计数）；
+//! 装载成功一条 `name=… version=… artifact=… api=… limits=…`（按 §10.2 的表：打 `limits`，不打
+//! `capabilities`）；装载 / 激活失败一条 `name=… phase=… code=… message=…`（`phase` 是**失败时停在哪一步**：`Loading` /
+//! `Configuring` / `Starting`，不是 `Failed` —— 先拍相位再 `registry.fail`）。全部走内核 `Logger`
+//! 门面（不直接写 stdout）。
+//!
+//! ## 两个必须写明的实现口径
+//!
+//! 1. **重入与借用**：进 guest 一律经 [`InstanceSlot::call`] —— 它把 `Store` 从槽里「借出」再
+//!    调，调用期间槽不持 `RefCell` 借用（这样 guest 回调宿主 import 时还能回到槽 / adapter）；
+//!    借出期间再进一次 guest 会拿到 `wasm.stopped`（不是 panic）；清理回调（`run-effect`）若是在
+//!    一次 guest 调用里被要求的（`effects::dispose`），挂起等这次调用返回再跑；
+//! 2. **guest 自己报的错**：`configure` 返回 `Err` 归 `config.invalid`（配置非法），`start` 返回 `Err` 归
+//!    `wasm.trap`；消息里带插件名与 guest 给的那句话（W-03 的「错误可读」）。
+//!
+//! ## 强引用环与解环（评审 minor 6，已知边界）
+//!
+//! 激活期存在这样一条环：`FiberCell → EffectNode → disposer 闭包 → Rc<InstanceSlot> → Store →
+//! HostState → Rc<AdapterCtx> → Context → FiberCell`（闭包要能回调 guest，所以持槽；槽持 `Store`；
+//! `Store` 的 `HostState` 持 adapter；adapter 持 `Context` 打日志与注册 effect）。**正常卸载 / 关停
+//! 会解环**：`wasm:instance` 的 disposer 把 `Store` 从槽里摘掉，并在丢之前把 `HostState.adapter`
+//! 置空、清掉 guest 清理表的 `Disposer`（[InstanceSlot::drop_store]），于是 `AdapterCtx → Context`
+//! 那条边断了。[Runtime 未 shutdown 直接 drop] 时内核的 effect 一个都不跑，这条环会把该实例
+//! （槽 + `Store` + adapter）留住——与 hmr 的 worker 环同口径的已知边界（记录在
+//! `docs/test-baseline.md` §4.12.2）。
+
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+use std::fmt;
+use std::future::Future;
+use std::pin::Pin;
+use std::rc::{Rc, Weak};
+use std::task::{Context as TaskContext, Waker};
+
+use cordis_core::{
+    Context, CordisError, Disposer, ErrorCode, Inject, LocalBoxFuture, LogLevel, Logger, Plugin,
+};
+use serde_json::Value;
+use wasmtime::component::{
+    Component, ComponentNamedList, Instance, Lift, Linker, Lower, TypedFunc,
+};
+use wasmtime::{Store, StoreContextMut};
+
+use crate::capability::{is_host_interface, Capability};
+use crate::contract::Contract;
+use crate::engine::{build_linker, build_store, reset_budgets, HostState};
+use crate::fault::{classify_error, fault_error};
+use crate::host::WasmHost;
+use crate::manifest::Manifest;
+use crate::registry::{InstanceId, InstancePhase, WasmRegistry};
+
+/// 组件导出的生命周期接口全名（§7.1）。
+const LIFECYCLE_INTERFACE: &str = "cordis:plugin/lifecycle@0.1.0";
+
+/// 组件导出的回调接口全名（§7.1）。
+const CALLBACKS_INTERFACE: &str = "cordis:plugin/callbacks@0.1.0";
+
+/// Wasm 插件适配器（§7.3）：`WasmPluginFactory::spawn` 装进内核的就是它。
+///
+/// 它把「解析期就该知道的事」（清单 / 编译好的组件 / 契约 / 产物指纹）变成「纤维期内的事」
+/// （每实例 `Store`、四阶段、桥接、故障）。`Config` 是 `Value`：真正的配置校验在 guest 的
+/// `configure` 里（§7.3）。
+pub struct WasmPlugin {
+    host: Rc<WasmHost>,
+    manifest: Manifest,
+    component: Component,
+    contract: Rc<Contract>,
+    artifact: Option<String>,
+    service_imports: Vec<String>,
+}
+
+impl fmt::Debug for WasmPlugin {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("WasmPlugin")
+            .field("manifest", &self.manifest.name)
+            .field("version", &self.manifest.version)
+            .field("artifact", &self.artifact)
+            .field("service_imports", &self.service_imports)
+            .finish()
+    }
+}
+
+impl WasmPlugin {
+    /// 构造（`WasmPluginFactory::spawn` 的落点）：`resolve` 期读到的东西原样钉进来。
+    pub(crate) fn new(
+        host: Rc<WasmHost>,
+        manifest: Manifest,
+        component: Component,
+        contract: Rc<Contract>,
+        artifact: Option<String>,
+    ) -> Self {
+        let service_imports = service_imports_of(&component, host.engine());
+        Self {
+            host,
+            manifest,
+            component,
+            contract,
+            artifact,
+            service_imports,
+        }
+    }
+
+    /// 这次 `resolve` 读到的清单。
+    pub fn manifest(&self) -> &Manifest {
+        &self.manifest
+    }
+
+    /// 产物指纹（组件字节的 [`crate::artifact_fingerprint`]）；经 `WasmHost::factory` 直接构造时
+    /// 没有字节面，回 `None`。
+    pub fn artifact(&self) -> Option<&str> {
+        self.artifact.as_deref()
+    }
+
+    /// 它挂着的宿主（共享 `Engine` 与账本）。
+    pub fn host(&self) -> &Rc<WasmHost> {
+        &self.host
+    }
+
+    /// 组件 import 的服务接口全名（v1.1：从组件类型推导，清单不再声明；`inject()` 用它）。
+    pub fn service_imports(&self) -> &[String] {
+        &self.service_imports
+    }
+
+    /// 适配器钉着的宿主契约。
+    pub fn contract(&self) -> &Rc<Contract> {
+        &self.contract
+    }
+
+    /// 一次激活（§8.1 第 5 步）：四阶段 + 账本 + 两条端点 effect。
+    fn activate(&self, ctx: Context, config: Value) -> Result<(), CordisError> {
+        let host = Rc::clone(&self.host);
+        let registry: WasmRegistry = host.registry();
+        let limits = *host.limits();
+        let plugin = self.manifest.name.clone();
+        let artifact = self.artifact.clone().unwrap_or_else(zero_artifact);
+        let id = registry.spawn(
+            plugin.clone(),
+            self.manifest.version.to_string(),
+            artifact.clone(),
+            limits,
+        );
+        let logger = ctx.logger(&format!("{}:{}", host.config().label, plugin));
+
+        // 实例槽：Store / Instance 都在里面；adapter 经 Weak 指回来（环在卸载时解，见模块文档）。
+        let slot = Rc::new(InstanceSlot::new(plugin.clone(), logger.clone()));
+        let adapter = Rc::new(AdapterCtx::new(
+            ctx.clone(),
+            logger.clone(),
+            Rc::downgrade(&slot),
+            plugin.clone(),
+        ));
+
+        let outcome = self.run_activation(
+            &ctx, &config, &host, &registry, &slot, &adapter, id, &logger,
+        );
+
+        if let Err(error) = &outcome {
+            // §10.2 的「装载 / 激活失败」一行：name、phase、code、message。
+            //
+            // **phase 要在 `registry.fail` 之前读**：`fail` 一调账本相位就变成 `Failed` 了，那时再读
+            // 只能读到 `Failed` —— 看不出失败停在哪一步（`Loading` = 实例化前后、`Configuring` =
+            // configure 期间、`Starting` = start 期间）。所以先拍下这一步的相位，再记账。
+            let phase = registry
+                .get(id)
+                .map(|entry| entry.phase.as_str().to_owned())
+                .unwrap_or_else(|| InstancePhase::Loading.as_str().to_owned());
+            // 账本与 fiber 同一个错（§8.1 第 6 步）：`fiber.error()` 读得到，账本里也读得到。
+            registry.fail(id, error.clone());
+            logger.error(format!(
+                "name={plugin} phase={phase} code={} message={}",
+                error.code.as_str(),
+                error.message
+            ));
+            // **不在这里丢 `Store`**：内核是收到 `apply` 的 `Err` 之后才回滚本轮已登记的 effect 的
+            // （`run_unload` → 逆序），提前丢会让「先登记清理、后失败」的插件的 guest 清理全部空跑成
+            // `wasm.stopped`。丢 `Store` 由 `wasm:instance` 的 disposer 在 LIFO 最后做（§8.4 第 6 步）。
+            return outcome;
+        }
+
+        // §10.2 的「装载成功」一行：name、version、artifact、api、limits（**不打 capabilities**）。
+        logger.info(format!(
+            "name={plugin} version={} artifact={artifact} api={} limits={}",
+            self.manifest.version,
+            self.manifest.api_range,
+            format_limits(&host.config().limits)
+        ));
+        outcome
+    }
+
+    /// 激活的主体（把 `activate` 的收尾分开：失败时统一记账 + 打日志）。
+    #[allow(clippy::too_many_arguments)]
+    fn run_activation(
+        &self,
+        ctx: &Context,
+        config: &Value,
+        host: &Rc<WasmHost>,
+        registry: &WasmRegistry,
+        slot: &Rc<InstanceSlot>,
+        adapter: &Rc<AdapterCtx>,
+        id: InstanceId,
+        logger: &Logger,
+    ) -> Result<(), CordisError> {
+        let plugin = self.manifest.name.as_str();
+
+        // ② wasm:instance（注册最早 ⇒ LIFO 最后清）：丢 Store、账本 Disposed（`Failed` 不覆盖）。
+        {
+            let slot = Rc::clone(slot);
+            let registry = registry.clone();
+            let logger = logger.clone();
+            let plugin = plugin.to_owned();
+            ctx.effect("wasm:instance", move |_scope| {
+                Ok(Disposer::from_fn(move || {
+                    // 这时 guest 清理都跑完了（LIFO 最后清）：这个数 = 这实例**登记成功过**几条 guest 清理
+                    // = 到这一刻「清了几条」（每条恰好跑一次，含提前注销的）。
+                    let effects = slot.guest_effects();
+                    slot.drop_store();
+                    let failed =
+                        registry.get(id).map(|entry| entry.phase) == Some(InstancePhase::Failed);
+                    if !failed {
+                        // §10.2 的「卸载」一行：name、instance、effects（清了几条）。
+                        log_transition(
+                            &registry,
+                            id,
+                            InstancePhase::Disposed,
+                            &logger,
+                            &plugin,
+                            Some(format!("effects={effects}")),
+                        );
+                    }
+                }))
+            })?;
+        }
+
+        // ③ 预检未绑 import（只放行宿主绑了的 logs / effects 与 wasi:*），再建每实例 Store + Linker。
+        check_unbound_imports(&self.component, host.engine(), plugin)?;
+        let mut store = build_store(host.engine(), &host.config().limits)?;
+        store.data_mut().adapter = Some(Rc::clone(adapter));
+        let mut linker = build_linker(host.engine());
+        bind_host_imports(&mut linker)?;
+        // 只给 `wasi:*` 兜 trap stub（上一步的预检保证走到这里时，未绑的非 `wasi:*` import 已经没有了）：
+        // guest 按 wasm32-wasip2 编必然带 wasi import，宿主一个都不授 —— 真调用即 `wasm.trap`。
+        linker
+            .define_unknown_imports_as_traps(&self.component)
+            .map_err(|error| {
+                CordisError::new(
+                    ErrorCode::Internal,
+                    format!("cordis-wasm: cannot stub the unbound wasi imports as traps: {error}"),
+                )
+            })?;
+        let instance = linker
+            .instantiate(&mut store, &self.component)
+            .map_err(|error| {
+                let fault = classify_error(store.data().limiter.denied(), &error);
+                fault_error(fault, plugin, "instantiate", &format!("{error:#}"))
+            })?;
+        slot.install(store, instance);
+
+        // ④ init → Configuring。
+        slot.call_init()?;
+        log_transition(
+            registry,
+            id,
+            InstancePhase::Configuring,
+            logger,
+            plugin,
+            None,
+        );
+
+        // ⑤ configure(config-json) → Starting。
+        let config_json = serde_json::to_string(config).unwrap_or_else(|_| "null".to_string());
+        slot.call_configure(&config_json)?;
+        log_transition(registry, id, InstancePhase::Starting, logger, plugin, None);
+
+        // ⑥ start → 注册 wasm:stop（注册最晚 ⇒ LIFO 最先清）→ Active。
+        slot.call_start()?;
+        {
+            let slot = Rc::clone(slot);
+            let registry = registry.clone();
+            let logger = logger.clone();
+            let plugin = plugin.to_owned();
+            ctx.effect("wasm:stop", move |_scope| {
+                Ok(Disposer::from_fn(move || {
+                    log_transition(
+                        &registry,
+                        id,
+                        InstancePhase::Stopping,
+                        &logger,
+                        &plugin,
+                        None,
+                    );
+                    slot.mark_stopping();
+                    if let Err(error) = slot.call_stop() {
+                        logger.error(format!(
+                            "name={plugin} instance={} phase=Stopping code={} message={}",
+                            id.get(),
+                            error.code.as_str(),
+                            error.message
+                        ));
+                    }
+                    log_transition(
+                        &registry,
+                        id,
+                        InstancePhase::Stopped,
+                        &logger,
+                        &plugin,
+                        None,
+                    );
+                    // 之后所有「正常运行期」的入口一律 wasm.stopped；清理回调（run-effect）仍然放行
+                    // （§8.4 第 5 步的清理排在 stop 之后）。
+                    slot.mark_stopped();
+                }))
+            })?;
+        }
+        log_transition(registry, id, InstancePhase::Active, logger, plugin, None);
+        Ok(())
+    }
+}
+
+impl Plugin for WasmPlugin {
+    type Config = Value;
+
+    /// 插件名 = 清单的 `name`（进 fiber 名、日志 label、账本键）。
+    fn name(&self) -> &str {
+        &self.manifest.name
+    }
+
+    /// 依赖声明（v1.1：由组件 import 的服务接口生成，清单不再写 `requires`）。
+    ///
+    /// 本卡里 hello 只 import 宿主接口（`logs` / `effects`），所以是 `Inject::none()`；有服务接口
+    /// import 时按接口全名进依赖，缺依赖 ⇒ fiber 停在 `Pending`（T6 用它）。
+    fn inject(&self) -> Inject {
+        if self.service_imports.is_empty() {
+            return Inject::none();
+        }
+        let names = self
+            .service_imports
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        Inject::of(&names)
+    }
+
+    fn apply(
+        self: Rc<Self>,
+        ctx: Context,
+        config: Value,
+    ) -> LocalBoxFuture<'static, Result<(), CordisError>> {
+        Box::pin(async move { self.activate(ctx, config) })
+    }
+}
+
+/// 没有字节面时的占位产物指纹（`WasmHost::factory` 直接构造的工厂）。
+fn zero_artifact() -> String {
+    crate::artifact::artifact_fingerprint(&[])
+}
+
+/// 账本转移 + **在同一处**打一条日志（§6.2 的表头 / API-38 的「每个转移写一条日志」）。
+///
+/// 日志形状：`name=<插件> instance=<账本 id> phase=<目标阶段>`，卸载那条（`Disposed`）多带
+/// `effects=<清了几条 guest 清理>`（§10.2 的「卸载」一行）—— 口径是「登记成功过几条」：每条恰好跑
+/// 一次（早注销的在 dispose 时跑掉、其余卸载时跑），所以卸载那一刻它就等于「清了几条」。转移不合法（状态机不接受 / id 不在
+/// 账本）时不打日志，返回 `false`（与 [`WasmRegistry::transition`] 同口径）。
+fn log_transition(
+    registry: &WasmRegistry,
+    id: InstanceId,
+    to: InstancePhase,
+    logger: &Logger,
+    plugin: &str,
+    extra: Option<String>,
+) -> bool {
+    let moved = registry.transition(id, to);
+    if moved {
+        let suffix = extra.map(|extra| format!(" {extra}")).unwrap_or_default();
+        logger.info(format!(
+            "name={plugin} instance={} phase={}{suffix}",
+            id.get(),
+            to.as_str()
+        ));
+    }
+    moved
+}
+
+/// 把限额按 §10.2 的「装载成功」那行的字段形状拼成一段（`limits=…`）。
+fn format_limits(limits: &crate::limits::WasmLimits) -> String {
+    format!(
+        "fuel={} time_ms={} tick_ms={} memory_bytes={} max_handles={} max_stack_bytes={} max_instances={}",
+        limits.fuel,
+        limits.time_ms,
+        limits.tick_ms,
+        limits.memory_bytes,
+        limits.max_handles,
+        limits.max_stack_bytes,
+        limits.max_instances
+    )
+}
+
+/// 把一条 effect 的 disposer **推到完成**（同步入口用不了 `.await`）。
+///
+/// 仓库现成写法（`cordis-plugin-timer` 的 `drive_disposer`、`cordis-loader` 的 `poll_now` 同一个套路）：
+/// noop waker 把 [`cordis_core::Disposer::dispose`] 返回的 `DisposerFuture` poll 到 `Ready`。内核
+/// effect 的清理 future 是 `EffectCleanupWait`（可能要几轮才就绪，先清子 effect 再清自己），所以这里
+/// 循环推、上限与 `poll_now` 同数；推不完也不丢（effect 节点自己留着清理 future，fiber 卸载时的
+/// 等待点会接着推）。
+fn drive_disposer(disposer: &Disposer) {
+    let waker = Waker::noop();
+    let mut task = TaskContext::from_waker(waker);
+    let mut future = disposer.dispose();
+    let mut future = Pin::new(&mut future);
+    for _ in 0..10_000 {
+        if future.as_mut().poll(&mut task).is_ready() {
+            return;
+        }
+    }
+}
+
+/// 宿主**本卡绑了**的宿主接口（**唯一事实源**）：预检放行表（[check_unbound_imports]）与绑定表
+/// （[bind_host_imports]）都只读它 —— T5 / T7 加绑定时改这一个数组，别在另一边再抄一份
+/// （`bind_host_imports` 用 [`let [logs_name, effects_name] = …`] 解构，长度变了它当场编不过）。
+///
+/// **服务接口**（`cordis:plugin/` 之外的包）不在这个表里：它们不进「绑不绑」这套，归 T6 的动态桥
+/// （[service_imports_of]）。
+const BOUND_HOST_INTERFACES: [Capability; 2] = [Capability::Log, Capability::Effect];
+
+/// [BOUND_HOST_INTERFACES] 的接口全名表（由它算出，加绑定时只改那一个数组）。
+fn bound_host_interfaces() -> [&'static str; BOUND_HOST_INTERFACES.len()] {
+    BOUND_HOST_INTERFACES.map(Capability::interface_name)
+}
+
+/// 预检组件 import（§5.6 / 评审 minor 1）：**只放行**宿主绑了的那几个与 `wasi:*`。
+///
+/// 为什么要有这一步：`define_unknown_imports_as_traps` 会把**所有**未绑 import 都兜成 trap stub，于是
+/// 「`timers` / `events-in` 没绑时 `instantiate` 如实失败」这条不成立（变成调用才 trap），宿主侧
+/// 漏绑也暴露不出来。这里先把「不是 `wasi:*` 又没绑」的 import 挡在 `instantiate` 之前，给一条能指到
+/// 接口全名的 `wasm.interface_missing`；剩下的未绑 import 只有 `wasi:*`，trap stub 因此只作用在 wasi 上。
+///
+/// 上游注意事项（T5 / T7 接手时看）：`define_unknown_imports_as_traps` 是 **调试用途**（`Val` API 很重、
+/// 编译器未优化时开销大），且**接 `own<T>` 的 import 会泄漏**（值要到 `Store` 丢掉才析构）——本期
+/// wasi stub 只是「调用就 trap」，不真传资源；T5 / T7 给 `timers` / `events-in` 真绑定时**别**顺手用
+/// 这个方法给它们兜底。
+fn check_unbound_imports(
+    component: &Component,
+    engine: &wasmtime::Engine,
+    plugin: &str,
+) -> Result<(), CordisError> {
+    let bound = bound_host_interfaces();
+    for (name, _) in component.component_type().imports(engine) {
+        if bound.contains(&name) || name.starts_with("wasi:") {
+            continue;
+        }
+        return Err(CordisError::new(
+            ErrorCode::WasmInterfaceMissing,
+            format!(
+                "plugin `{plugin}`: the component imports `{name}`, which this host does not bind in this milestone (bound: {}; `timers` lands in T5, `events-in` in T7; service interfaces outside `cordis:plugin/` go through the dynamic bridge in T6, not this list)",
+                bound.join(", ")
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// 组件 import 的服务接口全名（v1.1）：不是宿主包、带包名限定（含 `:`）的那些。
+fn service_imports_of(component: &Component, engine: &wasmtime::Engine) -> Vec<String> {
+    component
+        .component_type()
+        .imports(engine)
+        .filter(|(name, _)| {
+            !is_host_interface(name) && !name.starts_with("wasi:") && name.contains(':')
+        })
+        .map(|(name, _)| name.to_owned())
+        .collect()
+}
+
+/// 实例槽的阶段（生命周期门）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum SlotPhase {
+    /// 激活完成之后、卸载之前：所有入口放行。
+    #[default]
+    Live,
+    /// `wasm:stop` 的 disposer 正在跑（`stop` 调完之前）。
+    Stopping,
+    /// 已停：运行期入口一律 `wasm.stopped`，只有清理回调还放行。
+    Stopped,
+}
+
+#[derive(Default)]
+struct SlotInner {
+    store: Option<Store<HostState>>,
+    instance: Option<Instance>,
+    phase: SlotPhase,
+    /// 被要求「现在就跑」但当时正处在 guest 调用里的清理回调（`effects::dispose`）：挂起到这次调用
+    /// 返回之后再跑（同一实例不许重入，§1.3.2）。
+    pending_run_effects: Vec<u32>,
+}
+
+/// 一个 Wasm 插件实例的槽（`Store` + `Instance`；取用即「进 guest」）。
+///
+/// 进 guest 一律经 [`InstanceSlot::call`]：它把 `Store` 借出槽（调用期间槽不持 `RefCell`
+/// 借用），所以 guest 回调宿主 import 时还能回到槽；借出期间再进一次 guest 拿 `wasm.stopped`。
+struct InstanceSlot {
+    plugin: String,
+    /// 这一实例的日志门面（推迟跑的清理回调失败时报一条；与 adapter 用同一个 label）。
+    logger: Logger,
+    /// 这实例**登记成功过**几条 guest 清理（§10.2 的「卸载」那行的 `effects=` 字段）。
+    ///
+    /// 口径：`effects::register` 成功一次 +1（登记被拒的那次不算）—— 每条登记成功的清理**恰好跑一次**
+    /// （早注销的在 dispose 时就跑掉了，剩下的卸载时跑），所以到 `wasm:instance` 的 disposer 那一刻，
+    /// 这个数就是「清了几条」。
+    guest_effects: Cell<u32>,
+    inner: RefCell<SlotInner>,
+}
+
+impl fmt::Debug for InstanceSlot {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let inner = self.inner.borrow();
+        formatter
+            .debug_struct("InstanceSlot")
+            .field("plugin", &self.plugin)
+            .field("has_store", &inner.store.is_some())
+            .field("phase", &inner.phase)
+            .finish()
+    }
+}
+
+impl InstanceSlot {
+    fn new(plugin: String, logger: Logger) -> Self {
+        Self {
+            plugin,
+            logger,
+            guest_effects: Cell::new(0),
+            inner: RefCell::new(SlotInner::default()),
+        }
+    }
+
+    /// 记一条 guest 清理登记成功（`ctx.effect(..)` 过了之后才 +1；被拒的那次不算）。
+    fn bump_guest_effects(&self) {
+        self.guest_effects.set(self.guest_effects.get() + 1);
+    }
+
+    /// 这实例登记成功过几条 guest 清理（= 卸载那一刻「清了几条」，含提前注销的）——卸载日志的 `effects=`。
+    fn guest_effects(&self) -> u32 {
+        self.guest_effects.get()
+    }
+
+    /// 把刚实例化好的 `Store` + `Instance` 放进来（激活期，`init` 之前）。
+    fn install(&self, store: Store<HostState>, instance: Instance) {
+        let mut inner = self.inner.borrow_mut();
+        inner.store = Some(store);
+        inner.instance = Some(instance);
+    }
+
+    /// 丢 `Store`（`wasm:instance` 的 disposer）：句柄表、线性内存、实例全没（§8.4 第 6 步）。
+    ///
+    /// **顺带解环**（评审 minor 6）：`Store` 的 `HostState` 持 `Rc<AdapterCtx>`，`AdapterCtx` 持
+    /// `Context`（→ `FiberCell`），而 effect 的 disposer 闭包持 `Rc<InstanceSlot>`、槽又持 `Store` ——
+    /// 丢之前先把 `HostState.adapter` 摘掉、清掉 adapter 里那张 guest 清理表的 `Disposer`，等于断掉
+    /// `AdapterCtx → Context` 与闭包 → 槽的边，环就散了。
+    fn drop_store(&self) -> bool {
+        let mut inner = self.inner.borrow_mut();
+        inner.phase = SlotPhase::Stopped;
+        inner.pending_run_effects.clear();
+        let dropped = match inner.store.take() {
+            Some(mut store) => {
+                if let Some(adapter) = store.data_mut().adapter.take() {
+                    adapter.disposers.borrow_mut().clear();
+                }
+                drop(store);
+                true
+            }
+            None => false,
+        };
+        inner.instance = None;
+        dropped
+    }
+
+    /// 置 `Stopping`（`wasm:stop` 的 disposer 开头，§8.4 第 2 步）：`stop` 调用期间就已经挡新入口。
+    fn mark_stopping(&self) {
+        self.inner.borrow_mut().phase = SlotPhase::Stopping;
+    }
+
+    /// 置 `Stopped`（`wasm:stop` 的 disposer 收尾）：之后运行期入口一律 `wasm.stopped`。
+    fn mark_stopped(&self) {
+        self.inner.borrow_mut().phase = SlotPhase::Stopped;
+    }
+
+    /// `wasm.stopped`：停用 / 已丢 `Store` 之后还有进 guest 的调用（重入也算这条路）。
+    fn stopped_error(&self) -> CordisError {
+        CordisError::new(
+            ErrorCode::WasmStopped,
+            format!(
+                "plugin `{}`: the wasm instance is stopped (or busy with another call), entry into the guest is rejected",
+                self.plugin
+            ),
+        )
+    }
+
+    /// 进 guest 的唯一入口：`teardown = false` 时 `Stopping` / `Stopped` 一律拒；
+    /// `teardown = true` 只给清理回调（`run-effect`）与 `stop` 用。
+    fn call<R>(
+        &self,
+        teardown: bool,
+        f: impl FnOnce(&mut Store<HostState>, Instance) -> Result<R, CordisError>,
+    ) -> Result<R, CordisError> {
+        let (mut store, instance) = {
+            let mut inner = self.inner.borrow_mut();
+            if !teardown && inner.phase != SlotPhase::Live {
+                return Err(self.stopped_error());
+            }
+            match (inner.store.take(), inner.instance) {
+                (Some(store), Some(instance)) => (store, instance),
+                (store, instance) => {
+                    inner.store = store;
+                    inner.instance = instance;
+                    return Err(self.stopped_error());
+                }
+            }
+        };
+        let outcome = f(&mut store, instance);
+        // 调用期间槽可能被 `wasm:instance` 丢掉（那时 `instance` 已经是 None）：不再放回。
+        let pending = {
+            let mut inner = self.inner.borrow_mut();
+            if inner.store.is_none() && inner.instance.is_some() {
+                inner.store = Some(store);
+            }
+            std::mem::take(&mut inner.pending_run_effects)
+        };
+        // 这次调用期间被要求「立刻跑」的清理回调（`effects::dispose` 走的那条路）：现在跑（逆序 ——
+        // 几次 dispose 的先后按挂起序反过来，与内核 LIFO 同向）。失败只记一条错，不打断后面的。
+        for handle in pending.into_iter().rev() {
+            if let Err(error) = self.call_run_effect(handle) {
+                self.logger.error(format!(
+                    "name={} handle={handle} code={} message={}",
+                    self.plugin,
+                    error.code.as_str(),
+                    error.message
+                ));
+            }
+        }
+        outcome
+    }
+
+    /// 回调 guest 的清理回调；**若此刻正在一次 guest 调用里**（`Store` 已借出，同一实例不许重入），
+    /// 挂起到那次调用返回之后再跑（[InstanceSlot::call] 的收尾会 drain）。返回 `Ok` 表示「受理了」。
+    fn run_effect_or_defer(&self, handle: u32) -> Result<(), CordisError> {
+        let deferred = {
+            let mut inner = self.inner.borrow_mut();
+            match (inner.store.is_some(), inner.instance.is_some()) {
+                // Store 借出但实例还在 = 正在 guest 调用里 → 挂起，等外层返回。
+                (false, true) => {
+                    inner.pending_run_effects.push(handle);
+                    true
+                }
+                // 实例已经没了（`wasm:instance` 跑过）：没得跑了。
+                (_, false) => return Err(self.stopped_error()),
+                (true, true) => false,
+            }
+        };
+        if deferred {
+            return Ok(());
+        }
+        self.call_run_effect(handle)
+    }
+
+    fn call_init(&self) -> Result<(), CordisError> {
+        self.call(false, |store, instance| {
+            reset_budgets(store)?;
+            let func =
+                typed_export::<(), ()>(store, instance, &self.plugin, LIFECYCLE_INTERFACE, "init")?;
+            func.call(&mut *store, ())
+                .map_err(|error| self.trap_error(store, "init", &error))
+        })
+    }
+
+    fn call_configure(&self, config_json: &str) -> Result<(), CordisError> {
+        self.call(false, |store, instance| {
+            reset_budgets(store)?;
+            let func = typed_export::<(String,), (Result<(), String>,)>(
+                store,
+                instance,
+                &self.plugin,
+                LIFECYCLE_INTERFACE,
+                "configure",
+            )?;
+            let (outcome,) = func
+                .call(&mut *store, (config_json.to_owned(),))
+                .map_err(|error| self.trap_error(store, "configure", &error))?;
+            match outcome {
+                Ok(()) => Ok(()),
+                Err(message) => Err(CordisError::new(
+                    ErrorCode::ConfigInvalid,
+                    format!(
+                        "plugin `{}`: guest configure rejected the config: {message}",
+                        self.plugin
+                    ),
+                )),
+            }
+        })
+    }
+
+    fn call_start(&self) -> Result<(), CordisError> {
+        self.call(false, |store, instance| {
+            reset_budgets(store)?;
+            let func = typed_export::<(), (Result<(), String>,)>(
+                store,
+                instance,
+                &self.plugin,
+                LIFECYCLE_INTERFACE,
+                "start",
+            )?;
+            let (outcome,) = func
+                .call(&mut *store, ())
+                .map_err(|error| self.trap_error(store, "start", &error))?;
+            match outcome {
+                Ok(()) => Ok(()),
+                Err(message) => Err(CordisError::new(
+                    ErrorCode::WasmTrap,
+                    format!(
+                        "plugin `{}`: guest start returned an error: {message}",
+                        self.plugin
+                    ),
+                )),
+            }
+        })
+    }
+
+    fn call_stop(&self) -> Result<(), CordisError> {
+        self.call(true, |store, instance| {
+            reset_budgets(store)?;
+            let func =
+                typed_export::<(), ()>(store, instance, &self.plugin, LIFECYCLE_INTERFACE, "stop")?;
+            func.call(&mut *store, ())
+                .map_err(|error| self.trap_error(store, "stop", &error))
+        })
+    }
+
+    /// 宿主回调 guest 的清理回调（`callbacks::run-effect`）：卸载期也放行（§8.4 第 5 步）。
+    fn call_run_effect(&self, handle: u32) -> Result<(), CordisError> {
+        self.call(true, |store, instance| {
+            reset_budgets(store)?;
+            let func = typed_export::<(u32,), ()>(
+                store,
+                instance,
+                &self.plugin,
+                CALLBACKS_INTERFACE,
+                "run-effect",
+            )?;
+            func.call(&mut *store, (handle,))
+                .map_err(|error| self.trap_error(store, "run-effect", &error))
+        })
+    }
+
+    /// 陷阱 / 超限分类（§5.3）：先看 limiter 拒绝标记，再看 trap code，兼记账本的 `traps`。
+    fn trap_error(
+        &self,
+        store: &Store<HostState>,
+        entry: &str,
+        error: &wasmtime::Error,
+    ) -> CordisError {
+        let fault = classify_error(store.data().limiter.denied(), error);
+        fault_error(fault, &self.plugin, entry, &format!("{error:#}"))
+    }
+}
+
+/// 取一个组件导出函数（`interface` -> `func`）并钉住它的类型。
+///
+/// 缺导出 / 类型不符都归 `wasm.interface_missing`（§7.5：缺的是哪个接口 / 事件）。
+fn typed_export<Params, Results>(
+    store: &mut Store<HostState>,
+    instance: Instance,
+    plugin: &str,
+    interface: &str,
+    func: &str,
+) -> Result<TypedFunc<Params, Results>, CordisError>
+where
+    Params: ComponentNamedList + Lower,
+    Results: ComponentNamedList + Lift,
+{
+    let missing = |what: &str| {
+        CordisError::new(
+            ErrorCode::WasmInterfaceMissing,
+            format!(
+                "plugin `{plugin}`: the component does not export `{interface}` / `{func}` ({what})"
+            ),
+        )
+    };
+    let iface = instance
+        .get_export_index(&mut *store, None, interface)
+        .ok_or_else(|| missing("interface"))?;
+    let index = instance
+        .get_export_index(&mut *store, Some(&iface), func)
+        .ok_or_else(|| missing("function"))?;
+    let funcref = instance
+        .get_func(&mut *store, index)
+        .ok_or_else(|| missing("not a function"))?;
+    funcref.typed::<Params, Results>(&*store).map_err(|error| {
+        CordisError::new(
+            ErrorCode::WasmInterfaceMissing,
+            format!(
+                "plugin `{plugin}`: the export `{interface}` / `{func}` has an unexpected type: {error}"
+            ),
+        )
+    })
+}
+
+/// 适配器与内核之间的桥：宿主 import（`logs` / `effects`）与每条清理的 disposer 都经它。
+pub(crate) struct AdapterCtx {
+    ctx: Context,
+    logger: Logger,
+    slot: Weak<InstanceSlot>,
+    plugin: String,
+    /// 交给 guest 的句柄 → 内核那条 effect 的 `Disposer`（供 `effects::dispose` 提前注销）。
+    disposers: RefCell<BTreeMap<u32, Disposer>>,
+    next_handle: Cell<u32>,
+}
+
+impl fmt::Debug for AdapterCtx {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("AdapterCtx")
+            .field("plugin", &self.plugin)
+            .field("handles", &self.next_handle.get())
+            .finish()
+    }
+}
+
+impl AdapterCtx {
+    fn new(ctx: Context, logger: Logger, slot: Weak<InstanceSlot>, plugin: String) -> Self {
+        Self {
+            ctx,
+            logger,
+            slot,
+            plugin,
+            disposers: RefCell::new(BTreeMap::new()),
+            next_handle: Cell::new(0),
+        }
+    }
+
+    /// `effects::register(label)`：1:1 换成一条内核 effect，disposer 里回调 guest 的 `run-effect`。
+    fn register_effect(&self, label: &str) -> Result<u32, CordisError> {
+        let Some(slot) = self.slot.upgrade() else {
+            return Err(CordisError::new(
+                ErrorCode::WasmStopped,
+                format!(
+                    "plugin `{}`: the instance is gone; guest effect `{label}` is rejected",
+                    self.plugin
+                ),
+            ));
+        };
+        let handle = self.next_handle.get();
+        let logger = self.logger.clone();
+        let plugin = self.plugin.clone();
+        let cleanup_label = label.to_owned();
+        let cleanup_slot = Rc::clone(&slot);
+        let disposer = self.ctx.effect(label, move |_scope| {
+            Ok(Disposer::from_fn(move || {
+                // 清理回调里 guest 可能 trap（§8.8：记错并继续清理，不中断其余 disposer）。
+                // 正在 guest 调用里（`effects::dispose` 走的那条）→ 挂起等这次调用返回再跑。
+                if let Err(error) = cleanup_slot.run_effect_or_defer(handle) {
+                    logger.error(format!(
+                        "name={plugin} handle={handle} cleanup={cleanup_label} code={} message={}",
+                        error.code.as_str(),
+                        error.message
+                    ));
+                }
+            }))
+        })?;
+        // 计数放在 `ctx.effect(..)` **成功之后**：被拒的那次（`lifecycle.inactive_effect` 等）没登记、
+        // 也没有可跑的清理，不该算进 §10.2 的 `effects=`。
+        slot.bump_guest_effects();
+        self.next_handle.set(handle + 1);
+        self.disposers.borrow_mut().insert(handle, disposer);
+        Ok(handle)
+    }
+
+    /// `effects::dispose(handle)`：提前注销（幂等：没这条 / 已注销 / 已跑过都无副作用）。
+    ///
+    /// 把那条内核 effect 的 disposer **推到完成**（[drive_disposer]）：effect 从内核的 effect 树上摘掉，
+    /// 它的清理（= 回调 guest 的 `run-effect`）真的跑一次 —— 不是把 future 一丢就完事（那样 effect
+    /// 还挂着、guest 的清理闭包永远不会跑，卸载时还多一条「没有注册清理」的 warn）。若这次调用发生在
+    /// 一次 guest 调用里（`Store` 已借出），`run-effect` 会被挂起、等那次调用返回后跑（见
+    /// [InstanceSlot::run_effect_or_defer]）。
+    fn dispose_effect(&self, handle: u32) {
+        // **先把 `RefMut` 丢干净再推 disposer**：edition 2021 里 `if let Some(…) = self.disposers
+        // .borrow_mut().remove(…)` 的临时量会活到整个块结束，于是 `drive_disposer` 期间这张表还被
+        // 借着 —— 清理回调要是回到 `dispose_effect` / `register_effect`（现在挂起、以后可能有非挂起
+        // 路径），就是一次 `RefCell already borrowed` panic。所以分两步：取出来，再推。
+        let removed = self.disposers.borrow_mut().remove(&handle);
+        if let Some(disposer) = removed {
+            drive_disposer(&disposer);
+        }
+    }
+}
+
+/// 绑宿主 import（§5.6）：`logs` 四级走内核 `Logger`；`effects` 的 register / dispose 走 adapter。
+///
+/// 接口名取自 [BOUND_HOST_INTERFACES]（与 [check_unbound_imports] 同一份事实源）；解构写死成两个，
+/// 所以加绑定时这里会编译不过 —— 那是提醒你把预检与绑定一起改。
+///
+/// `timers` / `events-in` 不在本卡（T5 / T7）：它们的 import 在 `instantiate` **之前**就被
+/// [check_unbound_imports] 拒成 `wasm.interface_missing`（不是 instantiate 时才失败）；只有
+/// `wasi:*` 走 trap stub。
+fn bind_host_imports(linker: &mut Linker<HostState>) -> Result<(), CordisError> {
+    let setup_error = |what: &str, error: wasmtime::Error| {
+        CordisError::new(
+            ErrorCode::Internal,
+            format!("cordis-wasm: cannot bind host import `{what}`: {error}"),
+        )
+    };
+
+    let [logs_name, effects_name] = bound_host_interfaces();
+    let mut logs = linker
+        .instance(logs_name)
+        .map_err(|error| setup_error(logs_name, error))?;
+    logs.func_wrap(
+        "debug",
+        |store: StoreContextMut<'_, HostState>,
+         (message,): (String,)|
+         -> Result<(), wasmtime::Error> {
+            host_log(&store, LogLevel::Debug, &message);
+            Ok(())
+        },
+    )
+    .map_err(|error| setup_error("cordis:plugin/logs/debug", error))?;
+    logs.func_wrap(
+        "info",
+        |store: StoreContextMut<'_, HostState>,
+         (message,): (String,)|
+         -> Result<(), wasmtime::Error> {
+            host_log(&store, LogLevel::Info, &message);
+            Ok(())
+        },
+    )
+    .map_err(|error| setup_error("cordis:plugin/logs/info", error))?;
+    logs.func_wrap(
+        "warn",
+        |store: StoreContextMut<'_, HostState>,
+         (message,): (String,)|
+         -> Result<(), wasmtime::Error> {
+            host_log(&store, LogLevel::Warn, &message);
+            Ok(())
+        },
+    )
+    .map_err(|error| setup_error("cordis:plugin/logs/warn", error))?;
+    logs.func_wrap(
+        "error",
+        |store: StoreContextMut<'_, HostState>,
+         (message,): (String,)|
+         -> Result<(), wasmtime::Error> {
+            host_log(&store, LogLevel::Error, &message);
+            Ok(())
+        },
+    )
+    .map_err(|error| setup_error("cordis:plugin/logs/error", error))?;
+
+    let mut effects = linker
+        .instance(effects_name)
+        .map_err(|error| setup_error(effects_name, error))?;
+    effects
+        .func_wrap(
+            "register",
+            |store: StoreContextMut<'_, HostState>,
+             (label,): (String,)|
+             -> Result<(u32,), wasmtime::Error> {
+                let Some(adapter) = store.data().adapter.as_ref().map(Rc::clone) else {
+                    return Err(wasmtime::Error::msg(
+                        "cordis-wasm: effects::register called outside an activated instance",
+                    ));
+                };
+                adapter
+                    .register_effect(&label)
+                    .map(|handle| (handle,))
+                    .map_err(|error| {
+                        wasmtime::Error::msg(format!("{}: {}", error.code.as_str(), error.message))
+                    })
+            },
+        )
+        .map_err(|error| setup_error("cordis:plugin/effects/register", error))?;
+    effects
+        .func_wrap(
+            "dispose",
+            |store: StoreContextMut<'_, HostState>,
+             (handle,): (u32,)|
+             -> Result<(), wasmtime::Error> {
+                if let Some(adapter) = store.data().adapter.as_ref().map(Rc::clone) {
+                    adapter.dispose_effect(handle);
+                }
+                Ok(())
+            },
+        )
+        .map_err(|error| setup_error("cordis:plugin/effects/dispose", error))?;
+
+    Ok(())
+}
+
+/// guest 的一条日志 → 内核 `Logger` 门面（label = `<WasmConfig.label>:<插件名>`，阈值由它管）。
+fn host_log(store: &StoreContextMut<'_, HostState>, level: LogLevel, message: &str) {
+    let Some(adapter) = store.data().adapter.as_ref() else {
+        return;
+    };
+    match level {
+        LogLevel::Debug => adapter.logger.debug(message),
+        LogLevel::Info => adapter.logger.info(message),
+        LogLevel::Warn => adapter.logger.warn(message),
+        LogLevel::Error => adapter.logger.error(message),
+    }
+}

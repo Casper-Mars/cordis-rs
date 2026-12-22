@@ -18,8 +18,9 @@
 //! | `Active` | `Failed` | 运行期 trap / 超限 |
 //! | 任意 | `Disposed` | `Store` 被丢弃（账本条目保留，便于验收「卸载后还在不在」） |
 //!
-//! **每个转移写一条日志**（§6.2）由适配器在调用 [`WasmRegistry::transition`] 的同一处打
-//! （经内核 `Logger`，label 用 [`crate::WasmConfig::label`]）—— 本卡还没有适配器，账本只记状态。
+//! **每个转移写一条日志**（§6.2 的表头 / API-38）：由适配器（`adapter::log_transition`）在调用
+//! [`WasmRegistry::transition`] 的同一处打，经内核 `Logger` 门面（label = `<WasmConfig.label>:<插件名>`），
+//! 不是直接写 stdout。账本自己只改状态、不打日志（`spawn` 那条不算转移，它的日志是「装载成功」那条）。
 
 use std::cell::RefCell;
 use std::fmt;
@@ -264,6 +265,12 @@ impl WasmRegistry {
     }
 
     /// 还活着（非 `Disposed`）的条目数（`max_instances` 的上限判定用）。
+    ///
+    /// **已知后果（评审 minor 7，T8 做限额时看）**：激活失败的实例账本停在 `Failed`（不随后续回滚转
+    /// `Disposed`，见 `adapter` 模块文档），所以它的 `Store` 已经丢掉了，这条却仍被 `live_count`
+    /// 算成「活着」。本期没有 `max_instances` 判定（T8），因此不影响任何断言；T8 真按它卡上限时要么
+    /// 把 `Failed` 当作不占位（改这里的判定），要么在丢 `Store` 之后另设一个「占位已释放」的标记 ——
+    /// **别**直接拿 `live_count` 当资源占用数。
     pub fn live_count(&self) -> usize {
         self.inner
             .borrow()

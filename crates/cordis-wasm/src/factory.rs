@@ -7,11 +7,12 @@
 use std::fmt;
 use std::rc::Rc;
 
-use cordis_core::{Context, CordisError, ErrorCode, Fiber};
+use cordis_core::{Context, CordisError, Fiber};
 use cordis_loader::resolve::PluginFactory;
 use serde_json::Value;
 use wasmtime::component::Component;
 
+use crate::adapter::WasmPlugin;
 use crate::contract::Contract;
 use crate::host::WasmHost;
 use crate::manifest::Manifest;
@@ -85,17 +86,19 @@ impl fmt::Debug for WasmPluginFactory {
 }
 
 impl PluginFactory for WasmPluginFactory {
-    /// **本卡没有 `Plugin` 适配器**：`spawn` 返回 `internal` 错误并说明原因（不装进内核）。
+    /// 装一个 Wasm 插件实例（§8.1 第 4 步）：`ctx.plugin(WasmPlugin, config)`。
     ///
-    /// 适配器（`WasmPlugin`：四阶段 / 桥接 / 故障）由 T4 接上；那之前任何 `spawn` 都不该被当成
-    /// 装上了插件——所以这里是**显式失败**，不是 `Ok` 一个空 fiber。
-    fn spawn(&self, _ctx: &Context, _config: Value) -> Result<Fiber, CordisError> {
-        Err(CordisError::new(
-            ErrorCode::Internal,
-            format!(
-                "plugin `{}`: the Wasm Plugin adapter is not wired in this milestone (cordis-wasm T3 exposes the factory only; T4 wires WasmPlugin)",
-                self.manifest.name
-            ),
-        ))
+    /// **实例化的全部活都在 `WasmPlugin::apply` 里**（建 `Store` / 实例化 / 四阶段 / 记端点
+    /// effect），所以这里只是把适配器交给内核：解析期与激活期的错分得开——失败落到 fiber
+    /// `Failed`（`fiber.error()` 可读），而不是让 `spawn` 自己报错。
+    fn spawn(&self, ctx: &Context, config: Value) -> Result<Fiber, CordisError> {
+        let plugin = WasmPlugin::new(
+            Rc::clone(&self.host),
+            self.manifest.clone(),
+            self.component.clone(),
+            Rc::clone(&self.contract),
+            self.artifact.clone(),
+        );
+        ctx.plugin(plugin, config)
     }
 }

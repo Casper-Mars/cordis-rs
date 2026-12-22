@@ -1,0 +1,10 @@
+# fail_configure 的清单（W-03 的最小失败插件）。
+manifest: 1
+name: fail-configure
+version: 0.1.0
+runtime: wasm-component
+api: ">=0.1.0 <0.2.0"
+entry: fail_configure.wasm
+subscribe: []
+emit: []
+capabilities: [log]

@@ -1,9 +1,13 @@
 [package]
 name = "cordis-plugin-sdk"
-description = "Cordis V4 的 Wasm 插件 guest SDK 骨架（M4 / T4 落四阶段 trait、Ctx、export_plugin! 与 build.rs 的 world 生成）"
+description = "Cordis V4 的 Wasm 插件 guest SDK（M4 / T4）：四阶段 trait Plugin、Ctx（log / effect）、Config::parse、export_plugin! 与 build.rs 的 world + 胶水生成"
 version = "0.1.0"
 edition = "2021"
 publish = false
 
 [dependencies]
-# T4 才引 wit-bindgen（只依赖它；方案 §5.2 的 guest 边界）。
+# guest 侧唯一的「绑定」依赖：canonical ABI 与组件元数据的生成器（方案 §5.2 的 guest 边界）。
+wit-bindgen = "0.64"
+# 配置是 JSON 文本（D-M4-10）：Config::parse 吃 serde。
+serde = "1"
+serde_json = "1"

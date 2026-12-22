@@ -71,6 +71,7 @@
 // 本 crate 没有 unsafe：状态是 Rc / RefCell，不碰裸指针。
 #![forbid(unsafe_code)]
 
+mod adapter;
 mod artifact;
 mod capability;
 mod config;
@@ -88,6 +89,7 @@ mod resolver;
 mod timer;
 mod validate;
 
+pub use adapter::WasmPlugin;
 pub use artifact::artifact_fingerprint;
 pub use capability::{
     host_interface, is_host_interface, Capability, HostInterface, CONTRACT_PACKAGE,
@@ -97,6 +99,7 @@ pub use config::{WasmConfig, DEFAULT_LABEL};
 pub use contract::{Contract, ContractBuilder};
 pub use engine::{
     build_engine, build_linker, build_store, engine_config, reset_budgets, HostLimits, HostState,
+    INSTANCES, MEMORIES, TABLES, TABLE_ELEMENTS,
 };
 pub use event::HostEvent;
 pub use factory::WasmPluginFactory;
