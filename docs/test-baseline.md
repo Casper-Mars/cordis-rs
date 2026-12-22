@@ -758,7 +758,7 @@ CI 用 `CORDIS_WASM_FIXTURE_DIR` 指到刚构建的产物。测试**不做运行
 （`WasmPlugin`），断言改成「返回 `Ok(Fiber)`、fiber 名 = 清单名」，缺 `lifecycle` 导出的 fixture 落到
 fiber `Failed` + `wasm.interface_missing`。
 
-#### 4.12.2 三处实现口径（方案没写死，本卡定的，请评审看）
+#### 4.12.2 八处实现口径（方案没写死，本卡定的，请评审看）
 
 1. **guest 自己报的错**：`configure` 返回 `Err` 归 `config.invalid`（配置非法，内核既有码），`start` 返回
    `Err` 归 `wasm.trap`；两者消息里都带插件名与 guest 给的那句话（W-03 的「错误可读」）。
@@ -785,7 +785,19 @@ fiber `Failed` + `wasm.interface_missing`。
    `name=<插件> instance=<id> phase=<阶段>`（卸载那条多带 `effects=<清了几条 guest 清理>`，口径是**登记成功过几条**：
    每条登记成功的清理恰好跑一次，早注销的在 dispose 时跑、其余卸载时跑，登记被拒的那次不计数）；装载成功一条
    `name= version= artifact= api= limits=…`（**打 limits、不打 capabilities**）；装载 / 激活失败一条
-   `name= phase= code= message=`。全部走内核 `Logger` 门面（label = `wasm:<插件名>`），不直接写 stdout。
+   `name= phase= code= message=`（`phase` 是**失败时停在哪一步**：`Loading` / `Configuring` / `Starting`，不是
+   `Failed` —— 相位在 `registry.fail` 之前拍下）。全部走内核 `Logger` 门面（label = `<WasmConfig.label>:<插件名>`），
+   不直接写 stdout。
+7. **账本的统计字段本期恒 0**（评审 minor 2 / 第二意见）：`InstanceSnapshot` 里的 `calls` / `traps` /
+   `fuel_used` / `memory_bytes` 只有 `registry.rs` 自己的单测在调 `record_call` / `record_trap`，适配器一条都
+   没记 —— 所以跑真组件时这四个字段是 0。**这是 T8 的活**（限额与故障那条路要把每次调用的 fuel / 内存记账接
+   上），本卡的 AC（AC-01 / 04 / 10 / 12 与 W-03）不以这四个字段为判据；验收时别拿它们当「跑过多少次」的证据。
+8. **服务接口的 `inject()` 有正面用例**（第二意见 minor 5）：组件 import 一个服务接口（`example:svc/greeter@0.1.0`）
+   → `WasmPlugin::inject()` 里出现那个接口全名、`spawn` 出的 fiber 因缺依赖停在 `Pending`；`wasi:*` 与前缀
+   `cordis:plugin/` 的宿主接口**不进** `inject` 推导。用例
+   `service_imports_show_up_in_inject_and_keep_the_fiber_pending`（`crates/cordis-wasm/tests/adapter.rs`）。
+   注：`WasmPlugin::new` 是 `pub(crate)`，测试这边读的是 `fiber.inject()`（它就是 `service_imports` 的出口），
+   不是 `service_imports()` 本体。
 
 #### 4.12.3 评审返工（第 2 轮）的固定用例
 

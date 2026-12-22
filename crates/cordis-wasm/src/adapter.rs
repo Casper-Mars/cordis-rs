@@ -45,7 +45,8 @@
 //! **登记成功过几条**：每条登记成功的清理恰好跑一次，早注销的在 dispose 时跑、其余卸载时跑，所以到那一刻
 //! 这个数就等于「清了几条」；登记被拒的那次不计数）；
 //! 装载成功一条 `name=… version=… artifact=… api=… limits=…`（按 §10.2 的表：打 `limits`，不打
-//! `capabilities`）；装载 / 激活失败一条 `name=… phase=… code=… message=…`。全部走内核 `Logger`
+//! `capabilities`）；装载 / 激活失败一条 `name=… phase=… code=… message=…`（`phase` 是**失败时停在哪一步**：`Loading` /
+//! `Configuring` / `Starting`，不是 `Failed` —— 先拍相位再 `registry.fail`）。全部走内核 `Logger`
 //! 门面（不直接写 stdout）。
 //!
 //! ## 两个必须写明的实现口径
@@ -200,13 +201,17 @@ impl WasmPlugin {
         );
 
         if let Err(error) = &outcome {
-            // 账本与 fiber 同一个错（§8.1 第 6 步）：`fiber.error()` 读得到，账本里也读得到。
-            registry.fail(id, error.clone());
-            // §10.2 的「装载 / 激活失败」一行：name、phase（失败时停在哪个阶段）、code、message。
+            // §10.2 的「装载 / 激活失败」一行：name、phase、code、message。
+            //
+            // **phase 要在 `registry.fail` 之前读**：`fail` 一调账本相位就变成 `Failed` 了，那时再读
+            // 只能读到 `Failed` —— 看不出失败停在哪一步（`Loading` = 实例化前后、`Configuring` =
+            // configure 期间、`Starting` = start 期间）。所以先拍下这一步的相位，再记账。
             let phase = registry
                 .get(id)
                 .map(|entry| entry.phase.as_str().to_owned())
-                .unwrap_or_else(|| InstancePhase::Failed.as_str().to_owned());
+                .unwrap_or_else(|| InstancePhase::Loading.as_str().to_owned());
+            // 账本与 fiber 同一个错（§8.1 第 6 步）：`fiber.error()` 读得到，账本里也读得到。
+            registry.fail(id, error.clone());
             logger.error(format!(
                 "name={plugin} phase={phase} code={} message={}",
                 error.code.as_str(),

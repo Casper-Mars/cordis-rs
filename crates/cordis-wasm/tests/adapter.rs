@@ -320,6 +320,22 @@ fn w_m4_04_guest_cleanups_fire_once_in_reverse_order() {
         "清理顺序是逆注册序（c → b → a），各 1 次、无重复"
     );
 
+    // §8.4 第 2 步 vs 第 5 步：`wasm:stop`（注册最晚 ⇒ LIFO 最先）先把 guest 的 `stop` 调完，才轮到
+    // guest 清理 —— 直接按日志下标钉住（`phase stop` 必须在 `cleanup c` 之前）。
+    let log = harness.sink.messages();
+    let stop_at = log
+        .iter()
+        .position(|line| line == "hello: phase stop")
+        .expect("卸载时 guest 的 stop 要跑一次");
+    let first_cleanup_at = log
+        .iter()
+        .position(|line| line == "hello: cleanup c")
+        .expect("卸载时第一条清理（逆注册序的 c）要跑一次");
+    assert!(
+        stop_at < first_cleanup_at,
+        "guest 的 stop 必须在清理之前（§8.4 第 2 步先于第 5 步）：stop@{stop_at}、cleanup c@{first_cleanup_at}"
+    );
+
     // 再卸一次：内核 effect 只清一次 —— 清理不重复跑。
     dispose(&fiber);
     let after_second_dispose = harness.sink.messages_matching("cleanup ");
@@ -362,8 +378,9 @@ fn w_m4_10_hello_only_depends_on_the_sdk_and_the_component_runs() {
         "cordis-runtime",
     ] {
         assert!(
-            !HELLO_CARGO_TOML.contains(forbidden)
-                || HELLO_CARGO_TOML.contains(&format!("-- {forbidden}")),
+            // 严格判：整份 Cargo.toml（含注释）里都不许出现宿主 crate 的名字 —— 旧谓词放过
+            // 「`-- cordis-core`」这种注释写法，与断言消息（「只在注释里说明也不行」）自相矛盾。
+            !HELLO_CARGO_TOML.contains(forbidden),
             "guest/hello 的 Cargo.toml 不该出现宿主 crate `{forbidden}`（只在注释里说明也不行）"
         );
     }
@@ -539,6 +556,21 @@ fn configure_error_lands_in_fiber_failed_with_a_readable_error() {
             .contains("config is never valid for fail-configure"),
         "错误消息里有 guest 给的那句话：{}",
         error.message
+    );
+
+    // §10.2 的「装载 / 激活失败」一行：`phase` 是**失败时停在哪一步** —— fail-configure 在 configure
+    // 那一步失败（init 过了、账本已推 `Configuring`），日志里必须是 `phase=Configuring`，不是 `Failed`。
+    let failure = harness.sink.messages_matching("code=config.invalid");
+    assert_eq!(failure.len(), 1, "失败日志正好一条：{failure:?}");
+    assert!(
+        failure[0].contains("name=fail-configure") && failure[0].contains("phase=Configuring"),
+        "失败日志的 phase 要是失败停的那一步（Configuring），不是 Failed：{}",
+        failure[0]
+    );
+    assert!(
+        !failure[0].contains("phase=Failed"),
+        "phase 字段不许只打 Failed（那样看不出停在哪一步）：{}",
+        failure[0]
     );
 
     // 第一次失败（init 走过了）有记录；configure 之后不再往下走（start 不调）。
@@ -970,5 +1002,63 @@ fn wasi_calls_trap_and_unbound_host_imports_are_rejected_before_instantiate() {
         error.message.contains("cordis:plugin/timers@0.1.0"),
         "消息指出是哪个接口：{}",
         error.message
+    );
+}
+
+/// 评审返工（第 5 轮）minor 5：组件 import 一个**服务接口** → `WasmPlugin::inject()` 里出现那个接口全名
+/// （T6 的动态桥要接的面：`service_imports_of` 的过滤条件改错就会红）。
+///
+/// 断的是可观察面：`spawn` 出的 fiber 因为缺依赖停在 `Pending`，且它的 `inject().names()` 含接口全名。
+/// （`WasmPlugin::new` 是 `pub(crate)`，测试这边拿不到 `service_imports()` 本体 —— `inject()` 就是读它的，
+/// 所以这条等价于断言 `service_imports()`。）
+///
+/// 顺便钉住「`wasi:*` 不进 inject 推导」：同一份组件里再 import 一个 `wasi:` 接口，它**不该**出现在
+/// `inject` 里（否则 fiber 会永远等一个不会来的依赖）。
+#[test]
+fn service_imports_show_up_in_inject_and_keep_the_fiber_pending() {
+    /// 最小 WAT 组件：import 一个服务接口（函数返回 `result<_, string>`，走动态路径的装载前校验能过）
+    /// + 一个 `wasi:` 接口（不进 inject 推导）。
+    const SERVICE_COMPONENT: &str = r#"(component
+  (import "example:svc/greeter@0.1.0" (instance
+    (export "greet" (func (param "name" string) (result (result (error string)))))
+  ))
+  (import "wasi:cli/exit@0.2.12" (instance
+    (export "exit" (func (param "status" (result))))
+  ))
+)"#;
+    /// 服务接口的 import 不需要清单声明能力（它不是宿主给的接口）。
+    const SERVICE_MANIFEST: &str = "manifest: 1
+name: service-consumer
+version: 0.1.0
+runtime: wasm-component
+api: \">=0.1.0 <0.2.0\"
+entry: service.wasm
+subscribe: []
+emit: []
+capabilities: []
+";
+
+    let harness = Harness::new();
+    let factory = harness
+        .load(
+            "service-consumer",
+            SERVICE_MANIFEST,
+            "service.wasm",
+            SERVICE_COMPONENT.as_bytes(),
+        )
+        .expect("服务接口 + wasi import 在加载前校验里能过（动态路径只看类型，不看宿主认不认识）");
+
+    let fiber = harness.spawn(&factory);
+    assert_eq!(
+        fiber.state(),
+        FiberState::Pending,
+        "组件 import 的服务接口没人提供 → fiber 停在 Pending（不进 apply；error: {:?}）",
+        fiber.error()
+    );
+    let names: Vec<String> = fiber.inject().names().map(str::to_owned).collect();
+    assert_eq!(
+        names,
+        vec!["example:svc/greeter@0.1.0".to_string()],
+        "inject() 只含组件 import 的**服务接口**（wasi:* 与前缀 cordis:plugin/ 的宿主接口不进）"
     );
 }
