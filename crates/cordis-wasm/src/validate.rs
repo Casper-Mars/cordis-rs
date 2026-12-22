@@ -3,7 +3,7 @@
 //! | 校验 | 失败码 |
 //! | --- | --- |
 //! | ① `api` 范围覆盖 [`crate::CONTRACT_VERSION`] | `wasm.api_version` |
-//! | ①′ 宿主事件表整表的载荷绑定自洽（每行声明的分支 == 载荷类型的 `HostPayload::VARIANT`；错配的行会让宿主 → guest 静默投错分支，所以整张表逐行拒） | `wasm.interface_missing` |
+//! | ①′ 宿主事件表整表自洽：每行声明的分支 == 载荷类型的 `HostPayload::VARIANT`（错配的行会让宿主 → guest 静默投错分支），且**每个变体分支只被一行绑**（两行自洽却绑同一分支 → 宿主 → guest 也会静默投到同一分支）；整张表逐行拒 | `wasm.interface_missing` |
 //! | ② `subscribe` / `emit` 的事件名都在宿主事件表里 | `wasm.interface_missing` |
 //! | ②′ `subscribe` / `emit` 里同一事件不重复出现（重复项会挂两条 hook、guest 的 `on-event` 被调两次） | `wasm.manifest` |
 //! | ③ 组件 import 的每个**宿主**接口宿主都认识（`cordis:plugin/` 包里的四个能力接口，精确到契约版本） | `wasm.interface_missing` |
@@ -72,6 +72,25 @@ pub fn validate(
                 format!(
                     "plugin `{}`: host event table row `{}` declares variant `{}` but its payload type encodes to variant `{payload_variant}` (the event table row is mis-bound: a payload type and the variant branch of an event table row must match)",
                     manifest.name, event.name, event.variant
+                ),
+            ));
+        }
+        // 整表变体唯一（复审 minor 1）：两行**各自自洽**却绑到同一个变体分支时，guest → 宿主会在 emit 那一刻
+        // 被歧义串拦住，但宿主 → guest 仍会把那个分支静默投进 guest（两行挂的 hook 接的是同一个 `Event<T>`）。
+        // 所以对每行再查一次「绑这个变体的行只有它自己」——不唯一就拒（`wasm.interface_missing`，消息列出
+        // 绑这个分支的所有事件名与分支名；口径同 §4.14.2 ⑨ 的歧义串）。
+        let same_variant = contract.events_for_variant(event.variant);
+        if same_variant.len() > 1 {
+            let names = same_variant
+                .iter()
+                .map(|row| row.name)
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(CordisError::new(
+                ErrorCode::WasmInterfaceMissing,
+                format!(
+                    "plugin `{}`: host event table rows [{names}] all bind variant `{}` (row `{}` included); each event-payload branch must be bound by exactly one row (the host event table is ambiguous)",
+                    manifest.name, event.variant, event.name
                 ),
             ));
         }

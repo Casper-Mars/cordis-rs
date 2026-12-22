@@ -1683,7 +1683,8 @@ fn bind_host_imports(linker: &mut Linker<HostState>) -> Result<(), CordisError> 
                             .collect::<Vec<_>>()
                             .join(", ");
                         return Ok((Err(format!(
-                            "internal: plugin `{}`: the host event table is ambiguous for variant `{variant}` (bound by events: {names}); each event-payload branch must be bound by exactly one row",
+                            "{}: plugin `{}`: the host event table is ambiguous for variant `{variant}` (bound by events: {names}); each event-payload branch must be bound by exactly one row",
+                            ErrorCode::Internal.as_str(),
                             adapter.plugin
                         )),));
                     }
