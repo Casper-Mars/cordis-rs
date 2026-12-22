@@ -628,9 +628,12 @@ impl Context {
     /// 同 label 冲突检查、提供方 Active 就 notify、disposer 退役等待，一条不少）。
     ///
     /// 因此**同一个名字在两条入口下是同一份登记**（互斥，不并存两套）：`provide_named("x", ..)`
-    /// 之后再 `provide(ServiceKey::new("x"), ..)`（或反过来）回 `lifecycle.service_conflict`；
-    /// 查侧不用动 —— [`Context::service`] 与 [`Context::get`] 本来就按这个名字查。
-    /// 名字不驻留（没有 `Box::leak`）：名字的 `Rc<str>` 随这次登记走，fiber 卸载 / dispose 后不留。
+    /// 之后再 `provide(ServiceKey::new("x"), ..)`（或反过来）回 `lifecycle.service_conflict`。
+    /// **查侧**：运行期名字只能用 [`Context::service`]（`ctx.service(name)`）查 —— 它本来就吃 `&str`；
+    /// [`Context::get`] 仍限静态键（`ServiceKey::new` 收 `&'static str`，装不下运行期名字）。
+    /// **名字不驻留**（没有 `Box::leak`）：退役（提供方 fiber 卸载 / dispose）之后 `ctx.service(name)` 为
+    /// `None`；但「名字 → 默认标签」那枚映射在根作用域表里不随退役清理（既有 M1 行为：那张表只增不删），
+    /// 所以根作用域表里还看得到这个名字（只是没有实现）。
     ///
     /// **不带可用性谓词**：要谓词的入口仍是 [`Context::provide_with_check`] 与
     /// [`Context::provide_with_intercept_check`]（它们吃静态 `ServiceKey`）；需要时再加性补。

@@ -43,7 +43,7 @@ fn wasm_codes_use_the_design_strings() {
     }
 }
 
-/// 既有码的字符串一个字不改（加性是往表里添，不是动老条目）。
+/// 既有码的字符串一个字不改（加性是往表里添，不是动老条目）：M4 之前的 **20 个变体全覆盖**。
 #[test]
 fn existing_error_codes_keep_their_strings() {
     let untouched = [
@@ -59,7 +59,17 @@ fn existing_error_codes_keep_their_strings() {
             ErrorCode::LifecycleServiceConflict,
             "lifecycle.service_conflict",
         ),
+        (
+            ErrorCode::LifecycleEventSignatureConflict,
+            "lifecycle.event_signature_conflict",
+        ),
+        (
+            ErrorCode::LifecycleEventSignatureMismatch,
+            "lifecycle.event_signature_mismatch",
+        ),
+        (ErrorCode::LifecycleWrongThread, "lifecycle.wrong_thread"),
         (ErrorCode::PluginInvalid, "plugin.invalid"),
+        (ErrorCode::PluginPanicked, "plugin.panicked"),
         (ErrorCode::ConfigInvalid, "config.invalid"),
         (ErrorCode::LoaderModuleNotFound, "loader.module_not_found"),
         (ErrorCode::LoaderEntryInvalid, "loader.entry_invalid"),
@@ -76,6 +86,11 @@ fn existing_error_codes_keep_their_strings() {
         (ErrorCode::HmrReload, "hmr.reload"),
         (ErrorCode::Internal, "internal"),
     ];
+    assert_eq!(
+        untouched.len(),
+        20,
+        "M4 之前的既有变体正好二十个（漏一个就等于这条断言没覆盖到）"
+    );
     for (code, text) in untouched {
         assert_eq!(code.as_str(), text, "既有码的字符串不变");
         assert_eq!(code.to_string(), text);

@@ -154,6 +154,9 @@ impl MemoryFileStore {
     ///
     /// 只给文本面：文本条目原样给；字节条目只有内容是合法 UTF-8 时给文本，否则回 `None`
     /// （字节面用 [`FileStore::read_bytes`]）。
+    ///
+    /// **`None` 不等于「路径不存在」**：它表示「没有这条路径，或者这条路径的内容不是文本」（非 UTF-8 的
+    /// 二进制条目）—— 要判存在性用 [`FileStore::read`] / [`FileStore::read_bytes`] 的 [`FileError::NotFound`]。
     pub fn snapshot(&self, path: &Path) -> Option<String> {
         match self.files.borrow().get(path) {
             Some(Entry::Text(text)) => Some(text.clone()),
