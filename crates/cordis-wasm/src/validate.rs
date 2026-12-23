@@ -3,8 +3,11 @@
 //! | 校验 | 失败码 |
 //! | --- | --- |
 //! | ① `api` 范围覆盖 [`crate::CONTRACT_VERSION`] | `wasm.api_version` |
+//! | ①′ 宿主事件表整表自洽：每行声明的分支 == 载荷类型的 `HostPayload::VARIANT`（错配的行会让宿主 → guest 静默投错分支），且**每个变体分支只被一行绑**（两行自洽却绑同一分支 → 宿主 → guest 也会静默投到同一分支）；整张表逐行拒 | `wasm.interface_missing` |
 //! | ② `subscribe` / `emit` 的事件名都在宿主事件表里 | `wasm.interface_missing` |
-//! | ③ 组件 import 的每个**宿主**接口宿主都认识（`cordis:plugin/` 包里的四个接口，精确到契约版本） | `wasm.interface_missing` |
+//! | ②′ `subscribe` / `emit` 里同一事件不重复出现（重复项会挂两条 hook、guest 的 `on-event` 被调两次） | `wasm.manifest` |
+//! | ③ 组件 import 的每个**宿主**接口宿主都认识（`cordis:plugin/` 包里的四个能力接口，精确到契约版本） | `wasm.interface_missing` |
+//! | ③a 类型接口 `cordis:plugin/event-types@0.1.0`（§7.1 的 `event-payload` 变体）：**放行**（没有函数、不要能力、宿主不绑；用了事件接口的组件会顺带 import 它） | 不拒 |
 //! | ③′ 组件 import 了 `wasi:*`：**放行**（wasm32-wasip2 的 std 必然带进这些 import），但宿主一个都不绑、真调用就 trap（D-M4-11「不授 WASI」的落点） | 不拒 |
 //! | ④ 每个宿主 import 都被清单 `capabilities` 覆盖 | `wasm.capability_denied` |
 //! | ⑤ 组件 import 的服务接口满足统一签名约定（不含 `resource`、函数返回 `result<_, string>`；类型化与动态两条路径都要求） | `wasm.interface_unsupported` |
@@ -27,7 +30,9 @@ use wasmtime::component::types::ComponentItem;
 use wasmtime::component::{Component, Type};
 use wasmtime::Engine;
 
-use crate::capability::{is_host_interface, Capability, HOST_INTERFACES, ON_EVENTS_INTERFACE};
+use crate::capability::{
+    is_host_interface, Capability, EVENT_TYPES_INTERFACE, HOST_INTERFACES, ON_EVENTS_INTERFACE,
+};
 use crate::contract::Contract;
 use crate::manifest::Manifest;
 use crate::CONTRACT_VERSION;
@@ -56,9 +61,56 @@ pub fn validate(
         ));
     }
 
-    // ② subscribe / emit 的事件名都在宿主事件表里（事件归宿主，§6.1）。
+    // ①′ 宿主事件表整表的载荷绑定自洽（major 1）：每行「声明成 `variant` 的分支」必须等于它的载荷类型
+    //     实际编出的分支（`HostPayload::VARIANT`）。错配的行（把 `u32` 绑到声明成 `hello-zap` 的行上）会让
+    //     宿主 → guest 把 `HelloPing` 静默投到 `hello-ping`。这里对整张表逐行拒（不看清单引用了哪几行 ——
+    //     宿主把表配错就该响）：`wasm.interface_missing`，消息给事件名、声明的分支与载荷类型实际的分支。
+    for event in contract.events() {
+        if let Some(payload_variant) = event.misbound_branch() {
+            return Err(CordisError::new(
+                ErrorCode::WasmInterfaceMissing,
+                format!(
+                    "plugin `{}`: host event table row `{}` declares variant `{}` but its payload type encodes to variant `{payload_variant}` (the event table row is mis-bound: a payload type and the variant branch of an event table row must match)",
+                    manifest.name, event.name, event.variant
+                ),
+            ));
+        }
+        // 整表变体唯一（复审 minor 1）：两行**各自自洽**却绑到同一个变体分支时，guest → 宿主会在 emit 那一刻
+        // 被歧义串拦住，但宿主 → guest 仍会把那个分支静默投进 guest（两行挂的 hook 接的是同一个 `Event<T>`）。
+        // 所以对每行再查一次「绑这个变体的行只有它自己」——不唯一就拒（`wasm.interface_missing`，消息列出
+        // 绑这个分支的所有事件名与分支名；口径同 §4.14.2 ⑨ 的歧义串）。
+        let same_variant = contract.events_for_variant(event.variant);
+        if same_variant.len() > 1 {
+            let names = same_variant
+                .iter()
+                .map(|row| row.name)
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(CordisError::new(
+                ErrorCode::WasmInterfaceMissing,
+                format!(
+                    "plugin `{}`: host event table rows [{names}] all bind variant `{}` (row `{}` included); each event-payload branch must be bound by exactly one row (the host event table is ambiguous)",
+                    manifest.name, event.variant, event.name
+                ),
+            ));
+        }
+    }
+
+    // ② subscribe / emit：同一事件不重复出现（minor 2：重复项会挂两条 hook、guest 的 `on-event` 被调两次），
+    //    且事件名都在宿主事件表里（事件归宿主，§6.1）。
     for (field, names) in [("subscribe", &manifest.subscribe), ("emit", &manifest.emit)] {
+        let mut seen: Vec<&str> = Vec::new();
         for event in names {
+            if seen.contains(&event.as_str()) {
+                return Err(CordisError::new(
+                    ErrorCode::WasmManifest,
+                    format!(
+                        "plugin `{}`: manifest `{field}` lists event `{event}` more than once (list each event once)",
+                        manifest.name
+                    ),
+                ));
+            }
+            seen.push(event.as_str());
             if contract.event(event).is_none() {
                 return Err(CordisError::new(
                     ErrorCode::WasmInterfaceMissing,
@@ -77,6 +129,12 @@ pub fn validate(
     // ③ + ④ + ⑤：逐条看组件的 import。
     for (name, external) in component_type.imports(engine) {
         if is_host_interface(name) {
+            // ③a 类型接口 `cordis:plugin/event-types@0.1.0`（§7.1 的 `event-payload`）：没有函数、不要求
+            //     能力声明、宿主也不用绑 —— 只要用了事件接口（import `events-in` / export `on-events`），
+            //     wit-bindgen 就会让组件顺带 import 它。放行（不是「宿主不认识的接口」）。
+            if name == EVENT_TYPES_INTERFACE {
+                continue;
+            }
             // ③ 宿主接口：必须在宿主接口表里（精确匹配含契约版本的全名）。
             let Some(interface) = contract.host_interface(name) else {
                 let known = HOST_INTERFACES

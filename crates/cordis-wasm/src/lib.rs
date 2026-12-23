@@ -17,6 +17,7 @@
 //! | 服务接口绑定表与类型化代理（§6.4 / §8.2，T5） | [`ServiceBinding`] / [`GuestCall`] / `bind_service!`；`ContractBuilder::service` |
 //! | 动态服务桥（§6.4 / §8.2 第二条路径 / W-15 · W-16 · W-17，T6） | [`WasmService`]（`ctx.provide_named(接口全名, 句柄)`）/ `LinkerInstance::func_new` + `Func::call(&[Val])` 转发 / 激活期结构比对（`wasm.interface_mismatch`） |
 //! | 定时器端口与 guest 定时器（§5.6 / W-13，T5） | [`TimerPort`] / [`TimerServicePort`]（用 M3 的 `TimerService`） |
+//! | 事件双向桥（§8.3 / W-06–W-09，T7） | [`HostEvent`] / [`HostPayload`] / [`EventPayload`] / `bind_event!`（事件表一行 = 事件名 + 变体分支 + 载荷双向转换）/ [`Contract::event_by_variant`]；`events-in::emit` 与 `on-events::on-event` 的绑定在适配器 |
 //! | 契约版本常量（§6.5） | [`CONTRACT_VERSION`]（`0.1.0`，与 `cordis:plugin@0.1.0` 同升） |
 //!
 //! WIT 契约包 `cordis:plugin@0.1.0` 落在 `crates/cordis-wasm/wit/cordis-plugin.wit`（§7.1 的形状：
@@ -25,7 +26,6 @@
 //!
 //! ## 没落的（后续卡）
 //!
-//! - 事件双向桥（`events-in` / `on-events`，§8.3）在 T7；
 //! - 四类失败与限额触发在 T8、热换与回滚在 T9；不授 WASI、不引第二个后端；
 //! - `WasmConfig.auto_tick` 只是配置位（自动推进 epoch 的线程随适配器接上）。
 //!
@@ -94,11 +94,11 @@ mod service;
 mod timer;
 mod validate;
 
-pub use adapter::WasmPlugin;
+pub use adapter::{WasmPlugin, MAX_EVENT_DRAIN};
 pub use artifact::artifact_fingerprint;
 pub use capability::{
     host_interface, is_host_interface, Capability, HostInterface, CONTRACT_PACKAGE,
-    CONTRACT_VERSION, HOST_INTERFACES, ON_EVENTS_INTERFACE,
+    CONTRACT_VERSION, EVENT_TYPES_INTERFACE, HOST_INTERFACES, ON_EVENTS_INTERFACE,
 };
 pub use config::{WasmConfig, DEFAULT_LABEL};
 pub use contract::{Contract, ContractBuilder};
@@ -107,7 +107,7 @@ pub use engine::{
     build_engine, build_linker, build_store, engine_config, reset_budgets, HostLimits, HostState,
     INSTANCES, MEMORIES, TABLES, TABLE_ELEMENTS,
 };
-pub use event::HostEvent;
+pub use event::{EventPayload, HostEvent, HostPayload};
 pub use factory::WasmPluginFactory;
 pub use fault::{classify, classify_error, fault_error, Denied, WasmFault};
 pub use host::WasmHost;

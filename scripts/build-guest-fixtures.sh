@@ -3,9 +3,10 @@
 #
 # 从 guest/ 这个**独立 workspace**（不在宿主 workspace 里）按 wasm32-wasip2 编出组件，连同各自的
 # manifest.yaml 落成 <输出根>/ 下的「插件目录」：hello / fail-configure / early-dispose（M4 / T4）、
-# greeter-provider / greeter-consumer / timer-guest（M4 / T5 的类型化服务与定时器）与
+# greeter-provider / greeter-consumer / timer-guest（M4 / T5 的类型化服务与定时器）、
 # dyn-definition / dyn-provider / dyn-consumer / dyn-provider-alt / dyn-consumer-alt / dyn-alpha
-# 与 dyn-value-provider / dyn-value-consumer（M4 / T6 的动态服务桥，后者是复合 Val 的夹具）：
+# 与 dyn-value-provider / dyn-value-consumer（M4 / T6 的动态服务桥，后者是复合 Val 的夹具）与
+# event-guest / event-listener（M4 / T7 的事件双向桥）：
 #
 #   - 默认输出根 = crates/cordis-wasm/tests/fixtures（**提交进仓库**的最小组件；cargo test --workspace
 #     在没装 wasm target、没有 guest 产物的机器上也读得到，见 crates/cordis-wasm/build.rs）；
@@ -33,7 +34,8 @@ mkdir -p "$out_root/hello" "$out_root/fail-configure" "$out_root/early-dispose" 
   "$out_root/greeter-provider" "$out_root/greeter-consumer" "$out_root/timer-guest" \
   "$out_root/dyn-definition" "$out_root/dyn-provider" "$out_root/dyn-consumer" \
   "$out_root/dyn-provider-alt" "$out_root/dyn-consumer-alt" "$out_root/dyn-alpha" \
-  "$out_root/dyn-value-provider" "$out_root/dyn-value-consumer"
+  "$out_root/dyn-value-provider" "$out_root/dyn-value-consumer" \
+  "$out_root/event-guest" "$out_root/event-listener"
 
 cp "$out_dir/hello.wasm" "$out_root/hello/hello.wasm"
 cp guest/hello/manifest.yaml "$out_root/hello/manifest.yaml"
@@ -65,6 +67,11 @@ cp "$out_dir/dyn_value_provider.wasm" "$out_root/dyn-value-provider/dyn_value_pr
 cp guest/dyn_value_provider/manifest.yaml "$out_root/dyn-value-provider/manifest.yaml"
 cp "$out_dir/dyn_value_consumer.wasm" "$out_root/dyn-value-consumer/dyn_value_consumer.wasm"
 cp guest/dyn_value_consumer/manifest.yaml "$out_root/dyn-value-consumer/manifest.yaml"
+# M4 / T7：事件双向桥的示例插件（发 / 听）。
+cp "$out_dir/event_guest.wasm" "$out_root/event-guest/event_guest.wasm"
+cp guest/event_guest/manifest.yaml "$out_root/event-guest/manifest.yaml"
+cp "$out_dir/event_listener.wasm" "$out_root/event-listener/event_listener.wasm"
+cp guest/event_listener/manifest.yaml "$out_root/event-listener/manifest.yaml"
 
 # examples/wasm_host 的插件目录（manifest.yaml 的 entry: hello.wasm 相对清单所在目录）。
 cp "$out_dir/hello.wasm" guest/hello/hello.wasm
@@ -74,4 +81,5 @@ ls -la "$out_root/hello" "$out_root/fail-configure" "$out_root/early-dispose" \
   "$out_root/greeter-provider" "$out_root/greeter-consumer" "$out_root/timer-guest" \
   "$out_root/dyn-definition" "$out_root/dyn-provider" "$out_root/dyn-consumer" \
   "$out_root/dyn-provider-alt" "$out_root/dyn-consumer-alt" "$out_root/dyn-alpha" \
-  "$out_root/dyn-value-provider" "$out_root/dyn-value-consumer" guest/hello/hello.wasm
+  "$out_root/dyn-value-provider" "$out_root/dyn-value-consumer" \
+  "$out_root/event-guest" "$out_root/event-listener" guest/hello/hello.wasm

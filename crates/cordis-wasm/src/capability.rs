@@ -107,6 +107,15 @@ pub const HOST_INTERFACES: [HostInterface; 4] = [
 /// 模块内部用的捷径：组件 export 的 `on-events` 接口全名（`subscribe` 非空时必须导出）。
 pub const ON_EVENTS_INTERFACE: &str = "cordis:plugin/on-events@0.1.0";
 
+/// 契约里的**类型接口**全名：`cordis:plugin/event-types@0.1.0`（§7.1 的 `event-payload` 载荷变体）。
+///
+/// 它**不是能力接口**：没有函数、不要求清单声明能力、宿主不用绑进 `Linker`（wasmtime 对「只导出类型的
+/// 实例 import」允许 Linker 里没有它 —— `matching.rs` 的 `instance(.., None)` 跳过 `TypeDef::Interface`
+/// 导出）。只要组件 import / export 了 `events-in` / `on-events`，类型要跨接口共享，wit-bindgen 就会让
+/// 组件顺带 import 它（T7 实测：`event_guest` / `event_listener` 的组件 import 里都有它）——所以
+/// 加载前校验（③）与激活前预检都**放行**它（不按「宿主不认识的宿主接口」拒，也不要求能力覆盖）。
+pub const EVENT_TYPES_INTERFACE: &str = "cordis:plugin/event-types@0.1.0";
+
 /// 按接口全名查宿主接口表（**精确匹配**含版本的全名）；不认识的宿主接口回 `None`。
 pub fn host_interface(name: &str) -> Option<HostInterface> {
     HOST_INTERFACES.into_iter().find(|iface| iface.name == name)
