@@ -1,0 +1,12 @@
+# reload_provider 的清单（M4 / T9 的热换夹具：greeter-provider 的新版 0.2.0）。
+# 清单名与旧版相同（greeter-provider）——热换换的是同一条 entry 的产物（清单 version + 组件字节），
+# 服务接口也从组件 export 类型推导（v1.1 不写 provides / requires）。
+manifest: 1
+name: greeter-provider
+version: 0.2.0
+runtime: wasm-component
+api: ">=0.1.0 <0.2.0"
+entry: reload_provider.wasm
+subscribe: []
+emit: []
+capabilities: [log]

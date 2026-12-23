@@ -244,6 +244,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "reload_provider"
+version = "0.1.0"
+dependencies = [
+ "cordis-plugin-sdk",
+]
+
+[[package]]
+name = "reload_trap"
+version = "0.1.0"
+dependencies = [
+ "cordis-plugin-sdk",
+]
+
+[[package]]
 name = "semver"
 version = "1.0.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"

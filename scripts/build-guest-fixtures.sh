@@ -6,7 +6,8 @@
 # greeter-provider / greeter-consumer / timer-guest（M4 / T5 的类型化服务与定时器）、
 # dyn-definition / dyn-provider / dyn-consumer / dyn-provider-alt / dyn-consumer-alt / dyn-alpha
 # 与 dyn-value-provider / dyn-value-consumer（M4 / T6 的动态服务桥，后者是复合 Val 的夹具）与
-# event-guest / event-listener（M4 / T7 的事件双向桥）与 fail-guest（M4 / T8 的四类失败夹具）：
+# event-guest / event-listener（M4 / T7 的事件双向桥）、fail-guest（M4 / T8 的四类失败夹具）与
+# reload-provider / reload-trap（M4 / T9 的热换新版 0.2.0 与激活失败版 0.3.0）：
 #
 #   - 默认输出根 = crates/cordis-wasm/tests/fixtures（**提交进仓库**的最小组件；cargo test --workspace
 #     在没装 wasm target、没有 guest 产物的机器上也读得到，见 crates/cordis-wasm/build.rs）；
@@ -43,7 +44,8 @@ mkdir -p "$out_root/hello" "$out_root/fail-configure" "$out_root/early-dispose" 
   "$out_root/dyn-definition" "$out_root/dyn-provider" "$out_root/dyn-consumer" \
   "$out_root/dyn-provider-alt" "$out_root/dyn-consumer-alt" "$out_root/dyn-alpha" \
   "$out_root/dyn-value-provider" "$out_root/dyn-value-consumer" \
-  "$out_root/event-guest" "$out_root/event-listener" "$out_root/fail-guest"
+  "$out_root/event-guest" "$out_root/event-listener" "$out_root/fail-guest" \
+  "$out_root/reload-provider" "$out_root/reload-trap"
 
 cp "$out_dir/hello.wasm" "$out_root/hello/hello.wasm"
 cp guest/hello/manifest.yaml "$out_root/hello/manifest.yaml"
@@ -83,6 +85,11 @@ cp guest/event_listener/manifest.yaml "$out_root/event-listener/manifest.yaml"
 # M4 / T8：四类失败的夹具（trap / 烧 fuel 与 epoch / 涨内存）。
 cp "$out_dir/fail_guest.wasm" "$out_root/fail-guest/fail_guest.wasm"
 cp guest/fail_guest/manifest.yaml "$out_root/fail-guest/manifest.yaml"
+# M4 / T9：热换的新版（greeter-provider 0.2.0）与激活失败版（greeter-provider 0.3.0，start 里 trap）。
+cp "$out_dir/reload_provider.wasm" "$out_root/reload-provider/reload_provider.wasm"
+cp guest/reload_provider/manifest.yaml "$out_root/reload-provider/manifest.yaml"
+cp "$out_dir/reload_trap.wasm" "$out_root/reload-trap/reload_trap.wasm"
+cp guest/reload_trap/manifest.yaml "$out_root/reload-trap/manifest.yaml"
 
 # examples/wasm_host 的插件目录（manifest.yaml 的 entry: hello.wasm 相对清单所在目录）。
 cp "$out_dir/hello.wasm" guest/hello/hello.wasm
@@ -93,4 +100,5 @@ ls -la "$out_root/hello" "$out_root/fail-configure" "$out_root/early-dispose" \
   "$out_root/dyn-definition" "$out_root/dyn-provider" "$out_root/dyn-consumer" \
   "$out_root/dyn-provider-alt" "$out_root/dyn-consumer-alt" "$out_root/dyn-alpha" \
   "$out_root/dyn-value-provider" "$out_root/dyn-value-consumer" \
-  "$out_root/event-guest" "$out_root/event-listener" "$out_root/fail-guest" guest/hello/hello.wasm
+  "$out_root/event-guest" "$out_root/event-listener" "$out_root/fail-guest" \
+  "$out_root/reload-provider" "$out_root/reload-trap" guest/hello/hello.wasm
