@@ -11,7 +11,7 @@ Rust 重写 **Cordis V4**（deepseek-harness 的 `vendor/` 七个包：`cordis` 
 
 - **内核**：`tokio` 单线程运行时（current_thread + LocalSet），Context / Fiber / Registry 状态 `!Send`，对齐 Cordis 在 JS 中的确定性语义。
 - **Tier 1 原生插件**：进程内 Rust crate，`Rc<dyn Any>` 类型化服务对象，零序列化；loader / timer / logger / hmr 等核心插件都在这一层。
-- **Tier 2 动态插件（里程碑 M4，2026-12-22 由可选扩展 A 升为目标，D18；实现与三条退出条件已具备、T11 资源实测待补）**：Wasm Component Model（wasmtime + WIT）—— 宿主不重编自身即可装 / 卸 / 热换第三方插件，内核零特化（移掉 `cordis-wasm` 后内核与既有测试仍绿）。
+- **Tier 2 动态插件（里程碑 M4，2026-12-22 由可选扩展 A 升为目标，D18；实现与三条退出条件已具备（2026-12-23，T10 收尾；T12 补齐 `max_instances` 上限判定与 `auto_tick` ticker 线程）、T11 资源实测与 K-2 复核材料已交、负责人签字未落（未签前按建议线，K-2 记「待签 / 未结案」））**：Wasm Component Model（wasmtime + WIT）—— 宿主不重编自身即可装 / 卸 / 热换第三方插件，内核零特化（移掉 `cordis-wasm` 后内核与既有测试仍绿）。
 
 ## 必须保留的核心能力
 
@@ -25,12 +25,12 @@ Context 树（isolate / intercept）· 依赖注入与收敛 · Fiber 生命周�
 | M1 | 内核：Context / Service / Event / Fiber / Effect + 单线程 runtime（已完成） |
 | M2 | 配置 + Loader：schema、惰性、volatile、entry 树 / group / include / patch / 热重读（已完成） |
 | M3 | 核心插件 + HMR：group / include / timer / logger-console / hmr（已完成） |
-| M4 | Wasm Component 动态插件运行时（依赖 M3；2026-12-22 升为目标，D18；**实现与三条退出条件已具备（T10 收尾）；T11 资源实测与 K-2 复核材料待补、签字未落（未签前按建议线）**：`cordis-wasm` + guest SDK + 17 行语义对拍缺项 0 + AC-09 零特化判据；退出条件与判据见 roadmap §6 / §11） |
+| M4 | Wasm Component 动态插件运行时（依赖 M3；2026-12-22 升为目标，D18；**实现与三条退出条件已具备（2026-12-23，T10 收尾；T12 补齐 `max_instances` 上限判定与 `auto_tick` ticker 线程）；T11 资源实测与 K-2 复核材料已交、负责人签字未落（未签前按建议线，K-2 记「待签 / 未结案」）**：`cordis-wasm` + guest SDK + 17 行语义对拍缺项 0 + AC-09 零特化判据；退出条件与判据见 roadmap §6 / §11） |
 | 可选 B | 插件分发与市场链路（仍是候选，不是里程碑；触发条件见 roadmap §7） |
 
 ## 文档
 
-- 路线图：[docs/roadmap.md](docs/roadmap.md)（v0.8）
+- 路线图：[docs/roadmap.md](docs/roadmap.md)（v0.10）
 - 技术方案：[docs/technical-design.md](docs/technical-design.md)（v0.4）
 - 能力账本：[docs/parity.md](docs/parity.md)（§10 = Tier 2 语义对拍账本）· 行为基线：[docs/test-baseline.md](docs/test-baseline.md)（§4.18 = M4 汇总）
 - 内核库 API 最小契约：[docs/embedding-contract.md](docs/embedding-contract.md)（v1.16）

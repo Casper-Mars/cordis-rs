@@ -247,6 +247,8 @@ workspace，**不是内核库 API**。`docs/parity.md` 的 W-15–W-17 三行本
 
 **这一节不改任何既有面**：`cordis-core` / `cordis-loader` / `cordis-plugin-hmr` / 五个插件包的签名、语义与既有断言一字不改；`wasm.reload` 码在 T2 基线已有（§2.11.1），T9 是它的第一个触发点。用例见 `crates/cordis-wasm/tests/reload.rs`（6 条集成 + 1 条单测）与 `docs/test-baseline.md` §4.17；§9.3 第 8 步的示例宿主在 `crates/cordis-runtime/examples/wasm_host.rs` 与 `crates/cordis-runtime/tests/wasm_smoke.rs`（T10 补齐）。
 
+**已知边界（热换「装回成功」的判据比 hmr 严；2026-12-23 文档对齐补记，不动实现）**：`cordis-wasm` 判「旧版本装回来了」= `EntryTree::reload_entry_with` 回来 `current.is_none() && to == EntryPhase::Active`（`crates/cordis-wasm/src/reload.rs` 的 `restore`）—— **`Disabled` / `Pending` 都不算装回成功**（装回是「旧版本继续服务」，停用 / 缺依赖都不算），按装回失败记 `restored = false` + 一条 `reload restore failed` warn（原因写 `the prior plugin did not come back (entry phase = …)`）。`cordis-plugin-hmr` 的同一处判据是 `current.is_none() && !matches!(to, EntryPhase::Failed | EntryPhase::Disabled)`（`crates/cordis-plugin-hmr/src/plugin.rs`）—— 只排 `Failed` / `Disabled`，`Pending` 算装回成功。**两处判据的分叉照旧留着**：M4 取更严的那一档，判据若收口（收进 `cordis-loader` 一处）另开卡、以 loader 为准；本条只把差异写进已知边界，**不改 `cordis-loader` / `cordis-plugin-hmr` / `cordis-wasm` 的任何判据**。口径原文见 `docs/test-baseline.md` §4.17.1 第 13 条。
+
 ## 3 v1.0 移出的条目（dsh 产品层，不在目标）
 
 | 原编号 | 原内容 | 为什么移出 | 归属 |
