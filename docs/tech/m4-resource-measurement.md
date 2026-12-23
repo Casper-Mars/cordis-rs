@@ -3,11 +3,11 @@
 - 状态：**已填数，等负责人签字**（签字处见 §7；未签之前按方案 §9.5 的**建议线**走 —— U-M4-02 的默认）
 - 作者：dev（T11，M4 拆解计划第 11 项）
 - 输入：M4 技术方案 v1.1 **§9.5**（九项测法与阈值建议）· **§11.3 的 K-2**（资源开销 Kill criteria）· **§11.1 的 A-6**（宿主体积 / 内存代价的假设）· §11.4 的 U-M4-02（阈值与「不可接受」的判定线，按默认结案、首轮实测后签字）· `docs/roadmap.md` §6（M4 目标与退出条件）· 拆解计划 T11 条目
-- 事实基线：cordis-rs `task/m4_t11_measurement`（基线 = `origin/feature/cordis-rs-2` @ `4922218b08b03436cf057f76fea9615031a5b301`）；**测量时 `crates/` 与基线逐字节一致**（本卡只新增 `scripts/` 与 docs，不改库代码、不调限额默认值、不改方案的建议线）
+- 事实基线：cordis-rs `task/m4_t11_measurement`（基线 = `origin/feature/cordis-rs-2`）。**轮 1–3** 跑在 T9 基线 `4922218b08b03436cf057f76fea9615031a5b301` 上（库代码逐字节一致；本卡只新增 `scripts/` 与 docs）；**轮 4** 跑在交付态 `4836597b43c3604c33b48179020add314a37aa8c`（合入 T10 后：库源码 `crates/*/src`、`guest/`、根 `Cargo.lock` 与 `4922218` 逐字节一致；T10 只加 tests / `examples/wasm_host.rs` / docs / CI / wiki，第 3 项的示例宿主被 T10 改过，所以轮 4 重测）。本卡不改库代码、不调限额默认值、不改方案的建议线
 - 可复跑的程序：`scripts/measure-resources.sh`（驱动，九项一次跑完）→ 第 1–3 项直接调 cargo / size / nm；第 4–9 项调独立 workspace `scripts/resource-measure`（`m4-resource-measure` 程序，配 `scripts/resource-measure/guest/` 里的两个实测用组件）
 - 本文只做三件事：**填数、对照建议线判「过 / 超」、给 K-2 首轮结论**。不改建议线、不做性能优化、不拿「合理 / 还行」替数字。
 
-## 1 环境（三次复跑都是这一份；同一张表不混两个环境）
+## 1 环境（四次复跑都是这一份；同一张表不混两个环境）
 
 | 项 | 值 |
 | --- | --- |
@@ -17,20 +17,20 @@
 | 工具链 | `rust-toolchain.toml` 的 channel = **`1.100.1`**（`rustc 1.100.1 (20ddd0171 2026-11-25)` / `cargo 1.100.1 (3acc79c0c 2026-11-05)`）；已装 target `wasm32-wasip2`（第 4–9 项的 guest 夹具用） |
 | `wasmtime` 版本 | **52.0.0**（`crates/cordis-wasm/Cargo.toml` pin `=52.0.0`）；同树 `wasmtime-internal-cranelift 52.0.0`、`cranelift-codegen 0.139.0`、`regalloc2 0.15.4`、`serde_json 1.0.157`、`wit-parser 0.264.0` |
 | profile | `release`（`cargo build --release`；根 workspace 未改 `[profile.release]`，即 `debug=0`、`strip=none`） |
-| commit | **`4922218b08b03436cf057f76fea9615031a5b301`**（= `origin/feature/cordis-rs-2`；测量时 `crates/` 与它一致） |
-| 日期 | 2026-12-23（UTC）；轮 1 = `04:51:19Z`，轮 2 = `04:53:36Z`，轮 3（最终代码状态，见 §4 末）= `05:01:49Z` |
-| 命令 | 容器内（dev 容器 `dsh-cordis-rs-dev`，worktree `/work/.worktrees/cordis-rs-m4_t11_measurement`）：`CARGO_TARGET_DIR=/target bash scripts/measure-resources.sh`（宿主侧 `docker exec -e CARGO_TARGET_DIR=/target -e CARGO_INCREMENTAL=0 -e M4_MEASURE_COMMIT=4922218b08b03436cf057f76fea9615031a5b301 -w /work/.worktrees/cordis-rs-m4_t11_measurement dsh-cordis-rs-dev bash -c "bash scripts/measure-resources.sh"`） |
+| commit | 轮 1–3：**`4922218b08b03436cf057f76fea9615031a5b301`**（T9 基线）；轮 4（交付态）：**`4836597b43c3604c33b48179020add314a37aa8c`**（合入 T10 / PR #55 的合并提交；库源码未变、`examples/wasm_host.rs` 变过，见 §4） |
+| 日期 | 2026-12-23（UTC）；轮 1 = `04:51:19Z`，轮 2 = `04:53:36Z`，轮 3（最终代码状态）= `05:01:49Z`，轮 4（合入 T10 后的交付态）= `05:06:25Z` |
+| 命令 | 容器内（dev 容器 `dsh-cordis-rs-dev`，worktree `/work/.worktrees/cordis-rs-m4_t11_measurement`）：`CARGO_TARGET_DIR=/target bash scripts/measure-resources.sh`（宿主侧 `docker exec -e CARGO_TARGET_DIR=/target -e CARGO_INCREMENTAL=0 -e M4_MEASURE_COMMIT=4922218b08b03436cf057f76fea9615031a5b301 -w /work/.worktrees/cordis-rs-m4_t11_measurement dsh-cordis-rs-dev bash -c "bash scripts/measure-resources.sh"`）；轮 4 的 `M4_MEASURE_COMMIT` 换成 `4836597b43c3604c33b48179020add314a37aa8c` |
 | lock 指纹 | 根 `Cargo.lock` = `9a471585…`；`scripts/resource-measure/Cargo.lock` = `37b75c75…`（与根本地锁逐包对齐：两边共有的外部依赖版本差集 = **空**；测量程序那侧只少了根 workspace 成员用到的 tokio / notify 等包）；`scripts/resource-measure/guest/Cargo.lock` = `7ee08b0b…` |
 
 > 口径提醒：数字只在这个 arm64 容器环境内可比（虚拟化 VM、12 vCPU）；换机器 / 换 wasmtime 版本要重跑（`env.lock_*_sha256` 与 `env.wasmtime` 行是各轮复跑同环境的凭据）。
 
-## 2 九项实测表（轮 1 / 轮 2；轮 3 的复核见 §4 末；同一环境）
+## 2 九项实测表（轮 1 / 轮 2；轮 3、轮 4 的复核见 §4 末；同一环境）
 
 | # | 测什么 | 轮 1（`04:51:19Z`） | 轮 2（`04:53:36Z`） | 建议接受线 | 建议触发复核线 | 对接受线 | 对触发复核线 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | 1 | 宿主冷构建时间增量 | **37.26 s**（对照 5.70 s、含 cordis-wasm 42.96 s，两次冷构建之差） | **37.71 s**（5.60 s / 43.31 s） | ≤ 60 s | > 180 s | **过** | 未越线 |
 | 2 | 依赖数增量 | `cargo tree -p cordis-wasm` **294 行**，`-p cordis-runtime` **73 行**，差 **+221** | 同左（294 / 73 / +221） | 只记录，不设线 | 同左 | —（不设线） | — |
-| 3 | 宿主 release 产物增量 | `hello` 1,566,912 B → `wasm_host` 18,212,592 B，差 **+16,645,680 B（15.87 MiB）** | 同左（逐字节相同） | ≤ 8 MiB | > 20 MiB | **超** | 未越线 |
+| 3 | 宿主 release 产物增量 | `hello` 1,566,912 B → `wasm_host` 18,212,592 B，差 **+16,645,680 B（15.87 MiB）** | 同左（逐字节相同）。**合入 T10 后（轮 4）**：`wasm_host` 18,506,264 B（T10 改了示例宿主），差 **+16,939,352 B（16.16 MiB）** | ≤ 8 MiB | > 20 MiB | **超** | 未越线 |
 | 4 | 组件冷编译 | p50 **74.39 ms** / p95 **76.24 ms**（组件 104,384 B；20 次） | p50 **75.03 ms** / p95 **79.17 ms** | ≤ 150 ms | > 500 ms（先看缓存） | **过** | 未越线 |
 | 5 | 实例化 + 激活 | p50 **0.045 ms** / p95 0.058 ms（20 次） | p50 **0.054 ms** / p95 0.066 ms | ≤ 5 ms | > 20 ms | **过** | 未越线 |
 | 6 | 单实例常驻内存 | **66.7 KiB / 实例**（50 实例 VmRSS 15,872 → 19,208 KiB，+3,336 KiB）；静态估算 `resources_required` = 1 memory / 17 页 = **1,088 KiB** / 2 tables | **66.7 KiB / 实例**（15,884 → 19,220 KiB，+3,336 KiB）；静态同左 | ≤ 2 MiB | > 8 MiB | **过** | 未越线 |
@@ -40,7 +40,7 @@
 
 **注 1（第 8 项 ticker 那一格）**：方案的建议线写「线程 0（`auto_tick = None`）/ 1（开 ticker）」。实测**两种模式都是 1（只有主线程、额外 0）** —— 因为 `WasmConfig.auto_tick` 目前只是配置位，**自动推进 epoch 的线程还没接上**（`crates/cordis-wasm/src/lib.rs` 头注释第 32 行：「`WasmConfig.auto_tick` 只是配置位（自动推进 epoch 的线程还没接上）」；`crates/cordis-wasm/src/host.rs` 头注释同口径）。所以这一格是「**没接线**」而不是「测出 1 线程」：按「超了就是 bug」的口径它没超（没有藏线程），但也不能读成「ticker 只花 1 条线程」。本卡**不改实现**（不属本卡范围），只如实记账、交负责人。
 
-**注 2（第 3 项超线的下一步，按 §9.5 的退路顺序）**：§9.5 的退路是「关调试信息 → 加缓存 → 降默认实例上限」。对「产物增量」这一项能落地的是第一条：本构建 `strip=none` + 无 DWARF（release 默认），可省的只有**符号表** —— `size` 量到的 `.text` 是 11,750,726 B（11.21 MiB，见 §3.2），即 `strip = true` 后仍高于 8 MiB 接受线；「加缓存」是冷编译 / 装入耗时项的事，与产物体积无关；「降实例上限」与体积无关。**本卡不改实现**；这条超线**没有越过触发复核线（20 MiB）**，按 §7 的 K-2 判据不触发 K-2，是否要求先 strip 再复测由负责人签线时定。
+**注 2（第 3 项超线的下一步，按 §9.5 的退路顺序）**：§9.5 的退路是「关调试信息 → 加缓存 → 降默认实例上限」。对「产物增量」这一项能落地的是第一条：本构建 `strip=none` + 无 DWARF（release 默认），可省的只有**符号表** —— `size` 量到的 `.text` 是 11,750,726 B（11.21 MiB；合入 T10 后轮 4 是 11,922,889 B = 11.37 MiB，data 0.29 MiB），即 `strip = true` 后仍高于 8 MiB 接受线；「加缓存」是冷编译 / 装入耗时项的事，与产物体积无关；「降实例上限」与体积无关。**本卡不改实现**；这条超线**没有越过触发复核线（20 MiB）**，按 §7 的 K-2 判据不触发 K-2，是否要求先 strip 再复测由负责人签线时定。
 
 **注 3（第 3 项的顺带观察，只记录、不动）**：`wasm_host` 那个示例里 `wast` 解析器（`wasmprinter` / `wast::core::expr::Instruction`）也进了产物 top 10 —— 因为 `cordis-wasm/Cargo.toml` 给 `wasmtime` 开了 `wat` feature（`wat` 在依赖 feature 上是叠加的，宿主一并链接）。这是现状的数字来源之一，记在这里供负责人读第 3 项时参考；**不改 Cargo.toml、不改实现**。
 
@@ -78,22 +78,22 @@ CARGO_TARGET_DIR=/target bash scripts/measure-resources.sh
 
 （`cranelift*` 不含 `wasmtime-internal-cranelift`（按名字前缀归类，它记在 `wasmtime*` 里）；两列相加 = 合计。）
 
-### 3.2 第 3 项的 top 10 符号（两次复跑逐字节相同）
+### 3.2 第 3 项的 top 10 符号（轮 1 / 轮 2 逐字节相同；轮 4 的 10 个符号字节数与名称也相同）
 
-分母 = `wasm_host` 的 `.text`（11,750,726 B）；符号名是 `nm` 输出的 rustc legacy mangling（未 demangle）。`hello` 对照的 `.text` 是 996,925 B、data 26,200 B；`wasm_host` 的 data 303,608 B。
+分母 = `wasm_host` 的 `.text`（轮 1 / 轮 2：11,750,726 B；合入 T10 后的轮 4：11,922,889 B —— 差别是 T10 改过的示例宿主自身，10 个 top 符号的字节数没变，所以百分比在轮 4 略降，见括号）；符号名是 `nm` 输出的 rustc legacy mangling（未 demangle）。`hello` 对照的 `.text` 是 996,925 B、data 26,200 B；`wasm_host` 的 data 303,608 B（轮 4：308,784 B）。
 
 | # | 字节 | 占 `.text` | 符号（原始 mangled 名） |
 | --- | --- | --- | --- |
-| 1 | 407,312 | 3.47% | `_RINvNtNtCs9qsy9gxW9eX_17cranelift_codegen4opts14generated_code20constructor_simplify…` |
-| 2 | 56,860 | 0.48% | `_RINvNtNtNtNtNtCs9qsy9gxW9eX_17cranelift_codegen3isa7aarch645lower4isle14generated_code17constructor_lower…` |
-| 3 | 39,864 | 0.34% | `_RNvMs2_Csiz1fbA5bsZa_11wasmprinterNtB5_7Printer14print_contents` |
-| 4 | 36,484 | 0.31% | `_RNCNvXsJ_NtNtCs8ub1dZLU8Im_4wast4core4exprNtB7_11InstructionNtNtBb_6parser5Parse5parse…` |
-| 5 | 34,880 | 0.30% | `_RINvNtNtCsj9469WJtZQC_27wasmtime_internal_cranelift9translate15code_translator18translate_operator…` |
-| 6 | 28,304 | 0.24% | `_RNvMs2_NtNtNtCs9qsy9gxW9eX_17cranelift_codegen3isa7aarch644inst…MInst16print_with_state` |
-| 7 | 28,200 | 0.24% | `_RNvMs3_NtCs9qsy9gxW9eX_17cranelift_codegen6egraphNtB5_10EgraphPass3run` |
-| 8 | 27,088 | 0.23% | `_RNvMNtCsoofO3q0Vw4_9regalloc23ion…3run` |
-| 9 | 25,812 | 0.22% | `_RINvXNvNtCs8yrkN7e1FMR_16wasmtime_environ8tunables…OperatorCost…Serialize…` |
-| 10 | 24,716 | 0.21% | `_RNvMs0_NtCs6wxgTa90KMz_6object5writeNtB5_6Object4emit` |
+| 1 | 407,312 | 3.47%（轮 4：3.42%） | `_RINvNtNtCs9qsy9gxW9eX_17cranelift_codegen4opts14generated_code20constructor_simplify…` |
+| 2 | 56,860 | 0.48%（轮 4：0.48%） | `_RINvNtNtNtNtNtCs9qsy9gxW9eX_17cranelift_codegen3isa7aarch645lower4isle14generated_code17constructor_lower…` |
+| 3 | 39,864 | 0.34%（轮 4：0.33%） | `_RNvMs2_Csiz1fbA5bsZa_11wasmprinterNtB5_7Printer14print_contents` |
+| 4 | 36,484 | 0.31%（轮 4：0.31%） | `_RNCNvXsJ_NtNtCs8ub1dZLU8Im_4wast4core4exprNtB7_11InstructionNtNtBb_6parser5Parse5parse…` |
+| 5 | 34,880 | 0.30%（轮 4：0.29%） | `_RINvNtNtCsj9469WJtZQC_27wasmtime_internal_cranelift9translate15code_translator18translate_operator…` |
+| 6 | 28,304 | 0.24%（轮 4：0.24%） | `_RNvMs2_NtNtNtCs9qsy9gxW9eX_17cranelift_codegen3isa7aarch644inst…MInst16print_with_state` |
+| 7 | 28,200 | 0.24%（轮 4：0.24%） | `_RNvMs3_NtCs9qsy9gxW9eX_17cranelift_codegen6egraphNtB5_10EgraphPass3run` |
+| 8 | 27,088 | 0.23%（轮 4：0.23%） | `_RNvMNtCsoofO3q0Vw4_9regalloc23ion…3run` |
+| 9 | 25,812 | 0.22%（轮 4：0.22%） | `_RINvXNvNtCs8yrkN7e1FMR_16wasmtime_environ8tunables…OperatorCost…Serialize…` |
+| 10 | 24,716 | 0.21%（轮 4：0.21%） | `_RNvMs0_NtCs6wxgTa90KMz_6object5writeNtB5_6Object4emit` |
 
 （表里过长的符号名截断成「前缀…」；完整原始名在驱动输出的 `item3.top_symbol_*=` 行里，两次复跑 `diff` 为空。单个最大符号只占 `.text` 的 3.47%，top 10 合计 ≈ 6.0% —— 体积是「很多小函数」而不是一两个巨物。）
 
@@ -113,7 +113,9 @@ CARGO_TARGET_DIR=/target bash scripts/measure-resources.sh
 
 **轮 3（最终代码状态，`05:01:49Z`；清掉一个无副作用的语句后重跑，用于确认「提交里的程序 = 产出数字的程序」）**：item1 增量 38.11 s（对照 5.63 s / 含 cordis-wasm 43.74 s，timings 合计 78.51 s）、item2 294 / 73 / +221、item3 字节与 top 符号逐字节相同、item4 p50 74.46 ms / p95 76.84 ms、item5 p50 0.045 ms / p95 0.056 ms、item6 66.7 KiB/实例、item7 p50 0.250 µs / p99 0.291 µs、item8 线程 1/1 与 CPU 0.0 ms / 0.0 ms、item9 类型化 p50 0.500 / p99 0.542 µs、动态桥 p50 0.667 / p99 0.750 µs（比值 1.33× / 1.38×）—— 与前两轮同量级、无一项跨线。
 
-结论：三次复跑的差异都在**可解释范围**（时间类 ±1–3%、微秒类绝对差 < 50 ns 到几十 µs 量级、字节类 / 计数类 / 线程类为 0），没有一项因复跑跨越建议线。
+**轮 4（合入 T10 / PR #55 后的交付态 `4836597b43c3604c33b48179020add314a37aa8c`，`05:06:25Z`）**：item1 增量 37.86 s（对照 5.70 s / 含 cordis-wasm 43.56 s，timings 合计 75.85 s）、item2 294 / 73 / +221、**item3 变成 +16,939,352 B（16.16 MiB）** —— 唯一有变化的一项是第 3 项：T10 改过 `crates/cordis-runtime/examples/wasm_host.rs`（示例宿主补完 §9.3 的九步），`wasm_host` 从 18,212,592 B 变 18,506,264 B（+285.0 KiB），`hello` 不变（1,566,912 B）；库源码 / `guest/` / 根 `Cargo.lock` 都没变，所以其余八项与轮 1–3 同量级：item4 p50 74.53 ms / p95 80.97 ms、item5 p50 0.045 / p95 0.056 ms、item6 66.7 KiB/实例、item7 p50 0.208 / p99 0.250 µs、item8 线程 1/1 与 CPU 0.0 / 0.0 ms、item9 类型化 p50 0.458 / p99 0.500 µs、动态桥 p50 0.666 / p99 0.875 µs（比值 1.45× / 1.75×）。**第 3 项仍超建议接受线（16.16 MiB > 8 MiB）且仍低于触发复核线（20 MiB）**，下一步同 §2 注 2 —— 交付态按 16.16 MiB 记。
+
+结论：四次复跑的差异都在**可解释范围**（时间类 ±1–3%、微秒类绝对差 < 50 ns 到几十 µs 量级、字节类 / 计数类 / 线程类为 0，第 3 项的 +0.29 MiB 是 T10 改示例宿主造成的，已对账），没有一项因复跑跨越建议线。
 
 ## 5 九项与方案 §9.5 测法的对应与偏差（诚实记账）
 
@@ -145,10 +147,10 @@ CARGO_TARGET_DIR=/target bash scripts/measure-resources.sh
 **本表的数字事实**（§2，两次复跑一致）：
 
 1. **没有任一项越过「建议触发复核线」**：九项里最靠近线的第 1 项（37.3–37.7 s vs > 180 s）、第 4 项（74–75 ms vs > 500 ms）、第 9 项动态桥 p99（0.83–0.88 µs vs > 1 ms）都离触发线有数量级余量。
-2. **有一项越过「建议接受线」**：**第 3 项 宿主 release 产物增量 = +15.87 MiB**（> 8 MiB 接受线，< 20 MiB 触发复核线）。下一步按 §9.5 的退路顺序写死在 §2 注 2：先关调试信息（本构建已无 DWARF；剩下可省的只有符号表，`.text` 11.21 MiB 说明 strip 后仍高于 8 MiB）→ 加缓存（与体积无关）→ 降实例上限（与体积无关）。**本卡不改实现、不改限额、不改方案的建议线。**
+2. **有一项越过「建议接受线」**：**第 3 项 宿主 release 产物增量 = +15.87 MiB（T9 基线）/ +16.16 MiB（合入 T10 的交付态）**（> 8 MiB 接受线，< 20 MiB 触发复核线）。下一步按 §9.5 的退路顺序写死在 §2 注 2：先关调试信息（本构建已无 DWARF；剩下可省的只有符号表，`.text` 11.21 / 11.37 MiB 说明 strip 后仍高于 8 MiB）→ 加缓存（与体积无关）→ 降实例上限（与体积无关）。**本卡不改实现、不改限额、不改方案的建议线。**
 3. 其余八项都在建议接受线内（第 2 项只记录不设线；第 8 项的 ticker 线程格是「未接线」见 §2 注 1）。
 
-**结论（按建议线，未签之前按它走 —— U-M4-02 的默认）：** **K-2 首轮复核 = 未触发（可接受）**。理由：九项未越触发复核线，唯一超接受线的第 3 项仍有 4.1 MiB 余量到触发线，且它的超线来源（符号表 + `wat` 解析器入产物）与「宿主带一个 wasm 运行时」的量级判断（方案说 20 MiB 是「光为了动态插件就要多带一个运行时」）不在同一档。**本结论不替代负责人签字**：负责人若不采纳建议线（更严 / 更松），以签字为准。
+**结论（按建议线，未签之前按它走 —— U-M4-02 的默认）：** **K-2 首轮复核 = 未触发（可接受）**。理由：九项未越触发复核线，唯一超接受线的第 3 项仍有 3.8 MiB 余量到触发线（按交付态 16.16 MiB 算；T9 基线 15.87 MiB 时是 4.1 MiB），且它的超线来源（符号表 + `wat` 解析器入产物）与「宿主带一个 wasm 运行时」的量级判断（方案说 20 MiB 是「光为了动态插件就要多带一个运行时」）不在同一档。**本结论不替代负责人签字**：负责人若不采纳建议线（更严 / 更松），以签字为准。
 
 **签字栏（留白，等负责人）**
 
@@ -159,9 +161,18 @@ CARGO_TARGET_DIR=/target bash scripts/measure-resources.sh
 | 本轮 K-2 结论 | 可接受（未触发） / 触发复核 | __________ ／ __________ |
 | 对第 3 项超线的处置 | 按 §2 注 2 的下一步即可 / 要求先 strip 或加缓存再复测 / 其它：______ | __________ ／ __________ |
 | 对第 8 项 ticker 线程未接线的处置 | 记账、不属本卡 / 另立工单 | __________ ／ __________ |
+| `max_instances` 阈值（默认 64，池级上限） | 接受 64 / 改成 ______ / 另定 | __________ ／ __________ |
+| `MAX_EVENT_DRAIN` 阈值（64，池级上限） | 接受 64 / 改成 ______ / 另定 | __________ ／ __________ |
+
+### 7.1 随表交负责人的两条池级上限（T10 留给 T11 + 负责人，事实源见 `docs/test-baseline.md` §4.16.1）
+
+| 阈值 | 现状（未签之前的值，本卡不调） | 本次实测里能对上的数据 | 请负责人签 |
+| --- | --- | --- | --- |
+| `WasmLimits.max_instances`（池级上限，默认 **64**） | `crates/cordis-wasm/src/limits.rs` 的 `DEFAULT_MAX_INSTANCES = 64`；「上限本身仍没做判定（阈值归 T11 + 负责人）」（test-baseline §4.16.1）；它同时是「一个宿主同时活着的实例数」的池级保护（失败实例延到 `Store` 释放才放位，§4.16.1） | 第 6 项：50 个空插件实例、`max_instances` 用默认 64，每实例 **66.7 KiB** 常驻（50 个共 +3,336 KiB；按这个量级 64 个满额 ≈ 4.2 MiB 常驻，仅作量级参考，不是线性外推承诺）；未发现有实例数相关的问题 | 接受 64 / 改成 ______ / 另定 |
+| `MAX_EVENT_DRAIN`（池级上限，**64**，crate 根导出） | 64 保持不变、不新增 `wasm.*` 码（T7 / T8 口径，test-baseline §4.14.2 ④；「阈值与复核归 T11 + 负责人」）：一次最外层 drain 最多投 64 条、待投队列最长 64 条 | **不属于 §9.5 的九项** → 本次**未测**（不编数字）；它是事件排队 / drain 的防失控上限，与第 8 项的空闲开销不是同一件事 | 接受 64 / 改成 ______ / 另定 |
 
 > 未签字之前：按 §9.5 的建议线走（U-M4-02 的默认）；本表只是 K-2 的首轮材料，**不等于 M4 完成**（M4 的状态口径以 `docs/roadmap.md` §6 与负责人签字为准；本卡不改那个口径）。
 
 ## 8 修订记录
 
-- **v1.0（2026-12-23，T11）**：首轮九项填表（两轮：轮 1 `04:51:19Z`、轮 2 `04:53:36Z`；另加一轮最终代码状态的复核轮 3 `05:01:49Z`，见 §4 末）+ K-2 首轮复核一页（结论 = 未触发（可接受），待签字）；新增可复跑驱动 `scripts/measure-resources.sh`、第 4–9 项程序 `scripts/resource-measure/` 与实测用 guest 组件 `scripts/resource-measure/guest/`；同步 `docs/roadmap.md` §11 一行与 `docs/test-baseline.md` §4.18 的交叉引用。
+- **v1.0（2026-12-23，T11）**：首轮九项填表（轮 1 `04:51:19Z`、轮 2 `04:53:36Z`；轮 3 = 最终代码状态 `05:01:49Z`；轮 4 = 合入 T10 / PR #55 后的交付态 `4836597b`、`05:06:25Z`，第 3 项按交付态记 16.16 MiB，见 §4）+ K-2 首轮复核一页（结论 = 未触发（可接受），待签字）+ §7.1 两条池级上限随表交负责人；新增可复跑驱动 `scripts/measure-resources.sh`、第 4–9 项程序 `scripts/resource-measure/` 与实测用 guest 组件 `scripts/resource-measure/guest/`；同步 `docs/roadmap.md` §6 / §7 / §11 / §12（v0.9 补记一条，不改 M4 口径）与 `docs/test-baseline.md` §4.19 的交叉引用。
