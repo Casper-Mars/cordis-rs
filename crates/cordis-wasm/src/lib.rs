@@ -20,6 +20,7 @@
 //! | 事件双向桥（§8.3 / W-06–W-09，T7） | [`HostEvent`] / [`HostPayload`] / [`EventPayload`] / `bind_event!`（事件表一行 = 事件名 + 变体分支 + 载荷双向转换）/ [`Contract::event_by_variant`]；`events-in::emit` 与 `on-events::on-event` 的绑定在适配器 |
 //! | 契约版本常量（§6.5） | [`CONTRACT_VERSION`]（`0.1.0`，与 `cordis:plugin@0.1.0` 同升） |
 //! | 四类失败与限额触发（§8.5 / §8.8 / W-M4-06 / W-M4-07，T8） | 故障位 + `fiber.restart()`（`apply` 一进来先看故障位、返回那条错 → fiber `Failed`）；账本 `calls` / `traps` / `fuel_used` / `memory_bytes` 记真；`live_count` **按「`Store` 还在不在」**算占位（延后失败的实例仍占位，`Store` 丢了才放）；卸载残留 0（service / event hook / timer / effect） |
+//! | 热换与回滚（§8.6 / AC-08 / W-M4-08a · b，T9） | `reload` 模块的 [`reload_entry_with_rollback`]（复用 loader 的 `reload_entry` / `reload_entry_with` / `current_factory`，不新造 swap）+ [`ReloadReport`]；`wasm.reload`（根因码 + `restored=`）与 §10.2 的「热换」日志一行 |
 //!
 //! WIT 契约包 `cordis:plugin@0.1.0` 落在 `crates/cordis-wasm/wit/cordis-plugin.wit`（§7.1 的形状：
 //! 五个接口 `logs` / `timers` / `effects` / `events-in` / `event-types` 给插件、三个接口
@@ -27,8 +28,8 @@
 //!
 //! ## 没落的（后续卡）
 //!
-//! - 热换与回滚在 T9；不授 WASI、不引第二个后端；
-//! - `WasmConfig.auto_tick` 只是配置位（自动推进 epoch 的线程随适配器接上）。
+//! - 不授 WASI、不引第二个后端（热换与回滚 T9 已落：见 [`reload_entry_with_rollback`]）；
+//! - `WasmConfig.auto_tick` 只是配置位（自动推进 epoch 的线程还没接上）。
 //!
 //! ## 边界（每条都能查）
 //!
@@ -49,7 +50,11 @@
 //! `wasm.interface_missing`、`wasm.capability_denied`、`wasm.interface_unsupported`（[`validate`]）、
 //! `wasm.interface_missing` / `wasm.interface_mismatch`（类型化服务 import 的绑定 / 反向 downcast，T5；
 //! 动态桥的句柄 downcast 与激活期结构比对，T6）、
-//! `wasm.limit_memory` / `wasm.limit_fuel` / `wasm.limit_time` / `wasm.trap`（[`classify`]）。
+//! `wasm.limit_memory` / `wasm.limit_fuel` / `wasm.limit_time` / `wasm.trap`（[`classify`]、T8 的运行期故障）、
+//! `wasm.reload`（[`reload_entry_with_rollback`]：热换时新版本激活失败，消息带根因码与 `restored=`）。
+//!
+//! 失败的「可见」分两处（§10.3）：fiber 的 `fiber.error()`（内核面）与账本 `InstanceSnapshot.error`
+//! + `wasm` 日志（后端面）；热换的失败另在 [`ReloadReport::error`] 里（`wasm.reload`）。
 //!
 //! 故障四类的**落点**（T8）：运行期 trap / 超限 → 故障位 + 账本 `Failed` + `fiber.restart()` → fiber
 //! `Failed`（`fiber.error()` 就是那条错，走内核自己的失败路径，不加内核 API、不改内核语义）；
@@ -95,6 +100,7 @@ mod host_plugin;
 mod limits;
 mod manifest;
 mod registry;
+mod reload;
 mod resolver;
 mod service;
 mod timer;
@@ -124,6 +130,7 @@ pub use limits::{
 };
 pub use manifest::{Manifest, MANIFEST_FILE, MANIFEST_FORMAT_VERSION, RUNTIME_WASM_COMPONENT};
 pub use registry::{InstanceId, InstancePhase, InstanceSnapshot, WasmRegistry};
+pub use reload::{reload_entry_with_rollback, ReloadReport};
 pub use resolver::WasmResolver;
 #[doc(hidden)]
 pub use service::__service_proxy;

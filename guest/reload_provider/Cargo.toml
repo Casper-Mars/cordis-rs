@@ -1,0 +1,15 @@
+[package]
+name = "reload_provider"
+description = "M4 / T9 的热换夹具（greeter-provider 的新版 0.2.0）：export cordis:plugin-services/greeter@0.1.0，greet 的回应带版本标记"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+cordis-plugin-sdk = { path = "../cordis-plugin-sdk" }
+
+[build-dependencies]
+cordis-plugin-sdk = { path = "../cordis-plugin-sdk" }

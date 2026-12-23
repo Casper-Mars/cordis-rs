@@ -1,0 +1,15 @@
+[package]
+name = "reload_trap"
+description = "M4 / T9 的热换失败夹具（greeter-provider 的 start 里 trap 版本 0.3.0）：激活期 wasm.trap"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+cordis-plugin-sdk = { path = "../cordis-plugin-sdk" }
+
+[build-dependencies]
+cordis-plugin-sdk = { path = "../cordis-plugin-sdk" }
