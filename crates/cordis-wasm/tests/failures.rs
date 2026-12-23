@@ -90,6 +90,18 @@ const PROVIDER_WASM: &[u8] = include_bytes!(concat!(
     "/greeter-provider/greeter_provider.wasm"
 ));
 
+/// `guest/timer_guest`（import `cordis:plugin/timers@0.1.0`）：契约里没注入 `TimerPort` 时它在
+/// `instantiate` 之前就被 `check_unbound_imports` 拒成 `wasm.interface_missing` —— 「激活期在建 `Store` 之前
+/// 就失败」那条路的现成夹具（第 3 轮评审 major）。
+const TIMER_GUEST_MANIFEST: &str = include_str!(concat!(
+    env!("CORDIS_WASM_FIXTURE_PATH"),
+    "/timer-guest/manifest.yaml"
+));
+const TIMER_GUEST_WASM: &[u8] = include_bytes!(concat!(
+    env!("CORDIS_WASM_FIXTURE_PATH"),
+    "/timer-guest/timer_guest.wasm"
+));
+
 /// `guest/greeter_consumer`（import 同一个服务接口：缺接口负例）。
 const CONSUMER_MANIFEST: &str = include_str!(concat!(
     env!("CORDIS_WASM_FIXTURE_PATH"),
@@ -209,6 +221,22 @@ impl Harness {
 
     /// 按需裁契约：`with_events` = 事件表带不带示例事件；`with_greeter` = 绑定表带不带 greeter。
     fn build(config: WasmConfig, with_events: bool, with_greeter: bool) -> Self {
+        Self::build_with(config, with_events, with_greeter, true)
+    }
+
+    /// 契约里**不带 `TimerPort`**（第 3 轮评审 major 的复现现场）：import `timers` 的组件会在
+    /// `check_unbound_imports` 被拒成 `wasm.interface_missing` —— 那一步在 `build_store` 之前，
+    /// 槽里根本没有 `Store`。
+    fn without_timer_port() -> Self {
+        Self::build_with(WasmConfig::default(), true, true, false)
+    }
+
+    fn build_with(
+        config: WasmConfig,
+        with_events: bool,
+        with_greeter: bool,
+        with_timer_port: bool,
+    ) -> Self {
         let sink = RecordingSink::new();
         let root = Context::root();
         root.install_log_sink(sink.clone());
@@ -224,7 +252,10 @@ impl Harness {
         let service = root.get(&TIMER_KEY).expect("the timer service is provided");
         let port = Rc::new(TimerServicePort::new(service.clone()));
 
-        let mut builder = Contract::builder().timer(Rc::clone(&port) as Rc<dyn TimerPort>);
+        let mut builder = Contract::builder();
+        if with_timer_port {
+            builder = builder.timer(Rc::clone(&port) as Rc<dyn TimerPort>);
+        }
         if with_events {
             builder = builder.event(HELLO_PING).event(HELLO_PONG);
         }
@@ -1250,4 +1281,134 @@ fn w_m4_06_a_fault_during_a_native_dependents_apply_is_deferred_logged_and_lands
         "可运行点那一次落地了，不再追加 deferred"
     );
     assert_eq!(applies.get(), 1, "原生插件没有被莫名其妙地重跑 apply");
+}
+
+/// 第 3 轮评审 major：**激活期在建 `Store` 之前就失败**的条目也要把占位放掉（`live_count` 按「`Store` 还在不在」算，
+/// 不能永久把一条从未建过 `Store` 的死条目算成占位 —— `max_instances` 按 `live_count` 卡上限时会白吃名额）。
+///
+/// 两条复现路都在 `build_store` / `linker.instantiate` 之前或那一带失败、且账本相位按 T4 契约停 `Failed`
+/// 不转 `Disposed`：
+/// - ① `check_unbound_imports`：`timer_guest` import 了 `timers`，而契约里没有 `TimerPort` →
+///   `wasm.interface_missing`（槽里根本没有 `Store`）；
+/// - ② `linker.instantiate`：`memory_bytes` 给小（1 KiB）→ limiter 在实例化期就拒 → `wasm.limit_memory`。
+///
+/// 修前（`drop_store` 里 `if dropped { release_store }`）：这两条的 `dropped` 都是 `false` → `release_store` 不调
+/// → 死条目的 `store_live` 永远为真 → 下面两条 `live_count() == 0` 都会读到 1。
+#[test]
+fn w_m4_06_an_activation_failure_before_the_store_exists_does_not_keep_occupying() {
+    // ① `check_unbound_imports` 在 `build_store` 之前拒（契约里没有 `TimerPort`）。
+    let harness = Harness::without_timer_port();
+    let factory = harness
+        .load(
+            "timer-guest",
+            TIMER_GUEST_MANIFEST,
+            "timer_guest.wasm",
+            TIMER_GUEST_WASM,
+        )
+        .expect("`resolve` 只查 import / 清单，能过");
+    let fiber = harness.spawn(&factory, Value::Null);
+    assert_eq!(fiber.state(), FiberState::Failed);
+    let error = fiber.error().expect("fiber.error() 要可读");
+    assert_eq!(error.code, ErrorCode::WasmInterfaceMissing);
+    assert!(
+        error.message.contains("timer-guest") && error.message.contains("TimerPort"),
+        "消息指出插件与缺的是 `TimerPort`：{}",
+        error.message
+    );
+    assert_eq!(
+        harness
+            .host
+            .registry()
+            .find("timer-guest")
+            .map(|entry| entry.phase),
+        Some(InstancePhase::Failed),
+        "账本按 T4 契约停 Failed（不转 Disposed）"
+    );
+    assert_eq!(
+        harness.host.registry().live_count(),
+        0,
+        "建 Store 之前就失败：这条一个 Store 都没有，不该占位"
+    );
+
+    // ② `linker.instantiate` 期 limiter 拒绝（`memory_bytes = 1 KiB` 装不下组件的初始内存）。
+    let harness = Harness::new(WasmConfig {
+        limits: WasmLimits {
+            memory_bytes: 1024,
+            ..WasmLimits::default()
+        },
+        ..WasmConfig::default()
+    });
+    let fiber = harness.spawn(&harness.load_fail_guest(), Value::Null);
+    assert_eq!(fiber.state(), FiberState::Failed);
+    let error = fiber.error().expect("fiber.error() 要可读");
+    assert!(
+        matches!(error.code, ErrorCode::WasmLimitMemory | ErrorCode::WasmTrap),
+        "实例化期失败（限额或 trap），实际 {}",
+        error.code.as_str()
+    );
+    assert_eq!(
+        harness.host.registry().live_count(),
+        0,
+        "实例化期就失败：Store 从没进过槽，不该占位"
+    );
+
+    // 正面对照：装得起来的实例照旧占位、卸掉之后放掉。
+    let harness = Harness::new(WasmConfig::default());
+    let fiber = harness.spawn_active(&harness.load_fail_guest(), Value::Null);
+    assert_eq!(harness.host.registry().live_count(), 1, "活着的实例占位");
+    dispose(&fiber);
+    assert_eq!(harness.host.registry().live_count(), 0, "卸掉之后放掉占位");
+}
+
+/// 第 3 轮评审 minor 4：`greeter_provider` 的配置形状校验要有负向用例 —— 多带一个字段的配置要在 `configure`
+/// 里被拒（宿主落 `config.invalid`），不能像 T8 第一版那样「`trap` 一开就整段跳过解析」。
+#[test]
+fn w_m4_06_a_malformed_guest_config_is_reported_as_config_invalid() {
+    let harness = Harness::new(WasmConfig::default());
+    let factory = harness.load_provider();
+    let failed = harness.spawn(&factory, serde_json::json!({ "trap": true, "bogus": 1 }));
+    assert_eq!(
+        failed.state(),
+        FiberState::Failed,
+        "多带字段的配置要拒（error: {:?}）",
+        failed.error()
+    );
+    let error = failed.error().expect("fiber.error() 要可读");
+    assert_eq!(
+        error.code,
+        ErrorCode::ConfigInvalid,
+        "配置非法走 config.invalid"
+    );
+    assert_eq!(error.code.as_str(), "config.invalid");
+    assert!(
+        error.message.contains("greeter-provider") && error.message.contains("unexpected config"),
+        "消息带插件名与 guest 给的期望形状：{}",
+        error.message
+    );
+    assert_eq!(
+        harness
+            .host
+            .registry()
+            .find("greeter-provider")
+            .map(|entry| entry.phase),
+        Some(InstancePhase::Failed)
+    );
+    assert_eq!(
+        harness.host.registry().live_count(),
+        0,
+        "激活期失败（建 Store 之前就拒？至少 Store 已丢）不占位"
+    );
+
+    // 正面对照：`{"trap": false}` 是合法形状，照常激活（并且不会 trap）。
+    let harness = Harness::new(WasmConfig::default());
+    let provider = harness.spawn_active(
+        &harness.load_provider(),
+        serde_json::json!({ "trap": false }),
+    );
+    assert_eq!(
+        harness.native_proxy().greet("ok".to_string()),
+        Ok("hello ok".to_string()),
+        "trap: false 时 greet 照常"
+    );
+    dispose(&provider);
 }

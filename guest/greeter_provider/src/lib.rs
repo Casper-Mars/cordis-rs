@@ -20,15 +20,22 @@ thread_local! {
     static TRAP: Cell<bool> = const { Cell::new(false) };
 }
 
-/// 配置形状（评审 minor 3）：只有 `null` / `{}` / `{"trap": true|false}` 三种形状合法；`trap` 是**正式
-/// 配置字段**，别的形状（例如 `{"trap":true,"bogus":1}`）在 `configure` 里拒 —— 宿主把它判成
-/// `config.invalid`，消息给出期望的形状。
+/// 配置形状（评审 minor 3 / 第 3 轮 minor 4）：**只认这三种字面形状** ——
+/// `null`、空对象 `{}`、`{"trap": true}` / `{"trap": false}`（键值对之间、冒号两边的**任何空白**
+/// （空格 / 制表符 / 换行）都先被剔掉再比，所以换行写法的同一份 JSON 也认）；别的形状（例如
+/// `{"trap":true,"bogus":1}`、`{"trap":"yes"}`、`[]`）一律在 `configure` 里回 `Err` —— 宿主把它判成
+/// `config.invalid`，消息给出期望的形状（负向用例见 `crates/cordis-wasm/tests/failures.rs` 的
+/// `w_m4_06_a_malformed_guest_config_is_reported_as_config_invalid`）。
 ///
 /// 为什么不用 `Config::parse::<()>()` 一把梭：那一把会把 `{"trap":true}` 也拒掉（它不是 unit），
-/// 所以 T8 第一版把解析跳过了 —— 评审指出那样 `{"trap":true,"bogus":1}` 也照过。这里按形状逐条认。
+/// 所以 T8 第一版把解析跳过了 —— 评审指出那样 `{"trap":true,"bogus":1}` 也照过。这里按形状逐条认；
+/// 之所以是「剔空白后比字面」而不是真解析 JSON：本夹具不依赖 serde 派生（只依赖 `cordis-plugin-sdk`，
+/// 与 `timer_guest` / `dyn_provider` 同一个写法），形状只有这几种，认字面够用且可读。
 fn read_config(config: &Config) -> Result<bool, String> {
     let raw = config.raw().trim();
-    let flat = raw.replace(' ', "");
+    // 空格 / 制表符 / 换行都剔掉：宿主把 entry 的配置值序列化进来，正常是紧凑 JSON，但手写测试
+    // 或多行写法也不该被误拒。
+    let flat: String = raw.chars().filter(|ch| !ch.is_whitespace()).collect();
     match flat.as_str() {
         "null" | "{}" => Ok(false),
         "{\"trap\":true}" => Ok(true),

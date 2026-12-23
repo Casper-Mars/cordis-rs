@@ -1121,9 +1121,22 @@ struct PendingRestart {
 /// - `GUEST_DEPTH == 0`：没有别的实例的 guest 调用在栈上（那可能是从一轮转移里发出来的，例如
 ///   消费方在它自己的 `start` 里调提供方）。
 ///
-/// 两条都满足 = 我们这条调用栈上没有转移的迹象 → 驱动。**原生**插件的 `apply`（在它里面调 wasm
-/// 服务）我们看不见：那一路会被驱动一次、在预算内不收敛，由 [InstanceSlot::schedule_restart] 记一条
-/// error 并挂回延后队列（[pump_pending_restarts] 下次再推），不会把 fiber 卡死。
+/// 两条都满足 = 我们这条调用栈上没有转移的迹象 → 驱动。
+///
+/// **判据的适用范围（第 3 轮评审 minor 3 写准）**：它只看得见「本 crate 的 `apply` 在栈上」与「别的实例的
+/// guest 调用在栈上」这两种迹象。**任何别的 fiber 的一轮转移在飞、而它既不是本 crate 的 `apply` 也不是
+/// 一次 guest 调用时，这条判据看不见** —— 已知三类：
+///
+/// 1. **原生插件**的 `apply`（在它里面调 wasm 服务）；
+/// 2. **原生插件**的 unload（它卸载时调 wasm 服务 / 事件）；
+/// 3. **本 crate 自己的卸载期**：`wasm:stop` 的 disposer 与 `run-effect`（那两个入口是 `EntryMode::Teardown`，
+///    进出 guest 前后两个深度都是 0，而驱动它们的那一轮卸载正握着 driver）—— 所以 `call()` 对 `Teardown` 的
+///    进出一律**不 pump**（见那里的注释）。
+///
+/// 前两类落到同一条兜底：会被驱动一次、在预算内不收敛，由 [InstanceSlot::schedule_restart] /
+/// [drive_or_warn] 记一条 `restart=deferred` 的 error 并挂回延后队列（[pump_pending_restarts] 下次再推），
+/// 不会把 fiber 卡死、也不会把 effect 泄漏掉（`run_unload` 是**先**等依赖方、**后**取 effect，停在那一步时
+/// 一个 effect 都还没被拿走）。
 fn transitions_quiescent() -> bool {
     GUEST_DEPTH.with(Cell::get) == 0 && APPLY_DEPTH.with(Cell::get) == 0
 }
@@ -1412,11 +1425,15 @@ impl InstanceSlot {
             None => false,
         };
         inner.instance = None;
-        if dropped {
-            // 占位放掉（§6.2 / §10.3 的 `live_count`）：**按「Store 还在不在」算**，不按相位算 ——
-            // 延后失败的实例（账本已 `Failed` 但 `Store` 还在槽里）仍然占位。
-            self.registry.release_store(self.id);
-        }
+        // 占位放掉（§6.2 / §10.3 的 `live_count`）：**无条件**放，不看这一槽里有没有取到 `Store` ——
+        // 第 3 轮评审 major 的修法。这个 disposer 跑过 = 这条实例的 `Store` 生命期结束了；而 `spawn` 一调
+        // 就把 `store_live` 置上了，可**激活期在建 `Store` 之前就失败**的那几条路（`check_unbound_imports` /
+        // `build_store` / `linker.instantiate` / `slot.install`）槽里根本没有 `Store` 可取（`dropped == false`），
+        // 那时 `take` 不到就会漏放 —— 账本相位又按 T4 契约停 `Failed` 不转 `Disposed`，那条死条目
+        // 的 `store_live` 就永远为真（`max_instances` 按 `live_count` 卡上限时白吃一个名额）。
+        // 早退失败放的这一下是幂等的，延后失败的实例（账本已 `Failed` 但 `Store` 还在槽里）也不会被
+        // 误放 —— 那时这个 disposer 还没跑。
+        self.registry.release_store(self.id);
         dropped
     }
 
@@ -1455,8 +1472,9 @@ impl InstanceSlot {
         f: impl FnOnce(&mut Store<HostState>, Instance) -> Result<R, CordisError>,
     ) -> Result<R, CordisError> {
         let teardown = mode == EntryMode::Teardown;
-        // 下一个可运行点（§8.5 第 4 步）：进 guest 之前先把延后的 restart 推一次（只在确认没有转移在飞时动手）。
-        if transitions_quiescent() {
+        // 下一个可运行点（§8.5 第 4 步）：进 guest 之前先把延后的 restart 推一次（只在确认没有转移在飞时
+        // 动手）。`Teardown` 的入口不 pump：那一段调用栈在一轮卸载里（判据看不到那一轮）。
+        if mode != EntryMode::Teardown && transitions_quiescent() {
             pump_pending_restarts();
         }
         let (mut store, instance) = {
@@ -1541,14 +1559,17 @@ impl InstanceSlot {
         }
         // 第 4 步：把故障落到 fiber（`restart()`）。只有第一次故障做一次；激活期的错原样回给 `apply`
         // （内核的失败路径），卸载期的错只记日志（§8.8 的清理回调一行）。
+        let mut attempted = false;
         if faulted {
             if let Some(error) = fault {
-                self.schedule_restart(error);
+                attempted = self.schedule_restart(error);
             }
         }
         // 离开这次 guest 调用 = 一个可运行点（嵌套在别处 guest 调用栈上的故障到这里就落地了：
         // 例如宿主 → guest A → A 的 `events-in::emit` → guest B 的 `on-event` trap）。
-        if transitions_quiescent() {
+        // **本次已经对这条故障尝试过驱动就跳过**（minor 2：不然同一次故障被驱动两遍）；`Teardown` 的进出
+        // 也不 pump —— 那一段调用栈本身就在一轮卸载里（判据看不到那一轮，见 [transitions_quiescent]）。
+        if !attempted && mode != EntryMode::Teardown && transitions_quiescent() {
             pump_pending_restarts();
         }
         outcome
@@ -1607,7 +1628,11 @@ impl InstanceSlot {
     /// （[pump_pending_restarts]）。**驱动没在预算内收敛时也不静默丢**：记一条 `restart=deferred` 的
     /// error，并把这次 restart 挂回延后队列（典型是原生插件的 `apply` 里调 wasm 服务 —— 那一轮
     /// 转移在 cordis-wasm 里观察不到）。口径记在 `docs/test-baseline.md` §4.16.1 第 2 条。
-    fn schedule_restart(&self, error: &CordisError) {
+    /// 返回值：**本次是不是已经尝试驱动过**（`true` = 驱动过，不论成败）—— `call()` 的收尾靠它跳过
+    /// 紧接着的那次 `pump_pending_restarts`，免得同一次故障被驱动两遍（第 3 轮评审 minor 2：以前
+    /// `schedule_restart` 先白 poll 一次、收尾的 pump 又把刚挂回去的再 poll 一次，各 abort 一轮、
+    /// 各一条 core warn，而 `restart=deferred` 因为 `warned` 只记一条所以看不出来）。
+    fn schedule_restart(&self, error: &CordisError) -> bool {
         let mut pending = PendingRestart {
             fiber: self.fiber.clone(),
             plugin: self.plugin.clone(),
@@ -1619,13 +1644,14 @@ impl InstanceSlot {
         if !transitions_quiescent() {
             // 观察得到「现在不该驱动」：挂进延后队列，由下一个可运行点推（不在这里白 poll）。
             defer_restart(pending);
-            return;
+            return false;
         }
         if !drive_or_warn(&mut pending) {
             // 没收敛（典型：调用方是原生插件的 `apply` —— 那一轮转移我们观察不到）：已经记了一条
             // `restart=deferred` 的 error，挂回延后队列等下一个可运行点。
             defer_restart(pending);
         }
+        true
     }
 
     /// 记一次进 guest 的统计（§6.2：`calls` / `fuel_used` / `memory_bytes`）—— **只记真进过 guest 的**。

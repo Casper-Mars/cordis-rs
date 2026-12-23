@@ -27,6 +27,14 @@ case "$target_dir" in
 esac
 out_dir="$target_dir/wasm32-wasip2/release"
 
+# **按字节可复现（M4 / T8 第 3 轮评审 minor 5）**：生成的胶水文件路径
+# （`${OUT_DIR}/cordis_plugin_glue.rs`，由 `export_plugin!` 的 `include!` 编进来）会留在组件里
+# （panic 位置 / `file!()`），实测这是组件里**唯一**一条绝对路径 —— 换一个 `CARGO_TARGET_DIR` 字节就变。
+# 这里把构建目录前缀重映射成固定串，于是「同一份 guest 源码 + 同一份 `guest/Cargo.lock` + 同一份
+# `rust-toolchain.toml`」在任何 target 目录下都逐字节一致（两次干净重编的 sha256 记在
+# `docs/test-baseline.md` §4.16 的「夹具可复现」段）。
+export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=${target_dir}=/cordis-guest-build"
+
 echo "==> building guest workspace for wasm32-wasip2 (release)"
 (cd guest && cargo build --release --target wasm32-wasip2)
 
