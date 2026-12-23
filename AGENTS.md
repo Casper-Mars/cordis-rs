@@ -19,6 +19,7 @@
 |---|---|
 | `docs/technical-design.md` | 技术方案（17 章） |
 | `docs/plugin-distribution.md` | 插件构建-发布-安装（Wasm Component） |
+| `docs/plugins/hello.md` | Wasm 插件入门（使用示例）：写一个 helloworld 插件 → 编成组件 → 装（放目录 + 配一行，本期没有安装器）→ 跑起来；含错误码表、权限 / 限额、热换与「不做什么」 |
 | `docs/embedding-contract.md` | 内核库 API 最小契约（v1.19，只含 cordis-v4；M4 面收口到 API-50） |
 | `docs/embedding-compatibility.md` | 后置背景：外壳-协议-内核 + Host Ports（不在目标） |
 | `docs/roadmap.md` | 路线图 v0.11：M0–M4 + 可选扩展 B（目标 = cordis-v4；M1 / M2 / M3 已完成；**M4 已完成（2026-12-23）**：**K-2 首轮复核已签（2026-12-23）：可接受（未触发）**，实现与三条退出条件已具备（2026-12-23，T10 收尾；T12 补齐 `max_instances` 上限判定与 `auto_tick` ticker 线程）、T11 资源实测与 K-2 复核材料已交并已签（见 §6 / §11）；可选 B 仍是候选） |
