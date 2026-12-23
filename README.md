@@ -19,11 +19,11 @@ Rust 重写 **Cordis V4**（deepseek-harness 的 `vendor/` 七个包：`cordis` 
 
 ```bash
 rustup target add wasm32-wasip2      # 编 guest 组件要这个 target
-bash scripts/build-guest-fixtures.sh # 干净 checkout 先跑它：hello.wasm 是 .gitignore 里的构建产物
+bash scripts/build-guest-fixtures.sh # 干净 checkout 先跑它：hello.wasm 是 guest/.gitignore 里的构建产物
 cargo run -p cordis-runtime --features wasm --example wasm_host
 ```
 
-终端预期输出（节选；**完整输出逐字见 [docs/plugins/hello.md](docs/plugins/hello.md) §6**）：`helloworld` 出现一次，四阶段 `phase init` → `phase configure` → `phase start`，关停时 `phase stop` 与逆注册序的 `cleanup c` / `cleanup b` / `cleanup a`，末尾 `== 关停完成 ==`：
+终端预期输出（节选；**完整输出逐字见 [docs/plugins/hello.md](docs/plugins/hello.md) §6**，命令与输出以该节为事实源，两处需同步改）：`helloworld` 出现一次，四阶段 `phase init` → `phase configure` → `phase start`，关停时 `phase stop` 与逆注册序的 `cleanup c` / `cleanup b` / `cleanup a`，末尾 `== 关停完成 ==`：
 
 ```text
 == wasm_host 示例（方案 §9.3 的九步；hello 插件目录：guest/hello；热换夹具根：crates/cordis-wasm/tests/fixtures） ==
@@ -31,16 +31,18 @@ cargo run -p cordis-runtime --features wasm --example wasm_host
 [info] wasm:hello hello: phase configure
 [info] wasm:hello hello: phase start
 [info] wasm:hello hello: helloworld
-(……中间的实例账本转移、greeter 热换两幕省略……)
+(……省略：中间的实例账本转移日志、greeter 热换两幕……)
 [info] wasm:hello hello: phase stop
 [info] wasm:hello hello: cleanup c
 [info] wasm:hello hello: cleanup b
 [info] wasm:hello hello: cleanup a
+[info] wasm:hello name=hello instance=1 phase=Disposed effects=3
+(……省略：尾部四行 `== 第 N 步 ==` 观察面……)
 == 关停完成 ==
 ```
 
 - 第一次编宿主会拉 wasmtime 的依赖树（几分钟，冷编译属预期）。
-- 干净 checkout 里还没有 `guest/hello/hello.wasm`：它是 `.gitignore` 里的构建产物，不先跑 `bash scripts/build-guest-fixtures.sh` 会在装插件时报 `wasm.artifact`。
+- 干净 checkout 里还没有 `guest/hello/hello.wasm`：它是 `guest/.gitignore` 里的构建产物（根 `.gitignore` 没有 wasm 条目），不先跑 `bash scripts/build-guest-fixtures.sh` 会在装插件时报 `wasm.artifact`。
 - 示例宿主默认读 `guest/hello`、热换夹具根 `crates/cordis-wasm/tests/fixtures`；也可显式传：`cargo run -p cordis-runtime --features wasm --example wasm_host -- guest/hello crates/cordis-wasm/tests/fixtures`。
 
 **完整教程：写插件 → 编成组件 → 装（放目录 + 配一行，本期没有安装器）→ 跑起来 → [docs/plugins/hello.md](docs/plugins/hello.md)**（helloworld 使用示例：清单字段、能力与限额、错误码、怎么把插件接进自己的宿主）。
@@ -66,7 +68,7 @@ Context 树（isolate / intercept）· 依赖注入与收敛 · Fiber 生命周�
 - 技术方案：[docs/technical-design.md](docs/technical-design.md)（v0.4）
 - 能力账本：[docs/parity.md](docs/parity.md)（§10 = Tier 2 语义对拍账本）· 行为基线：[docs/test-baseline.md](docs/test-baseline.md)（§4.18 = M4 汇总）
 - 内核库 API 最小契约：[docs/embedding-contract.md](docs/embedding-contract.md)（v1.19）
-- M4 技术方案：Wasm Component 动态插件运行时 v1.1：[docs/tech/m4-wasm-runtime-design-v1.1.md](docs/tech/m4-wasm-runtime-design-v1.1.md)（issue #5 现文 + §0 勘误；退出条件与判据见 roadmap §6 / parity §10 / test-baseline §4.11–§4.18）
+- M4 技术方案：Wasm Component 动态插件运行时 v1.1：[docs/tech/m4-wasm-runtime-design-v1.1.md](docs/tech/m4-wasm-runtime-design-v1.1.md)（v1.1 方案；输入 = issue #5 2026-12-17 正文，issue 未改；含 2026-12-23 §0 七条落地回填勘误；v1.1 相对 v1.0 在 U-M4-06 上改过一次方向；退出条件与判据见 roadmap §6 / parity §10 / test-baseline §4.11–§4.18）
 - Wasm 插件入门（helloworld 使用示例：写插件 → 编成组件 → 装 → 跑起来）：[docs/plugins/hello.md](docs/plugins/hello.md)
 - M1 内核技术方案：[docs/tech/m1-kernel-design-v1.1.md](docs/tech/m1-kernel-design-v1.1.md)
 - 后置背景（不在目标）：[docs/embedding-compatibility.md](docs/embedding-compatibility.md)、[docs/plugin-distribution.md](docs/plugin-distribution.md)
