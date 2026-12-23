@@ -1,6 +1,6 @@
-//! # wasm_host 示例（M4 / T4 起，T10 补到 `9.3 的九步）
+//! # wasm_host 示例（M4 / T4 起，T10 补到 §9.3 的九步）
 //!
-//! `9.3 的九步接线，本示例**一步不落**（T10 补齐第 3 步的两张表与第 8 步的热换）：
+//! §9.3 的九步接线，本示例**一步不落**（T10 补齐第 3 步的两张表与第 8 步的热换）：
 //!
 //! | 步 | 做什么 | 落在哪 |
 //! | --- | --- | --- |
@@ -23,8 +23,10 @@
 //!
 //! 前置：`bash scripts/build-guest-fixtures.sh` 会把 `hello.wasm` 放到 `guest/hello/`（与清单同目录）；
 //! 热换那一幕的夹具在 `crates/cordis-wasm/tests/fixtures/{greeter-provider,reload-provider,reload-trap}`
-//! （已提交进仓库）。本示例把两个插件目录复制到临时目录后跑（**不写仓库**：宿主 crate 的 `git status`
-//! 干净），`./hello` 与 `./greeter` 都以那个临时目录为 `base_url`。
+//! （已提交进仓库）。本示例把两个插件目录的 `manifest.yaml` 与清单 `entry:` 指定的组件文件复制到
+//! 临时目录后跑（**不写仓库**：宿主 crate 的 `git status` 干净；`TempWorkdir` 的 Drop 在成功或提前
+//! 返回时都会把临时目录删掉 —— 目录里只有那两个文件，不搬整份源码树），`./hello` 与 `./greeter`
+//! 都以那个临时目录为 `base_url`。
 //!
 //! ## 「换插件不重编宿主」（AC-12 的后半句）
 //!
@@ -88,7 +90,7 @@ cordis_wasm::bind_service! {
     }
 }
 
-/// 写 stdout 的宿主日志 sink（`9.3 第 1 步；不变式 6：出口由宿主给，插件不碰 stdout）。
+/// 写 stdout 的宿主日志 sink（§9.3 第 1 步；不变式 6：出口由宿主给，插件不碰 stdout）。
 ///
 /// 用 sink 而不是 `logger-console` 的 exporter：根 fiber 的**顶层 effect 是并发卸载的**
 /// （`cordis-core` 的 `run_unload`），exporter 挂在插件 fiber 上，关机时可能先于 guest 的
@@ -134,21 +136,67 @@ fn io_error(action: &str, error: std::io::Error) -> CordisError {
     CordisError::new(ErrorCode::Internal, format!("wasm_host: {action}: {error}"))
 }
 
-/// 把 `src` 目录里的文件复制进 `dst`（只复制文件；热换夹具与 hello 插件目录都是一层平铺的）。
-fn copy_dir(src: &Path, dst: &Path) -> Result<(), CordisError> {
-    std::fs::create_dir_all(dst).map_err(|error| io_error("create the work directory", error))?;
-    let entries = std::fs::read_dir(src)
-        .map_err(|error| io_error(&format!("read {}", src.display()), error))?;
-    for entry in entries {
-        let entry = entry.map_err(|error| io_error("read a directory entry", error))?;
-        let path = entry.path();
-        if path.is_file() {
-            let name = entry.file_name();
-            std::fs::copy(&path, dst.join(name))
-                .map_err(|error| io_error("copy a plugin file", error))?;
-        }
-    }
+/// 从清单里读出 `entry:` 的文件名（v1 清单的固定一行 `entry: hello.wasm`）；只接受本目录下的平铺文件名。
+fn manifest_entry(manifest: &str) -> Option<&str> {
+    manifest.lines().find_map(|line| {
+        let value = line.trim().strip_prefix("entry:")?.trim().trim_matches('"');
+        let valid = !value.is_empty() && !value.contains('/') && !value.contains('\\');
+        valid.then_some(value)
+    })
+}
+
+/// 把一个插件目录**按清单复制**进 `dst`：只复制 `manifest.yaml` 与清单 `entry:` 指的那个组件文件
+/// （**不整目录拷** —— 插件目录可能是一份源码树，整拷会把 `Cargo.toml` / `src/` 一起搬进临时目录）。
+fn copy_plugin(source: &Path, destination: &Path) -> Result<(), CordisError> {
+    std::fs::create_dir_all(destination)
+        .map_err(|error| io_error("create the work directory", error))?;
+    let manifest_path = source.join("manifest.yaml");
+    let manifest = std::fs::read_to_string(&manifest_path)
+        .map_err(|error| io_error(&format!("read {}", manifest_path.display()), error))?;
+    let entry = manifest_entry(&manifest)
+        .ok_or_else(|| {
+            CordisError::new(
+                ErrorCode::ConfigInvalid,
+                format!(
+                    "wasm_host: {} has no usable `entry:` line in its manifest",
+                    source.display()
+                ),
+            )
+        })?
+        .to_owned();
+    std::fs::write(destination.join("manifest.yaml"), manifest.as_bytes())
+        .map_err(|error| io_error("copy the manifest", error))?;
+    std::fs::copy(source.join(&entry), destination.join(&entry))
+        .map_err(|error| io_error(&format!("copy {entry}"), error))?;
     Ok(())
+}
+
+/// 示例的临时工作目录：**Drop 时整棵删掉** —— 成功、提前 `return Err` 或某一步 `?` 都清干净，
+/// 不在 `/tmp` 留残留（目录里只有各插件的 manifest 与 entry 指定的组件，不放整份源码树）。
+struct TempWorkdir {
+    path: PathBuf,
+}
+
+impl TempWorkdir {
+    /// 建一个空目录（同一 pid 之前残留的旧目录先清掉）。
+    fn create() -> Result<Self, CordisError> {
+        let path = std::env::temp_dir().join(format!("cordis-wasm-host-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path)
+            .map_err(|error| io_error("create the work directory", error))?;
+        Ok(Self { path })
+    }
+
+    /// 目录路径（`base_url` 与两个插件目录都在它下面）。
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempWorkdir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
 }
 
 /// 宿主侧的类型化 greeter 代理（`ctx.get` 拿到绑定表登记的那一份）。
@@ -235,7 +283,7 @@ struct Observation {
 
 /// 跑一次演示：`plugin_dir` 是 hello 的插件目录，`swap_root` 是热换夹具的根（三个版本目录）。
 fn run(plugin_dir: &str, swap_root: &str) -> Result<Observation, CordisError> {
-    // 1. 建 Runtime + 装 console 日志 sink（`9.3 第 1 步：宿主的出口写 stdout，插件不碰 stdout）。
+    // 1. 建 Runtime + 装 console 日志 sink（§9.3 第 1 步：宿主的出口写 stdout，插件不碰 stdout）。
     let runtime = Runtime::builder(RuntimeConfig::default()).build()?;
     let handle = runtime.handle();
     let root: Context = runtime.root_context();
@@ -266,17 +314,15 @@ fn run(plugin_dir: &str, swap_root: &str) -> Result<Observation, CordisError> {
     })?;
     let timer_port: Rc<dyn TimerPort> = Rc::new(TimerServicePort::new(timer_service.clone()));
 
-    // 把两个插件目录复制进临时工作目录（不写仓库）：./hello（helloworld）与 ./greeter（服务接口）。
+    // 把两个插件目录按清单复制进临时工作目录（不写仓库）：./hello（helloworld）与 ./greeter（服务接口）。
+    // 只复制 manifest 与 entry 指定的组件；目录由 Drop guard 清理（任何提前返回都不会留残留）。
     let source = absolute(Path::new(plugin_dir))?;
     let swap_source = absolute(Path::new(swap_root))?;
-    let workdir = std::env::temp_dir().join(format!("cordis-wasm-host-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&workdir);
-    std::fs::create_dir_all(&workdir)
-        .map_err(|error| io_error("create the work directory", error))?;
-    let hello_dir = workdir.join("hello");
-    let greeter_dir = workdir.join("greeter");
-    copy_dir(&source, &hello_dir)?;
-    copy_dir(&swap_source.join("greeter-provider"), &greeter_dir)?;
+    let workdir = TempWorkdir::create()?;
+    let hello_dir = workdir.path().join("hello");
+    let greeter_dir = workdir.path().join("greeter");
+    copy_plugin(&source, &hello_dir)?;
+    copy_plugin(&swap_source.join("greeter-provider"), &greeter_dir)?;
 
     // 5. FileStore + 契约（第 3 步的两张表：事件表 + 服务绑定表 + TimerPort 注入）+ WasmResolver
     //    → LoaderPlugin。
@@ -290,7 +336,7 @@ fn run(plugin_dir: &str, swap_root: &str) -> Result<Observation, CordisError> {
             .build(),
     );
     let resolver = host.resolver(Rc::clone(&store), contract);
-    let base_url = workdir.join("cordis.example.yaml");
+    let base_url = workdir.path().join("cordis.example.yaml");
     let loader_fiber = root.plugin(
         LoaderPlugin::new(Rc::clone(&store), resolver),
         json!({ "base_url": base_url.display().to_string() }),
@@ -344,9 +390,9 @@ fn run(plugin_dir: &str, swap_root: &str) -> Result<Observation, CordisError> {
     // 第 7 步的服务面：旧版 0.1.0 在服务（回应不带版本标记）。
     let first_greeting = greet_host(&root, "host")?;
 
-    // 8. 热换（`8.6 / `9.3 第 8 步）：换 0.2.0 —— 服务由新版提供；再换 0.3.0（start 里 trap）——
+    // 8. 热换（§8.6 / §9.3 第 8 步）：换 0.2.0 —— 服务由新版提供；再换 0.3.0（start 里 trap）——
     //    旧版仍在服务、错误可见。
-    copy_dir(&swap_source.join("reload-provider"), &greeter_dir)?;
+    copy_plugin(&swap_source.join("reload-provider"), &greeter_dir)?;
     let report = drive(&handle, reload_entry_with_rollback(&tree, greeter_id))??;
     if !(report.ok && !report.restored && report.to == EntryPhase::Active) {
         return Err(CordisError::new(
@@ -368,7 +414,7 @@ fn run(plugin_dir: &str, swap_root: &str) -> Result<Observation, CordisError> {
         ));
     }
 
-    copy_dir(&swap_source.join("reload-trap"), &greeter_dir)?;
+    copy_plugin(&swap_source.join("reload-trap"), &greeter_dir)?;
     let report = drive(&handle, reload_entry_with_rollback(&tree, greeter_id))??;
     let rollback_error = report
         .error
@@ -485,8 +531,7 @@ fn run(plugin_dir: &str, swap_root: &str) -> Result<Observation, CordisError> {
         ));
     }
 
-    // 临时工作目录用完即删（不留在仓库里）。
-    let _ = std::fs::remove_dir_all(&workdir);
+    // 临时工作目录由 `TempWorkdir` 的 Drop 清理（成功 / 提前返回都走它，不留在仓库或 /tmp 里）。
     Ok(observation)
 }
 

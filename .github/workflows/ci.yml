@@ -52,6 +52,13 @@ jobs:
         run: bash scripts/check-wasm-parity-items.sh
 
       # AC-09 / W-M4-09 判据：移掉 cordis-wasm 之后 cordis-core / cordis-loader 的构建与既有测试仍绿。
+      # **lint job 的时长增量**：这一步把 workspace 拷一份到临时目录（$TMPDIR/cordis-ac09-*，退出即清）
+      # 并在**独立 target 目录**里冷编 cordis-core + cordis-loader 的测试，约 30–60s（本卡实测 30s @
+      # 共享 /target 已热的机器；CI 冷机器按一次 core / loader 测试构建估）。为什么要冷编而不是复用
+      # 主构建的 target：判据要的是「**没有任何 cordis-wasm 成员参与的图**」里 core / loader 仍绿，
+      # 复用带 wasmtime 的共享 target 证明不了这一点；独立目录也避免两份 workspace 的 path crate
+      # 构件撞同名 unit 目录。想避免每次冷编可给 CARGO_AC09_TARGET_DIR 指到 runner 的缓存目录
+      # （缓存命中时只做增量；不设则用临时目录，退出即删）。
       - name: bash scripts/check-ac09-kernel-zero-specialization.sh
         run: bash scripts/check-ac09-kernel-zero-specialization.sh
 

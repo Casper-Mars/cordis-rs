@@ -1399,7 +1399,7 @@ M4（issue #5）的用例面与门禁一页看清（逐卡明细见 §4.11–§4
 | W-M4-06a–d | 四类失败 + 可读错误（AC-06） | `tests/failures.rs` 的 `w_m4_06_*`（16 条）；`tests/parity.rs` → `w_m4_11_03_activation_failure_error_semantics_match_native` |
 | W-M4-07 | 失败后宿主仍能装 / 卸、健康插件照常（AC-07） | `tests/failures.rs` → `w_m4_07_other_plugins_and_the_host_keep_working_after_each_failure_class`；`tests/parity.rs` → `w_m4_11_11_failure_isolation_matches_native` |
 | W-M4-08a · b | 热换成功 / 起不来装回（AC-08） | `tests/reload.rs` 的 6 条 `w_m4_08a_*` / `w_m4_08b_*`；`crates/cordis-runtime/tests/wasm_smoke.rs` 与 `examples/wasm_host.rs` 第 8 步 |
-| W-M4-09 | 内核零特化（AC-09） | `scripts/check-ac09-kernel-zero-specialization.sh`（5 PASS；移掉 `cordis-wasm` 后的临时副本里 `cargo test -p cordis-core -p cordis-loader` 48 个 test result 行、ok=480 / failed=0） |
+| W-M4-09 | 内核零特化（AC-09） | `scripts/check-ac09-kernel-zero-specialization.sh`（6 PASS；移掉 `cordis-wasm` 后的临时副本里 `cargo test -p cordis-core -p cordis-loader` 48 个 test result 行、ok=480 / failed=0） |
 | W-M4-10 | guest 只依赖 SDK、组件能跑（AC-10） | `tests/adapter.rs` → `w_m4_10_hello_only_depends_on_the_sdk_and_the_component_runs`；`guest/cordis-plugin-sdk` 宿主侧单测 |
 | W-M4-11 | 同一组行为原生 / 动态一致（AC-11） | `tests/parity.rs` 的 14 条 `w_m4_11_*`（W-01–W-14 各一条；六条成对跑：W-01 / W-04 / W-05 / W-06 / W-10 / W-11；W-07 / W-08 / W-09 / W-12 按账本断形态替换；W-02 / W-03 / W-13 / W-14 同「同」行逐条比对） |
 | W-M4-12 | 第一个使用场景（AC-12） | `tests/adapter.rs` → `w_m4_12_guest_logs_go_through_the_kernel_logger`；`examples/wasm_host.rs` + `tests/wasm_smoke.rs`（§9.3 九步） |
@@ -1413,8 +1413,10 @@ M4（issue #5）的用例面与门禁一页看清（逐卡明细见 §4.11–§4
 - `cargo test --workspace` exit 0；`cargo test -p cordis-wasm` exit 0（**149 条** = 44 单测 + 11 adapter + 11 dynamic + 13 events + 16 failures + 7 host + **14 parity** + 6 reload + 15 resolver + 7 services + 3 timers + 2 doctest）；
 - `cargo test -p cordis-runtime --features wasm --test wasm_smoke` exit 0（1 passed：§9.3 九步）；`cargo run -p cordis-runtime --features wasm --example wasm_host` 输出含 `helloworld`、第 7 步 `entry phase = active`、第 8 步两次热换与第 9 步计数行（`Active 实例 = 0 / wasm 服务 = 0 / event hooks = 0 / timer pending = 0 / root effects = 0`）；
 - `cd guest && cargo build --release --target wasm32-wasip2` exit 0；`cd guest && cargo test -p cordis-plugin-sdk` exit 0；
-- `bash scripts/check-deps.sh` exit 0（PASS 15 / FAIL 0）；`bash scripts/check-parity-items.sh` exit 0（40 / 38 / 2 / 缺项 0）；`bash scripts/check-wasm-parity-items.sh` exit 0（17 / 17 / 缺项 0）；`bash scripts/check-ac09-kernel-zero-specialization.sh` exit 0（PASS 5 / FAIL 0）；`bash scripts/lint-wiki.sh` exit 0；
+- `bash scripts/check-deps.sh` exit 0（PASS 15 / FAIL 0）；`bash scripts/check-parity-items.sh` exit 0（40 / 38 / 2 / 缺项 0）；`bash scripts/check-wasm-parity-items.sh` exit 0（17 / 17 / 缺项 0）；`bash scripts/check-ac09-kernel-zero-specialization.sh` exit 0（PASS 6 / FAIL 0）；`bash scripts/lint-wiki.sh` exit 0；
 - `cargo fmt --all -- --check` exit 0；`cargo clippy --workspace --all-targets -- -D warnings` exit 0；`cargo doc --workspace --no-deps` exit 0。
+
+**剩余项（T11，未做 —— M4 不写成「已完成」）**：M4 的**实现与三条退出条件已具备**（2026-12-23，T10 收尾），但资源实测九项 + K-2 首轮复核材料（`docs/tech/m4-resource-measurement.md`，交负责人签字）**还没做**；未签前按 §9.5 的建议线走 —— 阈值判定里 `max_instances`（§4.16.1）与 `MAX_EVENT_DRAIN`（§4.14.2 ④ / §4.16.1 ④）两条仍记给 T11 + 负责人（本文件 §4.16.1 的两处「未覆盖 / 阈值归 T11 + 负责人」是事实源，不改）。
 
 **T10 两条口径（记在 §4.18，供复核）**：
 

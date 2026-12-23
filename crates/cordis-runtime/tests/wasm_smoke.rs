@@ -1,15 +1,15 @@
-//! M4 / T10 的 `wasm_smoke`（`9.3 九步的库内 smoke；T4 的示例宿主补到九步，本卡把同一套接线断言成用例）。
+//! M4 / T10 的 `wasm_smoke`（§9.3 九步的库内 smoke；T4 的示例宿主补到九步，本卡把同一套接线断言成用例）。
 //!
-//! 与 `examples/wasm_host.rs` **同一套接线顺序**（`9.3 的九步），只是把宿主侧的两个文件出口换成
+//! 与 `examples/wasm_host.rs` **同一套接线顺序**（§9.3 的九步），只是把宿主侧的两个文件出口换成
 //! 内存件（`MemoryFileStore` + `RecordingSink`）以保确定性：
 //!
 //! | 步 | 做什么 | 判据 |
 //! | --- | --- | --- |
-//! | 1 | 建 `Runtime` + 内存 `LogSink` | `9.3 第 1 步 |
-//! | 2 | 建 `WasmHost`（`auto_tick: None`，热换这条路径不推 epoch） | `9.3 第 2 步 |
-//! | 3 | 两张宿主表：`bind_event!`（`hello/ping` / `hello/pong`）+ `bind_service!`（`hello.greeter`）+ `TimerPort`（`ManualClock` → `TimerPlugin` → `TimerServicePort`） | `9.3 第 3 步 |
+//! | 1 | 建 `Runtime` + 内存 `LogSink` | §9.3 第 1 步 |
+//! | 2 | 建 `WasmHost`（`auto_tick: None`，热换这条路径不推 epoch） | §9.3 第 2 步 |
+//! | 3 | 两张宿主表：`bind_event!`（`hello/ping` / `hello/pong`）+ `bind_service!`（`hello.greeter`）+ `TimerPort`（`ManualClock` → `TimerPlugin` → `TimerServicePort`） | §9.3 第 3 步 |
 //! | 4 | 装 `wasm` 服务插件 | `root.service(WASM_SERVICE)` 读得到账本 |
-//! | 5 | `WasmResolver`（内层 `StaticResolver`）+ `LoaderPlugin` | `9.3 第 5 步 |
+//! | 5 | `WasmResolver`（内层 `StaticResolver`）+ `LoaderPlugin` | §9.3 第 5 步 |
 //! | 6 | 建 entry 树：`./hello`（helloworld）与 `./greeter`（服务接口，供第 8 步热换） | 两条 entry 都收敛 |
 //! | 7 | 等收敛、断言 `phase = Active`、终端（内存 sink）出现 `helloworld` | `hello: helloworld` 恰好 1 条；服务回应 `hello host` |
 //! | 8 | 热换：0.1.0 → 0.2.0（服务由新版提供）；再换 0.3.0（`start` 里 trap）→ 旧版仍在服务、错误可见 | `ReloadReport`：`ok` / `restored` / `to` / `error`；服务返回值读出是哪一版 |
@@ -135,10 +135,10 @@ fn greet_host(root: &Context, who: &str) -> Result<String, CordisError> {
     })
 }
 
-/// `9.3 九步的 smoke：`cargo test -p cordis-runtime --features wasm --test wasm_smoke`。
+/// §9.3 九步的 smoke：`cargo test -p cordis-runtime --features wasm --test wasm_smoke`。
 #[test]
 fn wasm_host_nine_steps_activate_hot_swap_and_shut_down_cleanly() {
-    // 1. 建 Runtime + 内存日志 sink（`9.3 第 1 步）。
+    // 1. 建 Runtime + 内存日志 sink（§9.3 第 1 步）。
     let runtime = Runtime::builder(RuntimeConfig::default())
         .build()
         .expect("build the runtime");
@@ -277,7 +277,7 @@ fn wasm_host_nine_steps_activate_hot_swap_and_shut_down_cleanly() {
         report.restored,
         error.code.as_str()
     );
-    // 热换的日志行（`10.2「热换」一行）：成功一条 info、失败一条 warn。
+    // 热换的日志行（§10.2「热换」一行）：成功一条 info、失败一条 warn。
     let reload_logs = sink
         .messages()
         .into_iter()
@@ -289,7 +289,7 @@ fn wasm_host_nine_steps_activate_hot_swap_and_shut_down_cleanly() {
             "name=greeter-provider from=active to=active ok=true restored=false".to_string(),
             "name=greeter-provider from=active to=active ok=false restored=true".to_string(),
         ],
-        "`10.2 的「热换」日志：两次各一行"
+        "§10.2 的「热换」日志：两次各一行"
     );
 
     // 观察面：wasm 服务（注册表快照）——走服务表读，证明观察面在服务里。

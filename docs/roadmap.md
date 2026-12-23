@@ -1,6 +1,6 @@
 # cordis-rs Roadmap
 
-> 状态：v0.8 · 2026-12-23（M4 收尾：§6 勾选八条工作项与退出条件的达成状态、§11 记一行、§12 v0.8 补记；边界与里程碑不变）
+> 状态：v0.8 · 2026-12-23（M4 的 T10 收尾：§6 勾选八条工作项与三条退出条件的达成状态、§11 记一行（口径：**实现与三条退出条件已具备；T11 资源实测与 K-2 复核材料待补、签字未落**）、§12 v0.8 补记；边界与里程碑不变）
 > v0.7 · 2026-12-22（可选扩展 A 升为里程碑 M4：§0 补 M4 的目标、§1 里程碑表、§6 标题与触发条件、§9 映射、§11 当前状态、§12 补记；可选 B 与 §8 边界不变）
 > 配套文档：[technical-design.md](technical-design.md) · [parity.md](parity.md) · [parity-schema.md](parity-schema.md) · [test-baseline.md](test-baseline.md)
 > v0.7 修订：**可选扩展 A 升为目标 = 里程碑 M4**（D18，负责人 2026-12-22 指示，原话见 §12 的 v0.7 补记）；§6 标题去掉旧限定、编号改 M4、触发条件写「已满足」、目标面与 dsh `vendor/` 七个包的关系改准；可选 B 仍不是里程碑，§0 的「不是目标」与 §8 的 dsh 产品层边界不变。
@@ -175,11 +175,13 @@
 - [x] 第一个使用场景照 §9.3 九步走通（含热换那一幕）—— `crates/cordis-runtime/examples/wasm_host.rs` + `crates/cordis-runtime/tests/wasm_smoke.rs`（终端出现 `helloworld`；第 9 步计数为 0）。
 - [x] 候选 A（Kill criteria）复核：K-1 / K-3 判据表见 M4 方案 v1.1 §11.3；本里程碑没有触发 K-1 / K-3（W 表里 W-01 / W-04 / W-05 / W-06 / W-10 / W-15 六条核心行没有「不可表达」；内核只加了加性面）。
 
-**Kill criteria**：WIT 契约表达不了核心服务 / effect 语义，或资源开销不可接受 → 回退「仅原生插件」，或评估子进程 RPC 并记录结论（K-1 / K-2 / K-3 的判定表见 M4 方案 v1.1 §11.3；资源实测（K-2）不在本里程碑的收尾范围）。
+**剩余一项（T11，未做 —— 所以 M4 不写成「已完成」）**：资源实测九项 + 首轮 K-2 复核材料（`docs/tech/m4-resource-measurement.md` 填表，交负责人签字；U-M4-02 的默认：未签之前按 §9.5 的建议线走；阈值判定里 `max_instances` 与 `MAX_EVENT_DRAIN` 两条仍记给 T11 + 负责人，见 `docs/test-baseline.md` §4.16.1）。M4 的状态一律写「**实现与三条退出条件已具备（2026-12-23，T10）；T11 资源实测与 K-2 复核材料待补、签字未落（未签前按建议线）**」；T11 落盘并签字后才写「已完成」。
+
+**Kill criteria**：WIT 契约表达不了核心服务 / effect 语义，或资源开销不可接受 → 回退「仅原生插件」，或评估子进程 RPC 并记录结论（K-1 / K-2 / K-3 的判定表见 M4 方案 v1.1 §11.3；K-2 的资源实测与首轮复核材料在 T11，还没做）。
 
 ## 7 可选 B · 插件分发与市场链路（非目标）
 
-**触发条件**：确认需要插件市场，且 M4 已落地。**不在本项目目标内**；方案见 [plugin-distribution.md](plugin-distribution.md)（该文档同属后置设计）。
+**触发条件**：确认需要插件市场，且 M4 已可用（实现与三条退出条件已具备；T11 资源实测与 K-2 复核材料待补、签字未落，见 §6）。**不在本项目目标内**；方案见 [plugin-distribution.md](plugin-distribution.md)（该文档同属后置设计）。
 
 **内容**：manifest 规范、OCI 发布、安装侧 CLI、lockfile、签名与权限、升级回滚、索引。
 
@@ -242,7 +244,7 @@
 - [x] M1（issue #2）：对象模型 / 事件 / 服务表 / 执行器 / hello 示例与全量回归全部实现；技术方案 v1.3 已与实现对齐（`docs/tech/m1-kernel-design-v1.1.md`）。拆解见 `docs/plans/m1-tasks.md` v2。
 - [x] M2（issue #3）：配置系统（`Config` derive / schema / 两段式惰性 / volatile 提交）+ `cordis-loader`（entry 树 / group / include / patch / YAML 方言与位置 / 模块解析与 scope / commit 回写 / 热重读 / Loader 观察与 8 分支自 dispose）全部实现；技术方案 v1.0 与实现对齐（`docs/tech/m2-config-loader-design-v1.0.md`）；两个退出条件各有可复现判据（示例装配 `crates/cordis-runtime/tests/e2e.rs`；volatile 与惰性解析用例组见 `docs/test-baseline.md` §3.9），文档同步（附录 B 的 B1–B8、`docs/test-baseline.md` 全表状态、契约 v1.4、`wiki/decisions.md` D17）已同批落盘。
 - [x] M3（issue #4）：五条插件包（group / include 薄壳、timer、logger-console、hmr）+ 组合导出的库级出口 + 库内 smoke（`crates/cordis-runtime/tests/m3_smoke.rs`）+ 行为项门禁 `scripts/check-parity-items.sh`（40 条行为项缺项 0，见 `docs/parity.md` §9 / `docs/test-baseline.md` §4.10）+ runtime 的默认驱动 `TokioTimerDriver` / `StdWatchDriver` 与 `notify` 依赖（T7 / API-32，PR #40 已合入 = `c883e56`，真驱动面用例见 `docs/test-baseline.md` §4.9；smoke 与门禁按手控驱动判）。
-- [x] M4（issue #5）：Wasm Component 动态插件运行时 —— **已完成**（2026-12-23，T10 收尾）：`crates/cordis-wasm`（宿主侧：契约 / 解析 / 引擎 / 适配器 / 类型化服务 / 动态服务桥 / 事件双向桥 / 四类失败与限额 / 热换回滚 / 实例账本与 `wasm` 服务）+ `guest/` 独立 workspace（`cordis-plugin-sdk` + 19 份组件夹具）+ 语义对拍账本 W-01–W-17（缺项 0，门禁 `scripts/check-wasm-parity-items.sh` 已接 CI）+ AC-09 零特化判据（`scripts/check-ac09-kernel-zero-specialization.sh` 已接 CI）+ §9.3 九步示例宿主与 `wasm_smoke`；§6 的工作项与退出条件已逐条勾选（判据落点见 §6）。测试汇总见 `docs/test-baseline.md` §4.18。
+- [x] M4（issue #5）：Wasm Component 动态插件运行时 —— **实现与三条退出条件已具备（2026-12-23，T10 收尾）；T11 资源实测与 K-2 复核材料待补、负责人签字未落（未签前按 §9.5 的建议线）**：`crates/cordis-wasm`（宿主侧：契约 / 解析 / 引擎 / 适配器 / 类型化服务 / 动态服务桥 / 事件双向桥 / 四类失败与限额 / 热换回滚 / 实例账本与 `wasm` 服务）+ `guest/` 独立 workspace（`cordis-plugin-sdk` + 19 份组件夹具）+ 语义对拍账本 W-01–W-17（缺项 0，门禁 `scripts/check-wasm-parity-items.sh` 已接 CI）+ AC-09 零特化判据（`scripts/check-ac09-kernel-zero-specialization.sh` 已接 CI）+ §9.3 九步示例宿主与 `wasm_smoke`；§6 的工作项与退出条件已逐条勾选（判据落点见 §6）。测试汇总见 `docs/test-baseline.md` §4.18；**剩余项 T11**（`docs/tech/m4-resource-measurement.md` 九项实测 + K-2 首轮复核材料，交负责人签字）**还没做** —— 见 §6 的「剩余一项（T11）」与 §12 第 18 条（**M4 不写成「已完成」**）。
 
 ## 12 本次重审记录（2026-12-17）
 
@@ -276,4 +278,6 @@
 
 ### v0.8 补记（2026-12-23）
 
-17. **M4 收尾**：§6 补「工作项状态」八条与「退出条件状态」六条（全部勾上，每条写判据落点：W-M4 用例 / `scripts/check-wasm-parity-items.sh` / `scripts/check-ac09-kernel-zero-specialization.sh` / §9.3 九步的 `wasm_host` 与 `wasm_smoke`）；§11 的 M4 一行从「未开始」改成「已完成」并写清交付物与判据；§6 的 Kill criteria 补 K-1 / K-2 / K-3 的判定表指针（K-2 的资源实测不在本里程碑收尾范围）。**边界与里程碑不变**：可选 B 仍是候选（§7 的触发条件未满足），§8 的 dsh 产品层边界不动，M0–M3 已完成的状态不动。
+17. **M4 的 T10 收尾**：§6 补「工作项状态」八条与「退出条件状态」六条（全部勾上，每条写判据落点：W-M4 用例 / `scripts/check-wasm-parity-items.sh` / `scripts/check-ac09-kernel-zero-specialization.sh` / §9.3 九步的 `wasm_host` 与 `wasm_smoke`）；§11 的 M4 一行从「未开始」改成「**实现与三条退出条件已具备（2026-12-23，T10 收尾）；T11 资源实测与 K-2 复核材料待补、负责人签字未落（未签前按 §9.5 的建议线）**」并写清交付物与判据；§6 的 Kill criteria 补 K-1 / K-2 / K-3 的判定表指针。**M4 不写成「已完成」**（T11 未做，见第 18 条）。**边界与里程碑不变**：可选 B 仍是候选（§7 的触发条件未满足），§8 的 dsh 产品层边界不动，M0–M3 已完成的状态不动。
+
+18. **M4 的剩余项（T11，未做）**：资源实测九项 + 首轮 K-2 复核材料（`docs/tech/m4-resource-measurement.md` 填表，交负责人签字）还没做 —— 所以 §6 / §11 与各页的 M4 状态口径统一写「**实现与三条退出条件已具备（2026-12-23，T10）；T11 资源实测与 K-2 复核材料待补、签字未落（未签前按 §9.5 的建议线）**」；未签前的阈值按建议线判（`max_instances` 与 `MAX_EVENT_DRAIN` 两条记给 T11 + 负责人，见 `docs/test-baseline.md` §4.16.1）。T11 落盘并签字之后才把 M4 写成「已完成」。可选 B 仍是候选（§7 的触发条件未满足）；§8 的 dsh 产品层边界不动。

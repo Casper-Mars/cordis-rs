@@ -10,6 +10,8 @@
 #      9.4 的「整个方向」那一层），cargo test -p cordis-core -p cordis-loader 仍然通过：
 #      内核与装载层的构建与既有测试**不依赖任何 cordis-wasm 成员参与**；
 #   3. 脚本可复跑（幂等：临时副本放 mktemp -d，退出时清掉；不写仓库、不改 Cargo.lock）。
+#      副本的 Cargo.lock 由**一条显式的不带 --locked 的 cargo tree** 刷新；之后副本里的 tree / test
+#      全部带 --locked（不依赖隐式顺序）。
 #
 # 只依赖 bash + sed + grep + mktemp + cargo；不需要 python / jq。
 # 用法：bash scripts/check-ac09-kernel-zero-specialization.sh（容器 / CI 的 lint job 都直接跑）。
@@ -76,12 +78,29 @@ else
   ok "临时副本已移掉 cordis-wasm（成员目录 + runtime 的 wasm feature / 可选依赖 / 示例面）"
 fi
 
-# 临时副本里再确认一次：core / loader 的依赖树没有 wasmtime / cordis-wasm。
+# 临时副本用**独立的 target 目录**（缺省 $work/target；可用 CARGO_AC09_TARGET_DIR 覆盖）：
+# 不与被测仓库的 CARGO_TARGET_DIR 混用 —— 两份 workspace 的 path crate 构件会撞同名 unit 目录，
+# 上一次构建被中断留下的空构件会让下一次测试假失败；独立目录退出即清（trap），也不写仓库。
+AC09_TARGET="${CARGO_AC09_TARGET_DIR:-$work/target}"
+
+# **显式刷新临时副本的 Cargo.lock**（不依赖隐式顺序）：去掉 cordis-wasm 成员与 runtime 的 wasm
+# feature 之后，lock 要裁掉 cordis-wasm / wasmtime 等条目 —— 这一步**故意不带 --locked**（它就是
+# 负责重写副本 lock 的那一步）；之后的 tree 与 test 全部带 --locked，不再依赖「前一条 tree 顺手
+# 改了 lock」。**别给这一步补 --locked**：那会因为副本 lock 还是旧 workspace 的形状而失败（误报），
+# 而不是判据 2 真红。
+if ! (cd "$work" && "$CARGO_BIN" tree -p cordis-core -e normal,dev --prefix none >/dev/null 2>"$work/ac09-lock.log"); then
+  tail -10 "$work/ac09-lock.log" >&2
+  ng "临时副本的 Cargo.lock 刷新失败（后面的 --locked 步骤会随之失败）"
+else
+  ok "临时副本的 Cargo.lock 已按移除后的成员表刷新（显式一步；之后的 tree / test 全部 --locked）"
+fi
+
+# 临时副本里再确认一次：core / loader 的依赖树没有 wasmtime / cordis-wasm（--locked：lock 已刷新）。
 core_tree_ok=1
 for crate in cordis-core cordis-loader; do
-  if ! tree=$(cd "$work" && "$CARGO_BIN" tree -p "$crate" -e normal,dev --prefix none 2>&1); then
+  if ! tree=$(cd "$work" && "$CARGO_BIN" tree -p "$crate" -e normal,dev --prefix none --locked 2>&1); then
     printf '%s\n' "$tree" | tail -5 >&2
-    ng "临时副本：cargo tree -p $crate 失败"
+    ng "临时副本：cargo tree -p $crate --locked 失败"
     core_tree_ok=0
     continue
   fi
@@ -93,11 +112,6 @@ done
 if [ "$core_tree_ok" -eq 1 ]; then
   ok "临时副本（无 cordis-wasm）里 cordis-core / cordis-loader 的依赖树也没有 wasmtime"
 fi
-
-# 临时副本用**独立的 target 目录**（缺省 $work/target；可用 CARGO_AC09_TARGET_DIR 覆盖）：
-# 不与被测仓库的 CARGO_TARGET_DIR 混用 —— 两份 workspace 的 path crate 构件会撞同名 unit 目录，
-# 上一次构建被中断留下的空构件会让下一次测试假失败；独立目录退出即清（trap），也不写仓库。
-AC09_TARGET="${CARGO_AC09_TARGET_DIR:-$work/target}"
 if (cd "$work" && CARGO_TARGET_DIR="$AC09_TARGET" "$CARGO_BIN" test -p cordis-core -p cordis-loader --locked >"$work/ac09-test.log" 2>&1); then
   summary=$(grep -E '^test result:' "$work/ac09-test.log" | awk '{ ok += $4; failed += $6 } END { printf "ok=%d failed=%d", ok, failed }')
   report_lines=$(grep -cE '^test result:' "$work/ac09-test.log" || true)
