@@ -26,7 +26,7 @@
 | [../docs/embedding-contract.md](../docs/embedding-contract.md) | 内核库 API 最小契约（只含 cordis-v4；协议 / Host Ports 已移出） | `docs/embedding-contract.md#后置清单` |
 | [../docs/tech/m1-kernel-design-v1.1.md](../docs/tech/m1-kernel-design-v1.1.md) | M1 内核技术方案 v1.3：Cordis V4 内核（Context/Service/Event/Fiber/Effect）+ 单线程执行器的模块、状态、接口与验收（与 M1 实现对齐） | `docs/tech/m1-kernel-design-v1.1.md#Fiber` |
 | [ops/wrapup-checklist](ops/wrapup-checklist.md) | 卡收尾清单：验收后清 `/target` 的陈旧指纹目录与 `incremental`；PR 正文与账本数字（门禁 `PASS <n>` / 缺项 / 用例数）一致性检查 | `AGENTS.md#bash scripts/lint-wiki.sh` |
-| [ops/roadmap](ops/roadmap.md) | M0–M4 里程碑（M0–M3 已完成；**M4 已完成（2026-12-23）**：K-2 首轮复核已签（2026-12-23）：可接受（未触发）；实现与三条退出条件已具备（T10 收尾 + T12 补齐 max_instances 上限判定与 auto_tick ticker 线程）、T11 资源实测与 K-2 复核材料已交并已签）+ **M5 未开始**（2026-12-23 由「可选 B」升为目标，D19）、issues #1–#7、退出条件与 kill criteria | `docs/roadmap.md#M0` |
+| [ops/roadmap](ops/roadmap.md) | M0–M5 里程碑（M0–M3 已完成；**M4 已完成（2026-12-23）**：K-2 首轮复核已签（2026-12-23）：可接受（未触发）；实现与三条退出条件已具备（T10 收尾 + T12 补齐 max_instances 上限判定与 auto_tick ticker 线程）、T11 资源实测与 K-2 复核材料已交并已签）+ **M5 未开始**（2026-12-23 由「可选 B」升为目标，D19）、issues #1–#7、退出条件与 kill criteria | `docs/roadmap.md#M0` |
 | [decisions](decisions.md) | 已定决策 D1–D19 与未决问题；决策正文在 git log | `wiki/decisions.md#D14 项目边界` |
 
 ## 陷阱
