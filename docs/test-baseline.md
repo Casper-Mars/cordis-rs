@@ -1222,6 +1222,11 @@ ok=732 / failed=0）；`cargo test -p cordis-wasm` exit 0（**128 条**：43 单
      `Loading`（`error()` 到落地才有值）、账本已经 `Failed`、**Store 还在并且仍然占位**（见第 3 条）。
      要当场落地只能改内核（把别人的 driver 让出来），撞「不改内核语义」，记给 T9 / T10 复核；`run_unload` 是
      **先**等依赖方、**后**取 effect，停在那一步时一个 effect 都还没被拿走（不会泄漏）。
+     **生产形态下唯一可运行点是下一次进 guest**（这条给 T11 做 `max_instances` 判定的人看）：`pump_pending_restarts()`
+     的三个调用点里，`WasmHost::advance_epoch()` 是**手动** API（`auto_tick` 至今没有推进线程，见 §7.3 与
+     `config.rs` 的注释），所以生产宿主要么自己周期性 `advance_epoch`、要么靠后续的 wasm 调用 —— 若这次故障
+     （原生 `apply` / `unload` 里触发的 wasm 故障）之后**没有任何 wasm 调用**，那条 fiber 会一直停在转移中态
+     `Loading` 且**仍然占位**（`live_count` 计它，见第 3 条）；此时 **`restart=deferred` 是唯一可见信号**。
    - `restart()` 落到 `Failed` 之后：`restart()` 与 `update()` 都还是同一条错（故障位粘住；`update`
      的重跑会被 `activate` 开头挡回），要清掉它得换一个 `WasmPlugin`（重新解析 / 重装 = 新对象）。
 3. **`live_count` 按「`Store` 还在不在」算占位，不按相位（第 2 轮按评审 major 2 重做）**：上一版把 `Failed`

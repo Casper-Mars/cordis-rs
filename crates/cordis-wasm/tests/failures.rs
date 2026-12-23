@@ -1396,7 +1396,7 @@ fn w_m4_06_a_malformed_guest_config_is_reported_as_config_invalid() {
     assert_eq!(
         harness.host.registry().live_count(),
         0,
-        "激活期失败（建 Store 之前就拒？至少 Store 已丢）不占位"
+        "configure 失败 → 卸载已丢 Store → 不占位"
     );
 
     // 正面对照：`{"trap": false}` 是合法形状，照常激活（并且不会 trap）。

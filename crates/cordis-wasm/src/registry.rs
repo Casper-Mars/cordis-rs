@@ -260,8 +260,10 @@ impl WasmRegistry {
         true
     }
 
-    /// 放掉「占位」（§6.2 / §10.3）：适配器把 `Store` 丢掉那一刻调（`wasm:instance` 的 disposer →
-    /// `InstanceSlot::drop_store`）。幂等。
+    /// 放掉「占位」（§6.2 / §10.3）：**这条实例的 `Store` 生命期结束**时调 —— `wasm:instance` 的 disposer 跑过
+    /// （→ `InstanceSlot::drop_store`，那里无条件调它）。**此时可能还没有建过 `Store`**（激活期在
+    /// `check_unbound_imports` / `build_store` / `linker.instantiate` / `slot.install` 就失败的那几条路），
+    /// 所以不能按「槽里取到过 `Store`」来判要不要放。幂等。
     pub(crate) fn release_store(&self, id: InstanceId) -> bool {
         let mut ledger = self.inner.borrow_mut();
         let Some(entry) = ledger
