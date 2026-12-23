@@ -1,0 +1,11 @@
+# early_dispose 的清单（评审返工的两条用例的夹具）。
+manifest: 1
+name: early-dispose
+version: 0.1.0
+runtime: wasm-component
+api: ">=0.1.0 <0.2.0"
+entry: early_dispose.wasm
+subscribe: []
+emit: []
+# 日志（看清理跑没跑）+ 清理登记（要试提前注销）。
+capabilities: [log, effect]

@@ -1,0 +1,15 @@
+[package]
+name = "dyn_consumer_alt"
+description = "M4 / T6 的类型比对对照消费包（C′）：import 改了签名的 counter（bump 参数 u32 → u64）"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+cordis-plugin-sdk = { path = "../cordis-plugin-sdk" }
+
+[build-dependencies]
+cordis-plugin-sdk = { path = "../cordis-plugin-sdk" }

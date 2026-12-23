@@ -1,0 +1,15 @@
+[package]
+name = "dyn_alpha"
+description = "M4 / T6 的动态服务 alpha 提供方（W-17 重入链 A→B→A 的 A）：export alpha、import counter"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+cordis-plugin-sdk = { path = "../cordis-plugin-sdk" }
+
+[build-dependencies]
+cordis-plugin-sdk = { path = "../cordis-plugin-sdk" }

@@ -1,0 +1,18 @@
+[package]
+name = "hello"
+description = "Cordis V4 的 Wasm 示例插件（M4 / T4 / AC-12 的底本）：四阶段 + helloworld 日志 + 三条清理；只依赖 cordis-plugin-sdk"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+# 按 wasm32-wasip2 编成组件（crate-type = cdylib）。
+crate-type = ["cdylib"]
+
+[dependencies]
+# 示例插件只依赖插件开发包（方案 §5.2 / AC-10）——宿主 crate 一个都不出现，也没有第二个第三方 crate。
+cordis-plugin-sdk = { path = "../cordis-plugin-sdk" }
+
+[build-dependencies]
+# build.rs 的 world 生成是一行 cordis_plugin_sdk::build::generate_world(..)（同一个 SDK，不是第三个 crate）。
+cordis-plugin-sdk = { path = "../cordis-plugin-sdk" }

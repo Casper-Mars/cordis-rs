@@ -11,6 +11,11 @@ use std::fmt;
 /// 以及组合导出用的 `loader.compose_cycle`（include 递归成环，方案 §6.5 / §8.5）——两者都是**加性**的，
 /// M2 的 loader 族五码与既有 `as_str()` 一个字不改。
 ///
+/// M4 再添 `wasm.*` 族**十四个**码（M4 方案 §7.5 的码表；D-M4-16）：清单 / 产物 / 版本 / 宿主接口 /
+/// 动态服务接口 / 能力 / 服务拒取 / 陷阱 / 三档限额 / 停用后调用 / 热换失败。与 M3 的 `hmr.*` 同口径
+/// ——**加性**（`#[non_exhaustive]` 的对外匹配留 `_` 分支仍能编），既有变体与既有 `as_str()` 一个字不改。
+/// 内核不认 wasm（不变式 / §1.3.1）：这十四个码只是码表里的稳定字符串，触发点全在 `cordis-wasm`。
+///
 /// **`#[non_exhaustive]`**：码表后续里程碑会扩（服务表、事件、执行器各自要加码），外部不该对它做
 /// 穷尽匹配——和 `std::io::ErrorKind` / `syn` 的 AST 类型一样；匹配时留 `_` 分支即可。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -57,6 +62,37 @@ pub enum ErrorCode {
     HmrArtifact,
     /// `hmr.reload`：替换激活失败（`HmrPlugin`；带 entry id 与 name）。
     HmrReload,
+    /// `wasm.manifest`：清单读不到 / 解析不了 / 字段非法 / 未知字段 / `entry` 越界（M4 方案 §7.5）。
+    WasmManifest,
+    /// `wasm.artifact`：组件字节读不到 / 不是合法 component / 目标架构不支持。
+    WasmArtifact,
+    /// `wasm.api_version`：清单 `api` 范围不覆盖宿主契约版本。
+    WasmApiVersion,
+    /// `wasm.interface_missing`：组件 import 了宿主不认识的**宿主**接口（或事件接口在该 import / export
+    /// 的地方缺失）。
+    WasmInterfaceMissing,
+    /// `wasm.interface_mismatch`：动态服务接口在消费方 import 与提供方 export 的类型结构不一致
+    /// （或提供方根本没提供）。
+    WasmInterfaceMismatch,
+    /// `wasm.interface_unsupported`：动态服务接口的类型走不通动态路径（含 `resource`，或函数返回类型
+    /// 不是 `result<_, string>`）。
+    WasmInterfaceUnsupported,
+    /// `wasm.capability_denied`：组件 import 了某个宿主接口，但清单 `capabilities` 没声明。
+    WasmCapabilityDenied,
+    /// `wasm.service_denied`：运行期取一个组件没有 import 的服务。
+    WasmServiceDenied,
+    /// `wasm.trap`：guest 陷阱（panic / unreachable / 越界 / 宿主栈 / 重入深度等运行期错）。
+    WasmTrap,
+    /// `wasm.limit_time`：epoch 到期（时间上限）。
+    WasmLimitTime,
+    /// `wasm.limit_memory`：内存限额拒绝。
+    WasmLimitMemory,
+    /// `wasm.limit_fuel`：燃料耗尽。
+    WasmLimitFuel,
+    /// `wasm.stopped`：停用后（`Stopped` / `Disposed`）还有进入 guest 的调用。
+    WasmStopped,
+    /// `wasm.reload`：热换时新版本激活失败。
+    WasmReload,
     /// `internal`：未分类内部错误。
     Internal,
 }
@@ -84,6 +120,20 @@ impl ErrorCode {
             ErrorCode::HmrWatch => "hmr.watch",
             ErrorCode::HmrArtifact => "hmr.artifact",
             ErrorCode::HmrReload => "hmr.reload",
+            ErrorCode::WasmManifest => "wasm.manifest",
+            ErrorCode::WasmArtifact => "wasm.artifact",
+            ErrorCode::WasmApiVersion => "wasm.api_version",
+            ErrorCode::WasmInterfaceMissing => "wasm.interface_missing",
+            ErrorCode::WasmInterfaceMismatch => "wasm.interface_mismatch",
+            ErrorCode::WasmInterfaceUnsupported => "wasm.interface_unsupported",
+            ErrorCode::WasmCapabilityDenied => "wasm.capability_denied",
+            ErrorCode::WasmServiceDenied => "wasm.service_denied",
+            ErrorCode::WasmTrap => "wasm.trap",
+            ErrorCode::WasmLimitTime => "wasm.limit_time",
+            ErrorCode::WasmLimitMemory => "wasm.limit_memory",
+            ErrorCode::WasmLimitFuel => "wasm.limit_fuel",
+            ErrorCode::WasmStopped => "wasm.stopped",
+            ErrorCode::WasmReload => "wasm.reload",
             ErrorCode::Internal => "internal",
         }
     }
@@ -245,5 +295,44 @@ mod tests {
             ErrorCode::LoaderComposeCycle.as_str(),
             "loader.compose_cycle"
         );
+    }
+
+    /// M4 方案 §7.5 的码表：`wasm.*` 十四个码是 `ErrorCode` 的加性变体，`as_str()` 各返回码表左列的
+    /// 稳定字符串、`Display` 与它同步；既有变体（含 M3 的 `hmr.*`）的字符串一个字不变。
+    #[test]
+    fn wasm_error_codes_use_the_design_strings() {
+        let cases = [
+            (ErrorCode::WasmManifest, "wasm.manifest"),
+            (ErrorCode::WasmArtifact, "wasm.artifact"),
+            (ErrorCode::WasmApiVersion, "wasm.api_version"),
+            (ErrorCode::WasmInterfaceMissing, "wasm.interface_missing"),
+            (ErrorCode::WasmInterfaceMismatch, "wasm.interface_mismatch"),
+            (
+                ErrorCode::WasmInterfaceUnsupported,
+                "wasm.interface_unsupported",
+            ),
+            (ErrorCode::WasmCapabilityDenied, "wasm.capability_denied"),
+            (ErrorCode::WasmServiceDenied, "wasm.service_denied"),
+            (ErrorCode::WasmTrap, "wasm.trap"),
+            (ErrorCode::WasmLimitTime, "wasm.limit_time"),
+            (ErrorCode::WasmLimitMemory, "wasm.limit_memory"),
+            (ErrorCode::WasmLimitFuel, "wasm.limit_fuel"),
+            (ErrorCode::WasmStopped, "wasm.stopped"),
+            (ErrorCode::WasmReload, "wasm.reload"),
+        ];
+        assert_eq!(cases.len(), 14, "§7.5 的码表正好十四个码");
+        for (code, text) in cases {
+            assert_eq!(code.as_str(), text, "as_str 是码表左列");
+            assert_eq!(code.to_string(), text, "Display 跟 as_str 走同一份字符串");
+        }
+        // 既有码不变（M1 内核码 / M2 loader 族 / M3 的 timer 与 hmr）。
+        assert_eq!(
+            ErrorCode::LifecycleServiceConflict.as_str(),
+            "lifecycle.service_conflict"
+        );
+        assert_eq!(ErrorCode::LoaderPersistence.as_str(), "loader.persistence");
+        assert_eq!(ErrorCode::TimerDisposed.as_str(), "timer.disposed");
+        assert_eq!(ErrorCode::HmrReload.as_str(), "hmr.reload");
+        assert_eq!(ErrorCode::Internal.as_str(), "internal");
     }
 }

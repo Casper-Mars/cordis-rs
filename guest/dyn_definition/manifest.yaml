@@ -1,0 +1,10 @@
+# dyn_definition 的清单（定义包 A：服务接口包正文在 guest/wit/dynamic.wit）。
+manifest: 1
+name: dyn-definition
+version: 0.1.0
+runtime: wasm-component
+api: ">=0.1.0 <0.2.0"
+entry: dyn_definition.wasm
+subscribe: []
+emit: []
+capabilities: [log]

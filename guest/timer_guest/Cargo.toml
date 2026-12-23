@@ -1,0 +1,15 @@
+[package]
+name = "timer_guest"
+description = "M4 / T5 的示例定时器插件：Ctx::timer 的 after / every / cancel（取消幂等、卸载后宿主侧计数归零）"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+cordis-plugin-sdk = { path = "../cordis-plugin-sdk" }
+
+[build-dependencies]
+cordis-plugin-sdk = { path = "../cordis-plugin-sdk" }

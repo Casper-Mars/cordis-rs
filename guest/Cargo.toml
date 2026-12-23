@@ -1,0 +1,51 @@
+# guest 侧独立 workspace（M4 方案 §9.2；D-M4-09）：
+# 按 wasm32-wasip2 编（guest 的构建面与宿主 workspace 彻底分开），**不进宿主 workspace**。
+# 成员：cordis-plugin-sdk（四阶段 trait / Ctx / export_plugin! / build.rs 的 world 生成）与
+# 两个示例插件（hello = AC-12 的底本；fail_configure = 最小失败插件，W-03）。
+# M4 / T5 起再加三个：greeter_provider（服务 export）、greeter_consumer（服务 import）、timer_guest（定时器）。
+# M4 / T6 再加八个：dyn_definition（定义包 A）、dyn_provider（实现包 B）、dyn_consumer（消费包 C）、
+# dyn_provider_alt / dyn_consumer_alt（改了签名的类型比对对照）、dyn_alpha（W-17 重入链的 A）、
+# dyn_value_provider / dyn_value_consumer（复合值动态服务的夹具）。
+# M4 / T7 起再加两个：event_guest（订阅 hello/ping + 发 hello/pong）、event_listener（只订阅两个事件）。
+# M4 / T8 再加一个：fail_guest（按配置 trap / 自旋烧 fuel 与 epoch / 涨内存 —— 四类失败里的超限与崩溃）。
+# M4 / T9 再加两个：reload_provider（热换的新版 0.2.0：同一个 greeter 接口、回应带版本标记）、
+# reload_trap（热换的失败版 0.3.0：start 里 trap，激活期 wasm.trap）。
+[workspace]
+resolver = "2"
+members = [
+    "cordis-plugin-sdk",
+    "hello",
+    "fail_configure",
+    "early_dispose",
+    # M4 / T5（§6.4 / §8.2 / W-12 / W-13）：类型化服务与定时器的三个示例插件。
+    "greeter_provider",
+    "greeter_consumer",
+    "timer_guest",
+    # M4 / T6（§8.2 第二条路径 / W-15 / W-16 / W-17）：动态服务桥的 A / B / C 与类型比对对照。
+    "dyn_definition",
+    "dyn_provider",
+    "dyn_consumer",
+    "dyn_provider_alt",
+    "dyn_consumer_alt",
+    "dyn_alpha",
+    # M4 / T6 评审 minor 6：复合值（record / list / option / variant / tuple）的动态服务夹具。
+    "dyn_value_provider",
+    "dyn_value_consumer",
+    # M4 / T7（§8.3 / W-06–W-09）：事件双向桥的两个示例插件（发 / 听）。
+    "event_guest",
+    "event_listener",
+    # M4 / T8（§8.5 / §8.8 / W-M4-06 / W-M4-07）：四类失败的夹具（trap / 烧 fuel 与 epoch / 涨内存）。
+    "fail_guest",
+    # M4 / T9（§8.6 / AC-08 / W-M4-08a · b）：热换的新版（0.2.0）与激活失败版（0.3.0）。
+    "reload_provider",
+    "reload_trap",
+]
+
+# 产物进仓库的两个 fixture（crates/cordis-wasm/tests/fixtures/）之前先在这一档编：
+# 体积压到最小，免得二进制 fixture 占仓库。
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

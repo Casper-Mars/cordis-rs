@@ -1,0 +1,11 @@
+# fail_guest 的清单：capabilities 声明 log / timer / effect / event；订阅两个示例事件（on-event 故障、
+# 「guest → guest 嵌套派发」两条用例的落点）、能发 hello/pong（嵌套派发里那一发）。
+manifest: 1
+name: fail-guest
+version: 0.1.0
+runtime: wasm-component
+api: ">=0.1.0 <0.2.0"
+entry: fail_guest.wasm
+subscribe: [hello/ping, hello/pong]
+emit: [hello/pong]
+capabilities: [log, timer, effect, event]

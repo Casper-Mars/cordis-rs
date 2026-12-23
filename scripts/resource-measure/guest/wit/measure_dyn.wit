@@ -1,0 +1,15 @@
+// cordis:measure-dyn@0.1.0 —— M4 / T11 资源实测的动态服务接口（**宿主绑定表里没有它**，走动态桥）。
+//
+// 形状与 measure_typed.wit 逐项对称（noop / once 同签名），这样第 9 项两条路径的 p50 / p99 可比：
+// 类型化那对走宿主绑定表 + func_wrap，动态那对走 func_new + Val 转发。
+package cordis:measure-dyn@0.1.0;
+
+interface noop {
+  /// 无操作：返回 1。
+  noop: func() -> result<u32, string>;
+}
+
+interface probe {
+  /// 把 import 的 noop 调一次并返回它的结果（B → A 的一跳）。
+  once: func() -> result<u32, string>;
+}

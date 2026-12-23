@@ -1,0 +1,10 @@
+# dyn_provider 的清单（实现包 B：export counter；宿主绑定表不认识这个接口，走动态桥）。
+manifest: 1
+name: dyn-provider
+version: 0.1.0
+runtime: wasm-component
+api: ">=0.1.0 <0.2.0"
+entry: dyn_provider.wasm
+subscribe: []
+emit: []
+capabilities: [log]

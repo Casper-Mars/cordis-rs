@@ -1,0 +1,23 @@
+[package]
+name = "cordis-wasm"
+description = "Cordis V4 的 Wasm Component 动态插件后端（M4）：Engine/Store/Linker 骨架、清单与版本校验、限额与故障分类、宿主接口表与 WIT 契约、wasm 服务与实例账本、WasmResolver"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+cordis-core = { path = "../cordis-core" }
+cordis-loader = { path = "../cordis-loader" }
+# M4 / T5（§6.4）：TimerPort 的默认实现直接用 M3 的 TimerService（宿主装上 cordis-plugin-timer 后
+# 从 ctx.get(&TIMER_KEY) 拿到它）；timer 包只依赖 cordis-core，不构成环，不引新第三方 crate。
+cordis-plugin-timer = { path = "../cordis-plugin-timer" }
+serde_json = "1"
+semver = "1"
+wasmtime = { version = "=52.0.0", default-features = false, features = ["component-model", "cranelift", "runtime", "std", "wat"] }
+
+[dev-dependencies]
+# 评审 minor 4：WIT 包要有解析器碰过（语法错也要红）。`wit-parser` 已在 wasmtime 的依赖树与 Cargo.lock 里
+# （同一份 0.264.0），作为 dev-dependency 引入不新增外部 crate；只用于 `tests/host.rs` 的解析断言
+# （`Resolve::push_str` 吃 `include_str!` 的文本，不碰文件系统）。
+wit-parser = "0.264"

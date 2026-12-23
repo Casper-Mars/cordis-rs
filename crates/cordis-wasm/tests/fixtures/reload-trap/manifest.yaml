@@ -1,0 +1,11 @@
+# reload_trap 的清单（M4 / T9 的热换失败夹具：greeter-provider 的 start 里 trap 版本 0.3.0）。
+# 清单名与接口都与旧版相同（greeter-provider / greeter），解析期全部能过；失败只发生在激活期 start。
+manifest: 1
+name: greeter-provider
+version: 0.3.0
+runtime: wasm-component
+api: ">=0.1.0 <0.2.0"
+entry: reload_trap.wasm
+subscribe: []
+emit: []
+capabilities: [log]

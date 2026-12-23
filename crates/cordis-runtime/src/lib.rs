@@ -31,6 +31,9 @@
 //!   （唯一一份匹配正文）。关掉 `std-watch` 时这个驱动整块不编、`notify` 也不再是本 crate 的依赖，
 //!   宿主自备 `WatchDriver` 即可（方案 §1.3.3 的退路）。`notify` 只出现在本 crate 的依赖树里
 //!   （`scripts/check-deps.sh` 有反向断言）。
+//! - **M4 增补（feature `wasm`，默认关；D-M4-19）**：打开时再导出 `cordis_wasm` 的宿主面
+//!   （`WasmHost` / `WasmResolver` / `WasmConfig` / `WasmLimits` / `WasmHostPlugin` / `WASM_SERVICE`），
+//!   供 T4 的示例宿主与适配器接线；关掉时本 crate 的依赖树里没有 `cordis-wasm` / `wasmtime`。
 //!
 //! ## 启动与关闭（§9.3）
 //!
@@ -101,6 +104,8 @@ mod file_store;
 mod log;
 mod runtime;
 mod timer_driver;
+#[cfg(feature = "wasm")]
+mod wasm;
 #[cfg(feature = "std-watch")]
 mod watch_driver;
 
@@ -110,5 +115,7 @@ pub use file_store::StdFileStore;
 pub use log::threshold_sink;
 pub use runtime::{yield_now, Runtime, RuntimeBuilder, RuntimeHandle};
 pub use timer_driver::TokioTimerDriver;
+#[cfg(feature = "wasm")]
+pub use wasm::{WasmConfig, WasmHost, WasmHostPlugin, WasmLimits, WasmResolver, WASM_SERVICE};
 #[cfg(feature = "std-watch")]
 pub use watch_driver::StdWatchDriver;
