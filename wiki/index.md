@@ -14,7 +14,7 @@
 | [modules/plugins](modules/plugins.md) | 五个核心插件包（group / include / timer / logger-console / hmr）+ 宿主接线九步 + 库内 smoke 与行为项差集门禁 | `crates/cordis-runtime/tests/m3_smoke.rs#ac_01_five_plugin_rows_are_active_without_module_not_found` |
 | [modules/agent-preset](modules/agent-preset.md) | **后置**：preset 是 dsh 层的 Loader 行 + 注册服务 + 会话记录；已随 D14 移出目标 | `wiki/decisions.md#D10 preset 归属` |
 | [modules/wasm-plugin-runtime](modules/wasm-plugin-runtime.md) | WIT 契约 + wasmtime 加载 + 权限/限额/热换（发布链路视角；落地页见 modules/wasm） | `docs/plugin-distribution.md#Component::from_file` |
-| [modules/wasm](modules/wasm.md) | **M4 实现与三条退出条件已具备、T11 资源实测待补**：Wasm Component 动态插件后端（改哪儿 / 别碰哪儿 / 为什么）—— WIT 契约 + wasmtime 宿主 + guest SDK + 热换回滚 + 内核零特化 | `docs/parity.md#10. Tier 2（Wasm）语义对拍` |
+| [modules/wasm](modules/wasm.md) | **M4 已完成（2026-12-23）：K-2 首轮复核已签（2026-12-23）：可接受（未触发）**（实现与三条退出条件已具备（T10 收尾；T12 补齐 `max_instances` 上限判定与 `auto_tick` ticker 线程）、T11 资源实测与 K-2 复核材料已交并已签）：Wasm Component 动态插件后端（改哪儿 / 别碰哪儿 / 为什么）—— WIT 契约 + wasmtime 宿主 + guest SDK + 热换回滚 + 内核零特化 | `docs/parity.md#10. Tier 2（Wasm）语义对拍` |
 | [concepts/landscape](concepts/landscape.md) | 其他 cordis-rs 实现与 harness SDK 竞品；差异在插件模型与分发 | `docs/technical-design.md#背景与问题` |
 
 ## 交付与运维
@@ -25,7 +25,8 @@
 | [ops/embedding-shells](ops/embedding-shells.md) | **后置**：外壳-协议-内核三层；Host Ports；Web/桌面/移动/服务矩阵 | `docs/embedding-compatibility.md#Host Ports（原清单，后置）` |
 | [../docs/embedding-contract.md](../docs/embedding-contract.md) | 内核库 API 最小契约（只含 cordis-v4；协议 / Host Ports 已移出） | `docs/embedding-contract.md#后置清单` |
 | [../docs/tech/m1-kernel-design-v1.1.md](../docs/tech/m1-kernel-design-v1.1.md) | M1 内核技术方案 v1.3：Cordis V4 内核（Context/Service/Event/Fiber/Effect）+ 单线程执行器的模块、状态、接口与验收（与 M1 实现对齐） | `docs/tech/m1-kernel-design-v1.1.md#Fiber` |
-| [ops/roadmap](ops/roadmap.md) | M0–M4 里程碑（M0–M3 已完成；M4 实现与三条退出条件已具备、T11 资源实测与 K-2 复核材料待补、签字未落）+ 可选 B 候选、issues #1–#7、退出条件与 kill criteria | `docs/roadmap.md#M0` |
+| [ops/wrapup-checklist](ops/wrapup-checklist.md) | 卡收尾清单：验收后清 `/target` 的陈旧指纹目录与 `incremental`；PR 正文与账本数字（门禁 `PASS <n>` / 缺项 / 用例数）一致性检查 | `AGENTS.md#bash scripts/lint-wiki.sh` |
+| [ops/roadmap](ops/roadmap.md) | M0–M4 里程碑（M0–M3 已完成；**M4 已完成（2026-12-23）**：K-2 首轮复核已签（2026-12-23）：可接受（未触发）；实现与三条退出条件已具备（T10 收尾 + T12 补齐 max_instances 上限判定与 auto_tick ticker 线程）、T11 资源实测与 K-2 复核材料已交并已签）+ 可选 B 候选、issues #1–#7、退出条件与 kill criteria | `docs/roadmap.md#M0` |
 | [decisions](decisions.md) | 已定决策 D1–D18 与未决问题；决策正文在 git log | `wiki/decisions.md#D14 项目边界` |
 
 ## 陷阱

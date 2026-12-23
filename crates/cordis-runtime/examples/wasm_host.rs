@@ -17,12 +17,14 @@
 //! ## 怎么跑
 //!
 //! ```text
+//! bash scripts/build-guest-fixtures.sh                                       # 干净 checkout 先跑这一条：预置 guest/hello/hello.wasm
 //! cargo run -p cordis-runtime --features wasm --example wasm_host            # 默认 guest/hello
 //! cargo run -p cordis-runtime --features wasm --example wasm_host -- guest/hello crates/cordis-wasm/tests/fixtures
 //! ```
 //!
-//! 前置：`bash scripts/build-guest-fixtures.sh` 会把 `hello.wasm` 放到 `guest/hello/`（与清单同目录）；
-//! 热换那一幕的夹具在 `crates/cordis-wasm/tests/fixtures/{greeter-provider,reload-provider,reload-trap}`
+//! 前置（**干净 checkout 先跑第一步**）：`bash scripts/build-guest-fixtures.sh` 会把 `hello.wasm` 放到
+//! `guest/hello/hello.wasm`（与清单同目录）—— 它是 `guest/.gitignore` 里的构建产物、不进仓库，所以上面两条
+//! `cargo run` 之前**先**跑这一条；热换那一幕的夹具在 `crates/cordis-wasm/tests/fixtures/{greeter-provider,reload-provider,reload-trap}`
 //! （已提交进仓库）。本示例把两个插件目录的 `manifest.yaml` 与清单 `entry:` 指定的组件文件复制到
 //! 临时目录后跑（**不写仓库**：宿主 crate 的 `git status` 干净；`TempWorkdir` 的 Drop 在成功或提前
 //! 返回时都会把临时目录删掉 —— 目录里只有那两个文件，不搬整份源码树），`./hello` 与 `./greeter`
