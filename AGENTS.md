@@ -11,7 +11,7 @@
 - 不是逐行翻译 JS Cordis，不兼容现有 JS 插件。
 - 单线程逻辑内核（tokio current_thread + LocalSet）+ 两级插件模型（Tier 1 原生 Rust / Tier 2 可选 Wasm Component）。
 - 交付形态是一个可嵌入的 Rust 内核库；**不含** dsh 产品层（agent / session / preset / Host Ports / 引擎协议 facade / 外壳）——那些不在本项目范围（见 `docs/roadmap.md` §8）。
-- 动态插件运行时 = **里程碑 M4**（2026-12-22 由「可选扩展 A」升为目标，D18；依赖 M3，M3 已完成；**实现与三条退出条件已具备（2026-12-23，T10 收尾；T12 补齐 `max_instances` 上限判定与 `auto_tick` ticker 线程）**：`crates/cordis-wasm` + `guest/` 独立 workspace + 17 行 W 账本缺项 0 + AC-09 零特化判据；**T11 资源实测与 K-2 复核材料已交、负责人签字未落（未签前按建议线；K-2 记「待签 / 未结案」）** —— 所以 M4 不写「已完成」，见 `docs/roadmap.md` §6 / §11 与 `wiki/modules/wasm.md`）；**插件分发链路仍是可选扩展**（可选 B，不是里程碑，见 §7）。
+- 动态插件运行时 = **里程碑 M4**（2026-12-22 由「可选扩展 A」升为目标，D18；依赖 M3，M3 已完成）—— **M4 已完成（2026-12-23）**：**K-2 首轮复核已签（2026-12-23）：可接受（未触发）**；实现与三条退出条件已具备（2026-12-23，T10 收尾；T12 补齐 `max_instances` 上限判定与 `auto_tick` ticker 线程）：`crates/cordis-wasm` + `guest/` 独立 workspace + 17 行 W 账本缺项 0 + AC-09 零特化判据；T11 资源实测与 K-2 复核材料已交并已签（`docs/tech/m4-resource-measurement.md` §7，2026-12-23）—— 见 `docs/roadmap.md` §6 / §11 与 `wiki/modules/wasm.md`）；**插件分发链路仍是可选扩展**（可选 B，不是里程碑，见 §7）。
 
 ## 2. 目录结构
 
@@ -21,7 +21,7 @@
 | `docs/plugin-distribution.md` | 插件构建-发布-安装（Wasm Component） |
 | `docs/embedding-contract.md` | 内核库 API 最小契约（v1.18，只含 cordis-v4；M4 面收口到 API-50） |
 | `docs/embedding-compatibility.md` | 后置背景：外壳-协议-内核 + Host Ports（不在目标） |
-| `docs/roadmap.md` | 路线图 v0.10：M0–M4 + 可选扩展 B（目标 = cordis-v4；M1 / M2 / M3 已完成；M4 的**实现与三条退出条件已具备**（2026-12-23，T10 收尾；T12 补齐 `max_instances` 上限判定与 `auto_tick` ticker 线程）、**T11 资源实测与 K-2 复核材料已交、负责人签字未落**（未签前按建议线，K-2 记「待签 / 未结案」；见 §6 / §11）；可选 B 仍是候选） |
+| `docs/roadmap.md` | 路线图 v0.11：M0–M4 + 可选扩展 B（目标 = cordis-v4；M1 / M2 / M3 已完成；**M4 已完成（2026-12-23）**：**K-2 首轮复核已签（2026-12-23）：可接受（未触发）**，实现与三条退出条件已具备（2026-12-23，T10 收尾；T12 补齐 `max_instances` 上限判定与 `auto_tick` ticker 线程）、T11 资源实测与 K-2 复核材料已交并已签（见 §6 / §11）；可选 B 仍是候选） |
 | `docs/parity-schema.md` | schema 语义对照账本（M2，v0.2）：S1–S34 的 dsh 行为 → Rust 落法；施工时就地加行 |
 | `docs/tech/m2-config-loader-design-v1.0.md` | M2 技术方案 v1.0：配置系统（schema / 两段式 / volatile）+ `cordis-loader`（§1.3 两处 CTO 约定、§6.1 schema、§7.1 契约面、附录 A 账本 / B 文档同步） |
 | `wiki/` | 知识层：改哪儿 / 别碰哪儿 / 为什么。入口 `wiki/index.md`；锚点 `路径#符号`，`make lint-wiki` 校验 |
