@@ -1,23 +1,30 @@
-//! # wasm_host 示例（M4 / T4；AC-12 的底本）
+//! # wasm_host 示例（M4 / T4 起，T10 补到 `9.3 的九步）
 //!
-//! §9.3 的九步里本卡覆盖 1–7 与 9（热换是 T9）：建 Runtime → 装 console 日志出口（`LogWriter` 写
-//! stdout）→ 建 `WasmHost`（`auto_tick = 5ms`）→ 装 `wasm` 服务插件 → 建 `WasmResolver` +
-//! `LoaderPlugin` → 建一条 `name: ./hello` 的 entry → 等收敛、读 entry 的 phase 与账本 → 关停。
+//! `9.3 的九步接线，本示例**一步不落**（T10 补齐第 3 步的两张表与第 8 步的热换）：
 //!
-//! **T5 的宿主注入**（§6.4「两个宿主要给的注入物」）：装上 M3 的 `TimerPlugin`（`TokioTimerDriver`
-//! 真时钟）→ 从 `ctx.get(&TIMER_KEY)` 取 `TimerService` → 包成 `TimerServicePort` 交给
-//! `ContractBuilder::timer`（`cordis:plugin/timers@0.1.0` 的宿主实现）。guest 的 `timer` 能力走它；
-//! 测试里同一份 `TimerServicePort` 用的是手控时钟（`ManualClock`，见 `crates/cordis-wasm/tests/timers.rs`）。
+//! | 步 | 做什么 | 落在哪 |
+//! | --- | --- | --- |
+//! | 1 | 建 `Runtime` + 装 console 日志 sink（`LogWriter` 写 stdout：本示例用 `StdoutSink`） | `run` 开头 |
+//! | 2 | 建 `WasmHost`：`WasmConfig { limits: 默认, auto_tick: Some(5ms), label }` | `run` 第 2 步 |
+//! | 3 | 宿主侧两张表：`bind_event!`（`hello/ping` 与 `hello/pong`）+ `bind_service!`（`hello.greeter` 走类型化路径）+ `TimerPort`（`TimerService` 实现，`TokioTimerDriver` 真时钟） | 本文件顶部的绑定 + `run` 第 3 步 |
+//! | 4 | 装 `wasm` 服务插件（`wasm_host.host_plugin()`） | `run` 第 4 步 |
+//! | 5 | `WasmResolver`（内层 `StaticResolver` 装原生插件名单 + 外层 Wasm 路径解析）+ `LoaderPlugin` | `run` 第 5 步 |
+//! | 6 | 建 entry 树：`./hello`（helloworld）与 `./greeter`（服务接口，供第 8 步热换） | `run` 第 6 步 |
+//! | 7 | 等 entry 收敛、断言 `phase = Active`、终端出现 `helloworld` | `run` 第 7 步 |
+//! | 8 | 热换：`./greeter` 换 0.1.0 → 0.2.0（服务由新版提供）；再换 0.3.0（`start` 里 trap）→ 旧版仍在服务、错误可见 | `run` 第 8 步（`reload_entry_with_rollback`） |
+//! | 9 | 关停：`shutdown()` → `wasm` 注册表里没有 `Active` 实例、内核侧四类登记为 0 | `run` 第 9 步 |
 //!
 //! ## 怎么跑
 //!
 //! ```text
 //! cargo run -p cordis-runtime --features wasm --example wasm_host            # 默认 guest/hello
-//! cargo run -p cordis-runtime --features wasm --example wasm_host -- guest/hello
+//! cargo run -p cordis-runtime --features wasm --example wasm_host -- guest/hello crates/cordis-wasm/tests/fixtures
 //! ```
 //!
 //! 前置：`bash scripts/build-guest-fixtures.sh` 会把 `hello.wasm` 放到 `guest/hello/`（与清单同目录）；
-//! 插件目录可以换成任何「清单 + 组件」的目录。
+//! 热换那一幕的夹具在 `crates/cordis-wasm/tests/fixtures/{greeter-provider,reload-provider,reload-trap}`
+//! （已提交进仓库）。本示例把两个插件目录复制到临时目录后跑（**不写仓库**：宿主 crate 的 `git status`
+//! 干净），`./hello` 与 `./greeter` 都以那个临时目录为 `base_url`。
 //!
 //! ## 「换插件不重编宿主」（AC-12 的后半句）
 //!
@@ -26,30 +33,62 @@
 //! 命令时，`examples/wasm_host` 的产物 hash 不变、宿主源码 `git status` 干净：这条结构性保证来自
 //! `guest/` 不在宿主 workspace 的 members 里（`Cargo.toml`），不是靠人看。
 //!
-//! 终端会先看到 guest 的 `helloworld`（走内核 `Logger` → console exporter → `LogWriter`），
-//! 再看到 entry / 账本 / 卸载的观察面。
+//! ## 终端里能看到什么（第 7 / 8 / 9 步的判据）
+//!
+//! 先看到 guest 的 `helloworld`（走内核 `Logger` → console exporter → `LogWriter`），再看到第 7 步的
+//! entry 相位、第 8 步两次热换的结果（`ok=true restored=false` / `ok=false restored=true` + `wasm.reload`）、
+//! 最后是第 9 步的计数行。`tests/wasm_smoke.rs` 用同一套接线顺序把这三步断言成用例。
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
-use cordis_core::{Context, CordisError, ErrorCode, LogRecord, LogSink};
+use cordis_core::{Context, CordisError, ErrorCode, LogRecord, LogSink, ServiceKey};
 use cordis_loader::entry::EntryOptions;
 use cordis_loader::fs::FileStore;
-use cordis_loader::loader::{LoaderPlugin, LOADER_KEY};
+use cordis_loader::loader::{Loader, LoaderPlugin, LOADER_KEY};
 use cordis_loader::observer::EntryPhase;
+use cordis_loader::tree::EntryTree;
 use cordis_plugin_timer::{TimerPlugin, TIMER_KEY};
 use cordis_runtime::{
     yield_now, Runtime, RuntimeConfig, RuntimeHandle, StdFileStore, TokioTimerDriver, WasmConfig,
     WasmHost, WASM_SERVICE,
 };
-use cordis_wasm::{Contract, TimerPort, TimerServicePort, WasmRegistry};
+use cordis_wasm::{
+    bind_event, reload_entry_with_rollback, Contract, InstancePhase, TimerPort, TimerServicePort,
+    WasmRegistry,
+};
 use serde_json::{json, Value};
 
 /// entry 的 id（配置行里写死，观察面按它查）。
-const ENTRY_ID: &str = "hello";
+const HELLO_ENTRY: &str = "hello";
+/// 热换那条 entry 的 id（`./greeter`：提供 `cordis:plugin-services/greeter@0.1.0`）。
+const GREETER_ENTRY: &str = "greeter";
+/// 示例服务接口的全名（宿主绑定表的一行 + 热换那一步的判据）。
+const GREETER: &str = "cordis:plugin-services/greeter@0.1.0";
 
-/// 写 stdout 的宿主日志 sink（§9.3 第 1 步；不变式 6：出口由宿主给，插件不碰 stdout）。
+// 第 3 步的第一张表：宿主事件表（`hello/ping` 与 `hello/pong` 两行，带载荷类型）。
+bind_event!(pub HELLO_PING: "hello/ping" => "hello-ping": u32);
+bind_event!(pub HELLO_PONG: "hello/pong" => "hello-pong": String);
+
+/// 宿主侧的 greeter trait（第 3 步第二张表的类型面）：服务函数统一 `result<_, string>`。
+pub trait Greeter {
+    /// 打一次招呼。
+    fn greet(&self, name: String) -> Result<String, String>;
+    /// 已经打过几次招呼。
+    fn calls(&self) -> Result<u32, String>;
+}
+
+// 第 3 步的第二张表：宿主绑定表的一行（`hello.greeter` 走类型化路径；W-M4-13 的演示不登记它，走动态桥）。
+cordis_wasm::bind_service! {
+    /// 宿主绑定表的一行：接口全名 ↔ 类型化代理 ↔ 原生 trait。
+    pub GREETER_BINDING: "cordis:plugin-services/greeter@0.1.0" => GreeterProxy : Greeter {
+        fn greet(name: String) -> Result<String, String>;
+        fn calls() -> Result<u32, String>;
+    }
+}
+
+/// 写 stdout 的宿主日志 sink（`9.3 第 1 步；不变式 6：出口由宿主给，插件不碰 stdout）。
 ///
 /// 用 sink 而不是 `logger-console` 的 exporter：根 fiber 的**顶层 effect 是并发卸载的**
 /// （`cordis-core` 的 `run_unload`），exporter 挂在插件 fiber 上，关机时可能先于 guest 的
@@ -90,24 +129,113 @@ fn absolute(path: &Path) -> Result<PathBuf, CordisError> {
     Ok(cwd.join(path))
 }
 
-/// 一次演示跑完之后的观察面（打印出来）。
-struct Observation {
-    /// 激活之后 entry 的 phase（应为 `Active`）。
-    entry_phase: EntryPhase,
-    /// 激活失败时的原因（成功是 `None`）。
-    entry_error: Option<String>,
-    /// **关停之后**账本里的实例条数（取值与标签同名：读数发生在 `shutdown()` 之后 —— 账本条目
-    /// 保留到宿主查询，所以这里仍是 1，只是 phase 已经 `Disposed`）。
-    instances_after_shutdown: usize,
-    /// 激活之后账本里这一实例的 phase（应为 `Active`）。
-    phase_in_ledger: Option<String>,
-    /// 关停之后账本里这一实例的 phase（应为 `Disposed`）。
-    phase_after_shutdown: Option<String>,
+/// 把一次 io 失败包成 `CordisError`（示例的宿主侧错误面）。
+fn io_error(action: &str, error: std::io::Error) -> CordisError {
+    CordisError::new(ErrorCode::Internal, format!("wasm_host: {action}: {error}"))
 }
 
-/// 跑一次演示：`plugin_dir` 是「清单 + 组件」的插件目录（默认 `guest/hello`）。
-fn run(plugin_dir: &str) -> Result<Observation, CordisError> {
-    // 1. 建 Runtime + 装 console 日志 sink（§9.3 第 1 步：宿主的出口写 stdout，插件不碰 stdout）。
+/// 把 `src` 目录里的文件复制进 `dst`（只复制文件；热换夹具与 hello 插件目录都是一层平铺的）。
+fn copy_dir(src: &Path, dst: &Path) -> Result<(), CordisError> {
+    std::fs::create_dir_all(dst).map_err(|error| io_error("create the work directory", error))?;
+    let entries = std::fs::read_dir(src)
+        .map_err(|error| io_error(&format!("read {}", src.display()), error))?;
+    for entry in entries {
+        let entry = entry.map_err(|error| io_error("read a directory entry", error))?;
+        let path = entry.path();
+        if path.is_file() {
+            let name = entry.file_name();
+            std::fs::copy(&path, dst.join(name))
+                .map_err(|error| io_error("copy a plugin file", error))?;
+        }
+    }
+    Ok(())
+}
+
+/// 宿主侧的类型化 greeter 代理（`ctx.get` 拿到绑定表登记的那一份）。
+fn greeter_key() -> ServiceKey<GreeterProxy> {
+    ServiceKey::new(GREETER)
+}
+
+/// 调一次 greeter 服务（第 7 / 8 步的判据：返回值里能读出是哪一版在服务）。
+fn greet_host(root: &Context, who: &str) -> Result<String, CordisError> {
+    let proxy = root.get(&greeter_key()).ok_or_else(|| {
+        CordisError::new(
+            ErrorCode::Internal,
+            "wasm_host: the greeter proxy is not in the service table",
+        )
+    })?;
+    Greeter::greet(&*proxy, who.to_owned()).map_err(|message| {
+        CordisError::new(
+            ErrorCode::Internal,
+            format!("wasm_host: greet failed: {message}"),
+        )
+    })
+}
+
+/// 等一条 entry 收敛（loader 的在飞任务清空 + entry 的 phase 落定），返回收敛后的相位与错误。
+fn settle_entry(
+    handle: &RuntimeHandle,
+    loader: &Loader,
+    tree: &EntryTree,
+    id: &str,
+) -> Result<(EntryPhase, Option<String>), CordisError> {
+    let _ = tree;
+    drive(handle, loader.await_ready())?;
+    let mut snapshot = loader.entry(id).ok_or_else(|| {
+        CordisError::new(
+            ErrorCode::Internal,
+            format!("wasm_host: entry {id} vanished"),
+        )
+    })?;
+    for _ in 0..64 {
+        if matches!(
+            snapshot.phase(),
+            EntryPhase::Active | EntryPhase::Failed | EntryPhase::Disabled
+        ) {
+            break;
+        }
+        drive(handle, yield_now())?;
+        snapshot = loader.entry(id).ok_or_else(|| {
+            CordisError::new(
+                ErrorCode::Internal,
+                format!("wasm_host: entry {id} vanished"),
+            )
+        })?;
+    }
+    Ok((snapshot.phase(), snapshot.error().map(str::to_owned)))
+}
+
+/// 一次演示跑完之后的观察面（打印出来；断言在 `run` 里已经过）。
+struct Observation {
+    /// 第 7 步：`./hello` entry 的 phase（应为 `Active`）。
+    hello_phase: EntryPhase,
+    /// 第 7 步：`./greeter` entry 的 phase（应为 `Active`）。
+    greeter_phase: EntryPhase,
+    /// 第 7 步：服务返回值（旧版 0.1.0：`hello host`）。
+    first_greeting: String,
+    /// 第 8 步：第一次热换（0.1.0 → 0.2.0）的结果。
+    swap_ok: bool,
+    swap_restored: bool,
+    /// 第 8 步：热换之后的服务返回值（`hello host from 0.2.0`）。
+    swap_greeting: String,
+    /// 第 8 步：第二次热换（0.3.0，`start` 里 trap）的结果与错误码。
+    rollback_ok: bool,
+    rollback_restored: bool,
+    rollback_error: Option<String>,
+    /// 第 8 步：装回之后的服务返回值（仍是 `hello host from 0.2.0`）。
+    rollback_greeting: String,
+    /// 第 9 步：关停之后的计数（都应为 0）。
+    active_instances: usize,
+    wasm_service: usize,
+    event_hooks: usize,
+    timer_pending: usize,
+    root_effects: usize,
+    ledger_entries: usize,
+}
+
+/// 跑一次演示：`plugin_dir` 是 hello 的插件目录，`swap_root` 是热换夹具的根（三个版本目录）。
+fn run(plugin_dir: &str, swap_root: &str) -> Result<Observation, CordisError> {
+    // 1. 建 Runtime + 装 console 日志 sink（`9.3 第 1 步：宿主的出口写 stdout，插件不碰 stdout）。
     let runtime = Runtime::builder(RuntimeConfig::default()).build()?;
     let handle = runtime.handle();
     let root: Context = runtime.root_context();
@@ -123,7 +251,8 @@ fn run(plugin_dir: &str) -> Result<Observation, CordisError> {
     let wasm_service = root.plugin(host.host_plugin(), Value::Null)?;
     drive(&handle, wasm_service.await_settled())??;
 
-    // 4′. 定时器宿主的注入物（§6.4）：M3 的 TimerPlugin（真时钟驱动）→ TimerService → TimerServicePort。
+    // 3′. 定时器宿主的注入物（第 3 步的 TimerPort）：M3 的 TimerPlugin（真时钟驱动）→ TimerService
+    //     → TimerServicePort。
     let timer_fiber = root.plugin(
         TimerPlugin::new(Rc::new(TokioTimerDriver::new())),
         Value::Null,
@@ -135,32 +264,33 @@ fn run(plugin_dir: &str) -> Result<Observation, CordisError> {
             "wasm_host: the timer service is missing",
         )
     })?;
-    let timer_port: Rc<dyn TimerPort> = Rc::new(TimerServicePort::new(timer_service));
+    let timer_port: Rc<dyn TimerPort> = Rc::new(TimerServicePort::new(timer_service.clone()));
 
-    // 3 + 5. FileStore + 契约（带 TimerPort 注入） + WasmResolver → LoaderPlugin。
+    // 把两个插件目录复制进临时工作目录（不写仓库）：./hello（helloworld）与 ./greeter（服务接口）。
+    let source = absolute(Path::new(plugin_dir))?;
+    let swap_source = absolute(Path::new(swap_root))?;
+    let workdir = std::env::temp_dir().join(format!("cordis-wasm-host-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workdir);
+    std::fs::create_dir_all(&workdir)
+        .map_err(|error| io_error("create the work directory", error))?;
+    let hello_dir = workdir.join("hello");
+    let greeter_dir = workdir.join("greeter");
+    copy_dir(&source, &hello_dir)?;
+    copy_dir(&swap_source.join("greeter-provider"), &greeter_dir)?;
+
+    // 5. FileStore + 契约（第 3 步的两张表：事件表 + 服务绑定表 + TimerPort 注入）+ WasmResolver
+    //    → LoaderPlugin。
     let store: Rc<dyn FileStore> = Rc::new(StdFileStore::new());
-    let contract = Rc::new(Contract::builder().timer(timer_port).build());
+    let contract = Rc::new(
+        Contract::builder()
+            .event(HELLO_PING)
+            .event(HELLO_PONG)
+            .service(GREETER_BINDING)
+            .timer(timer_port)
+            .build(),
+    );
     let resolver = host.resolver(Rc::clone(&store), contract);
-    let plugin_path = absolute(Path::new(plugin_dir))?;
-    let leaf = plugin_path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(|| {
-            CordisError::new(
-                ErrorCode::ConfigInvalid,
-                format!("wasm_host: {plugin_dir} is not a plugin directory"),
-            )
-        })?
-        .to_owned();
-    let base_url = plugin_path
-        .parent()
-        .ok_or_else(|| {
-            CordisError::new(
-                ErrorCode::ConfigInvalid,
-                format!("wasm_host: {plugin_dir} has no parent directory"),
-            )
-        })?
-        .join("cordis.example.yaml");
+    let base_url = workdir.join("cordis.example.yaml");
     let loader_fiber = root.plugin(
         LoaderPlugin::new(Rc::clone(&store), resolver),
         json!({ "base_url": base_url.display().to_string() }),
@@ -174,40 +304,101 @@ fn run(plugin_dir: &str) -> Result<Observation, CordisError> {
     })?;
     let tree = loader.entry_tree().clone();
 
-    // 6. 建一条 name: ./hello 的 entry（相对 specifier 按 base_url 归一）。
-    let options = EntryOptions::from_json(&json!({
-        "id": ENTRY_ID,
-        "name": format!("./{leaf}"),
-    }));
-    let id = drive(&handle, tree.create(options, None, None))?.map_err(|error| {
-        CordisError::new(
-            ErrorCode::LoaderEntryInvalid,
-            format!("wasm_host: cannot create entry {ENTRY_ID}: {error:?}"),
-        )
-    })?;
-
-    // 7. 等 entry 收敛（loader 的在飞任务清空 + entry 的 phase 落定）。
-    drive(&handle, loader.await_ready())?;
-    let mut snapshot = loader.entry(&id).ok_or_else(|| {
-        CordisError::new(
-            ErrorCode::Internal,
-            format!("wasm_host: entry {id} vanished"),
-        )
-    })?;
-    for _ in 0..64 {
-        if matches!(
-            snapshot.phase(),
-            EntryPhase::Active | EntryPhase::Failed | EntryPhase::Disabled
-        ) {
-            break;
-        }
-        drive(&handle, yield_now())?;
-        snapshot = loader.entry(&id).ok_or_else(|| {
+    // 6. 建 entry 树：./hello（helloworld）与 ./greeter（服务接口，热换那一幕）。
+    let mut ids = Vec::new();
+    for (id, name) in [(HELLO_ENTRY, "./hello"), (GREETER_ENTRY, "./greeter")] {
+        let options = EntryOptions::from_json(&json!({ "id": id, "name": name }));
+        let created = drive(&handle, tree.create(options, None, None))?.map_err(|error| {
             CordisError::new(
-                ErrorCode::Internal,
-                format!("wasm_host: entry {id} vanished"),
+                ErrorCode::LoaderEntryInvalid,
+                format!("wasm_host: cannot create entry {id}: {error:?}"),
             )
         })?;
+        ids.push(created);
+    }
+    let (hello_id, greeter_id) = (&ids[0], &ids[1]);
+
+    // 7. 等 entry 收敛（loader 的在飞任务清空 + entry 的 phase 落定），断言 phase = Active。
+    let (hello_phase, hello_error) = settle_entry(&handle, &loader, &tree, hello_id)?;
+    let (greeter_phase, greeter_error) = settle_entry(&handle, &loader, &tree, greeter_id)?;
+    if hello_phase != EntryPhase::Active {
+        return Err(CordisError::new(
+            ErrorCode::Internal,
+            format!(
+                "wasm_host: entry {hello_id} did not activate (phase = {}, error = {:?})",
+                hello_phase.as_str(),
+                hello_error
+            ),
+        ));
+    }
+    if greeter_phase != EntryPhase::Active {
+        return Err(CordisError::new(
+            ErrorCode::Internal,
+            format!(
+                "wasm_host: entry {greeter_id} did not activate (phase = {}, error = {:?})",
+                greeter_phase.as_str(),
+                greeter_error
+            ),
+        ));
+    }
+    // 第 7 步的服务面：旧版 0.1.0 在服务（回应不带版本标记）。
+    let first_greeting = greet_host(&root, "host")?;
+
+    // 8. 热换（`8.6 / `9.3 第 8 步）：换 0.2.0 —— 服务由新版提供；再换 0.3.0（start 里 trap）——
+    //    旧版仍在服务、错误可见。
+    copy_dir(&swap_source.join("reload-provider"), &greeter_dir)?;
+    let report = drive(&handle, reload_entry_with_rollback(&tree, greeter_id))??;
+    if !(report.ok && !report.restored && report.to == EntryPhase::Active) {
+        return Err(CordisError::new(
+            ErrorCode::Internal,
+            format!(
+                "wasm_host: hot swap to 0.2.0 did not succeed: ok={} restored={} to={} error={:?}",
+                report.ok,
+                report.restored,
+                report.to.as_str(),
+                report.error
+            ),
+        ));
+    }
+    let swap_greeting = greet_host(&root, "host")?;
+    if swap_greeting != "hello host from 0.2.0" {
+        return Err(CordisError::new(
+            ErrorCode::Internal,
+            format!("wasm_host: the swapped service answered {swap_greeting:?}, expected the 0.2.0 wording"),
+        ));
+    }
+
+    copy_dir(&swap_source.join("reload-trap"), &greeter_dir)?;
+    let report = drive(&handle, reload_entry_with_rollback(&tree, greeter_id))??;
+    let rollback_error = report
+        .error
+        .as_ref()
+        .map(|error| error.code.as_str().to_owned());
+    if report.ok
+        || !report.restored
+        || report.to != EntryPhase::Active
+        || rollback_error.as_deref() != Some("wasm.reload")
+    {
+        return Err(CordisError::new(
+            ErrorCode::Internal,
+            format!(
+                "wasm_host: hot swap to 0.3.0 should roll back to the old version: ok={} restored={} to={} error={:?}",
+                report.ok,
+                report.restored,
+                report.to.as_str(),
+                report.error
+            ),
+        ));
+    }
+    // 旧版本（0.2.0）仍在服务。
+    let rollback_greeting = greet_host(&root, "host")?;
+    if rollback_greeting != swap_greeting {
+        return Err(CordisError::new(
+            ErrorCode::Internal,
+            format!(
+                "wasm_host: after the failed swap the old version should keep serving; got {rollback_greeting:?}"
+            ),
+        ));
     }
 
     // 观察面：wasm 服务（注册表快照）——走服务表读，证明观察面在服务里。
@@ -220,36 +411,82 @@ fn run(plugin_dir: &str) -> Result<Observation, CordisError> {
                 "wasm_host: the wasm service is not available",
             )
         })?;
-    // 账本按清单名索引（插件目录名 ≠ 清单名时 `find` 查不到），这里取最新一条快照。
-    let phase_in_ledger = registry
+    let ledger_entries = registry.snapshot().len();
+    let active_before_shutdown = registry
         .snapshot()
-        .last()
-        .map(|entry| entry.phase.as_str().to_owned());
-    // 9. 关停：根 fiber 的 effect 卸载（guest 的 stop → 三条清理 → 丢 Store）。顶层 effect 是并发
-    //    卸载的（cordis-core 的 run_unload），所以这里读的是「都清完」之后的账本。
-    drive(&handle, handle.shutdown())?;
-    let phase_after_shutdown = registry
-        .snapshot()
-        .last()
-        .map(|entry| entry.phase.as_str().to_owned());
-    let observation = Observation {
-        entry_phase: snapshot.phase(),
-        entry_error: snapshot.error().map(str::to_owned),
-        instances_after_shutdown: registry.snapshot().len(),
-        phase_in_ledger,
-        phase_after_shutdown,
-    };
-
-    if observation.entry_phase != EntryPhase::Active {
+        .iter()
+        .filter(|entry| entry.phase == InstancePhase::Active)
+        .count();
+    // 关停前：hello 与 greeter（装回的 0.2.0）两条 Active 实例。
+    let expected_active = 2;
+    if active_before_shutdown != expected_active {
         return Err(CordisError::new(
             ErrorCode::Internal,
             format!(
-                "wasm_host: entry {id} did not activate (phase = {}, error = {:?})",
-                observation.entry_phase.as_str(),
-                observation.entry_error
+                "wasm_host: expected {expected_active} active instances before shutdown, got {active_before_shutdown}"
             ),
         ));
     }
+
+    // 9. 关停：根 fiber 的 effect 卸载（guest 的 stop → 三条清理 → 丢 Store）。顶层 effect 是并发
+    //    卸载的（cordis-core 的 run_unload），所以这里读的是「都清完」之后的观察面。
+    drive(&handle, handle.shutdown())?;
+    let active_instances = registry
+        .snapshot()
+        .iter()
+        .filter(|entry| entry.phase == InstancePhase::Active)
+        .count();
+    let wasm_service = usize::from(root.service(WASM_SERVICE).is_some());
+    let event_hooks = root.event_hook_count();
+    let timer_pending = timer_service.ledger().pending;
+    let root_effects = root.fiber().effects().len();
+    let dangling_entries: Vec<String> = tree
+        .entries()
+        .iter()
+        .filter(|entry| {
+            entry
+                .fiber()
+                .is_some_and(|fiber| !fiber.effects().is_empty())
+        })
+        .map(|entry| entry.id().to_owned())
+        .collect();
+
+    let observation = Observation {
+        hello_phase,
+        greeter_phase,
+        first_greeting,
+        swap_ok: true,
+        swap_restored: false,
+        swap_greeting,
+        rollback_ok: false,
+        rollback_restored: true,
+        rollback_error,
+        rollback_greeting,
+        active_instances,
+        wasm_service,
+        event_hooks,
+        timer_pending,
+        root_effects,
+        ledger_entries,
+    };
+
+    if active_instances != 0
+        || wasm_service != 0
+        || event_hooks != 0
+        || timer_pending != 0
+        || root_effects != 0
+        || !dangling_entries.is_empty()
+    {
+        return Err(CordisError::new(
+            ErrorCode::Internal,
+            format!(
+                "wasm_host: shutdown left registrations behind: active={active_instances} wasm_service={wasm_service} event_hooks={event_hooks} timer_pending={timer_pending} root_effects={root_effects} dangling_entries={dangling_entries:?}"
+            ),
+        ));
+    }
+
+    // 临时工作目录用完即删（不留在仓库里）。
+    let _ = std::fs::remove_dir_all(&workdir);
     Ok(observation)
 }
 
@@ -257,17 +494,37 @@ fn main() {
     let plugin_dir = std::env::args()
         .nth(1)
         .unwrap_or_else(|| "guest/hello".to_owned());
-    println!("== wasm_host 示例（插件目录：{plugin_dir}） ==");
-    match run(&plugin_dir) {
+    let swap_root = std::env::args()
+        .nth(2)
+        .unwrap_or_else(|| "crates/cordis-wasm/tests/fixtures".to_owned());
+    println!("== wasm_host 示例（方案 §9.3 的九步；hello 插件目录：{plugin_dir}；热换夹具根：{swap_root}） ==");
+    match run(&plugin_dir, &swap_root) {
         Ok(observed) => {
-            println!("entry phase = {}", observed.entry_phase.as_str());
             println!(
-                "账本里这一实例的 phase = {:?}（关停之后 = {:?}）",
-                observed.phase_in_ledger, observed.phase_after_shutdown
+                "== 第 7 步：./hello entry phase = {}；./greeter entry phase = {}；服务 = {} ==",
+                observed.hello_phase.as_str(),
+                observed.greeter_phase.as_str(),
+                observed.first_greeting
             );
             println!(
-                "关停之后账本里的实例条数 = {}",
-                observed.instances_after_shutdown
+                "== 第 8 步：热换 0.2.0 → ok={} restored={}；服务 = {} ==",
+                observed.swap_ok, observed.swap_restored, observed.swap_greeting
+            );
+            println!(
+                "== 第 8 步：热换 0.3.0（start trap）→ ok={} restored={}；旧版仍在服务 = {}；错误 = {} ==",
+                observed.rollback_ok,
+                observed.rollback_restored,
+                observed.rollback_greeting,
+                observed.rollback_error.as_deref().unwrap_or("无")
+            );
+            println!(
+                "== 第 9 步：账本 {ledger} 条 / Active 实例 = {} / wasm 服务 = {} / event hooks = {} / timer pending = {} / root effects = {} ==",
+                observed.active_instances,
+                observed.wasm_service,
+                observed.event_hooks,
+                observed.timer_pending,
+                observed.root_effects,
+                ledger = observed.ledger_entries
             );
             println!("== 关停完成 ==");
         }
