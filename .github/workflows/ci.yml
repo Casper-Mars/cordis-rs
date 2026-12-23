@@ -17,7 +17,7 @@ env:
 
 jobs:
   lint:
-    name: lint（rustfmt / clippy / doc / wiki / 依赖边界 / 行为项差集）
+    name: lint（rustfmt / clippy / doc / wiki / 依赖边界 / 行为项差集 / W 编号差集 / AC-09 零特化）
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -46,6 +46,21 @@ jobs:
 
       - name: bash scripts/check-parity-items.sh
         run: bash scripts/check-parity-items.sh
+
+      # M4 §10.1 的 W 编号差集门：docs/parity.md §10 的 17 行 ↔ crates/ 里的 W-M4 具名用例；缺项 0 才算齐。
+      - name: bash scripts/check-wasm-parity-items.sh
+        run: bash scripts/check-wasm-parity-items.sh
+
+      # AC-09 / W-M4-09 判据：移掉 cordis-wasm 之后 cordis-core / cordis-loader 的构建与既有测试仍绿。
+      # **lint job 的时长增量**：这一步把 workspace 拷一份到临时目录（$TMPDIR/cordis-ac09-*，退出即清）
+      # 并在**独立 target 目录**里冷编 cordis-core + cordis-loader 的测试，约 30–60s（本卡实测 30s @
+      # 共享 /target 已热的机器；CI 冷机器按一次 core / loader 测试构建估）。为什么要冷编而不是复用
+      # 主构建的 target：判据要的是「**没有任何 cordis-wasm 成员参与的图**」里 core / loader 仍绿，
+      # 复用带 wasmtime 的共享 target 证明不了这一点；独立目录也避免两份 workspace 的 path crate
+      # 构件撞同名 unit 目录。想避免每次冷编可给 CARGO_AC09_TARGET_DIR 指到 runner 的缓存目录
+      # （缓存命中时只做增量；不设则用临时目录，退出即删）。
+      - name: bash scripts/check-ac09-kernel-zero-specialization.sh
+        run: bash scripts/check-ac09-kernel-zero-specialization.sh
 
   test:
     name: build + test
@@ -110,8 +125,15 @@ jobs:
           CORDIS_WASM_FIXTURE_DIR: ${{ runner.temp }}/wasm-fixtures
         run: cargo test -p cordis-wasm
 
+      # §9.3 九步的库内 smoke（T10）：两条 entry 收敛 → 热换成功 / 失败装回 → 关停四类登记为 0；
+      # 输出里有第 7 步的 helloworld 与第 9 步的计数行。
+      - name: cargo test -p cordis-runtime --features wasm --test wasm_smoke（§9.3 九步 smoke）
+        if: steps.target.outputs.available == 'true'
+        run: cargo test -p cordis-runtime --features wasm --test wasm_smoke
+
       # AC-12 的终端判据：示例宿主装 hello、终端出现 helloworld（宿主源码未改、宿主二进制没重编：
-      # 插件在 guest 独立 workspace 里编，宿主的构建图里没有它）。
+      # 插件在 guest 独立 workspace 里编，宿主的构建图里没有它）。示例按 §9.3 的九步跑（含第 8 步热换）。
+
       - name: cargo run -p cordis-runtime --features wasm --example wasm_host（终端出现 helloworld）
         if: steps.target.outputs.available == 'true'
         run: |
