@@ -1415,7 +1415,7 @@ M4（issue #5）的用例面与门禁一页看清（逐卡明细见 §4.11–§4
 - `bash scripts/check-deps.sh` exit 0（PASS 15 / FAIL 0）；`bash scripts/check-parity-items.sh` exit 0（40 / 38 / 2 / 缺项 0）；`bash scripts/check-wasm-parity-items.sh` exit 0（17 / 17 / 缺项 0）；`bash scripts/check-ac09-kernel-zero-specialization.sh` exit 0（PASS 6 / FAIL 0）；`bash scripts/lint-wiki.sh` exit 0；
 - `cargo fmt --all -- --check` exit 0；`cargo clippy --workspace --all-targets -- -D warnings` exit 0；`cargo doc --workspace --no-deps` exit 0。
 
-**剩余项（T11，未做 —— M4 不写成「已完成」）**（**T10 交付时点 · 历史记录**）：M4 的**实现与三条退出条件已具备**（2026-12-23，T10 收尾），但资源实测九项 + K-2 首轮复核材料（`docs/tech/m4-resource-measurement.md`，交负责人签字）**还没做**；未签前按 §9.5 的建议线走 —— 阈值判定里 `max_instances`（§4.16.1）与 `MAX_EVENT_DRAIN`（§4.14.2 ④ / §4.16.1 ④）两条仍记给 T11 + 负责人（**该归属已随 2026-12-23 的签字改准**：本文件 §4.16.1 第 3 条 `max_instances` = **已签接受 64**、第 4 条 `MAX_EVENT_DRAIN` = **已签接受 64**；本段是 T10 交付时点的记录，原文保留）。
+**剩余项（T11，未做 —— M4 不写成「已完成」）**（**T10 交付时点 · 历史记录**）：M4 的**实现与三条退出条件已具备**（2026-12-23，T10 收尾），但资源实测九项 + K-2 首轮复核材料（`docs/tech/m4-resource-measurement.md`，交负责人签字）**还没做**；未签前按 §9.5 的建议线走 —— 阈值判定里 `max_instances`（§4.16.1）与 `MAX_EVENT_DRAIN`（§4.14.2 ④ / §4.16.1 ④）两条仍记给 T11 + 负责人（**该归属已随 2026-12-23 的签字改准**：本文件 §4.16.1 第 3 条 `max_instances` = **已签接受 64**、第 4 条 `MAX_EVENT_DRAIN` = **已签接受 64**；本段是 T10 交付时点的记录，**除段末括注的引用校正外，本段原文保留**）。
 
 > **后续（2026-12-23）**：T11 材料已交、负责人已签（`docs/tech/m4-resource-measurement.md` §7 七行签字栏，签字日期 2026-12-23：本轮 K-2 = **可接受（未触发）**；`max_instances` = **接受 64**、`MAX_EVENT_DRAIN` = **接受 64**），T12 补齐 `max_instances` 上限判定与 `auto_tick` ticker 线程并重测第 8 项（§4.20），**M4 已完成（2026-12-23）**。本段保留为 T10 交付时点的记录。
 
