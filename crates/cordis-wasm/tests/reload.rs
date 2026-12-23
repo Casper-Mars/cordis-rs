@@ -4,8 +4,10 @@
 //! | --- | --- | --- |
 //! | `w_m4_08a_hot_swap_switches_to_the_new_version_and_disposes_the_old_instance` | AC1（W-M4-08a） | 换一个 `version` 变了的新版本（0.1.0 → 0.2.0，新组件字节）→ `reload_entry_with_rollback` 之后：服务由**新版**提供（`greet` 的回应里带 0.2.0，调用计数从 0 起 = 新实例）、账本旧条目 Disposed（0.1.0）与新条目 Active（0.2.0）、旧实例清理记录（`phase=Disposed` 的卸载日志）**恰好 1 条**、§10.2 的热换日志一行 `ok=true restored=false` |
 //! | `w_m4_08b_activation_failure_restores_the_old_version_and_reports_wasm_reload` | AC2（W-M4-08b） | 新版 `start` 里 trap（0.3.0）→ 旧版本继续服务（回应是旧版格式、服务表里还是旧版代理）、错误可见（wasm.reload + 根因 wasm.trap，`details` 带 `root:` / `restored: true`，热换日志一行 `ok=false restored=true`）、旧实例没被清掉（装回的旧版实例 Active、`phase=Disposed` 清理记录**不多一条**：仍只有 1 条） |
-//! | `w_m4_08b_resolve_failures_leave_the_old_instance_untouched` | AC3 | 解析期就失败（缺接口 / 版本不兼容 / 字节坏）→ 旧实例**一个字段没动**：清单（同一份工厂，旧 manifest）、服务（同一实例的状态继续累加）、effect（fiber 名下 effect 清单不变）、账本（`snapshot()` 逐字段相等，不多条目）都不动；错误是解析器的根因（消息里带 wasm.api_version / wasm.interface_missing / wasm.artifact），热换日志 `ok=false restored=false` |
+//! | `w_m4_08b_resolve_failures_leave_the_old_instance_untouched` | AC3 | 解析期就失败（缺接口 / 版本不兼容 / 字节坏）→ 旧实例**一个字段没动**：清单（同一份工厂，旧 manifest）、服务（同一实例的状态继续累加）、effect（fiber 名下 effect 清单不变）、账本（`snapshot()` 逐字段相等，不多条目）都不动；错误是解析器的根因（消息里带 wasm.api_version / wasm.interface_missing / wasm.artifact，`details` 带 `entry: reload` / `stage: resolve` —— 评审 minor 2），热换日志 `ok=false restored=false` |
 //! | `w_m4_08b_a_failed_restore_only_warns_and_leaves_an_observable_failed_entry` | AC4 | 装回也失败 → 只告警（热换那行 warn + 一条 `reload restore failed` warn；第二次失败不进 `error`）、不 panic、不半卸载（entry 停在 Failed、有 fiber 句柄、错误可见、服务退表、账本里旧条目 Disposed / 陷阱版 Failed）；错误仍是第一次的根因（wasm.reload + wasm.trap + `restored=false`） |
+//! | `w_m4_08b_an_entry_without_a_prior_factory_reports_wasm_reload_without_trying_to_restore` | AC3 / AC4 的边角（评审 minor 5） | 没有旧工厂的行（首装就在解析期失败 → entry 是 `Failed` 残行、无 fiber、`current_factory() == None`）不试装回：照常报 `wasm.reload`（根因 `wasm.trap` + `restored=false`）、打热换 warn 行（`name` 退回 entry 的 `name` 选项），**不**调 `reload_entry_with`、**不**产生 `reload restore failed` 告警、不 panic；账本只有新版那一条 Failed |
+//! | `w_m4_08b_a_failed_entry_with_a_resolve_failure_reports_a_neutral_wasm_reload` | AC3 的边界（评审 minor 1） | `Failed` 残行（有旧工厂）上再撞解析期失败：loader 的 `to` 仍是 `Failed` → 走一次装回（装回也失败）；错误面是 `wasm.reload` 但措辞**中性**（`failed: `，不写 `failed to activate`），根因码 `wasm.api_version` 在消息里、`details` 带 `entry:` / `root: internal` / `restored: false`；热换 warn 行 `from=failed to=failed` + 一条 `reload restore failed` warn；账本 3 条都停在 Disposed / Failed |
 //!
 //! **被测件是真组件**：`guest/greeter_provider`（旧版 0.1.0）、`guest/reload_provider`（新版 0.2.0，
 //! 回应带版本标记）、`guest/reload_trap`（0.3.0，`start` 里 trap）、`guest/dyn_consumer`（「缺接口」那个
@@ -181,6 +183,21 @@ struct Harness {
 impl Harness {
     /// 按 §9.3 第 2 / 4 / 5 / 6 步接线；`dynamic_services` 默认开着（「缺接口」那条用例单独关）。
     fn new(dynamic_services: bool) -> Self {
+        Self::build(
+            dynamic_services,
+            PROVIDER_MANIFEST,
+            "greeter_provider.wasm",
+            PROVIDER_WASM,
+        )
+    }
+
+    /// 用给定的初始产物建现场（「首装就失败 → entry 是 `Failed` 残行、没有旧工厂」那条用例要换初始
+    /// 产物）。
+    fn with_initial_artifact(manifest: &str, entry_file: &str, wasm: &[u8]) -> Self {
+        Self::build(true, manifest, entry_file, wasm)
+    }
+
+    fn build(dynamic_services: bool, manifest: &str, entry_file: &str, wasm: &[u8]) -> Self {
         let sink = RecordingSink::new();
         let root = Context::root();
         root.install_log_sink(sink.clone());
@@ -189,11 +206,8 @@ impl Harness {
             ..WasmConfig::default()
         });
         let store = Rc::new(MemoryFileStore::new());
-        store.set_file(format!("{ENTRY_DIR}/manifest.yaml"), PROVIDER_MANIFEST);
-        store.set_file_bytes(
-            format!("{ENTRY_DIR}/greeter_provider.wasm"),
-            PROVIDER_WASM.to_vec(),
-        );
+        store.set_file(format!("{ENTRY_DIR}/manifest.yaml"), manifest);
+        store.set_file_bytes(format!("{ENTRY_DIR}/{entry_file}"), wasm.to_vec());
         let contract = Rc::new(Contract::builder().service(GREETER_BINDING).build());
         let store_dyn: Rc<dyn FileStore> = store.clone();
         let resolver = host.resolver(Rc::clone(&store_dyn), contract);
@@ -636,6 +650,20 @@ fn w_m4_08b_resolve_failures_leave_the_old_instance_untouched() {
         ErrorCode::Internal,
         "解析期失败是 loader 的 internal 包装"
     );
+    // 可机读面（minor 2）：与激活失败那条 `wasm.reload` 的形状对称 —— `entry:` + `stage: resolve`。
+    assert!(
+        error.details.iter().any(|detail| detail == "entry: reload"),
+        "details 带 entry：{:?}",
+        error.details
+    );
+    assert!(
+        error
+            .details
+            .iter()
+            .any(|detail| detail == "stage: resolve"),
+        "details 带 stage: resolve：{:?}",
+        error.details
+    );
     assert_untouched(&harness, &before, 1);
 
     // 形状二：清单合法（version 0.2.0）但组件字节是坏 → 加载前 wasm.artifact。
@@ -655,6 +683,15 @@ fn w_m4_08b_resolve_failures_leave_the_old_instance_untouched() {
         error.message.contains("wasm.artifact"),
         "错误带根因码 wasm.artifact：{}",
         error.message
+    );
+    assert!(
+        error.details.iter().any(|detail| detail == "entry: reload")
+            && error
+                .details
+                .iter()
+                .any(|detail| detail == "stage: resolve"),
+        "details 带 entry + stage: resolve：{:?}",
+        error.details
     );
     assert_untouched(&harness, &before, 2);
 
@@ -699,6 +736,15 @@ fn w_m4_08b_resolve_failures_leave_the_old_instance_untouched() {
         error.message.contains("dynamic_services"),
         "消息说明原因（动态桥关掉）：{}",
         error.message
+    );
+    assert!(
+        error.details.iter().any(|detail| detail == "entry: reload")
+            && error
+                .details
+                .iter()
+                .any(|detail| detail == "stage: resolve"),
+        "details 带 entry + stage: resolve：{:?}",
+        error.details
     );
     assert_untouched(&harness, &before, 1);
     // 旧实例仍在服务、状态接着累加。
@@ -880,4 +926,195 @@ fn w_m4_08b_a_failed_restore_only_warns_and_leaves_an_observable_failed_entry() 
         2,
         "两次成功的卸载各一条（失败的那条不落 Disposed）"
     );
+}
+/// 边角用例（评审 minor 5）：**没有旧工厂**的行（从没装出过 fiber —— 首装就在解析期失败）不试装回：
+/// 新版装不上时照常报 `wasm.reload`（`restored=false`）、打热换 warn 行，但不调 `reload_entry_with`、
+/// 不产生 `reload restore failed` 告警，也不 panic。
+#[test]
+fn w_m4_08b_an_entry_without_a_prior_factory_reports_wasm_reload_without_trying_to_restore() {
+    // 初始产物：清单 api 不兼容 → 首装就在解析期失败（entry Failed、没有 fiber、没有旧工厂）。
+    let incompatible =
+        PROVIDER_MANIFEST.replace(r#"api: ">=0.1.0 <0.2.0""#, r#"api: ">=0.2.0 <0.3.0""#);
+    let harness =
+        Harness::with_initial_artifact(&incompatible, "greeter_provider.wasm", PROVIDER_WASM);
+    let entry = harness.entry();
+    assert_eq!(
+        entry.phase(),
+        EntryPhase::Failed,
+        "首装失败 → entry 是 Failed 残行"
+    );
+    assert!(entry.fiber().is_none(), "首装失败没建出 fiber");
+    assert!(entry.current_factory().is_none(), "没有旧工厂可装回");
+    assert!(
+        harness.registry().snapshot().is_empty(),
+        "首装失败没生成账本条目"
+    );
+
+    // 换产物：0.3.0 的 start 里 trap 版本 → 解析期能过、激活期 trap。
+    harness.replace_artifact(TRAP_MANIFEST, "reload_trap.wasm", TRAP_WASM);
+    let report = block_on(reload_entry_with_rollback(&harness.tree, ENTRY_ID))
+        .expect("the helper returns a report");
+    assert_eq!(report.from, EntryPhase::Failed);
+    assert_eq!(report.to, EntryPhase::Failed);
+    assert!(!report.ok);
+    assert!(!report.restored, "没有旧工厂：不试装回");
+    // 没有 fiber ⇒ name 退回 entry 的 name 选项（specifier）。
+    assert_eq!(report.name, "./greeter-provider");
+    let error = report.error.clone().expect("the reload error");
+    assert_eq!(error.code, ErrorCode::WasmReload);
+    assert!(
+        error.message.contains("wasm.trap") && error.message.contains("restored=false"),
+        "错误带根因码与 restored=false：{}",
+        error.message
+    );
+    assert!(
+        !error.message.contains("failed to activate"),
+        "措辞中性，不写 failed to activate：{}",
+        error.message
+    );
+    assert!(
+        error
+            .details
+            .iter()
+            .any(|detail| detail == "root: wasm.trap"),
+        "details 带 root: wasm.trap：{:?}",
+        error.details
+    );
+
+    // 只告警：热换那行 warn（from=failed to=failed）；没有 reload restore failed（根本没试装回）。
+    let swaps = harness.sink.records_matching("restored=");
+    assert_eq!(swaps.len(), 1);
+    assert_eq!(swaps[0].level, LogLevel::Warn);
+    assert_eq!(
+        swaps[0].message,
+        "name=./greeter-provider from=failed to=failed ok=false restored=false"
+    );
+    assert_eq!(
+        harness.sink.count_matching("reload restore failed"),
+        0,
+        "没有旧工厂就不试装回（不产生 restore failed 告警）"
+    );
+
+    // 树 / 账本：新版装了一次、停在 Failed（错误留在账本里）；entry 停 Failed 且有那条失败 fiber。
+    let entry = harness.entry();
+    assert_eq!(entry.phase(), EntryPhase::Failed);
+    assert_eq!(
+        entry.fiber().map(|fiber| fiber.state()),
+        Some(FiberState::Failed),
+        "新版那条失败 fiber 挂着"
+    );
+    let ledger = harness.registry().snapshot();
+    assert_eq!(ledger.len(), 1, "只 spawn 了新版那一条");
+    assert_eq!(ledger[0].version, "0.3.0");
+    assert_eq!(ledger[0].phase, InstancePhase::Failed);
+    assert_eq!(
+        ledger[0].error.as_ref().map(|error| error.code),
+        Some(ErrorCode::WasmTrap)
+    );
+}
+
+/// 边界用例（评审 minor 1）：**`Failed` 残行 + 新版解析期失败** —— 「装不上」判据看 loader 的 `to`
+/// （残行上解析期失败也是 `Failed`），所以会走一次装回（有旧工厂时）；错误面是 `wasm.reload`，但措辞
+/// **中性**（`failed:`，不写 `failed to activate` —— 这一路不是激活失败），根因码在消息里
+/// （`wasm.api_version`）与 `details` 的 `root: internal` 里。
+#[test]
+fn w_m4_08b_a_failed_entry_with_a_resolve_failure_reports_a_neutral_wasm_reload() {
+    let harness = Harness::new(true);
+    harness.assert_old_version_active();
+
+    // 先把 entry 弄成 Failed 残行：换 0.3.0 陷阱版 → 走 loader 的 reload_entry 直接失败；失败纤维挂着
+    // 的工厂（陷阱版）就是这条残行的「旧工厂」。
+    harness.replace_artifact(TRAP_MANIFEST, "reload_trap.wasm", TRAP_WASM);
+    let failed =
+        block_on(harness.tree.reload_entry(ENTRY_ID)).expect("reload_entry returns an outcome");
+    assert_eq!(failed.to, EntryPhase::Failed);
+    assert!(failed.current.is_some());
+    settle(&harness.tree, ENTRY_ID);
+    let entry = harness.entry();
+    assert_eq!(entry.phase(), EntryPhase::Failed, "残行：entry Failed");
+    assert!(
+        entry.current_factory().is_some(),
+        "残行仍记着上一次 spawn 出的工厂"
+    );
+
+    // 换产物：清单 api 不兼容 → 解析期失败；但 to 仍是 Failed → 走一次装回（装回也失败）。
+    let incompatible =
+        PROVIDER_MANIFEST.replace(r#"api: ">=0.1.0 <0.2.0""#, r#"api: ">=0.2.0 <0.3.0""#);
+    harness.replace_artifact(&incompatible, "greeter_provider.wasm", PROVIDER_WASM);
+    let report = block_on(reload_entry_with_rollback(&harness.tree, ENTRY_ID))
+        .expect("the helper returns a report");
+    assert_eq!(report.from, EntryPhase::Failed);
+    assert_eq!(report.to, EntryPhase::Failed, "最终仍停在 Failed");
+    assert!(!report.ok);
+    assert!(!report.restored, "装回也失败");
+    let error = report.error.clone().expect("the reload error");
+    assert_eq!(error.code, ErrorCode::WasmReload);
+    assert!(
+        error.message.contains("failed: "),
+        "措辞中性（failed:）：{}",
+        error.message
+    );
+    assert!(
+        !error.message.contains("failed to activate"),
+        "这一路不是激活失败，不能写 failed to activate：{}",
+        error.message
+    );
+    assert!(
+        error.message.contains("wasm.api_version"),
+        "根因码（解析器的 wasm.api_version）在消息里：{}",
+        error.message
+    );
+    assert!(
+        error.message.contains("restored=false"),
+        "错误带 restored=false：{}",
+        error.message
+    );
+    assert!(
+        error.details.iter().any(|detail| detail == "entry: reload"),
+        "details 带 entry：{:?}",
+        error.details
+    );
+    assert!(
+        error
+            .details
+            .iter()
+            .any(|detail| detail == "root: internal"),
+        "details 的 root 是 loader 那条 internal：{:?}",
+        error.details
+    );
+    assert!(
+        error
+            .details
+            .iter()
+            .any(|detail| detail == "restored: false"),
+        "details 带 restored: false：{:?}",
+        error.details
+    );
+
+    // 日志：热换 warn（from=failed to=failed）+ 一条 restore failed warn（确实试了装回、装回也失败）。
+    let swaps = harness.sink.records_matching("restored=");
+    assert_eq!(swaps.len(), 1);
+    assert_eq!(swaps[0].level, LogLevel::Warn);
+    assert_eq!(
+        swaps[0].message,
+        "name=greeter-provider from=failed to=failed ok=false restored=false"
+    );
+    let restore_warns = harness.sink.records_matching("reload restore failed");
+    assert_eq!(restore_warns.len(), 1, "走了一次装回、装回也失败");
+    assert!(
+        restore_warns[0].message.contains("wasm.trap"),
+        "装回失败告警带装回那次的根因：{}",
+        restore_warns[0].message
+    );
+
+    // 树 / 账本：entry 停在 Failed；账本 3 条（原实例 Disposed / 残行那版 Failed / 装回又装的陷阱版 Failed）。
+    let entry = harness.entry();
+    assert_eq!(entry.phase(), EntryPhase::Failed);
+    let ledger = harness.registry().snapshot();
+    assert_eq!(ledger.len(), 3, "原实例 + 残行那版 + 装回又装的那版");
+    assert_eq!(ledger[0].phase, InstancePhase::Disposed);
+    assert_eq!(ledger[1].version, "0.3.0");
+    assert_eq!(ledger[1].phase, InstancePhase::Failed);
+    assert_eq!(ledger[2].version, "0.3.0");
+    assert_eq!(ledger[2].phase, InstancePhase::Failed);
 }

@@ -27,21 +27,33 @@
 //!
 //! ## 口径（落在 `docs/test-baseline.md` §4.17）
 //!
-//! - **`wasm.reload` 只用于「新版本激活失败」**（§7.5 码表的触发条件）：消息带根因码（`wasm.trap`
-//!   等）与 `restored=true|false`，`details` 带 `entry:` / `root:` / `restored:` 三行；
-//! - **解析期失败不包 `wasm.reload`**：错误就是 loader 从解析器带上来的那条（`internal`，消息里是
-//!   `failed to import plugin module <name>: wasm.<根因码>: …`）；`restored = false`（没卸旧实例，
-//!   没有可装回的）；
+//! - **`wasm.reload` 的触发面**（§7.5 码表：热换时新版本装不上）：消息措辞**中性** ——
+//!   `reload of entry {id} ({name}) failed: {根因码}: {根因消息}; restored={true|false}`（**不写死**
+//!   `failed to activate`：走这条路的不只有激活失败，还有「重装前 entry 已是 `Failed` 残行」时的
+//!   解析期失败，见下一条），带根因码与 `restored=true|false`，`details` 带 `entry:` / `root:` /
+//!   `restored:` 三行；
+//! - **旧实例在跑（`Active` 等非 `Failed` 观察态）时的解析期失败不包 `wasm.reload`**：错误就是 loader
+//!   从解析器带上来的那条（`internal`，消息里是 `failed to import plugin module <name>: wasm.<根因码>: …`）
+//!   再追加两行可机读 `details`（`entry: <id>` / `stage: resolve`，与激活失败那条形状对称）；
+//!   `restored = false`（没卸旧实例，没有可装回的）；
 //! - **「装不上」的判据是 loader 的 `ReloadOutcome::to == EntryPhase::Failed`**（取产物失败时旧实例
 //!   原样在跑、`to` 保持原样；激活 / spawn 失败 `to = Failed`）。**已知边界**：重装前 entry 本身
-//!   就是 `Failed` 的残行时，解析期失败也会是 `to = Failed`，这时会拿旧工厂试一次装回 —— 装不上
-//!   就照常报错（不 panic、不留半卸载）；
+//!   就是 `Failed` 的残行时，解析期失败也会是 `to = Failed`，会拿旧工厂试一次装回（有旧工厂时）——
+//!   这一路也会包成 `wasm.reload`（措辞中性，不带 `failed to activate`）；装不上就照常报错（不 panic、
+//!   不留半卸载）；
+//! - **装回的成功判据是「回到 `Active`」**：`current.is_none() && to == Active` —— `Disabled` /
+//!   `Pending` 不算装回成功（比 HMR `crates/cordis-plugin-hmr` 的 `!matches!(to, Failed | Disabled)`
+//!   更严：装回是「旧版本继续服务」，停用 / 缺依赖都不算；T10 收口时若把这条判据收进 loader 一处，
+//!   以 loader 为准）；装回那趟 `reload_entry_with` 自己回 `Err`（entry 不在 / 树释放）时，报告的
+//!   `to` 取**重新读到的树的相位**（不写死 `Failed`），`restored = false`；
 //! - **`name` 字段**：重装前那条 fiber 的 `Fiber::name()`（= 旧清单名）；没有 fiber 时退回 entry 的
 //!   `name` 选项；日志门面固定 `wasm`（§10.2 的表）；
 //! - **`ok` / `restored`**：`ok` = 新版本激活成功；`restored` = 走了一次装回且装回成功（装回的实例
 //!   回到 `Active`）；
 //! - **停用的行不重挂**（loader 的既有口径：`to = Disabled`、不是错误）：本模块直接返回
 //!   `ok = false` / `restored = false` / `error = None` 的报告，不动树、不打热换日志；
+//! - **没有旧工厂（从没装出过 fiber 的行）不试装回**：照常走 `wasm.reload`（`restored=false`）、打
+//!   热换 warn 行，但不调 `reload_entry_with`、不产生 `reload restore failed` 告警；
 //! - **`reload_entry` 自己回 Err**（entry 不存在 / 树已释放）原样上抛成 `CordisError`，不打日志
 //!   （树上就已经做不了，没有热换可记）。
 //!
@@ -78,7 +90,8 @@ pub struct ReloadReport {
     /// 重装**前**的观察态（`EntryPhase`）。
     pub from: EntryPhase,
     /// **最终**观察态：新版本成功 = `Active`；装回成功 = `Active`；装回也失败 = `Failed`；
-    /// 解析期失败 = 原样（旧的 `Active` 等）；停用的行 = `Disabled`。
+    /// 解析期失败 = 原样（旧的 `Active` 等；entry 原就是 `Failed` 残行时是 `Failed`，会走一次装回）；
+    /// 停用的行 = `Disabled`。
     pub to: EntryPhase,
     /// 新版本是否激活成功（`true` = 换版成功；解析期失败 / 激活失败 / 装回失败 / 停用的行都是
     /// `false`）。
@@ -86,8 +99,9 @@ pub struct ReloadReport {
     /// 旧版本是否**装回成功**（只有「新版本装不上、走了一次 `reload_entry_with`」那条路才可能是
     /// `true`；解析期失败没卸旧实例，也是 `false`）。
     pub restored: bool,
-    /// 错误面：成功是 `None`；解析期失败是解析器的根因错（`internal`，消息里是 `wasm.*` 码与
-    /// 插件名）；激活失败是 `wasm.reload`（消息带根因码与 `restored=`，`details` 带
+    /// 错误面：成功是 `None`；解析期失败（旧实例在跑）是解析器的根因错（`internal`，消息里是
+    /// `wasm.*` 码与插件名，`details` 带 `entry:` / `stage: resolve`）；激活失败 / 装不上是
+    /// `wasm.reload`（中性措辞 `failed:`，消息带根因码与 `restored=`，`details` 带
     /// `entry:` / `root:` / `restored:`）。
     pub error: Option<CordisError>,
 }
@@ -103,9 +117,9 @@ pub struct ReloadReport {
 /// | 情形 | `ok` | `restored` | `to` | `error` |
 /// | --- | --- | --- | --- | --- |
 /// | 新版本激活成功 | `true` | `false` | `Active` | `None` |
-/// | 解析期失败（缺接口 / 版本 / 字节 / 清单） | `false` | `false` | 原样（旧实例没动） | 根因错（`wasm.*` 在消息里） |
+/// | 解析期失败（缺接口 / 版本 / 字节 / 清单；旧实例在跑） | `false` | `false` | 原样（旧实例没动） | 根因错（`internal`，消息里 `wasm.*`；`details` 带 `entry:` / `stage: resolve`） |
 /// | 新版本激活失败、装回成功 | `false` | `true` | `Active` | `wasm.reload`（根因 + `restored=true`） |
-/// | 新版本激活失败、装回也失败 | `false` | `false` | `Failed` | `wasm.reload`（根因 + `restored=false`；第二次失败只 warn） |
+/// | 新版本激活失败 / `Failed` 残行上的解析期失败、装回也失败（或没有旧工厂） | `false` | `false` | `Failed`（装回回 `Err` 时取重读的树相位） | `wasm.reload`（中性 `failed:` + 根因 + `restored=false`；第二次失败只 warn） |
 ///
 /// # Errors
 ///
@@ -163,7 +177,11 @@ pub async fn reload_entry_with_rollback(
     };
 
     if outcome.to != EntryPhase::Failed {
-        // 解析期失败（取产物失败）：旧实例一个字段没动，没有东西可装回。错误是解析器那条根因错。
+        // 解析期失败（取产物失败）：旧实例一个字段没动，没有东西可装回。错误是解析器那条根因错，
+        // 再追加两行可机读 `details`（与激活失败那条 `wasm.reload` 的形状对称：`entry:` + `stage:`）。
+        let error = root_error
+            .with_detail(format!("entry: {id_full}"))
+            .with_detail("stage: resolve");
         let report = ReloadReport {
             id: id_full,
             name,
@@ -171,7 +189,7 @@ pub async fn reload_entry_with_rollback(
             to: outcome.to,
             ok: false,
             restored: false,
-            error: Some(root_error),
+            error: Some(error),
         };
         log_swap(&logger, &report);
         return Ok(report);
@@ -180,7 +198,7 @@ pub async fn reload_entry_with_rollback(
     // 第 5 步：新版本激活失败（`to = Failed`）→ 用第 1 步记下的旧工厂装回（不重新解析名字）。
     let (to, restored, restore_error) = match &old_factory {
         Some(factory) => restore(tree, id, Rc::clone(factory)).await,
-        // 从没装出过 fiber 的行没有旧工厂可装回：照常报 `wasm.reload`、只告警。
+        // 从没装出过 fiber 的行没有旧工厂可装回：照常报 `wasm.reload`、只告警（不试装回）。
         None => (EntryPhase::Failed, false, None),
     };
 
@@ -231,17 +249,32 @@ async fn restore(
             ),
             Some(error) => (outcome.to, false, Some(error)),
         },
-        Err(error) => (EntryPhase::Failed, false, Some(CordisError::from(error))),
+        // `reload_entry_with` 自己回 `Err`（entry 不在 / 树释放）：树没被这趟动过，报告的 `to` 取
+        // 重新读到的树的相位，不写死 `Failed`。
+        Err(error) => (
+            current_entry_phase(tree, id),
+            false,
+            Some(CordisError::from(error)),
+        ),
     }
 }
 
-/// 热换失败的错误面：`wasm.reload`，消息带根因码与 `restored=`，`details` 带三行可机读字段
-/// （§7.5 的码表：根因码 + 旧版本是否装回成功）。
+/// 重新读一次树上的观察态（装回那趟 `reload_entry_with` 回 `Err` 时用：树没被动过，报告的 `to` 要跟树
+/// 一致，不写死 `Failed`）；`id` 已不在树上（被卸 / 树释放）时兜底 `Failed`。
+fn current_entry_phase(tree: &EntryTree, id: &str) -> EntryPhase {
+    tree.resolve(id)
+        .map(|entry| entry.phase())
+        .unwrap_or(EntryPhase::Failed)
+}
+
+/// 热换失败的错误面：`wasm.reload`，消息**中性**（`failed:` 而不是 `failed to activate` —— 走这条路的
+/// 不只有激活失败，还有 `Failed` 残行上的解析期失败），带根因码与 `restored=`，`details` 带三行可机读
+/// 字段（§7.5 的码表：根因码 + 旧版本是否装回成功）。
 fn reload_error(id: &str, name: &str, root: &CordisError, restored: bool) -> CordisError {
     CordisError::new(
         ErrorCode::WasmReload,
         format!(
-            "reload of entry {id} ({name}) failed to activate: {}: {}; restored={restored}",
+            "reload of entry {id} ({name}) failed: {}: {}; restored={restored}",
             root.code.as_str(),
             root.message
         ),
@@ -268,5 +301,57 @@ fn log_swap(logger: &Logger, report: &ReloadReport) {
         logger.info(line);
     } else {
         logger.warn(line);
+    }
+}
+#[cfg(test)]
+mod tests {
+    use std::future::Future;
+    use std::path::Path;
+    use std::pin::pin;
+    use std::task::{Context as TaskContext, Poll, Waker};
+
+    use cordis_core::Context;
+    use cordis_loader::entry::EntryOptions;
+    use cordis_loader::resolve::StaticResolver;
+    use cordis_loader::tree::TreeDeps;
+    use serde_json::json;
+
+    use super::*;
+
+    fn block_on<F: Future>(future: F) -> F::Output {
+        let waker = Waker::noop();
+        let mut task = TaskContext::from_waker(waker);
+        let mut future = pin!(future);
+        for _ in 0..10_000 {
+            if let Poll::Ready(value) = future.as_mut().poll(&mut task) {
+                return value;
+            }
+        }
+        panic!("block_on: the future did not settle within 10000 polls");
+    }
+
+    /// 装回那趟 `reload_entry_with` 回 `Err` 时报告的 `to` 是**重新读到的树的相位**（不是写死 `Failed`）：
+    /// 停用行的树上是 `Disabled`，就照给 `Disabled`；id 已不在树上才兜底 `Failed`。
+    #[test]
+    fn current_entry_phase_mirrors_the_tree_and_falls_back_to_failed() {
+        let tree = EntryTree::new(
+            Context::root(),
+            TreeDeps::new(
+                Rc::new(StaticResolver::new(|_: &Path| false)),
+                "/proj/cordis.yml",
+            ),
+        )
+        .expect("tree");
+        // 停用的行：entry 建起来但没 fiber、没错误 → 树上的观察态是 Disabled（不是 Failed）。
+        let id = block_on(tree.create(
+            EntryOptions::from_json(&json!({ "id": "a", "name": "nope", "disabled": true })),
+            None,
+            None,
+        ))
+        .expect("create the disabled entry");
+        assert_eq!(id, "a");
+        assert_eq!(current_entry_phase(&tree, "a"), EntryPhase::Disabled);
+        // id 已不在树上：兜底 Failed（不 panic）。
+        assert_eq!(current_entry_phase(&tree, "missing"), EntryPhase::Failed);
     }
 }
