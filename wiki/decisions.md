@@ -27,6 +27,7 @@
 - `plugin add`、lockfile、权限授权；标准只到分发层，安装语义自建。
 - 可逆度：中；更换 registry 影响 CLI 适配层。
 - **2026-12-17 后置**：属插件产品化，不是 cordis-v4 的重写内容（D14、roadmap 可选 B）。
+  - **2026-12-23 时点注（D19）**：上一条是 2026-12-17 当时的口径；插件分发与市场链路已由 D19 升为里程碑 **M5**（`docs/roadmap.md` §7），CLI 归属按 D19 —— cordis 自己的插件管理 CLI（`rscordis`）落本仓库，dsh 的 CLI 归 dsh。
 
 ## D6 三级嵌入架构（外壳-协议-内核 + Host Ports）
 
@@ -45,7 +46,7 @@
 
 ## D9–D13 M0 决策（2026-12-17）
 
-> D9–D13 已全部由人签认（2026-12-17）。其中 **D11 不是独立问题**——按 roadmap 的里程碑走（2026-12-22：动态插件运行时已升为里程碑 **M4**，见 D18；插件分发现为 `docs/roadmap.md` §7 的**可选 B**，不是里程碑）；**D12 由项目定位直接决定**（项目就是 Rust），不再当待决项讨论。
+> D9–D13 已全部由人签认（2026-12-17）。其中 **D11 不是独立问题**——按 roadmap 的里程碑走（2026-12-22：动态插件运行时已升为里程碑 **M4**，见 D18；2026-12-23：插件分发与市场链路已由 D19 升为里程碑 **M5**，见 D19）；**D12 由项目定位直接决定**（项目就是 Rust），不再当待决项讨论。
 
 - **D9 配置表达式（已签认，2026-12-17）**：**不做配置表达式**。内核不实现 `!!js`，也不实现等价的受限表达式；不提供 `!!js` 转换器。环境相关的值改走 Host 服务 / Port（platform、cwd、home、env、Clock），服务相关的值走 `inject` 与 `intercept`，条件装载走 profile 组合（每形态一份 patch），用户开关用静态 `disabled`。**接受 profile 重写**，不兼容 dsh 现有配置。
   - 依据：shipped bundle 里 92 处 `!!js`——49 处在 `disabled` 上、65 处读环境、32 处读 `ctx.*`（其中 22 处是 `ctx.get('profileContext')`）；三类需求分别有替代机制，不需要一门配置语言；Tier 1 插件静态链接后「避免 import」这条理由也不成立。
@@ -55,8 +56,9 @@
   - 依据：dsh 现在的实现就是这个形状——`@deepseek-ai/dsh-agent-preset` 行声明（`config.plugins` 是子插件 entry 列表），`agentPresets` 服务把每份定义挂成内存 entry 树并按 revision 保留，会话头 `agentPreset` 与日志 `agent-preset/selected` 只是记录；内核（Context / Fiber / Effect / Event）没有 preset 概念。
   - 代价：preset 的「revision 绑定到会话、旧会话保留旧版本」依赖 session / agent 层的 scope；没有这一层就只能降级成一次性配置组合。
   - 可逆度：低——把 preset 提进内核会让 agent 概念污染内核的通用性。退出条件：出现「非 agent 场景也必须复用 preset 语义」的硬需求。
-- **D11 Tier 2（不是独立问题，按 roadmap）**：保留动态插件这条路，官方格式 Wasm Component（同 D4）；执行与否按 roadmap 的里程碑走 —— 动态插件运行时 = `docs/roadmap.md#M4`，插件分发 = `docs/roadmap.md` §7 的**可选 B**（不是里程碑）。不另立决策。
+- **D11 Tier 2（不是独立问题，按 roadmap）**：保留动态插件这条路，官方格式 Wasm Component（同 D4）；执行与否按 roadmap 的里程碑走 —— 动态插件运行时 = `docs/roadmap.md#M4`，插件分发 = M5（2026-12-23 由 D19 升为目标；`docs/roadmap.md` §7）。不另立决策。
   - **2026-12-22 变更（D18）**：上一条里的**动态插件运行时已升为里程碑 M4**（原触发条件「确认需要运行期装插件」视为满足，见 D18），不再是「待触发」的候选；**插件分发那个门槛（原编号 M5）已不在路线图**，现在就是 `docs/roadmap.md` §7 的**可选 B**，不是里程碑、触发条件仍未满足（未决 5）。
+  - **2026-12-23 变更（D19）**：上一条里「插件分发仍是可选 B、触发条件仍未满足」是 2026-12-22 当时的口径；**插件分发与市场链路已由 D19 升为里程碑 M5**（`docs/roadmap.md` §7），原文保留不改。
 - **D12 宿主/插件格式（已定）**：Rust 内核 + wasmtime（同 D1 / D2 / D4，仓库名就是 cordis-rs）；Go 路线不在范围内。不是待决项。
 - **D13 协议兼容（已签认，2026-12-17；随后不适用）**：暂时不做 dsh Web UI / dsh-go 的协议兼容层；预留可选 facade。退出条件：出现「必须复用现有 dsh Web UI 或 dsh-go 客户端」的硬需求时再评估。**随 D14 定案：本项目没有协议面，问题不成立。**
 
@@ -67,6 +69,7 @@
   - **不在目标内**：agent loop / session / prompt / turn / approval / tool、preset / profile、Host Ports（LLM / Storage / Workspace / ToolExecutor / ApprovalPolicy / Secrets / Telemetry / Clock）、引擎协议 facade 与事件投影（PROTO / EVT）、CLI / Web / 桌面 / 移动外壳、dsh Web UI 兼容层、插件市场与分发治理。
   - **不是里程碑**：Wasm 动态插件运行时与插件分发链路降为「可选 A / B」（触发条件见 roadmap §6 / §7）；原 M6「dsh 集成 spike」关闭。
   - **2026-12-22 变更（D18）**：上一条里的 **Wasm 动态插件运行时升为里程碑 M4**（见 D18）；**插件分发链路（可选 B）仍不是里程碑**；上一条「不在目标内」的 dsh 产品层清单与上面的「在目标内 / 不在目标内」两条本身不变。
+  - **2026-12-23 变更（D19）**：CLI / 外壳那一条按 D19 收窄 —— dsh 的 CLI 归 dsh 仓库；cordis 自己的插件管理 CLI（`rscordis`）归本仓库、属 M5；Web / 移动 / 桌面外壳不在范围。上一条「不在目标内」清单里的「插件市场与分发治理」一项按 D19 升为里程碑 M5；**dsh 产品层其余清单不变**；以上原文保留不改。
 - 影响落点：roadmap v0.3（§0 / §8 / §12）；`docs/embedding-contract.md` v1.1（只留内核库 API）；`docs/embedding-compatibility.md` 标后置；`docs/technical-design.md` v0.2；M1 方案 v1.1；issue #2–#7 重审。
 - 可逆度：中 —— 若日后要接 dsh 产品层，按 roadmap §8 另立项目，内核不动。
 
@@ -101,6 +104,19 @@
 - 影响落点：`docs/roadmap.md` v0.7（§0 / §1 / §6 / §7 / §9 / §10 / §11 / §12）、`wiki/ops/roadmap.md`、`AGENTS.md` §1 / §2、`README.md`、`docs/embedding-contract.md` §5、`docs/plans/m1-tasks.md` §4。
 - 来源：issue #5（https://github.com/Casper-Mars/cordis-rs/issues/5）与负责人 2026-12-22 指示（原话见 `docs/roadmap.md` §12 的 v0.7 补记）。
 - **仍缺的（不属于本决策，留给 M4 需求 / 方案阶段）**：触发场景（谁在什么场景下要运行期装第三方插件）、资源预算阈值、验收形态（iOS / 移动外壳是否在 M4 验收内）、热换与回滚是否进验收、权限面承诺到哪一层。
+- **2026-12-23 时点注（D19）**：本条里「**不升可选 B**（issue #6，插件分发与市场链路）」与「**不做**：可选 B（……仍是 `docs/roadmap.md` §7 的可选 B，不进 M4）」是 2026-12-22 当时的口径；2026-12-23 已由 D19 变更 —— issue #6 升为里程碑 **M5**（见 D19）。原文保留不改。
+
+## D19 可选扩展 B 升为目标：插件分发与市场链路成为 M5（2026-12-23）
+
+- **结论**：负责人 2026-12-23 指示（原话「现在这个是目标了，而且全量做」「dsh的cli是dsh的，cordis也可以有自己的cli啊，叫rscordis」「要真的推到GHCR验证」）—— 可选扩展 B（issue #6）从「可选 B · 非目标」升为本项目目标，成为**里程碑 M5**，依赖 M4（2026-12-23 已完成），**全量做**（issue #6 九条工作项 + 三条退出条件，不裁剪）；安装侧 CLI 落 cordis-rs 仓库、命令名 `rscordis`；验收走真实 GHCR 推送；GHCR 物料申请另开工单。
+- **边界**：M5 只做 issue #6 列出的那一层 —— manifest 规范、OCI 发布、安装侧 CLI（`rscordis`）、本地 store + lockfile、校验链（sha256 + 签名 + 组件接口 + API 范围）、权限、升级回滚、索引、离线 / 内网。**不改**内核语义（内核零特化不变，分发面挂在内核之外）；dsh 产品层其余清单不变（D14，本次只把 CLI / 外壳行按 D19 收窄）；配置表达式（D9）、JS 插件兼容（D1）、单线程逻辑运行时（D2）不动。
+- **代价**：① D14 的边界要动一条（CLI / 外壳行收窄，已记变更注）；② 真实 GHCR 推送是不可逆面（示例包用独立命名空间、写明示例）；③ 验收依赖外部凭据（出网、GHCR 写权限、签名身份 —— 另开工单）；④ 依赖面变重（OCI 客户端 / registry 交互 / sha256 / 签名验证进依赖）；⑤ 签名 / 索引 / 离线的治理层是长期负担（Kill criteria 第二档保留：市场 / 第三方分发不是实际需求时只保留本地文件安装）。
+- **可逆度**：未对外宣称前 = 停用新面成本接近零（移除 CLI 与分发面，内核照常编译运行，内核零特化保证）；一旦 `rscordis` 对外发布，回退成本显著上升（用户脚本依赖命令面、GHCR 已发布包可能被引用）。
+- **退出条件**（issue #6 三条）：① `plugin add <name>@<ver>` 一条命令完成拉取、校验、安装、启用；② 签名错误、digest 不符、接口不兼容、缺权限都清晰失败；③ `upgrade` 后可回滚、`remove` 清理干净。**Kill criteria**：市场 / 第三方分发不是实际需求 → 只保留本地文件安装，停止建设索引与治理层。
+- 影响落点：`docs/roadmap.md` v0.12（§0 / §1 / §7 / §8 / §9 / §11 / §12）、`wiki/ops/roadmap.md`、`AGENTS.md` §1 / §2、`README.md`、`docs/plugin-distribution.md`、`docs/plugins/hello.md`、`docs/parity.md`、`docs/embedding-contract.md` §5、`docs/technical-design.md`、`wiki/ops/plugin-distribution.md`。
+- 来源：issue #6（https://github.com/Casper-Mars/cordis-rs/issues/6）；决策记录 ADR v1.0（2026-12-23）。
+- **仍缺的（留给 M5 需求 / 技术方案阶段）**：触发场景、`rscordis` 命令面与拼写、默认 registry / 命名空间、签名身份（keyless vs 密钥）、GHCR 物料申请单开工时点与承接、市场索引形态、离线 / 内网是否算本期验收、授权交互落点。
+
 
 ## 未决问题（Open）
 
@@ -110,7 +126,7 @@
 2. **Schemastery / cosmokit 的 schema 语义没有对照**（parity §6 的 O5）：默认值、惰性、union、transform、volatile 的语义只有 P8 的摘要，没有逐符号账本。这是 M2 配置的地基。**2026-12-18：负责人定为「起头 + 边做边补」，账本已入库（`docs/parity-schema.md` v0.2：12 条已确认 + Rust 落法列；7 条待补里 S14 / S15 / S16 / S19 已定，S13 / S17 / S18 随实现同批补齐）。** 缺：剩余 7 条的实证（错误文案、内建类型取舍、元数据去留、开关交互矩阵等）。默认：M2 施工时就地补行。谁定：负责人。
 3. **撤出项的去向**：Host Ports / 协议 facade / session / preset / dsh 集成现为「不在本项目目标」（D14），但将来接不接、在哪个仓库接，没有结论。默认：不进任何里程碑，另立项目时再谈。谁定：项目负责人。
 4. **这个内核交付给谁、怎么跑**：M3 之后只有库；CLI 与外壳都按「dsh 产品层」删了，装配与热重读的验收只能靠库内测试。缺：要不要一个最小可执行入口（那不是 cordis-v4 的东西，算新需求）。默认：不做 CLI，M3 用库内 smoke 验收。谁定：项目负责人。
-5. **可选 A / B 的触发**：**A 的触发已满足（2026-12-22，D18）—— 升为里程碑 M4**（`docs/roadmap.md#M4`）；**B（插件分发与市场链路）仍未触发**，保持不是本项目的里程碑（`docs/roadmap.md#7 可选 B · 插件分发与市场链路`）。缺：B 的触发（确认需要插件市场）、以及 M4 的触发场景（谁在什么场景下要运行期装第三方插件 —— 需求阶段去问）。默认：B 没有触发条件就不做。谁定：项目负责人。
+5. **可选 A / B 的触发**（2026-12-23 已结）：**A 的触发已满足（2026-12-22，D18）→ 升为里程碑 M4**（已完成 2026-12-23）；**B 的触发已满足（2026-12-23，D19）→ 升为里程碑 M5**（未开始；`docs/roadmap.md` §7）。缺的只剩 M5 的需求 / 技术方案阶段问题（触发场景、命令面、registry、签名身份等，见 D19「仍缺的」）。谁定：项目负责人。
 6. **iOS Wasm 解释器选择**（Pulley vs wasmi）：**随 M4 技术方案定**（iOS 不能 JIT，只能解释执行）。缺：验收形态清单（iOS / 移动外壳是否在 M4 验收内）。谁定：需求侧；默认：进 M4 方案时在 Pulley / wasmi 之间选。
 7. **dsh Web UI / dsh-go 兼容层**（原 D13 的问题）：随协议面移出，问题不成立；若将来做产品层另立项目。
 8. **旧 JS 插件生态**：D1 已明确不兼容，当前倾向放弃；除非出现「必须复用 JS 插件」的硬需求。

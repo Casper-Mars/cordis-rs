@@ -45,7 +45,7 @@ cargo run -p cordis-runtime --features wasm --example wasm_host
 - 干净 checkout 里还没有 `guest/hello/hello.wasm`：它是 `guest/.gitignore` 里的构建产物（根 `.gitignore` 没有 wasm 条目），不先跑 `bash scripts/build-guest-fixtures.sh` 会在装插件时报 `wasm.artifact`。
 - 示例宿主默认读 `guest/hello`、热换夹具根 `crates/cordis-wasm/tests/fixtures`；也可显式传：`cargo run -p cordis-runtime --features wasm --example wasm_host -- guest/hello crates/cordis-wasm/tests/fixtures`。
 
-**完整教程：写插件 → 编成组件 → 装（放目录 + 配一行，本期没有安装器）→ 跑起来 → [docs/plugins/hello.md](docs/plugins/hello.md)**（helloworld 使用示例：清单字段、能力与限额、错误码、怎么把插件接进自己的宿主）。
+**完整教程：写插件 → 编成组件 → 装（放目录 + 配一行；M4 交付时没有安装器，安装器属 M5 = issue #6）→ 跑起来 → [docs/plugins/hello.md](docs/plugins/hello.md)**（helloworld 使用示例：清单字段、能力与限额、错误码、怎么把插件接进自己的宿主）。
 
 ## 必须保留的核心能力
 
@@ -60,16 +60,17 @@ Context 树（isolate / intercept）· 依赖注入与收敛 · Fiber 生命周�
 | M2 | 配置 + Loader：schema、惰性、volatile、entry 树 / group / include / patch / 热重读（已完成） |
 | M3 | 核心插件 + HMR：group / include / timer / logger-console / hmr（已完成） |
 | M4 | Wasm Component 动态插件运行时（依赖 M3；2026-12-22 升为目标，D18；**已完成（2026-12-23）**：**K-2 首轮复核已签（2026-12-23）：可接受（未触发）**；实现与三条退出条件已具备（2026-12-23，T10 收尾；T12 补齐 `max_instances` 上限判定与 `auto_tick` ticker 线程）；T11 资源实测与 K-2 复核材料已交并已签（`docs/tech/m4-resource-measurement.md` §7）**：`cordis-wasm` + guest SDK + 17 行语义对拍缺项 0 + AC-09 零特化判据；退出条件与判据见 roadmap §6 / §11） |
-| 可选 B | 插件分发与市场链路（仍是候选，不是里程碑；触发条件见 roadmap §7） |
+| M5 | 插件分发与市场链路（依赖 M4（已完成）；2026-12-23 由「可选 B」升为目标，D19；CLI = `rscordis`，落本仓库；**未开始**；退出条件见 roadmap §7；验收含真实 GHCR 推送） |
 
 ## 文档
 
-- 路线图：[docs/roadmap.md](docs/roadmap.md)（v0.11）
+- 路线图：[docs/roadmap.md](docs/roadmap.md)（v0.12）
 - 技术方案：[docs/technical-design.md](docs/technical-design.md)（v0.4）
 - 能力账本：[docs/parity.md](docs/parity.md)（§10 = Tier 2 语义对拍账本）· 行为基线：[docs/test-baseline.md](docs/test-baseline.md)（§4.18 = M4 汇总）
 - 内核库 API 最小契约：[docs/embedding-contract.md](docs/embedding-contract.md)（v1.19）
 - M4 技术方案：Wasm Component 动态插件运行时 v1.1：[docs/tech/m4-wasm-runtime-design-v1.1.md](docs/tech/m4-wasm-runtime-design-v1.1.md)（v1.1 方案；输入 = issue #5 2026-12-17 正文，issue 未改；含 2026-12-23 §0 七条落地回填勘误；v1.1 相对 v1.0 在 U-M4-06 上改过一次方向；退出条件与判据见 roadmap §6 / parity §10 / test-baseline §4.11–§4.18）
 - Wasm 插件入门（helloworld 使用示例：写插件 → 编成组件 → 装 → 跑起来）：[docs/plugins/hello.md](docs/plugins/hello.md)
 - M1 内核技术方案：[docs/tech/m1-kernel-design-v1.1.md](docs/tech/m1-kernel-design-v1.1.md)
-- 后置背景（不在目标）：[docs/embedding-compatibility.md](docs/embedding-compatibility.md)、[docs/plugin-distribution.md](docs/plugin-distribution.md)
+- 后置背景（不在目标）：[docs/embedding-compatibility.md](docs/embedding-compatibility.md)
+- 插件分发设计（M5 的前置设计，2026-12-23 由 D19 升为目标）：[docs/plugin-distribution.md](docs/plugin-distribution.md)
 - 知识层（wiki）：[wiki/index.md](wiki/index.md)

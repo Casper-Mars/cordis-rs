@@ -36,7 +36,7 @@ deepseek-harness 的框架层是 vendored 的 Cordis V4（TypeScript / Node）�
 - 不复用/兼容现有 JS 插件代码。
 - 第一版不做原生 Rust 代码的热重载（HMR 仅覆盖配置与动态插件产物）。
 - 不把 JSON 或 `.so` C ABI 作为主干对象模型。
-- **不做 dsh 产品层**：agent 循环 / session / prompt / turn / approval / tool、preset / profile、Host Ports（LLM / Storage / Workspace / ToolExecutor / ApprovalPolicy / Secrets / Telemetry / Clock）、引擎协议 facade 与事件投影（PROTO / EVT）、CLI / Web / 桌面 / 移动外壳、dsh Web UI 兼容层、插件市场与分发治理。这些是「重写 dsh」才需要的东西，不是本项目的目标（roadmap §8）。
+- **不做 dsh 产品层**：agent 循环 / session / prompt / turn / approval / tool、preset / profile、Host Ports（LLM / Storage / Workspace / ToolExecutor / ApprovalPolicy / Secrets / Telemetry / Clock）、引擎协议 facade 与事件投影（PROTO / EVT）、dsh 的 CLI / Web / 桌面 / 移动外壳、dsh Web UI 兼容层。这些是「重写 dsh」才需要的东西，不是本项目的目标（roadmap §8）。**插件市场与分发治理** 2026-12-23 已由 D19 升为里程碑 **M5**（不再属非目标）；cordis 自己的插件管理 CLI `rscordis` 归本仓库、属 M5。
 
 ## 3. 必须保留的核心能力
 
@@ -191,14 +191,14 @@ plugins/        group, include, timer, logger-console, hmr
 
 ## 11. 插件构建 - 发布 - 安装（v0.1 补充）
 
-动态插件的插件格式、构建产物、wasmtime 加载、OCI 发布与宿主 CLI 安装流程，见独立文档：[plugin-distribution.md](plugin-distribution.md)。
+动态插件的插件格式、构建产物、wasmtime 加载、OCI 发布与插件管理 CLI 安装流程，见独立文档：[plugin-distribution.md](plugin-distribution.md)（M5 的前置设计；2026-12-23 由 D19 升为目标，方案待技术方案评审；CLI 名 `rscordis`）。
 
 要点：
 
 - 插件格式：Wasm Component（WIT 契约 + 单个跨平台 `.wasm` + manifest）
 - 加载：Rust 宿主用 wasmtime 在运行时 `Component::from_file` + 类型化绑定
 - 发布：OCI Registry（`wkg`）或 npm/GitHub Packages
-- 安装：宿主 CLI 拉取 → 校验（digest/签名/接口/API 版本）→ 落盘 → lockfile → 权限授权
+- 安装：插件管理 CLI（`rscordis`）拉取 → 校验（digest/签名/接口/API 版本）→ 落盘 → lockfile → 权限授权
 - 路线图已相应调整（v0.2）：原 M4 拆分为「M4 插件运行时」与「M5 插件分发与市场链路」，原 M5 顺延为 M6，见 [roadmap.md](roadmap.md)
 
 ## 12. 嵌入方式（v0.2 修正）

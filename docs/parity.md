@@ -107,7 +107,7 @@
 | X1 | Node 模块缓存身份（P9） | 不适用 | — | — |
 | X2 | Web 外壳的内建模块默认导入（P12） | 不适用 | — | — |
 | X3 | 构建与发布形态（B1–B7） | 不适用 | — | — |
-| X4 | 插件显示元数据（B8） | 可改形态 | — | 可选 B（未触发） |
+| X4 | 插件显示元数据（B8） | 可改形态 | — | M5（2026-12-23，D19） |
 | X5 | HTTP / fetch-file 的本地补丁（P14–P18） | 不适用 | — | — |
 | X6 | HMR 的 YAML locale 导入移除（P1） | 不适用 | — | — |
 
@@ -468,9 +468,9 @@
 - **dsh 行为**：timer/locale/{en,zh}.json 提供插件在 Settings 插件清单里的中英标题与描述，timer/package.json 导出并发布这两个 locale 资源。
 - **来源**：`vendor/timer/locale/en.json`、`vendor/timer/locale/zh.json`、`vendor/README.md#B8`
 - **测试**：无
-- **处置**：可改形态——做成插件 manifest 的 title / description（带 i18n 字段），随插件分发链路（可选 B）的 manifest 规范一起定；内核不感知文案。
+- **处置**：可改形态——做成插件 manifest 的 title / description（带 i18n 字段），随插件分发链路（M5，2026-12-23 升为目标，D19）的 manifest 规范一起定；内核不感知文案。
 - **边界**：—
-- **基线 / 里程碑**：— / 可选 B（未触发）
+- **基线 / 里程碑**：— / M5（2026-12-23，D19）
 
 #### X5 · HTTP / fetch-file 的本地补丁（P14–P18）
 
@@ -555,8 +555,8 @@
 **O2 已决（2026-12-17，人签认）**：preset 留在 loader / profile 层，内核不感知 agent / preset（wiki/decisions.md D10）。它不在七个包的账本内（属 dsh 层，见 §7 第 7 条），落地在 M6。
 
 
-**O3 / O4 不是 M0 的待决项**：动态插件（O3）已随 D18 升为里程碑 **M4**，**M4 已完成（2026-12-23）**：**K-2 首轮复核已签（2026-12-23）：可接受（未触发）**；实现与三条退出条件已具备（2026-12-23，T10 收尾；`crates/cordis-wasm`，判据见 `docs/roadmap.md` §6），T11 资源实测与 K-2 复核材料已交并已签（`docs/tech/m4-resource-measurement.md` §7，2026-12-23；T12 补齐 `max_instances` 上限判定与 `auto_tick` ticker 线程）**；插件市场（O4）仍不是里程碑 —— 是 `docs/roadmap.md` §7 的**可选 B**（触发条件未满足：确认需要插件市场）。宿主语言 / 插件格式已定 Rust（D12，仓库名就是 cordis-rs）。本页只给事实与影响面，不给结论。
-wiki/decisions.md 的 D9–D13 已全部由人签认（2026-12-17）：D9 不做配置表达式、D10 preset 留在 loader / profile 层、D11 按 roadmap 走（动态插件运行时 = M4，已升为里程碑；分发链路 = 可选 B，不是里程碑；不另立决策）、D12 宿主语言就是 Rust、D13 暂时不做 dsh Web UI 协议兼容层。本页已按它们收敛。
+**O3 / O4 不是 M0 的待决项**：动态插件（O3）已随 D18 升为里程碑 **M4**，**M4 已完成（2026-12-23）**：**K-2 首轮复核已签（2026-12-23）：可接受（未触发）**；实现与三条退出条件已具备（2026-12-23，T10 收尾；`crates/cordis-wasm`，判据见 `docs/roadmap.md` §6），T11 资源实测与 K-2 复核材料已交并已签（`docs/tech/m4-resource-measurement.md` §7，2026-12-23；T12 补齐 `max_instances` 上限判定与 `auto_tick` ticker 线程）**；插件市场（O4）已随 D19 升为里程碑 **M5**（2026-12-23；`docs/roadmap.md` §7；CLI = `rscordis`，落本仓库；验收含真实 GHCR 推送）。宿主语言 / 插件格式已定 Rust（D12，仓库名就是 cordis-rs）。本页只给事实与影响面，不给结论。
+wiki/decisions.md 的 D9–D13 已全部由人签认（2026-12-17）：D9 不做配置表达式、D10 preset 留在 loader / profile 层、D11 按 roadmap 走（动态插件运行时 = M4，已升为里程碑；分发链路 = M5（2026-12-23，D19；原「可选 B，不是里程碑」为 2026-12-17 签认时口径）；不另立决策）、D12 宿主语言就是 Rust、D13 暂时不做 dsh Web UI 协议兼容层。本页已按它们收敛。
 
 ## 7. 缺口与未覆盖范围
 

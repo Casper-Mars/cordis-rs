@@ -11,7 +11,7 @@
 - 不是逐行翻译 JS Cordis，不兼容现有 JS 插件。
 - 单线程逻辑内核（tokio current_thread + LocalSet）+ 两级插件模型（Tier 1 原生 Rust / Tier 2 可选 Wasm Component）。
 - 交付形态是一个可嵌入的 Rust 内核库；**不含** dsh 产品层（agent / session / preset / Host Ports / 引擎协议 facade / 外壳）——那些不在本项目范围（见 `docs/roadmap.md` §8）。
-- 动态插件运行时 = **里程碑 M4**（2026-12-22 由「可选扩展 A」升为目标，D18；依赖 M3，M3 已完成）—— **M4 已完成（2026-12-23）**：**K-2 首轮复核已签（2026-12-23）：可接受（未触发）**；实现与三条退出条件已具备（2026-12-23，T10 收尾；T12 补齐 `max_instances` 上限判定与 `auto_tick` ticker 线程）：`crates/cordis-wasm` + `guest/` 独立 workspace + 17 行 W 账本缺项 0 + AC-09 零特化判据；T11 资源实测与 K-2 复核材料已交并已签（`docs/tech/m4-resource-measurement.md` §7，2026-12-23）—— 见 `docs/roadmap.md` §6 / §11 与 `wiki/modules/wasm.md`）；**插件分发链路仍是可选扩展**（可选 B，不是里程碑，见 §7）。
+- 动态插件运行时 = **里程碑 M4**（2026-12-22 由「可选扩展 A」升为目标，D18；依赖 M3，M3 已完成）—— **M4 已完成（2026-12-23）**：**K-2 首轮复核已签（2026-12-23）：可接受（未触发）**；实现与三条退出条件已具备（2026-12-23，T10 收尾；T12 补齐 `max_instances` 上限判定与 `auto_tick` ticker 线程）：`crates/cordis-wasm` + `guest/` 独立 workspace + 17 行 W 账本缺项 0 + AC-09 零特化判据；T11 资源实测与 K-2 复核材料已交并已签（`docs/tech/m4-resource-measurement.md` §7，2026-12-23）—— 见 `docs/roadmap.md` §6 / §11 与 `wiki/modules/wasm.md`）；**插件分发与市场链路 = 里程碑 M5**（2026-12-23 升为目标，D19；CLI = `rscordis`，落本仓库；未开始，见 `docs/roadmap.md` §7）。
 
 ## 2. 目录结构
 
@@ -19,10 +19,10 @@
 |---|---|
 | `docs/technical-design.md` | 技术方案（17 章） |
 | `docs/plugin-distribution.md` | 插件构建-发布-安装（Wasm Component） |
-| `docs/plugins/hello.md` | Wasm 插件入门（使用示例）：写一个 helloworld 插件 → 编成组件 → 装（放目录 + 配一行，本期没有安装器）→ 跑起来；含错误码表、权限 / 限额、热换与「不做什么」 |
+| `docs/plugins/hello.md` | Wasm 插件入门（使用示例）：写一个 helloworld 插件 → 编成组件 → 装（M4 交付态：放目录 + 配一行，没有安装器；安装器属 M5）→ 跑起来；含错误码表、权限 / 限额、热换与「不做什么」 |
 | `docs/embedding-contract.md` | 内核库 API 最小契约（v1.19，只含 cordis-v4；M4 面收口到 API-50） |
 | `docs/embedding-compatibility.md` | 后置背景：外壳-协议-内核 + Host Ports（不在目标） |
-| `docs/roadmap.md` | 路线图 v0.11：M0–M4 + 可选扩展 B（目标 = cordis-v4；M1 / M2 / M3 已完成；**M4 已完成（2026-12-23）**：**K-2 首轮复核已签（2026-12-23）：可接受（未触发）**，实现与三条退出条件已具备（2026-12-23，T10 收尾；T12 补齐 `max_instances` 上限判定与 `auto_tick` ticker 线程）、T11 资源实测与 K-2 复核材料已交并已签（见 §6 / §11）；可选 B 仍是候选） |
+| `docs/roadmap.md` | 路线图 v0.12：M0–M5（目标 = cordis-v4；M1 / M2 / M3 已完成；**M4 已完成（2026-12-23）**：**K-2 首轮复核已签（2026-12-23）：可接受（未触发）**，实现与三条退出条件已具备（2026-12-23，T10 收尾；T12 补齐 `max_instances` 上限判定与 `auto_tick` ticker 线程）、T11 资源实测与 K-2 复核材料已交并已签（见 §6 / §11）；**M5 未开始**：插件分发与市场链路 2026-12-23 由可选 B 升为目标，D19；CLI = `rscordis`，落本仓库） |
 | `docs/parity-schema.md` | schema 语义对照账本（M2，v0.2）：S1–S34 的 dsh 行为 → Rust 落法；施工时就地加行 |
 | `docs/tech/m2-config-loader-design-v1.0.md` | M2 技术方案 v1.0：配置系统（schema / 两段式 / volatile）+ `cordis-loader`（§1.3 两处 CTO 约定、§6.1 schema、§7.1 契约面、附录 A 账本 / B 文档同步） |
 | `wiki/` | 知识层：改哪儿 / 别碰哪儿 / 为什么。入口 `wiki/index.md`；锚点 `路径#符号`，`make lint-wiki` 校验 |
