@@ -6,7 +6,7 @@
 # greeter-provider / greeter-consumer / timer-guest（M4 / T5 的类型化服务与定时器）、
 # dyn-definition / dyn-provider / dyn-consumer / dyn-provider-alt / dyn-consumer-alt / dyn-alpha
 # 与 dyn-value-provider / dyn-value-consumer（M4 / T6 的动态服务桥，后者是复合 Val 的夹具）与
-# event-guest / event-listener（M4 / T7 的事件双向桥）：
+# event-guest / event-listener（M4 / T7 的事件双向桥）与 fail-guest（M4 / T8 的四类失败夹具）：
 #
 #   - 默认输出根 = crates/cordis-wasm/tests/fixtures（**提交进仓库**的最小组件；cargo test --workspace
 #     在没装 wasm target、没有 guest 产物的机器上也读得到，见 crates/cordis-wasm/build.rs）；
@@ -27,6 +27,14 @@ case "$target_dir" in
 esac
 out_dir="$target_dir/wasm32-wasip2/release"
 
+# **按字节可复现（M4 / T8 第 3 轮评审 minor 5）**：生成的胶水文件路径
+# （`${OUT_DIR}/cordis_plugin_glue.rs`，由 `export_plugin!` 的 `include!` 编进来）会留在组件里
+# （panic 位置 / `file!()`），实测这是组件里**唯一**一条绝对路径 —— 换一个 `CARGO_TARGET_DIR` 字节就变。
+# 这里把构建目录前缀重映射成固定串，于是「同一份 guest 源码 + 同一份 `guest/Cargo.lock` + 同一份
+# `rust-toolchain.toml`」在任何 target 目录下都逐字节一致（两次干净重编的 sha256 记在
+# `docs/test-baseline.md` §4.16 的「夹具可复现」段）。
+export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=${target_dir}=/cordis-guest-build"
+
 echo "==> building guest workspace for wasm32-wasip2 (release)"
 (cd guest && cargo build --release --target wasm32-wasip2)
 
@@ -35,7 +43,7 @@ mkdir -p "$out_root/hello" "$out_root/fail-configure" "$out_root/early-dispose" 
   "$out_root/dyn-definition" "$out_root/dyn-provider" "$out_root/dyn-consumer" \
   "$out_root/dyn-provider-alt" "$out_root/dyn-consumer-alt" "$out_root/dyn-alpha" \
   "$out_root/dyn-value-provider" "$out_root/dyn-value-consumer" \
-  "$out_root/event-guest" "$out_root/event-listener"
+  "$out_root/event-guest" "$out_root/event-listener" "$out_root/fail-guest"
 
 cp "$out_dir/hello.wasm" "$out_root/hello/hello.wasm"
 cp guest/hello/manifest.yaml "$out_root/hello/manifest.yaml"
@@ -72,6 +80,9 @@ cp "$out_dir/event_guest.wasm" "$out_root/event-guest/event_guest.wasm"
 cp guest/event_guest/manifest.yaml "$out_root/event-guest/manifest.yaml"
 cp "$out_dir/event_listener.wasm" "$out_root/event-listener/event_listener.wasm"
 cp guest/event_listener/manifest.yaml "$out_root/event-listener/manifest.yaml"
+# M4 / T8：四类失败的夹具（trap / 烧 fuel 与 epoch / 涨内存）。
+cp "$out_dir/fail_guest.wasm" "$out_root/fail-guest/fail_guest.wasm"
+cp guest/fail_guest/manifest.yaml "$out_root/fail-guest/manifest.yaml"
 
 # examples/wasm_host 的插件目录（manifest.yaml 的 entry: hello.wasm 相对清单所在目录）。
 cp "$out_dir/hello.wasm" guest/hello/hello.wasm
@@ -82,4 +93,4 @@ ls -la "$out_root/hello" "$out_root/fail-configure" "$out_root/early-dispose" \
   "$out_root/dyn-definition" "$out_root/dyn-provider" "$out_root/dyn-consumer" \
   "$out_root/dyn-provider-alt" "$out_root/dyn-consumer-alt" "$out_root/dyn-alpha" \
   "$out_root/dyn-value-provider" "$out_root/dyn-value-consumer" \
-  "$out_root/event-guest" "$out_root/event-listener" guest/hello/hello.wasm
+  "$out_root/event-guest" "$out_root/event-listener" "$out_root/fail-guest" guest/hello/hello.wasm

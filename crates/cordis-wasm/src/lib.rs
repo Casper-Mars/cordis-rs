@@ -19,6 +19,7 @@
 //! | 定时器端口与 guest 定时器（§5.6 / W-13，T5） | [`TimerPort`] / [`TimerServicePort`]（用 M3 的 `TimerService`） |
 //! | 事件双向桥（§8.3 / W-06–W-09，T7） | [`HostEvent`] / [`HostPayload`] / [`EventPayload`] / `bind_event!`（事件表一行 = 事件名 + 变体分支 + 载荷双向转换）/ [`Contract::event_by_variant`]；`events-in::emit` 与 `on-events::on-event` 的绑定在适配器 |
 //! | 契约版本常量（§6.5） | [`CONTRACT_VERSION`]（`0.1.0`，与 `cordis:plugin@0.1.0` 同升） |
+//! | 四类失败与限额触发（§8.5 / §8.8 / W-M4-06 / W-M4-07，T8） | 故障位 + `fiber.restart()`（`apply` 一进来先看故障位、返回那条错 → fiber `Failed`）；账本 `calls` / `traps` / `fuel_used` / `memory_bytes` 记真；`live_count` **按「`Store` 还在不在」**算占位（延后失败的实例仍占位，`Store` 丢了才放）；卸载残留 0（service / event hook / timer / effect） |
 //!
 //! WIT 契约包 `cordis:plugin@0.1.0` 落在 `crates/cordis-wasm/wit/cordis-plugin.wit`（§7.1 的形状：
 //! 五个接口 `logs` / `timers` / `effects` / `events-in` / `event-types` 给插件、三个接口
@@ -26,7 +27,7 @@
 //!
 //! ## 没落的（后续卡）
 //!
-//! - 四类失败与限额触发在 T8、热换与回滚在 T9；不授 WASI、不引第二个后端；
+//! - 热换与回滚在 T9；不授 WASI、不引第二个后端；
 //! - `WasmConfig.auto_tick` 只是配置位（自动推进 epoch 的线程随适配器接上）。
 //!
 //! ## 边界（每条都能查）
@@ -49,6 +50,11 @@
 //! `wasm.interface_missing` / `wasm.interface_mismatch`（类型化服务 import 的绑定 / 反向 downcast，T5；
 //! 动态桥的句柄 downcast 与激活期结构比对，T6）、
 //! `wasm.limit_memory` / `wasm.limit_fuel` / `wasm.limit_time` / `wasm.trap`（[`classify`]）。
+//!
+//! 故障四类的**落点**（T8）：运行期 trap / 超限 → 故障位 + 账本 `Failed` + `fiber.restart()` → fiber
+//! `Failed`（`fiber.error()` 就是那条错，走内核自己的失败路径，不加内核 API、不改内核语义）；
+//! 激活期失败照旧由 `apply` 返回错落 `Failed`。口径与边界见 `adapter` 模块文档与
+//! `docs/test-baseline.md` §4.16。
 //!
 //! ## 例子：建宿主、建引擎 / Store / Linker
 //!

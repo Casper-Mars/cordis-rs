@@ -130,20 +130,42 @@ pub struct InstanceSnapshot {
     pub error: Option<CordisError>,
     /// 生效的限额（宿主配置给）。
     pub limits: WasmLimits,
-    /// 上一次调用的燃料消耗（诊断用；不承诺跨版本可比）。
+    /// 上一次**真进过 guest** 的调用的燃料消耗（诊断用；不承诺跨版本可比）。
+    ///
+    /// 口径（评审 minor 1）：没进 guest 的尝试（缺导出 / `Store` 已置毒 / `reset_budgets` 失败）不算一次
+    /// 调用、也不覆写这个读数；卸载期那次进不去的 `stop` 因此不会把它冲成 0。
     pub fuel_used: u64,
     /// 当前线性内存字节数。
+    ///
+    /// 口径（评审 minor 2）：来自 limiter 每次被放行的 `memory_growing` 的 `desired`。组件模型下最多
+    /// `MEMORIES = 2` 块线性内存，而 limiter 的回调不带「哪一块」的标识，所以这个字段是**最近一次增长的
+    /// 那一块**的字节数，不是各块之和（实测组件只有 1 块内存，所以与「当前线性内存字节数」一致）。
     pub memory_bytes: u64,
-    /// 累计进出 guest 次数。
+    /// 累计进出 guest 次数（**真进过 guest 的调用**才 +1，口径同 `fuel_used`）。
     pub calls: u64,
-    /// 累计陷阱次数。
+    /// 累计陷阱次数（每次 guest 陷阱 / limiter 拒绝 +1，含实例化期与激活期）。
     pub traps: u64,
+}
+
+/// 账本里的一条：对外是 [`InstanceSnapshot`]，内部多带一个「还占不占着 `Store`」的标记。
+///
+/// **为什么占位不能从相位推（评审 major 2）**：落 `Failed` 之后 `Store` 不一定已经丢掉 —— 运行期故障
+/// 走 §8.5 的 `restart` 卸载才丢，而**延后**的故障（restart 还没被驱动，见 `adapter` 的
+/// `transitions_quiescent`）那会儿 `Store` 还在槽里、服务 / 事件 hook / 定时器都还挂着。按相位判
+/// 会把这种实例算成「不占位」，= `max_instances` 按 `live_count` 卡上限时会放超。所以占位只看一件事：
+/// **`Store` 还在不在**（`spawn` 置 `true`、适配器丢 `Store` 时 `release_store` 置 `false`、转 `Disposed` 也置
+/// `false`）。
+#[derive(Debug)]
+struct Entry {
+    snapshot: InstanceSnapshot,
+    /// 这个实例还占着一份 `Store`（= 还占资源）。
+    store_live: bool,
 }
 
 #[derive(Debug, Default)]
 struct Ledger {
     next_id: u64,
-    entries: Vec<InstanceSnapshot>,
+    entries: Vec<Entry>,
 }
 
 /// 实例账本（§6.2 / §10.3）：`Rc` 共享的注册表数据面，`wasm` 服务的观察面。
@@ -171,79 +193,128 @@ impl WasmRegistry {
         let mut ledger = self.inner.borrow_mut();
         ledger.next_id += 1;
         let id = InstanceId::new(ledger.next_id);
-        ledger.entries.push(InstanceSnapshot {
-            id,
-            name: name.into(),
-            version: version.into(),
-            artifact: artifact.into(),
-            phase: InstancePhase::Loading,
-            error: None,
-            limits,
-            fuel_used: 0,
-            memory_bytes: 0,
-            calls: 0,
-            traps: 0,
+        ledger.entries.push(Entry {
+            snapshot: InstanceSnapshot {
+                id,
+                name: name.into(),
+                version: version.into(),
+                artifact: artifact.into(),
+                phase: InstancePhase::Loading,
+                error: None,
+                limits,
+                fuel_used: 0,
+                memory_bytes: 0,
+                calls: 0,
+                traps: 0,
+            },
+            // 刚 spawn 的实例占着一份 Store（激活期就在建它）。
+            store_live: true,
         });
         id
     }
 
     /// 按 §6.2 的状态机推进一条记录；不合法（或 id 不存在）回 `false` 且不改账本。
     ///
-    /// 推进到 `Active` 时清空 `error`（§6.2：「成功激活后清空」）。
+    /// 推进到 `Active` 时清空 `error`（§6.2：「成功激活后清空」）；推进到 `Disposed` 时把
+    /// 「占位」放掉（注册表这层能确定的事：这条已经退役）。
     pub fn transition(&self, id: InstanceId, to: InstancePhase) -> bool {
         let mut ledger = self.inner.borrow_mut();
-        let Some(entry) = ledger.entries.iter_mut().find(|entry| entry.id == id) else {
+        let Some(entry) = ledger
+            .entries
+            .iter_mut()
+            .find(|entry| entry.snapshot.id == id)
+        else {
             return false;
         };
-        if !entry.phase.can_transition(to) {
+        if !entry.snapshot.phase.can_transition(to) {
             return false;
         }
-        entry.phase = to;
+        entry.snapshot.phase = to;
         if to == InstancePhase::Active {
-            entry.error = None;
+            entry.snapshot.error = None;
+        }
+        if to == InstancePhase::Disposed {
+            entry.store_live = false;
         }
         true
     }
 
     /// 记一次失败：走状态机推进到 `Failed` 并写入 `error`（不合法或 id 不存在回 `false`）。
+    ///
+    /// **不动「占位」**：落 `Failed` 不代表 `Store` 已经丢掉（延后失败的实例那会儿还在槽里），
+    /// 占位由 `release_store`（适配器丢 `Store` 那一刻调，`pub(crate)`）按「`Store` 真的丢了」放掉（评审 major 2）。
     pub fn fail(&self, id: InstanceId, error: CordisError) -> bool {
         let mut ledger = self.inner.borrow_mut();
-        let Some(entry) = ledger.entries.iter_mut().find(|entry| entry.id == id) else {
+        let Some(entry) = ledger
+            .entries
+            .iter_mut()
+            .find(|entry| entry.snapshot.id == id)
+        else {
             return false;
         };
-        if !entry.phase.can_transition(InstancePhase::Failed) {
+        if !entry.snapshot.phase.can_transition(InstancePhase::Failed) {
             return false;
         }
-        entry.phase = InstancePhase::Failed;
-        entry.error = Some(error);
+        entry.snapshot.phase = InstancePhase::Failed;
+        entry.snapshot.error = Some(error);
+        true
+    }
+
+    /// 放掉「占位」（§6.2 / §10.3）：**这条实例的 `Store` 生命期结束**时调 —— `wasm:instance` 的 disposer 跑过
+    /// （→ `InstanceSlot::drop_store`，那里无条件调它）。**此时可能还没有建过 `Store`**（激活期在
+    /// `check_unbound_imports` / `build_store` / `linker.instantiate` / `slot.install` 就失败的那几条路），
+    /// 所以不能按「槽里取到过 `Store`」来判要不要放。幂等。
+    pub(crate) fn release_store(&self, id: InstanceId) -> bool {
+        let mut ledger = self.inner.borrow_mut();
+        let Some(entry) = ledger
+            .entries
+            .iter_mut()
+            .find(|entry| entry.snapshot.id == id)
+        else {
+            return false;
+        };
+        entry.store_live = false;
         true
     }
 
     /// 记一次进 / 出 guest 调用：`calls += 1`，并更新上一次调用的 `fuel_used` 与 `memory_bytes`。
     pub fn record_call(&self, id: InstanceId, fuel_used: u64, memory_bytes: u64) -> bool {
         let mut ledger = self.inner.borrow_mut();
-        let Some(entry) = ledger.entries.iter_mut().find(|entry| entry.id == id) else {
+        let Some(entry) = ledger
+            .entries
+            .iter_mut()
+            .find(|entry| entry.snapshot.id == id)
+        else {
             return false;
         };
-        entry.calls += 1;
-        entry.fuel_used = fuel_used;
-        entry.memory_bytes = memory_bytes;
+        entry.snapshot.calls += 1;
+        entry.snapshot.fuel_used = fuel_used;
+        entry.snapshot.memory_bytes = memory_bytes;
         true
     }
 
     /// 记一次陷阱：`traps += 1`。
     pub fn record_trap(&self, id: InstanceId) -> bool {
         let mut ledger = self.inner.borrow_mut();
-        let Some(entry) = ledger.entries.iter_mut().find(|entry| entry.id == id) else {
+        let Some(entry) = ledger
+            .entries
+            .iter_mut()
+            .find(|entry| entry.snapshot.id == id)
+        else {
             return false;
         };
-        entry.traps += 1;
+        entry.snapshot.traps += 1;
         true
     }
 
     /// 全部快照（按 id 升序；含 `Disposed` 的旧代）。
     pub fn snapshot(&self) -> Vec<InstanceSnapshot> {
-        self.inner.borrow().entries.clone()
+        self.inner
+            .borrow()
+            .entries
+            .iter()
+            .map(|entry| entry.snapshot.clone())
+            .collect()
     }
 
     /// 按清单名找**最新一代**（id 最大的那条，含 `Disposed` 的旧代）。
@@ -255,8 +326,8 @@ impl WasmRegistry {
             .entries
             .iter()
             .rev()
-            .find(|entry| entry.name == name)
-            .cloned()
+            .find(|entry| entry.snapshot.name == name)
+            .map(|entry| entry.snapshot.clone())
     }
 
     /// 账本条目数（含 `Disposed` 的旧代：条目保留到宿主查询）。
@@ -264,19 +335,20 @@ impl WasmRegistry {
         self.inner.borrow().entries.len()
     }
 
-    /// 还活着（非 `Disposed`）的条目数（`max_instances` 的上限判定用）。
+    /// **还占着资源的条目数**：`Store` 还在（`store_live`）的条数。
     ///
-    /// **已知后果（评审 minor 7，T8 做限额时看）**：激活失败的实例账本停在 `Failed`（不随后续回滚转
-    /// `Disposed`，见 `adapter` 模块文档），所以它的 `Store` 已经丢掉了，这条却仍被 `live_count`
-    /// 算成「活着」。本期没有 `max_instances` 判定（T8），因此不影响任何断言；T8 真按它卡上限时要么
-    /// 把 `Failed` 当作不占位（改这里的判定），要么在丢 `Store` 之后另设一个「占位已释放」的标记 ——
-    /// **别**直接拿 `live_count` 当资源占用数。
+    /// 判据是「`Store` 还在不在」，**不是相位**（评审 major 2 的收口）：落 `Failed` 之后 `Store` 不一定
+    /// 已经丢掉 —— 运行期故障要走 §8.5 的 `restart` 卸载才丢，而**延后**的故障（restart 还没被驱动，
+    /// 见 `adapter` 的 `transitions_quiescent`）那会儿 `Store` 还在槽里、服务 / 事件 hook / 定时器都还挂着。
+    /// 那时 `Failed` 仍然**占位**；`Store` 真的丢了（适配器 `release_store`）或这条转 `Disposed` 才放掉。
+    ///
+    /// `max_instances` 的上限判定（§7.6）与「还占着资源吗」都用它，别拿 `count()`（`count()` 含历史条目）。
     pub fn live_count(&self) -> usize {
         self.inner
             .borrow()
             .entries
             .iter()
-            .filter(|entry| entry.phase != InstancePhase::Disposed)
+            .filter(|entry| entry.store_live)
             .count()
     }
 
@@ -286,8 +358,8 @@ impl WasmRegistry {
             .borrow()
             .entries
             .iter()
-            .find(|entry| entry.id == id)
-            .cloned()
+            .find(|entry| entry.snapshot.id == id)
+            .map(|entry| entry.snapshot.clone())
     }
 }
 
@@ -462,6 +534,34 @@ mod tests {
         assert_eq!(found.phase, InstancePhase::Loading);
         assert_eq!(registry.snapshot().len(), 4);
         assert_eq!(registry.find("nope"), None);
+    }
+
+    /// 评审 major 2：占位按「Store 还在不在」算，**不按相位** —— 落 `Failed` 但 Store 还没丢的条目仍然占位
+    /// （延后失败的实例就是这种），要到 `release_store`（适配器丢 Store）或转 `Disposed` 才放掉。
+    #[test]
+    fn a_failed_entry_keeps_occupying_until_its_store_is_released() {
+        let registry = WasmRegistry::new();
+        let id = registry.spawn("p", "0.1.0", "a", limits());
+        assert_eq!(registry.live_count(), 1, "刚 spawn 的实例占着 Store");
+        assert!(registry.fail(id, CordisError::new(ErrorCode::WasmTrap, "boom")));
+        assert_eq!(
+            registry.live_count(),
+            1,
+            "落 Failed 但 Store 还在（延后失败）：仍然占位"
+        );
+        assert!(registry.release_store(id), "丢 Store 时放掉占位");
+        assert_eq!(registry.live_count(), 0, "Store 丢了才不占位");
+        assert!(registry.release_store(id), "放占位是幂等的");
+        assert!(
+            !registry.release_store(InstanceId::new(999)),
+            "不存在的 id 回 false"
+        );
+
+        // 转 Disposed 也放掉（注册表这层能确定的事）。
+        let other = registry.spawn("q", "0.1.0", "b", limits());
+        assert_eq!(registry.live_count(), 1);
+        assert!(registry.transition(other, InstancePhase::Disposed));
+        assert_eq!(registry.live_count(), 0, "Disposed 不占位");
     }
 
     /// `record_call` / `record_trap` 更新统计（`calls` / `traps` / `fuel_used` / `memory_bytes`）。
