@@ -1385,6 +1385,44 @@ M4 的语义对拍编号 W-01–W-17 的缺项由 `scripts/check-wasm-parity-ite
 
 **门禁（本卡实测；评审返工后复跑）**：`cargo test --workspace` exit 0（**91** 个 `test result: ok` 行、ok=**739** / failed=0；返工前 736，T8 时 732）；`cargo test -p cordis-wasm` exit 0（**135 条**：44 单测 + 11 adapter + 11 dynamic + 13 events + 16 failures + 7 host + **6 reload** + 15 resolver + 7 services + 3 timers + 2 doctest；返工前 132，T8 时 128）；`cargo test -p cordis-wasm --test reload` exit 0（6 passed）；`cd guest && cargo test -p cordis-plugin-sdk` exit 0（10 passed / 2 ignored）；`bash scripts/check-deps.sh` exit 0（PASS 15 / FAIL 0）；`bash scripts/check-parity-items.sh` exit 0（40 / 38 / 2 / 缺项 0）；`bash scripts/check-wasm-parity-items.sh` **缺项 6**（= T8 时的 6，本卡未增未减；缺项 0 归 T10）；`cargo fmt --all -- --check` exit 0；`cargo clippy --workspace --all-targets -- -D warnings` exit 0；`cargo doc --workspace --no-deps` exit 0（2 条既有 warn：`cordis_wasm` 的 `engine` 私有 intra-doc 链接、`cordis-core` 的 `ConfigOps::resolve_resolved`，本卡未新增）。
 
+### 4.18 M4 汇总（W-M4-01–13 的落点与计数；T10 收尾）
+
+M4（issue #5）的用例面与门禁一页看清（逐卡明细见 §4.11–§4.17 与 `crates/cordis-wasm/tests/`）：
+
+| W-M4 | 判定面 | 用例落点（文件 → 用例名） |
+| --- | --- | --- |
+| W-M4-01 | 四阶段 / 生命周期（AC-01） | `tests/adapter.rs` → `w_m4_01_hello_runs_the_four_lifecycle_phases_once`；`tests/parity.rs` → `w_m4_11_01_lifecycle_activation_and_reactivation_match_native` |
+| W-M4-02 | 类型化服务两条消费者路径（AC-02 第一条） | `tests/services.rs` → `w_m4_02_typed_service_reaches_native_and_guest_consumers` / `w_m4_02_service_imports_drive_inject_and_converge_on_provider_unload` / `w_m4_02_duplicate_provide_reports_service_conflict`；`tests/parity.rs` → `w_m4_11_04_service_provide_and_duplicate_conflict` / `w_m4_11_05_service_consume_and_convergence` / `w_m4_11_12_typed_service_needs_the_host_table` |
+| W-M4-03 | 事件双向桥（AC-03） | `tests/events.rs` 的 13 条 `w_m4_03_*`；`tests/parity.rs` → `w_m4_11_06_host_event_to_plugin_registration_order_matches_native` / `w_m4_11_07_plugin_event_to_host_is_a_form_replacement` / `w_m4_11_08_same_instance_reentry_is_a_form_replacement` / `w_m4_11_09_event_payload_types_are_a_form_replacement` |
+| W-M4-04 | 清理按序各一次（AC-04） | `tests/adapter.rs` → `w_m4_04_guest_cleanups_fire_once_in_reverse_order`；`tests/parity.rs` → `w_m4_11_10_cleanup_order_lifo_each_once_matches_native` |
+| W-M4-05 | 卸载残留 0（AC-05） | `tests/timers.rs` 的 3 条 `w_m4_05_*`；`tests/failures.rs` → `w_m4_05_unloading_leaves_no_kernel_registrations_and_releases_the_instance` |
+| W-M4-06a–d | 四类失败 + 可读错误（AC-06） | `tests/failures.rs` 的 `w_m4_06_*`（16 条）；`tests/parity.rs` → `w_m4_11_03_activation_failure_error_semantics_match_native` |
+| W-M4-07 | 失败后宿主仍能装 / 卸、健康插件照常（AC-07） | `tests/failures.rs` → `w_m4_07_other_plugins_and_the_host_keep_working_after_each_failure_class`；`tests/parity.rs` → `w_m4_11_11_failure_isolation_matches_native` |
+| W-M4-08a · b | 热换成功 / 起不来装回（AC-08） | `tests/reload.rs` 的 6 条 `w_m4_08a_*` / `w_m4_08b_*`；`crates/cordis-runtime/tests/wasm_smoke.rs` 与 `examples/wasm_host.rs` 第 8 步 |
+| W-M4-09 | 内核零特化（AC-09） | `scripts/check-ac09-kernel-zero-specialization.sh`（6 PASS；移掉 `cordis-wasm` 后的临时副本里 `cargo test -p cordis-core -p cordis-loader` 48 个 test result 行、ok=480 / failed=0） |
+| W-M4-10 | guest 只依赖 SDK、组件能跑（AC-10） | `tests/adapter.rs` → `w_m4_10_hello_only_depends_on_the_sdk_and_the_component_runs`；`guest/cordis-plugin-sdk` 宿主侧单测 |
+| W-M4-11 | 同一组行为原生 / 动态一致（AC-11） | `tests/parity.rs` 的 14 条 `w_m4_11_*`（W-01–W-14 各一条；六条成对跑：W-01 / W-04 / W-05 / W-06 / W-10 / W-11；W-07 / W-08 / W-09 / W-12 按账本断形态替换；W-02 / W-03 / W-13 / W-14 同「同」行逐条比对） |
+| W-M4-12 | 第一个使用场景（AC-12） | `tests/adapter.rs` → `w_m4_12_guest_logs_go_through_the_kernel_logger`；`examples/wasm_host.rs` + `tests/wasm_smoke.rs`（§9.3 九步） |
+| W-M4-13 | 宿主不认识的服务接口（动态桥，v1.1；AC-02 第二条） | `tests/dynamic.rs` 的 9 条 `w_m4_13_*` |
+| W-16 / W-17 | 两条「不可表达」边界行 | `tests/dynamic.rs` → `w_16_dynamic_service_interface_violations_are_unsupported_before_load` / `w_17_synchronous_callback_chain_a_b_a_returns_err_and_does_not_cascade` |
+
+**W 账本 17 行 ↔ 具名用例（T10 收尾）**：`bash scripts/check-wasm-parity-items.sh` → `W 行 17 / 有具名用例 17 / 缺项 0`（缺项 6 → 0；接进 CI 的 `lint` job 与 `make check-wasm-parity`）；`docs/parity.md` §10 的 17 行「判定列」不动（只补 `w_m4_11_` 那组用例）。
+
+**T10 门禁实测（2026-12-23；计数见下，命令与退出码记在任务 PR）**：
+
+- `cargo test --workspace` exit 0；`cargo test -p cordis-wasm` exit 0（**149 条** = 44 单测 + 11 adapter + 11 dynamic + 13 events + 16 failures + 7 host + **14 parity** + 6 reload + 15 resolver + 7 services + 3 timers + 2 doctest）；
+- `cargo test -p cordis-runtime --features wasm --test wasm_smoke` exit 0（1 passed：§9.3 九步）；`cargo run -p cordis-runtime --features wasm --example wasm_host` 输出含 `helloworld`、第 7 步 `entry phase = active`、第 8 步两次热换与第 9 步计数行（`Active 实例 = 0 / wasm 服务 = 0 / event hooks = 0 / timer pending = 0 / root effects = 0`）；
+- `cd guest && cargo build --release --target wasm32-wasip2` exit 0；`cd guest && cargo test -p cordis-plugin-sdk` exit 0；
+- `bash scripts/check-deps.sh` exit 0（PASS 15 / FAIL 0）；`bash scripts/check-parity-items.sh` exit 0（40 / 38 / 2 / 缺项 0）；`bash scripts/check-wasm-parity-items.sh` exit 0（17 / 17 / 缺项 0）；`bash scripts/check-ac09-kernel-zero-specialization.sh` exit 0（PASS 6 / FAIL 0）；`bash scripts/lint-wiki.sh` exit 0；
+- `cargo fmt --all -- --check` exit 0；`cargo clippy --workspace --all-targets -- -D warnings` exit 0；`cargo doc --workspace --no-deps` exit 0。
+
+**剩余项（T11，未做 —— M4 不写成「已完成」）**：M4 的**实现与三条退出条件已具备**（2026-12-23，T10 收尾），但资源实测九项 + K-2 首轮复核材料（`docs/tech/m4-resource-measurement.md`，交负责人签字）**还没做**；未签前按 §9.5 的建议线走 —— 阈值判定里 `max_instances`（§4.16.1）与 `MAX_EVENT_DRAIN`（§4.14.2 ④ / §4.16.1 ④）两条仍记给 T11 + 负责人（本文件 §4.16.1 的两处「未覆盖 / 阈值归 T11 + 负责人」是事实源，不改）。
+
+**T10 两条口径（记在 §4.18，供复核）**：
+
+1. **W-M4-11 的 14 条对拍用例在 `crates/cordis-wasm/tests/parity.rs`**：每条都是「原生 fixture（同文件里的 `FnPlugin` 闭包插件，用 `cordis-core` 直接写）+ guest 实现（真组件）」两份，逐条比可观察轨迹（状态序列 / 事件顺序 / 清理顺序 / 错误语义）。报文比对前剥掉 guest SDK 拼的 `<target>: ` 前缀（两侧正文逐条可比；W-14 的门面名 `wasm:hello` 另行断言）—— 不是放宽断言：前缀不进账本口径。
+2. **W-11 的失败实例清理回滚用 `early-dispose`（`start` 回 `Err`）而不是 `fail-guest` 的 `trap`**：`trap` 会把 wasm 实例毒化（之后的 `run-effect` 也拿 `wasm.trap: cannot enter component instance`），guest 清理跑不了 —— 这是 T8 已知口径（`reload_trap` 在 trap 前不登记清理）。「失败实例的资源按归属清」在两条实现上可比的形态是 `apply` 回 `Err` 的内核回滚（原生 effect disposer ↔ guest `run-effect` 各一次）。
+
 ## 5. Schema / CLI / App-Boot 辅助基线（参考）
 
 - `scripts/test-invariants.spec.ts`：无效配置在延迟 invariant readiness 后 dispose；pending target 不等 companion readiness 就 dispose（M1/M2 可参考）。
