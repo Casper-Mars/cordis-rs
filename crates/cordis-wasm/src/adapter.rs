@@ -103,11 +103,17 @@
 //!    那一次 `restart` 触发的 unloading 会按 LIFO 清掉这条 fiber 的 effect（服务 / 事件 hook / 定时器 /
 //!    guest 清理 / `wasm:instance` 丢 `Store`）—— 所以**故障路径上的资源同样按正常路径清干净**。
 //!
-//! **嵌套时不驱动第 4 步**（[GUEST_DEPTH] > 0：故障发生在「宿主 → guest → 宿主 import → 另一个 guest」的
-//! 调用栈上，例如 T6 的 guest→guest 动态调用）：外面那一层 fiber 的转移轮次正握着它的 driver
-//! （`claimed`），驱动的 `run_unload` 会卡在「等依赖方收敛」（`settle_dependents` → 依赖方的
-//! `settled()` 拿不到 driver）上；所以嵌套时只记故障位 + 账本 + 日志，fiber 的 `Failed` 落点由下一个
-//! 可运行点兑现。口径与边界记在 `docs/test-baseline.md` §4.16。
+//! **第 1–3 步当场做，第 4 步先问 [transitions_quiescent]**（判据是「本线程上有没有 fiber 转移可能正在
+//! 飞」，见那个函数的文档）：能确认没有 → 当场把 `restart()` 推到完成；确认不了（另一次 guest 调用或
+//! 一轮本 crate 的 `apply` 在栈上）→ 把这次 restart **挂进延后队列**，由下一个可运行点
+//! （[pump_pending_restarts]：下一次进 guest、下一次 `advance_epoch`）推它。挂起期间故障位 / 账本
+//! `Failed` / 扇区 `Failed` / 故障日志都已经生效 —— 所以后续入口一律 `wasm.stopped`（不再重复
+//! trap），计时器也会被摘表取消（[fire_timer]）。
+//!
+//! 驱动没在预算内收敛时（最典型：调用方是**原生**插件的 `apply` —— 那一轮转移在 `cordis-wasm` 里
+//! 观察不到）**不静默丢**：记一条 `restart=deferred` 的 error、把这次 restart 挂回延后队列；
+//! `InertiaDriver` 的 `Drop` 会把那一轮 abort 并重排，fiber 不会卡在转移中态。
+//! 口径与边界记在 `docs/test-baseline.md` §4.16.1 第 2 条。
 //!
 //! **激活期失败**（`init` / `configure` / `start` 的错）不走这条路：错原样回给 `apply`，由内核
 //! 自己的失败路径落 `Failed`（T4 起的口径，未改）。**清理回调**（`run-effect`）的 trap 只记日志并继续
@@ -179,11 +185,13 @@ pub struct WasmPlugin {
     artifact: Option<String>,
     service_imports: Vec<String>,
     service_exports: Vec<String>,
-    /// 故障位（§8.5 第 1 / 5 条）：运行期 trap / 超限的**第一手**错就钉在这里，粘到换一个
-    /// `WasmPlugin`（重新解析 / 重装 = 新对象）为止。`apply` 一进来先看它（[WasmPlugin::activate]
+    /// 故障位（§8.5 第 1 / 5 条）：运行期 trap / 超限的**第一手**错就钉在这里，粘到**这个
+    /// `WasmPlugin` 实例**为止 —— `WasmPluginFactory::spawn` 每次都 `WasmPlugin::new` 建一个新的，
+    /// 所以同一条 fiber 上的 `restart()` / `update()` 重跑 `apply` 都还是这条错，要清掉它得重新
+    /// 解析 / 重新 spawn（新工厂 → 新 `WasmPlugin`）。`apply` 一进来先看它（[WasmPlugin::activate]
     /// 的开头），看到了就立刻返回那条错、不实例化也不登记任何 effect。
     ///
-    /// 共享句柄：适配器（[crate::adapter::InstanceSlot::raise_fault]）写，`apply` 读。
+    /// 共享句柄：适配器（[InstanceSlot::raise_fault]）写，`apply` 读。
     fault: Rc<RefCell<Option<CordisError>>>,
 }
 
@@ -261,6 +269,9 @@ impl WasmPlugin {
     /// 于是内核把这条 fiber 落到 `Failed`、`fiber.error()` 正是那条错。故障位粘住：再 `restart()`
     /// 多少次都是同一条错，直到宿主换一个工厂（重新解析 / 重装 = 新的 `WasmPlugin`）。
     fn activate(&self, ctx: Context, config: Value) -> Result<(), CordisError> {
+        // 本 crate 的 apply 在栈上 = 有一轮 fiber 转移正在本线程上跑（[transitions_quiescent] 靠它判
+        // 「能不能驱动 restart」）。守卫在函数开头就立起来，故障位那条早退也算在这一轮里。
+        let _applying = ApplyGuard::enter();
         if let Some(error) = self.fault.borrow().clone() {
             return Err(error);
         }
@@ -1063,13 +1074,149 @@ fn register_event_hooks(
 }
 
 thread_local! {
-    /// 进 guest 的嵌套深度（[GuestCallGuard] 进出各 ±1）。
+    /// 进 guest 的嵌套深度（[GuestCallGuard] 进出各 ±1）：`> 0` 表示此刻正有 guest 在执行
+    /// （宿主 → guest → 宿主 import → 另一个 guest …）。
     ///
-    /// `> 0` 表示此刻正有 guest 在执行（宿主 → guest → 宿主 import → 另一个 guest …）。§8.5 的
-    /// `fiber.restart()` 只能在**最外层**（`== 0`）驱动：嵌套时外面那一层 fiber 的转移轮次正握着
-    /// 它的 driver（`claimed`），驱动的 `run_unload` 会卡在等依赖方收敛上（见
-    /// [InstanceSlot::raise_fault]）。
+    /// 与 [APPLY_DEPTH] 一起构成 `fiber.restart()` 的**安全判据**（[transitions_quiescent]）：
+    /// 进 guest 的那条调用栈可能是从一轮 fiber 转移里发出来的（消费方在它自己的 `start` 里调提供方），
+    /// 那时不能驱动 restart。
     static GUEST_DEPTH: Cell<u32> = const { Cell::new(0) };
+
+    /// 本 crate 的 `apply`（[WasmPlugin::activate]）在栈上的层数：`> 0` 说明有一轮 fiber 转移正在
+    /// 本线程上跑（`apply` 只由内核的转移驱动调用），这时不能驱动 restart。
+    static APPLY_DEPTH: Cell<u32> = const { Cell::new(0) };
+
+    /// §8.5 第 4 步**延后**的 `fiber.restart()` 队列：故障发生在「现在驱动会停住」的入口时挂在这里，
+    /// 由 [pump_pending_restarts] 在下一个可运行点推。
+    static PENDING_RESTARTS: RefCell<Vec<PendingRestart>> = const { RefCell::new(Vec::new()) };
+
+    /// [pump_pending_restarts] 正在跑（防重入：驱动里的 disposer 会再进 guest 调用）。
+    static PUMPING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// 一次「延后的 restart」：哪条 fiber、哪个实例、那条错、用哪个日志门面记它的失败。
+#[derive(Debug)]
+struct PendingRestart {
+    fiber: Fiber,
+    plugin: String,
+    id: InstanceId,
+    error: CordisError,
+    logger: Logger,
+    /// 已经记过 `restart=deferred` 了吗（同一次故障只记一条 —— 立即驱动失败一次、下一个可运行点再失败一次
+    /// 不该刷两条一样的 error）。
+    warned: bool,
+}
+
+/// **§8.5 第 4 步能不能现在驱动**（`fiber.restart()`）的判据：本线程上没有任何「fiber 转移正在飞」的
+/// 迹象。
+///
+/// 要躲的是「有一轮 fiber 转移正握着它的 driver（`claimed`）」：那时驱动的 `run_unload` 会停在
+/// `wait_for_provision_dependents` → `settle_dependents` 上等依赖方，而依赖方那一轮正被我们自己堵住
+/// （同步驱动零进展），于是白 poll 一轮再把清理 future 丢掉。
+///
+/// cordis-wasm 观察不到内核里**别人**的转移轮次（`cordis-core` 没有这条查询面，也不许改），能确认的
+/// 只有两件事：
+///
+/// - `APPLY_DEPTH == 0`：本 crate 的 `apply` 不在栈上（在，就一定有一轮转移在跑）；
+/// - `GUEST_DEPTH == 0`：没有别的实例的 guest 调用在栈上（那可能是从一轮转移里发出来的，例如
+///   消费方在它自己的 `start` 里调提供方）。
+///
+/// 两条都满足 = 我们这条调用栈上没有转移的迹象 → 驱动。**原生**插件的 `apply`（在它里面调 wasm
+/// 服务）我们看不见：那一路会被驱动一次、在预算内不收敛，由 [InstanceSlot::schedule_restart] 记一条
+/// error 并挂回延后队列（[pump_pending_restarts] 下次再推），不会把 fiber 卡死。
+fn transitions_quiescent() -> bool {
+    GUEST_DEPTH.with(Cell::get) == 0 && APPLY_DEPTH.with(Cell::get) == 0
+}
+
+/// 把一次 restart 挂进延后队列（同一条 fiber 只留一条：`Fiber::same_fiber`）。
+fn defer_restart(entry: PendingRestart) {
+    PENDING_RESTARTS.with(|queue| {
+        let mut queue = queue.borrow_mut();
+        if queue
+            .iter()
+            .any(|pending| pending.fiber.same_fiber(&entry.fiber))
+        {
+            return;
+        }
+        queue.push(entry);
+    });
+}
+
+/// `apply` 的深度守卫（`Drop` 时 −1，panic 也不会把深度漏成永久 > 0）。
+struct ApplyGuard;
+
+impl ApplyGuard {
+    fn enter() -> Self {
+        APPLY_DEPTH.with(|depth| depth.set(depth.get() + 1));
+        Self
+    }
+}
+
+impl Drop for ApplyGuard {
+    fn drop(&mut self) {
+        APPLY_DEPTH.with(|depth| depth.set(depth.get().saturating_sub(1)));
+    }
+}
+
+/// **§8.5 第 4 步的「下一个可运行点」**：把延后队列里的 restart 往前推一次。
+///
+/// 只在 [transitions_quiescent] 时动手（否则什么都不做）；推成功的摘掉，推不动的留在队列里并记一条
+/// `restart=deferred` 的 error（不静默丢）。**重入守卫** [PUMPING]：驱动里的 disposer 会再进 guest
+/// 调用（那又是一次 `InstanceSlot::call`），那时不该再进这个 pump。
+///
+/// 调用点（都是「本线程上没有转移在飞」的入口）：下一次进 guest（[InstanceSlot::call] 进 / 出各一次）
+/// 与 `WasmHost::advance_epoch`。
+pub(crate) fn pump_pending_restarts() {
+    if PUMPING.with(Cell::get) || !transitions_quiescent() {
+        return;
+    }
+    PUMPING.with(|flag| flag.set(true));
+    let _reset = PumpGuard;
+    loop {
+        let batch: Vec<PendingRestart> =
+            PENDING_RESTARTS.with(|queue| queue.borrow_mut().drain(..).collect());
+        if batch.is_empty() {
+            return;
+        }
+        let mut stalled = Vec::new();
+        for mut entry in batch {
+            if drive_or_warn(&mut entry) {
+                continue;
+            }
+            stalled.push(entry);
+        }
+        if !stalled.is_empty() {
+            PENDING_RESTARTS.with(|queue| queue.borrow_mut().extend(stalled));
+            return;
+        }
+    }
+}
+
+/// 推一次 restart：收敛了回 `true`；没收敛回 `false` 并**记一条 `restart=deferred` 的 error**（同一次故障
+/// 只记一条，见 [PendingRestart::warned] —— 不静默丢）。
+fn drive_or_warn(entry: &mut PendingRestart) -> bool {
+    if drive_now(entry.fiber.restart()).is_some() {
+        return true;
+    }
+    if !entry.warned {
+        entry.warned = true;
+        entry.logger.error(format!(
+            "name={} instance={} code={} restart=deferred message=the fault could not be landed now (a fiber transition is in flight elsewhere); the restart is retried at the next runnable point",
+            entry.plugin,
+            entry.id.get(),
+            entry.error.code.as_str()
+        ));
+    }
+    false
+}
+
+/// [pump_pending_restarts] 的收尾守卫（panic 也把重入标记清掉）。
+struct PumpGuard;
+
+impl Drop for PumpGuard {
+    fn drop(&mut self) {
+        PUMPING.with(|flag| flag.set(false));
+    }
 }
 
 /// 进一次 guest 的深度守卫（`Drop` 时 −1，panic 也不会把深度漏成永久 > 0）。
@@ -1116,8 +1263,9 @@ fn is_fault(code: ErrorCode) -> bool {
 
 /// 把一个 future 在当前位置同步推到完成（noop waker；与 [drive_disposer] 同一个套路）。
 ///
-/// 只给「当前没有别的转移轮次在飞」的入口用（[InstanceSlot::raise_fault] 的 `GUEST_DEPTH == 0`
-/// 那条路）。推不完回 `None`：`InertiaDriver` 的 `Drop` 会把那一轮 abort 并重排（不静默卡住）。
+/// 只给「本线程上没有 fiber 转移在飞」的入口用（[transitions_quiescent] 判过的那些）。推不完回
+/// `None`：`InertiaDriver` 的 `Drop` 会把那一轮 abort 并重排（fiber 不卡在转移中态）；
+/// 调用方**不许静默丢**这个结果 —— 见 [InstanceSlot::schedule_restart] 与 [pump_pending_restarts]。
 fn drive_now<F: Future>(future: F) -> Option<F::Output> {
     let waker = Waker::noop();
     let mut task = TaskContext::from_waker(waker);
@@ -1264,6 +1412,11 @@ impl InstanceSlot {
             None => false,
         };
         inner.instance = None;
+        if dropped {
+            // 占位放掉（§6.2 / §10.3 的 `live_count`）：**按「Store 还在不在」算**，不按相位算 ——
+            // 延后失败的实例（账本已 `Failed` 但 `Store` 还在槽里）仍然占位。
+            self.registry.release_store(self.id);
+        }
         dropped
     }
 
@@ -1302,6 +1455,10 @@ impl InstanceSlot {
         f: impl FnOnce(&mut Store<HostState>, Instance) -> Result<R, CordisError>,
     ) -> Result<R, CordisError> {
         let teardown = mode == EntryMode::Teardown;
+        // 下一个可运行点（§8.5 第 4 步）：进 guest 之前先把延后的 restart 推一次（只在确认没有转移在飞时动手）。
+        if transitions_quiescent() {
+            pump_pending_restarts();
+        }
         let (mut store, instance) = {
             let mut inner = self.inner.borrow_mut();
             if !teardown {
@@ -1335,13 +1492,24 @@ impl InstanceSlot {
             }
         };
         let outcome = {
-            // 进 guest 的嵌套深度（`raise_fault` 靠它判「能不能现在驱动 restart」）。
+            // 进 guest 的嵌套深度（[transitions_quiescent] 靠它判「能不能现在驱动 restart」）。
             let _depth = GuestCallGuard::enter();
             f(&mut store, instance)
         };
-        // 账本统计（§6.2 的 `calls` / `fuel_used` / `memory_bytes`）：进一次 guest 记一次 ——
-        // `calls += 1`、`fuel_used` = 这一次烧掉的燃料、`memory_bytes` = 此刻的线性内存字节数。
+        // 账本统计（§6.2 的 `calls` / `fuel_used` / `memory_bytes`）：**真进过 guest 才记**
+        // （见 [InstanceSlot::record_call]）。
         self.record_call(&store);
+        // §8.5 的第 1–3 步（故障位 + 槽 `Failed` + 账本 + 日志）**当场**做，排在收尾（挂起清理 / 排队事件）
+        // 之前：那一刻槽已经是 `Failed`，同一实例的后续入口一律 `wasm.stopped`（不再进那口已经毒化的
+        // `Store`、不重复 trap）。第 4 步（`fiber.restart()`）在收尾之后再做 —— 它会 unload 这个实例。
+        let fault = match (&outcome, mode) {
+            (Err(error), EntryMode::Runtime) if is_fault(error.code) => Some(error),
+            _ => None,
+        };
+        let faulted = match fault {
+            Some(error) => self.raise_fault(detail, error),
+            None => false,
+        };
         // 调用期间槽可能被 `wasm:instance` 丢掉（那时 `instance` 已经是 None）：不再放回。
         let pending = {
             let mut inner = self.inner.borrow_mut();
@@ -1371,40 +1539,54 @@ impl InstanceSlot {
             // 这次调用期间排进来的同实例重入事件（W-08）：**最外层桥接返回前**按 FIFO 投完（D-M4-04）。
             self.drain_pending_events();
         }
-        // 运行期入口（服务调用 / 事件回调 / 定时器回调）的 trap / 超限走 §8.5 的故障路径；
-        // 激活期的错原样回给 `apply`（内核的失败路径），卸载期的错只记日志（§8.8 的清理回调一行）。
-        if mode == EntryMode::Runtime {
-            if let Err(error) = &outcome {
-                if is_fault(error.code) {
-                    self.raise_fault(detail, error);
-                }
+        // 第 4 步：把故障落到 fiber（`restart()`）。只有第一次故障做一次；激活期的错原样回给 `apply`
+        // （内核的失败路径），卸载期的错只记日志（§8.8 的清理回调一行）。
+        if faulted {
+            if let Some(error) = fault {
+                self.schedule_restart(error);
             }
+        }
+        // 离开这次 guest 调用 = 一个可运行点（嵌套在别处 guest 调用栈上的故障到这里就落地了：
+        // 例如宿主 → guest A → A 的 `events-in::emit` → guest B 的 `on-event` trap）。
+        if transitions_quiescent() {
+            pump_pending_restarts();
         }
         outcome
     }
 
-    /// §8.5 的故障路径（运行期 trap / 超限）：
+    /// §8.5 的故障路径（运行期 trap / 超限）—— 第 1–3 步**当场**做，第 4 步交给 [schedule_restart]：
     ///
     /// 1. **故障位**：把这条错钉进与 `WasmPlugin` 共享的那一格（**只有第一次**生效：重复调用是
-    ///    no-op，也不重复记日志 / 不重复 restart）——粘到换一个 `WasmPlugin` 为止；
-    /// 2. **账本**：`registry.fail`（`Active → Failed` + `error` 是那条错）；
-    /// 3. **日志**：§10.2 的故障一行（`name` / `instance` / `code` / `detail` / `message`）；
-    /// 4. **交给内核**：把 `fiber.restart()` 推到完成（[drive_now]）—— `restart()` 重跑 `apply`，
-    ///    而 `apply` 一进来就返回故障位里的那条错（[WasmPlugin::activate] 的开头），于是 fiber 落到
-    ///    `Failed`、`fiber.error()` 正是这条错。**不加内核 API、不改内核失败语义**（§8.5 的口径）。
+    ///    no-op，也不重复记日志 / 不重复 restart）——粘到**换一个 `WasmPlugin` 实例**为止
+    ///    （`WasmPluginFactory::spawn` 每次都 `WasmPlugin::new` 建一个新的，所以 `restart` /
+    ///    `update` 重跑 `apply` 还是同一条错，要清得重新解析 / 重新 spawn）；
+    /// 2. **槽**：`SlotPhase::Failed` —— 这个实例之后的运行期入口一律 `wasm.stopped`（不再进那口
+    ///    已经毒化的 `Store`、也不再重复 trap、不再涨 `traps`）；
+    /// 3. **账本 + 日志**：`registry.fail`（`Active → Failed` + `error`）与 §10.2 的故障一行
+    ///    （`name` / `instance` / `code` / `detail` / `message`）。
     ///
-    /// **嵌套时不做第 4 步**（[GUEST_DEPTH] > 0：故障发生在「宿主 → guest → 宿主 import → 另一个
-    /// guest」的调用栈上）：那一层外面的 fiber 正握着它自己那一轮转移的 driver（`claimed`），
-    /// 驱动的 `run_unload` 会卡在「等依赖方收敛」（`settle_dependents` → 依赖方的 `settled()`
-    /// 拿不到 driver）上 —— 所以只记故障位 + 账本 + 日志，restart 由下一个可运行点兑现（宿主对这条
-    /// fiber 的 `restart` / `dispose` / 重装）。口径记在 `docs/test-baseline.md` §4.16。
-    fn raise_fault(&self, detail: &str, error: &CordisError) {
-        {
+    /// 返回值是「是不是第一次故障」（后面的第 4 步只做一次）。**只调这一个入口**：四条运行期入口
+    /// （类型化服务调用 / 动态服务调用 / `on-event` / `on-timer`）都经 [InstanceSlot::call] 到这里。
+    fn raise_fault(&self, detail: &str, error: &CordisError) -> bool {
+        let first = {
             let mut fault = self.fault.borrow_mut();
             if fault.is_some() {
-                return;
+                false
+            } else {
+                *fault = Some(error.clone());
+                true
             }
-            *fault = Some(error.clone());
+        };
+        // 槽置 Failed 每次都做（幂等）：哪怕故障位早就钉上了，这个槽也不该再放任何入口进来。
+        {
+            let mut inner = self.inner.borrow_mut();
+            if inner.phase == SlotPhase::Live {
+                inner.phase = SlotPhase::Failed;
+                inner.failed = Some(error.clone());
+            }
+        }
+        if !first {
+            return false;
         }
         self.registry.fail(self.id, error.clone());
         self.logger.error(format!(
@@ -1414,19 +1596,56 @@ impl InstanceSlot {
             error.code.as_str(),
             error.message
         ));
-        if GUEST_DEPTH.with(Cell::get) == 0 {
-            drive_now(self.fiber.restart());
+        true
+    }
+
+    /// §8.5 第 4 步：把 `fiber.restart()` 推到完成（`apply` 一进来返回故障位里那条错 →
+    /// `fiber.error()` 正是这条错）。**不加内核 API、不改内核失败语义**。
+    ///
+    /// **先问 [transitions_quiescent]**：能确认本线程上没有 fiber 转移在飞就当场驱动；确认不了（另一次
+    /// guest 调用或一轮本 crate 的 `apply` 在栈上）就挂进延后队列，等下一个可运行点
+    /// （[pump_pending_restarts]）。**驱动没在预算内收敛时也不静默丢**：记一条 `restart=deferred` 的
+    /// error，并把这次 restart 挂回延后队列（典型是原生插件的 `apply` 里调 wasm 服务 —— 那一轮
+    /// 转移在 cordis-wasm 里观察不到）。口径记在 `docs/test-baseline.md` §4.16.1 第 2 条。
+    fn schedule_restart(&self, error: &CordisError) {
+        let mut pending = PendingRestart {
+            fiber: self.fiber.clone(),
+            plugin: self.plugin.clone(),
+            id: self.id,
+            error: error.clone(),
+            logger: self.logger.clone(),
+            warned: false,
+        };
+        if !transitions_quiescent() {
+            // 观察得到「现在不该驱动」：挂进延后队列，由下一个可运行点推（不在这里白 poll）。
+            defer_restart(pending);
+            return;
+        }
+        if !drive_or_warn(&mut pending) {
+            // 没收敛（典型：调用方是原生插件的 `apply` —— 那一轮转移我们观察不到）：已经记了一条
+            // `restart=deferred` 的 error，挂回延后队列等下一个可运行点。
+            defer_restart(pending);
         }
     }
 
-    /// 记一次进 guest 的统计（§6.2：`calls` / `fuel_used` / `memory_bytes`）。
+    /// 记一次进 guest 的统计（§6.2：`calls` / `fuel_used` / `memory_bytes`）—— **只记真进过 guest 的**。
     ///
     /// `fuel_used` = 这一次烧掉的燃料（进 guest 前 `reset_budgets` 把燃料设回限额，所以是
-    /// `fuel - 剩余`）；`memory_bytes` = 此刻的线性内存字节数（limiter 记的最近一次放行的 `desired`）。
+    /// `fuel - 剩余`）；`memory_bytes` = limiter 记的最近一次放行的 `desired`（口径见
+    /// [HostLimits::memory_bytes]）。
+    ///
+    /// **`fuel_used == 0` 就是没进过 guest**（评审 minor 1）：`reset_budgets` 刚把燃料设回限额，
+    /// 一次真进去的调用至少烧掉入口那几条指令的燃料；反过来说，缺导出（`typed_export` 失败）、
+    /// `Store` 已被置毒（`cannot enter component instance`）、`reset_budgets` 自己失败这几种
+    /// 都没进 guest —— 那不算一次调用，也**不覆写** `fuel_used` / `memory_bytes`（卸载期那次
+    /// 进不去的 `stop` 因此不会把上一次真调用的读数冲成 0）。
     fn record_call(&self, store: &Store<HostState>) {
         let limits = store.data().limits;
         let remaining = store.get_fuel().unwrap_or(limits.fuel);
         let fuel_used = limits.fuel.saturating_sub(remaining);
+        if fuel_used == 0 {
+            return;
+        }
         let memory_bytes = store.data().limiter.memory_bytes() as u64;
         self.registry.record_call(self.id, fuel_used, memory_bytes);
     }
@@ -1674,11 +1893,11 @@ impl InstanceSlot {
     ///
     /// - `SlotPhase::Live` 但 `Store` 已借出（实例还在）= 正在别的调用里 → **重入**（A→B→A，W-17）：
     ///   `wasm.stopped` + 消息写 `reentrant`（含提供方插件名与接口 / 函数）；
-    /// - 实例已经失败过（`SlotPhase::Failed`，之前一次动态调用 trap 过）→ `unavailable (failed earlier)`；
+    /// - 实例已经失败过（`SlotPhase::Failed`，之前一次运行期入口 trap 过）→ `unavailable (failed earlier)`；
     ///   已经停 / 正在停 / 已丢 `Store` → `unavailable`；
-    /// - 正常进入后 **trap / 超限**（`wasm.trap` / `wasm.limit_*`）→ 把提供方实例落 `Failed`（账本
-    ///   `registry.fail` + `record_trap` + 一条 §10.2 的故障日志）再把那个错回去；之后的调用走上一档
-    ///   （不再重复 trap）。
+    /// - 正常进入后 **trap / 超限**（`wasm.trap` / `wasm.limit_*`）→ 错误回出去，由 [InstanceSlot::call]
+    ///   的 `EntryMode::Runtime` 那条路走 §8.5 的故障路径（槽与账本落 `Failed` + 故障位 + 一条 §10.2 的
+    ///   故障日志 + 第 4 步的 restart）；之后的调用走上一档（不再重复 trap）。
     ///
     /// **调用前沿用 `reset_budgets`**（§8.2 第 4 步：provider 这一次也记一次预算）。
     pub(crate) fn call_dynamic(
@@ -1734,40 +1953,13 @@ impl InstanceSlot {
             let result_count = function.ty(&*store).results().len();
             let mut results = vec![Val::Bool(false); result_count];
             if let Err(error) = function.call(&mut *store, params, &mut results) {
-                // 提供方 trap / 超限：先把**实例槽**置 Failed（之后这个实例的动态调用一律回
-                // unavailable (failed earlier)、不重复 trap），错误回出去由 call 的
-                // EntryMode::Runtime 那条路走 §8.5 的故障路径（故障位 + 账本 + fiber.restart()）。
-                let error = self.trap_error(store, func, &error);
-                self.mark_failed(&error);
-                return Err(error);
+                // 提供方 trap / 超限：错误回出去由 [InstanceSlot::call] 的 `EntryMode::Runtime` 那条路走
+                // §8.5 的故障路径（槽与账本落 `Failed` + 故障位 + 第 4 步的 restart 都在
+                // [InstanceSlot::raise_fault] / [InstanceSlot::schedule_restart] 里，四条运行期入口同一条）。
+                return Err(self.trap_error(store, func, &error));
             }
             Ok(results)
         })
-    }
-
-    /// 动态调用里提供方 trap / 超限：把**实例槽**置 [`SlotPhase::Failed`]（之后的动态调用一律回
-    /// `unavailable (failed earlier)`、不重复 trap）。
-    ///
-    /// **账本 `Failed` / 故障位 / 故障日志 / `fiber.restart()` 不在这里做**（T8 起）：那是
-    /// [InstanceSlot::raise_fault]（§8.5 的故障路径）的事，由 [InstanceSlot::call] 的
-    /// `EntryMode::Runtime` 那条路在拿到错之后统一调 —— 类型化服务调用 / 事件回调 / 定时器回调 /
-    /// 动态服务调用四条运行期入口走的是**同一个**故障路径（T5 / T6 / T7 只记日志、实例仍算 `Active`
-    /// 的口径在 T8 收口）。
-    ///
-    /// **触发面（评审 minor 2 写准）**：只有**动态调用里提供方自己出错**（`Func::call` 回来的 trap /
-    /// 进 guest 失败 / limiter 拒绝）会走到这里。评审 minor 1 的宿主错 `Val` 形状在 `WasmService::call`
-    /// 进 guest 之前就校掉了，不落 `Failed`。置的是**实例槽**的 [`SlotPhase::Failed`]，它对**同一实例的
-    /// 所有入口**生效：`call_export`（类型化服务）与 `call_timer` 是 `Runtime` 入口，在 `Failed` 下回
-    /// `wasm.stopped`（消息写明 failed earlier）；`call_run_effect` 是 `Teardown` 仍放行。所以同一个组件
-    /// 若同时 export 类型化接口与动态接口，一次动态 trap 会连带冻结它的类型化调用与定时器回调 ——
-    /// T6 的**已知边界**，记在 `docs/test-baseline.md` §4.14.1 第 6 条。
-    fn mark_failed(&self, error: &CordisError) {
-        let mut inner = self.inner.borrow_mut();
-        if inner.phase != SlotPhase::Live {
-            return;
-        }
-        inner.phase = SlotPhase::Failed;
-        inner.failed = Some(error.clone());
     }
 
     /// 重入（A→B→A）：提供方 `Store` 还借在外层调用里（W-17 的边界，返回 `err`、不级联）。
@@ -2093,8 +2285,8 @@ struct TimerJob;
 ///
 /// **故障口径（评审 major 1 + T8 的 §8.5）**：
 ///
-/// - 实例已经不在了 / 已经停了（`wasm.stopped`）就静默丢（卸载时定时器 effect 已经随 fiber 取消，
-///   这条只是竞态兜底）；
+/// - 实例已经不在了 / 已经停了（`wasm.stopped`）—— 包括**槽已置 `Failed`**（运行期故障之后
+///   这个实例不再收任何入口）—— 不记日志，但**照样摘表 + 取消调度**（见下一条）；
 /// - **别的错（`wasm.trap` / `wasm.limit_*`）= 实例已经故障**：`call_timer` 走的是 `Runtime` 入口，
 ///   所以 `InstanceSlot::call` 已经把它交给 [InstanceSlot::raise_fault]（故障位 + 账本 `Failed` +
 ///   一条故障日志 + `fiber.restart()`），这里只补两件：**把该 handle 从本实例的定时器表摘掉、
@@ -2112,12 +2304,14 @@ fn fire_timer(adapter: &Weak<AdapterCtx>, handle: u32) {
     let Err(error) = slot.call_timer(handle) else {
         return;
     };
-    if error.code == ErrorCode::WasmStopped {
-        return;
-    }
-    if !is_fault(error.code) {
-        // 不是故障四类（例如组件没 export `on-timer` → `wasm.interface_missing`）：只记一条。
-        // 故障四类由 [InstanceSlot::raise_fault] 记（§10.2 的故障一行，`timer=<handle>` 字段就在这里）。
+    // **任何错都把这个 handle 摘表 + 取消调度**（评审 major 1 ③）：不只是故障四类 ——
+    // `wasm.stopped`（实例已经失败 / 正在停 / Store 已丢）也一样：实例进不去了，再让 `every` 每个
+    // 周期往它身上打一枪就是空转（槽置 `Failed` 之后每次回调都会走这条 `wasm.stopped` 分支）。
+    // 取消是幂等的：卸载时那条 effect 的 disposer 再来一次也没关系（从定时器自己的回调里取消也安全）。
+    if error.code != ErrorCode::WasmStopped && !is_fault(error.code) {
+        // 不是故障四类、也不是「进不去」（例如组件没 export `on-timer` → `wasm.interface_missing`）：
+        // 只记一条。故障四类由 [InstanceSlot::raise_fault] 记（§10.2 的故障一行，`timer=<handle>` 字段
+        // 就在这里）；`wasm.stopped` 是「这个实例已经不收了」，静默丢。
         adapter.logger.error(format!(
             "name={} timer={handle} code={} message={}",
             adapter.plugin,
@@ -2125,9 +2319,6 @@ fn fire_timer(adapter: &Weak<AdapterCtx>, handle: u32) {
             error.message
         ));
     }
-    // 最小防御：句柄摘表 + 调度取消（幂等；从定时器自己的回调里调也安全 —— TimerService 在回调
-    // 返回后会看表项还在不在，被 dispose 掉就不排下一 tick）。故障路径上 fiber 会 restart，那一次
-    // 卸载也会把这些 effect 清掉 —— 这里先取消一次，两边幂等。
     adapter.cancel_timer(handle);
 }
 /// 绑宿主 import（§5.6）：`logs` 四级走内核 `Logger`；`timers` 的 after / every / cancel 走注入的

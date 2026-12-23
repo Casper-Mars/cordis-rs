@@ -78,8 +78,12 @@ impl WasmHost {
     }
 
     /// 手动推进 epoch（确定性宿主 / 测试的口径，§5.2）：`auto_tick = None` 时靠这个把墙钟预算推到期。
+    ///
+    /// 顺带当一个**可运行点**（§8.5 第 4 步）：把延后的 `fiber.restart()`（故障发生在「现在驱动会停住」
+    /// 的入口时挂起来的那些）推一次 —— 只在确认本线程上没有 fiber 转移在飞时动手。
     pub fn advance_epoch(&self) {
         self.engine.increment_epoch();
+        crate::adapter::pump_pending_restarts();
     }
 
     /// 建解析器（§7.3）：吃注入的 [`FileStore`] 与宿主契约 [`Contract`]。

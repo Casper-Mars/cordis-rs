@@ -93,11 +93,16 @@ pub const INSTANCES: usize = 8;
 pub struct HostLimits {
     limits: StoreLimits,
     denied: Option<Denied>,
-    /// 最近一次被允许的 `memory_growing` 的 `desired` = 当前线性内存字节数（T8 的账本 `memory_bytes`）。
+    /// 最近一次被允许的 `memory_growing` 的 `desired`（T8 的账本 `memory_bytes`）。
     ///
     /// 为什么从 limiter 记而不是从 `Store` 读：wasmtime 没有「这个 Store 现在多少线性内存」的查询面
-    /// （组件模型下内存藏在核心实例里），而每一次内存增长（含初始分配）都要过 `memory_growing`——
-    /// 被放行的那一刻的 `desired` 就是增长之后的字节数。被拒的那次不改它（内存没涨）。
+    /// （组件模型下内存藏在核心实例里），而每一次内存增长（含初始分配）都要过 `memory_growing` ——
+    /// 被放行的那一刻的 `desired` 就是那一块增长之后的字节数。被拒的那次不改它（内存没涨）。
+    ///
+    /// **口径（评审 minor 2）**：回调不带「哪一块内存」的标识，而 limiter 允许 `MEMORIES = 2` 块线性内存，
+    /// 所以这个数是**最近一次增长的那一块**的字节数，**不是各块之和**。实测组件只有 1 块线性内存
+    /// （`MEMORIES` 给 2 是留余量），所以它与「当前线性内存字节数」一致；真出现第二块时它只反映
+    /// 最后增长的那块 —— 要精确到总量得按块记（wasmtime 这层给不了），这里记在案。
     memory_bytes: usize,
 }
 

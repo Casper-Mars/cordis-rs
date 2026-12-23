@@ -341,7 +341,10 @@ fn w_m4_06_missing_interface_is_rejected_before_load() {
 
     // 形状二：清单订阅了宿主事件表里没有的事件。
     let harness = Harness::new(WasmConfig::default());
-    let manifest = FAIL_MANIFEST.replace("subscribe: [hello/ping]", "subscribe: [hello/nope]");
+    let manifest = FAIL_MANIFEST.replace(
+        "subscribe: [hello/ping, hello/pong]",
+        "subscribe: [hello/nope]",
+    );
     assert_ne!(manifest, FAIL_MANIFEST, "清单里要有 subscribe 那一行可改");
     let error = harness
         .load("fail-guest", &manifest, "fail_guest.wasm", FAIL_WASM)
@@ -453,13 +456,12 @@ fn w_m4_06_fuel_exhaustion_is_wasm_limit_fuel() {
         "calls 要记进 guest 的次数（实际 {}）",
         entry.calls
     );
-    // fuel_used 是「**上一次**调用」的燃料消耗：故障之后最后记的那次是卸载期那次进 guest 尝试
-    // （`wasm:stop` 的 `stop`，刚被 `reset_budgets` 重置过、进门就失败，烧 0 燃料）—— 所以这里只断言
-    // 它落在限额之内；「统计记真（> 0）」的正面对照在
-    // `w_m4_05_unloading_leaves_no_kernel_registrations_and_releases_the_instance`。
+    // fuel_used 是「上一次**真进过 guest** 的调用」烧掉的燃料（评审 minor 1 的口径）：故障之后的
+    // `wasm:stop` 那次 `stop` 进不去（`Store` 已置毒、烧 0 燃料）→ 不算一次调用、也不覆写读数，
+    // 所以这里读到的是**那次 trap 的 `start`** 烧掉的燃料（> 0、且不超过限额）。
     assert!(
-        entry.fuel_used <= TIGHT_FUEL,
-        "fuel_used 落在限额之内（实际 {}）",
+        entry.fuel_used > 0 && entry.fuel_used <= TIGHT_FUEL,
+        "fuel_used 是上一次真进过 guest 的调用烧掉的燃料（实际 {}）",
         entry.fuel_used
     );
     assert!(
@@ -818,7 +820,10 @@ fn w_m4_07_other_plugins_and_the_host_keep_working_after_each_failure_class() {
     };
 
     // ① 缺接口（加载前拒：订阅的事件不在事件表里）。
-    let missing = FAIL_MANIFEST.replace("subscribe: [hello/ping]", "subscribe: [hello/nope]");
+    let missing = FAIL_MANIFEST.replace(
+        "subscribe: [hello/ping, hello/pong]",
+        "subscribe: [hello/nope]",
+    );
     let error = harness
         .load("fail-guest-bad", &missing, "fail_guest.wasm", FAIL_WASM)
         .expect_err("缺接口：加载前拒");
@@ -906,10 +911,9 @@ fn w_m4_05_unloading_leaves_no_kernel_registrations_and_releases_the_instance() 
         .registry()
         .find("fail-guest")
         .expect("账本条目要在");
-    assert!(
-        before_unload.calls >= 3,
-        "calls 记了 init / configure / start 至少三次进 guest（实际 {}）",
-        before_unload.calls
+    assert_eq!(
+        before_unload.calls, 3,
+        "calls **恰好**记了 init / configure / start 三次进 guest（评审 minor 1：没进 guest 的尝试不 +1）"
     );
     assert!(
         before_unload.fuel_used > 0,
@@ -986,4 +990,264 @@ fn w_m4_05_unloading_leaves_no_kernel_registrations_and_releases_the_instance() 
         error.contains("the provider instance is gone"),
         "消息说明实例已释放：{error}"
     );
+}
+
+/// 一个**原生**插件：`inject` 了 greeter 服务接口，在**它自己的 `apply` 里**调那个 wasm 提供方。
+///
+/// 它把「本线程上没有 fiber 转移在飞」这条判据另一头的洞摆在明面上：原生的 `apply` 本身就在**一轮
+/// fiber 转移里**（`claimed`），而 `cordis-wasm` 看不到那一轮（`APPLY_DEPTH` 只数本 crate 的
+/// `apply`）—— 所以我方会先驱动一次 restart、在 `settle_dependents` 上停住，然后按
+/// `restart=deferred` 记一条 error 并挂回延后队列（见 `InstanceSlot::schedule_restart`）。
+struct NativeCaller {
+    /// 那一次 `greet` 的返回值（`Err(String)` = 提供方 trap 了）。
+    outcome: Rc<RefCell<Option<Result<String, String>>>>,
+    /// `apply` 跑了几次（断言它没被莫名其妙地重跑）。
+    applies: Rc<StdCell<u32>>,
+}
+
+impl cordis_core::Plugin for NativeCaller {
+    type Config = Value;
+
+    fn name(&self) -> &str {
+        "native-caller"
+    }
+
+    fn inject(&self) -> cordis_core::Inject {
+        cordis_core::Inject::of(&[GREETER])
+    }
+
+    fn apply(
+        self: Rc<Self>,
+        ctx: Context,
+        _config: Value,
+    ) -> cordis_core::LocalBoxFuture<'static, Result<(), CordisError>> {
+        Box::pin(async move {
+            if let Some(proxy) =
+                ctx.get(&ServiceKey::<GreeterProxy>::new(GreeterProxy::SERVICE_NAME))
+            {
+                *self.outcome.borrow_mut() = Some(proxy.greet("native-in-apply".to_string()));
+            }
+            self.applies.set(self.applies.get() + 1);
+            Ok(())
+        })
+    }
+}
+
+/// 评审 major 1 的「过宽」那一半：故障发生在**别的 guest 的调用栈上**（宿主 → guest A → A 的
+/// `events-in::emit` → guest B 的 `on-event` trap）。
+///
+/// 修前（判据是「有没有 guest 调用在栈上」）：B 的 restart 被跳过 —— B 的 fiber 停 `Active`、槽仍 `Live`、
+/// `Store` 已置毒还挂着；之后每次投递再 trap 一次；B 的 `every` 也没有被取消。修后：故障位 + 账本 +
+/// 槽 `Failed` 当场记，延后的 restart 在 **A 的 guest 调用返回那一刻**被推完 —— B 落 fiber `Failed`，
+/// 它的 `every` 被取消，再投递不重复 trap、不重复记日志。
+#[test]
+fn w_m4_06_a_fault_inside_a_nested_guest_event_dispatch_lands_when_the_emitting_guest_returns() {
+    let harness = Harness::new(WasmConfig::default());
+    // A：收到 hello/ping 就回发 hello/pong（guest → guest 嵌套派发）。B：事件回调里 trap，还排着一条 every(100)。
+    let emitter_manifest = FAIL_MANIFEST.replace("name: fail-guest", "name: fail-guest-a");
+    let trapper_manifest = FAIL_MANIFEST.replace("name: fail-guest", "name: fail-guest-b");
+    assert_ne!(
+        emitter_manifest, FAIL_MANIFEST,
+        "清单里要有 name 那一行可改"
+    );
+    let emitter = harness.spawn_active(
+        &harness
+            .load(
+                "fail-guest-a",
+                &emitter_manifest,
+                "fail_guest.wasm",
+                FAIL_WASM,
+            )
+            .expect("resolve fail-guest-a"),
+        serde_json::json!({ "emit": "pong" }),
+    );
+    let trapper = harness.spawn_active(
+        &harness
+            .load(
+                "fail-guest-b",
+                &trapper_manifest,
+                "fail_guest.wasm",
+                FAIL_WASM,
+            )
+            .expect("resolve fail-guest-b"),
+        serde_json::json!({ "trap": "event" }),
+    );
+    assert_eq!(
+        harness.clock.pending(),
+        1,
+        "B 排了一条 every(100)（故障之后它必须被取消）"
+    );
+
+    // 宿主 emit hello/ping(7)：A 的 on-event 里发 hello/pong（**在 A 的 guest 调用栈上**），B 的 on-event 里 trap。
+    let _ = harness.root.emit(&ping(), 7, EventScope::Unfiltered);
+
+    assert_eq!(
+        trapper.state(),
+        FiberState::Failed,
+        "B 要落到 fiber Failed（error: {:?}）",
+        trapper.error()
+    );
+    let error = trapper.error().expect("fiber.error() 要可读");
+    assert_eq!(error.code, ErrorCode::WasmTrap);
+    assert!(
+        error.message.contains("fail-guest-b") && error.message.contains("on-event"),
+        "消息带插件名与入口：{}",
+        error.message
+    );
+    assert_eq!(
+        harness
+            .host
+            .registry()
+            .find("fail-guest-b")
+            .map(|entry| entry.phase),
+        Some(InstancePhase::Failed)
+    );
+    // B 的 `every(100)` 被摘表 + 取消（不然每个周期往一个进不去的实例上空转）。
+    assert_eq!(harness.clock.pending(), 0, "B 的 every(100) 被取消");
+    assert_eq!(harness.port.pending(), 0, "TimerServicePort 侧也归零");
+    assert_eq!(
+        harness.service.ledger().pending,
+        0,
+        "TimerService 侧没有还挂着的调度"
+    );
+    // 只记一条故障日志；再投递不重复 trap、不重复记日志。
+    assert_eq!(
+        harness.sink.count_matching("event=on-event"),
+        1,
+        "只记一条故障日志（实际：{:?}）",
+        harness.sink.messages_matching("event=on-event")
+    );
+    let traps = harness
+        .host
+        .registry()
+        .find("fail-guest-b")
+        .map(|entry| entry.traps);
+    let _ = harness.root.emit(&ping(), 8, EventScope::Unfiltered);
+    assert_eq!(
+        harness
+            .host
+            .registry()
+            .find("fail-guest-b")
+            .map(|entry| entry.traps),
+        traps,
+        "再投递不重复 trap（槽已 Failed → wasm.stopped）"
+    );
+    assert_eq!(
+        harness.sink.count_matching("event=on-event"),
+        1,
+        "也不重复记故障日志"
+    );
+
+    // A（发事件的那一个）照常：fiber 与账本都还 Active。
+    assert_eq!(emitter.state(), FiberState::Active);
+    assert_eq!(
+        harness
+            .host
+            .registry()
+            .find("fail-guest-a")
+            .map(|entry| entry.phase),
+        Some(InstancePhase::Active)
+    );
+
+    dispose(&emitter);
+    dispose(&trapper);
+}
+
+/// 评审 major 1 的「过窄」那一半 + major 2：**原生插件在它自己的 `apply` 里调**那个 trap 的 wasm 提供方。
+///
+/// 那一轮转移我们在 `cordis-wasm` 里看不到（`APPLY_DEPTH` 只数本 crate 的 `apply`），所以驱动会先在
+/// `settle_dependents` 上停住 —— 修前：空轮询 10_000 次后把 `None` **直接丢掉**（记一条 core
+/// warn、fiber 停在 `Loading`、`error()` 仍 `None`、还没人知道）。修后：记一条
+/// `restart=deferred` 的 error 并挂回延后队列 —— 下一个可运行点（这里用 `WasmHost::advance_epoch`）把
+/// 它落到 fiber `Failed`；**挂起期间账本 `Failed` 的实例仍然占位**（`live_count` 按「`Store` 还在不在」算，
+/// 不是按相位），落到 `Failed` 之后才不占。
+#[test]
+fn w_m4_06_a_fault_during_a_native_dependents_apply_is_deferred_logged_and_lands_later() {
+    let harness = Harness::new(WasmConfig::default());
+    let provider = harness.spawn_active(
+        &harness.load_provider(),
+        serde_json::json!({ "trap": true }),
+    );
+
+    let outcome: Rc<RefCell<Option<Result<String, String>>>> = Rc::new(RefCell::new(None));
+    let applies = Rc::new(StdCell::new(0));
+    let caller = NativeCaller {
+        outcome: Rc::clone(&outcome),
+        applies: Rc::clone(&applies),
+    };
+    let native = harness
+        .root
+        .plugin(caller, Value::Null)
+        .expect("装原生消费方插件");
+    let _ = block_on(native.await_settled());
+    assert_eq!(
+        applies.get(),
+        1,
+        "原生插件的 apply 跑了一次（它 inject 了 greeter、在 apply 里调提供方）"
+    );
+    let call = outcome.borrow().clone().expect("apply 里拿到过类型化代理");
+    let failure = call.expect_err("提供方 trap 时那次调用是 Err");
+    assert!(
+        failure.contains("greeter-provider") && failure.contains("greet"),
+        "消息带提供方插件名与入口：{failure}"
+    );
+
+    // 当场记的：账本 Failed + 一条故障日志 + 一条「restart 没落地」的 error（不静默丢）。
+    let registry = harness.host.registry();
+    assert_eq!(
+        registry.find("greeter-provider").map(|entry| entry.phase),
+        Some(InstancePhase::Failed),
+        "账本当场落 Failed"
+    );
+    assert_eq!(
+        registry
+            .find("greeter-provider")
+            .and_then(|entry| entry.error)
+            .map(|error| error.code),
+        Some(ErrorCode::WasmTrap)
+    );
+    assert!(
+        harness.sink.count_matching("call=greet") >= 1,
+        "故障日志（call=greet）要记（实际：{:?}）",
+        harness.sink.messages_matching("call=greet")
+    );
+    let deferred_logs = harness.sink.messages_matching("restart=deferred");
+    assert_eq!(
+        deferred_logs.len(),
+        1,
+        "restart 没落地要记一条 error（**不静默丢**）：{deferred_logs:?}"
+    );
+    assert!(
+        deferred_logs[0].contains("name=greeter-provider")
+            && deferred_logs[0].contains("code=wasm.trap"),
+        "这条 error 带插件名与码：{}",
+        deferred_logs[0]
+    );
+
+    // major 2：账本已经 Failed，但 Store 还在槽里（延后失败）→ **仍然占位**。
+    assert_eq!(
+        registry.live_count(),
+        1,
+        "延后失败的实例仍占着 Store：live_count 要算它（按相位排除 Failed 就会放超）"
+    );
+
+    // 下一个可运行点：把延后的 restart 推完 —— 落到 fiber Failed，占位放掉。
+    harness.host.advance_epoch();
+    assert_eq!(
+        provider.state(),
+        FiberState::Failed,
+        "可运行点之后 fiber 要落到 Failed（error: {:?}）",
+        provider.error()
+    );
+    assert_eq!(
+        provider.error().map(|error| error.code),
+        Some(ErrorCode::WasmTrap)
+    );
+    assert_eq!(registry.live_count(), 0, "Store 丢掉之后不占位");
+    assert_eq!(
+        harness.sink.count_matching("restart=deferred"),
+        1,
+        "可运行点那一次落地了，不再追加 deferred"
+    );
+    assert_eq!(applies.get(), 1, "原生插件没有被莫名其妙地重跑 apply");
 }

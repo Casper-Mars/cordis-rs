@@ -20,9 +20,23 @@ thread_local! {
     static TRAP: Cell<bool> = const { Cell::new(false) };
 }
 
-/// 配置里的 `trap` 开关（与 `dyn_provider` 的 `trap` 同一个最简读法）。
-fn traps_on_call(config: &Config) -> bool {
-    config.raw().replace(' ', "").contains("\"trap\":true")
+/// 配置形状（评审 minor 3）：只有 `null` / `{}` / `{"trap": true|false}` 三种形状合法；`trap` 是**正式
+/// 配置字段**，别的形状（例如 `{"trap":true,"bogus":1}`）在 `configure` 里拒 —— 宿主把它判成
+/// `config.invalid`，消息给出期望的形状。
+///
+/// 为什么不用 `Config::parse::<()>()` 一把梭：那一把会把 `{"trap":true}` 也拒掉（它不是 unit），
+/// 所以 T8 第一版把解析跳过了 —— 评审指出那样 `{"trap":true,"bogus":1}` 也照过。这里按形状逐条认。
+fn read_config(config: &Config) -> Result<bool, String> {
+    let raw = config.raw().trim();
+    let flat = raw.replace(' ', "");
+    match flat.as_str() {
+        "null" | "{}" => Ok(false),
+        "{\"trap\":true}" => Ok(true),
+        "{\"trap\":false}" => Ok(false),
+        _ => Err(format!(
+            "greeter-provider: unexpected config `{raw}` (expected null, an empty object, or {{\"trap\": true|false}})"
+        )),
+    }
 }
 
 /// greeter 服务提供方插件本体。
@@ -30,12 +44,9 @@ fn traps_on_call(config: &Config) -> bool {
 pub struct GreeterProvider;
 
 impl Plugin for GreeterProvider {
-    /// 解析配置（空配置 / null → `()`；`trap` 开关由 `traps_on_call` 读走）。
+    /// 解析配置：形状非法就回 `Err`（宿主落 `config.invalid`）；合法就读出 `trap` 开关。
     fn configure(&mut self, ctx: &Ctx, config: Config) -> Result<(), String> {
-        let trap = traps_on_call(&config);
-        if !trap {
-            let _: () = config.parse()?;
-        }
+        let trap = read_config(&config)?;
         TRAP.with(|flag| flag.set(trap));
         ctx.log("greeter-provider").info("phase configure");
         Ok(())

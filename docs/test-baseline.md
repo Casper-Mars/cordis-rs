@@ -1116,10 +1116,12 @@ M4 的语义对拍编号 W-01–W-17 的缺项由 `scripts/check-wasm-parity-ite
 
 ### 4.16 M4 / T8 的 Rust 落点（四类失败、限额与隔离；W-M4-06 / W-M4-07 与 W-M4-05 的卸载残留）
 
-**落点**：`crates/cordis-wasm/tests/failures.rs`（12 条用例，本卡新建）、`crates/cordis-wasm/src/adapter.rs`
-（§8.5 的故障路径 + 账本统计）、`src/engine.rs`（limiter 记线性内存字节数）、`src/registry.rs`（`live_count` 口径）；
-新夹具 `guest/fail_guest` 与 `guest/greeter_provider` 的 `{"trap": true}` 开关；17 份 fixture 同批重生成
-（只有 `greeter_provider.wasm` 变了、新增 `fail-guest/`，其余 15 份字节一致 → 既有用例未重生成）。
+**落点**：`crates/cordis-wasm/tests/failures.rs`（**14 条**用例，本卡新建；第 2 轮返工追加 2 条）、
+`crates/cordis-wasm/src/adapter.rs`（§8.5 的故障路径 + 账本统计）、`src/engine.rs`（limiter 记线性内存字节数）、
+`src/registry.rs`（`live_count` 按「Store 还在不在」算）、`src/host.rs`（`advance_epoch` 兼作可运行点）；
+新夹具 `guest/fail_guest`（订阅两个示例事件、能发 `hello/pong`、trap-event 模式下另排一条 `every`）与
+`guest/greeter_provider` 的 `{"trap": true}` 开关（配置形状严格校验）；17 份 fixture 同批重生成（只有
+`fail_guest.wasm` / `greeter_provider.wasm` 这两个目录变了，其余 15 份字节一致 → 既有用例未重生成）。
 
 | 用例 | 判定项 | 判据 |
 | --- | --- | --- |
@@ -1133,28 +1135,41 @@ M4 的语义对拍编号 W-01–W-17 的缺项由 `scripts/check-wasm-parity-ite
 | `w_m4_06_on_event_trap_lands_the_fiber_in_failed` | AC3 + AC6①（T7 记给 T8 的口径） | `{"trap": "event"}`：宿主 `emit(hello/ping 7)` → guest 的 `on-event` panic → 派发方拿到 `EmitError`、**fiber `Failed`**、`fiber.error()` 含插件名与 `on-event`、账本 `Failed`、一条 `event=on-event` 的故障日志 |
 | `w_m4_06_service_call_trap_lands_the_fiber_in_failed` | AC3 + AC6①（T5 记给 T8 的口径） | `greeter-provider` 配 `{"trap": true}`：原生消费者 `proxy.greet("x")` 拿到 `Err`（消息含提供方插件名与 `greet`，不级联）→ 提供方 **fiber `Failed`**、`fiber.error()` 是 `wasm.trap`（含 `greeter-provider` 与 `greet`）、账本 `Failed` |
 | `w_m4_06_fault_bit_is_sticky_across_restart_and_update` | AC3（故障位粘住） | 故障之后：① `restart()` 返回错、fiber 仍 `Failed` 且同一条错、**不新增账本条目**；② `update(Value::Null)`（唯一清 error 的入口）之后重跑 `apply` 也被故障位挡回同一条错：fiber 仍 `Failed`、账本条目数不变、`fiber.effects()` 为空（**一条 effect 都没登记**） |
+| `w_m4_06_a_fault_inside_a_nested_guest_event_dispatch_lands_when_the_emitting_guest_returns` | 第 2 轮 major 1（判据**过宽**那一半） | 宿主 → guest A（`{"emit":"pong"}`：收到 ping 就回发 pong）→ **在 A 的 guest 调用栈上**派发 pong → guest B（`{"trap":"event"}`，另排一条 `every(100)`）在 `on-event` 里 trap：B 的账本当场 `Failed`、槽 `Failed`，延后的 `fiber.restart()` 在 **A 的 guest 调用返回那一刻**（下一个可运行点）推完 → **B 的 fiber `Failed`**、`fiber.error()` 是 `wasm.trap`（含 `fail-guest-b` 与 `on-event`）；B 的 `every(100)` **被取消**（`clock.pending() == 0` / `port.pending() == 0` / `service.ledger().pending == 0`）；只记一条 `event=on-event` 故障日志，再投递**不重复 trap**（`traps` 不涨）、不重复记日志；发事件的 A 仍 `Active`（fiber 与账本都是） |
+| `w_m4_06_a_fault_during_a_native_dependents_apply_is_deferred_logged_and_lands_later` | 第 2 轮 major 1（判据**过窄**那一半）+ major 2 | 测试里写的**原生**插件 `NativeCaller`（`inject` 了 `cordis:plugin-services/greeter@0.1.0`）**在它自己的 `apply` 里**调 trap 的 wasm 提供方（`{"trap": true}`）：那次 `greet` 是 `Err`（消息含提供方插件名与 `greet`）；当场记账（账本 `Failed` + `call=greet` 故障日志）；驱动的 restart 在 `settle_dependents` 上停住（原生那一轮转移在 cordis-wasm 里观察不到）→ **记一条 `restart=deferred` 的 error（不静默丢）**并把 restart 挂回延后队列；**挂起期间 `live_count() == 1`**（账本 `Failed` 但 `Store` 还在 → 仍占位）；随后 `WasmHost::advance_epoch()`（下一个可运行点）把 restart 推完 → 提供方 fiber `Failed`（`fiber.error()` 是 `wasm.trap`）、`live_count() == 0`、`restart=deferred` 仍只一条、原生插件的 `apply` 没被重跑 |
 | `w_m4_07_other_plugins_and_the_host_keep_working_after_each_failure_class` | AC4（W-M4-07 隔离） | 先把健康插件装上（`greeter-provider` + `fail-guest` 健康模式：服务 + 事件 + 清理 + 定时器），四类失败**各跑一遍**（缺接口 / 版本不兼容 … 见下），**每跑一遍之后**都验：原生 `proxy.greet("ok") == Ok("hello ok")`、宿主 `emit(hello/ping 7)` 让健康 guest 多打一条 `event hello/ping 7`、宿主还能再装一个 `fail-guest` 并卸掉一次；四类 = ① 缺接口（`subscribe: [hello/nope]`，加载前 `wasm.interface_missing`）② 版本（`>=0.2.0 <0.3.0`，`wasm.api_version`）③ 超限（`{"spin": 100000}`，落到三类限额码之一）④ 崩溃（`{"trap": "start"}`，`wasm.trap`） |
 | `w_m4_05_unloading_leaves_no_kernel_registrations_and_releases_the_instance` | AC5（W-M4-05 残留 0） | 装上 `greeter-provider` + `fail-guest`（健康），卸载前四类登记都在（`root.service(GREETER)` / `event_hook_count_of(uid) >= 1` / `clock.pending() > 基线` / 两 fiber 的 `effects()` 非空）；`dispose` 两条 fiber 之后：`root.service(GREETER)` 为 `None`、`event_hook_count_of(uid) == 0`、总 `event_hook_count()` 回到装卸之前的基线、`clock.pending()` / `port.pending()` / `service.ledger().pending` 全 0、两条 fiber 的 `effects()` 空、账本条目 `Disposed`、`live_count() == 0`；**`Weak` 探到实例数据已释放**：卸载前拿到的类型化代理再调 → `Err` 含 `the provider instance is gone`；另在卸载前断言账本统计记真（`calls >= 3`、`fuel_used > 0`、`memory_bytes > 0`） |
 
-**统计字段（AC6②，T4 起恒 0 的那条）**：`calls` = 进 guest 次数（每次 `InstanceSlot::call` 记一次）、
-`fuel_used` = 上一次调用的燃料消耗（`limits.fuel - 剩余`，`reset_budgets` 每次进 guest 前把燃料设回限额，所以差值
-就是这一次烧掉的）、`memory_bytes` = 此刻的线性内存字节数（`HostLimits::memory_growing` 被放行时的 `desired`；
-wasmtime 没有「这个 Store 现在多少线性内存」的查询面）、`traps` = 每次 guest 陷阱 / limiter 拒绝（含实例化期与
-激活期；`InstanceSlot::trap_error` 与 instantiate 的错误路径各记一次）。
+**统计字段（AC6②，T4 起恒 0 的那条；第 2 轮按评审 minor 1 / 2 写准）**：
 
-**门禁（本卡实测）**：`cargo test --workspace` exit 0（90 个 `test result: ok` 行、ok=727 / failed=0）；
-`cargo test -p cordis-wasm` exit 0（**123 条**：42 单测 + 11 adapter + 11 dynamic + 13 events + 12 failures +
-7 host + 15 resolver + 7 services + 3 timers + 2 doctest；T7 时是 111 条）；`cd guest && cargo test -p cordis-plugin-sdk`
-exit 0（10 passed / 2 ignored）；`bash scripts/check-deps.sh` exit 0（PASS 15 / FAIL 0）；
-`bash scripts/check-parity-items.sh` exit 0（40/38/2/缺项 0）；`bash scripts/check-wasm-parity-items.sh`
-**缺项 8 → 6**（W-05 与 W-11 两行被满足：W-05 等 W-M4-02 ✓ + W-M4-07 + W-M4-13 ✓；W-11 等 W-M4-06 + W-M4-07）；
+- `calls` = **真进过 guest** 的次数：`InstanceSlot::call` 在 `f` 返回后记，但只在 `fuel_used > 0` 时记 ——
+  `reset_budgets` 刚把燃料设回限额，一次真进去的调用至少烧掉入口那几条指令的燃料；缺导出（`typed_export` 失败）、
+  `Store` 已置毒（`cannot enter component instance`）、`reset_budgets` 自己失败这几种都没进 guest → **不算一次
+  调用**（`w_m4_05_…` 断言 `calls == 3`，恰好是 `init / configure / start`）。
+- `fuel_used` = 上一次**真进过 guest** 的调用烧掉的燃料（`limits.fuel - 剩余`）。没进 guest 的尝试不覆写它 ——
+  所以故障之后那次进不去的 `wasm:stop` / `stop` 不会把读数冲成 0（`w_m4_06_fuel_…` 断言
+  `0 < fuel_used <= TIGHT_FUEL`）。
+- `memory_bytes` = `HostLimits::memory_growing` 被放行时的 `desired`（wasmtime 没有「这个 `Store` 现在多少线性
+  内存」的查询面）。回调不带「哪一块内存」的标识、limiter 允许 `MEMORIES = 2` 块，所以这个字段是**最近一次增长的那一块**
+  的字节数、**不是各块之和**；实测组件只有 1 块线性内存，所以与「当前线性内存字节数」一致（口径写在 `registry.rs` 的
+  字段文档与 `engine.rs` 的 `HostLimits::memory_bytes` 文档）。
+- `traps` = 每次 guest 陷阱 / limiter 拒绝（含实例化期与激活期；`InstanceSlot::trap_error` 与 instantiate 的错误
+  路径各记一次）。
+
+**门禁（本卡实测，第 2 轮返工后复跑）**：`cargo test --workspace` exit 0（90 个 `test result: ok` 行、
+ok=730 / failed=0）；`cargo test -p cordis-wasm` exit 0（**126 条**：43 单测 + 11 adapter + 11 dynamic + 13 events +
+14 failures + 7 host + 15 resolver + 7 services + 3 timers + 2 doctest；T7 时是 111 条、第 1 轮是 123 条）；
+`cd guest && cargo test -p cordis-plugin-sdk` exit 0（10 passed / 2 ignored）；`bash scripts/check-deps.sh` exit 0
+（PASS 15 / FAIL 0）；`bash scripts/check-parity-items.sh` exit 0（40/38/2/缺项 0）；
+`bash scripts/check-wasm-parity-items.sh` **缺项 8 → 6**（仍 6：W-05 与 W-11 两行被满足，缺项 0 归 T10）；
 `cargo fmt --all -- --check` exit 0；`cargo clippy --workspace --all-targets -- -D warnings` exit 0；
 `cargo doc --workspace --no-deps` exit 0（2 条既有 warn：`cordis_wasm` 的 `engine` 私有 intra-doc 链接、
 `cordis-core` 的 `ConfigOps::resolve_resolved`，本卡未新增）。
 
 **既有断言**：一条未改（`tests/*.rs` 里除本卡新建的 `failures.rs` 之外没有改动；T5 / T6 / T7 的单测与
 集成断言字面一致 —— 例如 T6 的 `w_m4_13_dynamic_provider_trap_becomes_err_and_provider_fails_in_the_ledger` 里
-`provider.state() == Active` 这条仍然成立，原因见 §4.16.1 第 2 条「嵌套时只记故障位」）。
+`provider.state() == Active` 这条仍然成立：T6 那种故障发生在 guest → guest 的调用栈上，延后的 restart 由下一个
+可运行点兑现（§4.16.1 第 2 条）；`docs/parity.md` 仍只有 W-11 行的「已落」）。
 
 #### 4.16.1 口径变更与实现口径（T8 落地时定的，请 Leader / CTO 确认）
 
@@ -1168,49 +1183,94 @@ exit 0（10 passed / 2 ignored）；`bash scripts/check-deps.sh` exit 0（PASS 1
    `Failed`（T4 口径不变）；清理回调（`Teardown`）的 trap 只记日志并继续（§8.8 那一行）。
    **这收口了 T5（§4.13.2 第 8 条）、T6（§4.15.1 第 3 条）、T7（§4.14.2 第 7 条）记给 T8 的「trap 只记日志、
    实例仍算 Active」**。
-2. **嵌套 guest 调用里的故障只记故障位与账本，不当场驱动 `restart()`（本卡定的边界，请评审看）**：
-   故障发生在「宿主 → guest A → 宿主 import → guest B」的调用栈上时（`GUEST_DEPTH > 0`，典型是 T6 的
-   guest→guest 动态服务调用），A 的 fiber 那一轮转移还握着它的 driver（`claimed`，是 A 的 `apply` 在
-   调我们）。此时驱动 B 的 `run_unload` 会走到 `wait_for_provision_dependents` → `settle_dependents` →
-   依赖方（A）的 `settled()` 认领不到 driver（`claimed` 为真、等的是那轮还没结束的 `apply`）→
-   **结构性卡死**（同步驱动没有进展、只能靠轮询上限放弃，放弃就把那一轮的 effect 清理 future 丢掉）。
-   所以嵌套时只做 1–3 步：故障位 + `registry.fail`（账本 `Failed`）+ 故障日志；fiber 的 `Failed`
-   落点由**下一个可运行点**兑现（宿主对这条 fiber 的 `restart` / `update` / `dispose` / 重装；
-   故障位粘住，一驱动就是那条错）。**非嵌套**（宿主直接调进来：定时器到点、宿主 `emit`、原生消费者调
-   类型化代理、宿主调动态句柄）四条入口当场驱动 `restart()` —— 本卡的四条运行期用例走的就是这一路。
-   代价与后果：嵌套故障之后提供方 fiber **仍是 `Active`**（账本已 `Failed`、故障位已钉住），这也是 T6 那条
-   既有断言照旧成立的原因；要让它立刻落到 `Failed` 得改内核（把自己的 driver 让出来），撞「不改内核语义」。
-   记给 T9 / T10 复核：热换路径（`reload_entry`）会重新解析出新 `WasmPlugin`，故障位随之清零。
-3. **`live_count` 把 `Failed` 与 `Disposed` 一起排除（AC6③ / 评审 minor 7 的收口）**：落 `Failed` 之后
-   实例的 `Store` 已经丢了（激活失败由内核 LIFO 回滚丢、运行期故障由 §8.5 的 `restart` 卸载丢），账本那条
-   留在 `Failed` 只是为了让「错误可见」撑到查询那一刻 —— 它不再算占位。`count()` 仍是「账本里有多少条」
-   （含历史），`max_instances` 上限判定与「还占着资源吗」用 `live_count()`。**T6 记的「运行期 trap 的
-   provider 卸载后账本停在 `Failed`、`live_count` 仍计它」两半里：`live_count` 这一半已收；账本条目停在
-   `Failed` 不转 `Disposed` 是**有意保留**（错误可见），记录在案不另改。**未覆盖**：`max_instances`
-   上限本身仍没做判定（阈值归 T11 + 负责人）。
+2. **§8.5 第 4 步的判据与延后机制（第 2 轮按评审 major 1 重做；上一版用 `GUEST_DEPTH == 0` 当代理判据，既过宽又过窄）**：
+   要躲的是「本线程上有一轮 fiber 转移正握着它的 driver（`claimed`）」—— 那时驱动的 `run_unload` 会停在
+   `wait_for_provision_dependents` → `settle_dependents` 上等依赖方，而依赖方那一轮正被我们自己堵住
+   （同步驱动零进展：白 poll 一轮、abort 掉那一轮）。**cordis-core 没有「谁的转移在飞」这条查询面、本卡也不许
+   改内核**，所以判据 `transitions_quiescent()` 只认 cordis-wasm 能确认的两件事：
+   `GUEST_DEPTH == 0`（没有别的实例的 guest 调用在栈上）+ `APPLY_DEPTH == 0`（本 crate 的 `apply` 不在栈上，
+   它在栈上就一定有一轮转移在跑）。两个深度由守卫自己翻转（`GuestCallGuard` / `ApplyGuard`，`Drop` 时 −1）。
+   - **能确认没有转移 → 当场驱动**（`InstanceSlot::schedule_restart`）：定时器到点、宿主 `emit`、原生消费者
+     调类型化代理、宿主调动态句柄 —— 四条运行期用例走这一路。
+   - **确认不了 → 挂进延后队列**（`PENDING_RESTARTS`，按 `Fiber::same_fiber` 去重）：故障位 + 槽 `Failed` +
+     账本 `Failed` + 故障日志**当场**生效（所以后续入口一律 `wasm.stopped`、不重复 trap），restart 由
+     **下一个可运行点**推 —— `pump_pending_restarts()` 的调用点：`InstanceSlot::call` 的**进 / 出各一次**（进出
+     guest 时若两个深度都回到 0）与 `WasmHost::advance_epoch`；只在 `transitions_quiescent()` 时动手，带
+     重入守卫 `PUMPING`。
+     ⇒ 这修掉了「过宽」那一半：宿主 → guest A → A 的 `events-in::emit` → guest B 的 `on-event` trap 以前**永远**
+     落不了地（A 的 guest 调用还在栈上），现在在 **A 的 guest 调用返回那一刻**被推完（用例
+     `w_m4_06_a_fault_inside_a_nested_guest_event_dispatch_lands_when_the_emitting_guest_returns`）。
+   - **驱动没在预算内收敛 → 不静默丢**：`drive_or_warn` 记一条 `restart=deferred` 的 error（**同一次故障只记
+     一条**，`PendingRestart::warned`），并把这次 restart 挂回队列。最典型的一路是**原生**插件的 `apply` 里
+     调 wasm 服务（那一轮转移 cordis-wasm 观察不到 —— `APPLY_DEPTH` 只数本 crate 的 `apply`）：第一次驱动会
+     在 `settle_dependents` 上停住、预算耗尽后 abort（`InertiaDriver::drop` 把那一轮重排，effect 还没被
+     `run_unload` 取走所以**没有泄漏**），然后下一个可运行点把它落到 `Failed`（用例
+     `w_m4_06_a_fault_during_a_native_dependents_apply_is_deferred_logged_and_lands_later`）。
+     ⇒ 这修掉了「过窄」那一半：以前 `drive_now` 的 `None` 被直接丢掉，fiber 停在转移中态 `Loading`、
+     `error()` 仍 `None`、没人知道。
+   - **已知边界（写清）**：原生插件的 `apply` 看不见 —— 那一路会先白驱动一次（记一条 core `warn` 的「dependents
+     did not settle in a round」+ 一条 `restart=deferred`），到下一个可运行点才落到 `Failed`；两次之间
+     fiber 的 `state()` 是转移中态 `Loading`（`error()` 到落地才有值）、账本已经 `Failed`、**Store 还在
+     并且仍然占位**（见第 3 条）。要当场落地只能改内核（把别人的 driver 让出来），撞「不改内核语义」，记给 T9 / T10 复核。
+   - `restart()` 落到 `Failed` 之后：`restart()` 与 `update()` 都还是同一条错（故障位粘住；`update`
+     的重跑会被 `activate` 开头挡回），要清掉它得换一个 `WasmPlugin`（重新解析 / 重装 = 新对象）。
+3. **`live_count` 按「`Store` 还在不在」算占位，不按相位（第 2 轮按评审 major 2 重做）**：上一版把 `Failed`
+   与 `Disposed` 一起排除，依据是「落 `Failed` 之后 `Store` 就被丢了」—— 那条依据在**延后失败**的路上不成立：
+   `restart` 还没被驱动时 `Store` 还在槽里、服务 / 事件 hook / 定时器都还挂着，`max_instances` 按
+   `live_count` 卡上限会放超。现在是账本内部一条 `store_live` 标记：`spawn` 置 true、适配器丢 `Store`
+   （`InstanceSlot::drop_store` → `WasmRegistry::release_store`，`pub(crate)`）置 false、转 `Disposed` 也
+   置 false；`fail()` **不动它**。`count()` 仍是「账本里有多少条」（含历史条目）。`InstanceSnapshot` 的
+   字段没变（`store_live` 只在账本内部；要对外就等 T11 定）。用例：新加的
+   `a_failed_entry_keeps_occupying_until_its_store_is_released`（`registry.rs` 单测）与
+   `w_m4_06_a_fault_during_a_native_dependents_apply_is_deferred_logged_and_lands_later`（延后失败 → `live_count() == 1`，
+   落 `Failed` 之后 `live_count() == 0`）。账本条目停在 `Failed` 不转 `Disposed` 是**有意保留**（错误可见）。
+   **未覆盖**：`max_instances` 上限本身仍没做判定（阈值归 T11 + 负责人）。
 4. **`MAX_EVENT_DRAIN` 的口径定案（AC6④，T7 记给 T8）**：`64` **保持不变**（不调参：阈值与复核归 T11 +
    负责人）、**不新增错误码** —— 超限只记一条 error（`drain_limit=64 dropped=N` / `queue_limit=64`）。理由：
    这是宿主保护插件失控的**池级上限**（与 `max_instances` 同一类，§7.6：池级上限不新增码），不是插件的错；
    方案 §7.5 的十四个 `wasm.*` 码表里没有「事件太多」这一项。口径写进 `crates/cordis-wasm/src/adapter.rs` 的
    `MAX_EVENT_DRAIN` 文档与两条日志消息（T7 的两条既有断言不受影响：`drain_limit=64` / `queue_limit=64` /
-   `dropped=1` / `name=event-guest` / `hello-ping` 这些字段都还在）。**未覆盖**：
-   `docs/embedding-contract.md` API-48 里那句「待 T8 / T10 定」不在本卡的可改文件边界内（只许改
-   `docs/test-baseline.md` 与 `docs/parity.md` 的 W-11 行），请 Leader / CTO 回填。
-5. **新夹具 `guest/fail_guest`（只依赖 `cordis-plugin-sdk`）**：配置（`Config::raw()` 的朴素字符串读法，
-   与 `timer_guest` / `dyn_provider` 同一个写法）选行为：空 → 健康（登记一条清理、订阅 `hello/ping`、
-   排一条 60s 定时器）、`{"trap": "start"| "timer"|"event"}` → 在三处 panic、`{"spin": N}` → `start` 里打
-   N 条 `spin i=<序号>` 日志（燃料 / epoch 两种超限的载荷）、`{"alloc": N}` → `start` 里分配 N 字节
-   （线性内存超限）。清单 `subscribe: [hello/ping]` + `capabilities: [log, timer, effect]`。
-6. **`guest/greeter_provider` 加了 `{"trap": true}` 开关**（加性：空配置 / null 行为不变）：`greet` 一进来就
-   panic —— 运行期「类型化服务调用」故障的夹具（之前没有：T5 的 greeter 只测正常调用）。重生成后这份
-   `greeter_provider.wasm` 字节变了（其余 15 份一致）。
+   `dropped=1` / `name=event-guest` / `hello-ping` 这些字段都还在）。第 2 轮按 Leader 授权改了
+   `docs/embedding-contract.md` API-48 里那**一句**（「待 T8 / T10 定」→「已由 T8 定案：`MAX_EVENT_DRAIN = 64` 保持
+   不变、不新增 `wasm.*` 码」），该文件其余一字未动；**仍未覆盖**：同一行的「运行期回调 trap 的现状：… 实例 fiber
+   **不**转 `Failed`（§8.8 的 `Failed` 由 T8 接 §8.5）」这句现在已经过时（T8 已接），但不在本轮「只改那一句」的
+   授权里 —— 请 Leader / CTO 回填。
+5. **夹具 `guest/fail_guest`（只依赖 `cordis-plugin-sdk`）**：配置（`Config::raw()` 的朴素字符串读法，
+   与 `timer_guest` / `dyn_provider` 同一个写法）选行为：空 → 健康（一条清理 + 订阅两个示例事件 + 一条 60s
+   定时器）、`{"trap": "start"| "timer"|"event"}` → 在三处 panic（`trap: "event"` 那一档**另排一条 `every(100)`**：
+   「故障之后那个 every 有没有被取消」要靠它）、`{"emit": "pong"}` → 收到 `hello/ping` 就回发一条 `hello/pong`
+   （guest → guest 嵌套派发那一发）、`{"spin": N}` → `start` 里打 N 条 `spin i=<序号>` 日志（燃料 / epoch 两种
+   超限的载荷）、`{"alloc": N}` → `start` 里分配 N 字节（线性内存超限）。清单改准成
+   `subscribe: [hello/ping, hello/pong]` + `emit: [hello/pong]` + `capabilities: [log, timer, effect, event]`
+   （第 2 轮：嵌套派发需要它在 A 的 `on-event` 里发一次事件）。
+6. **`guest/greeter_provider` 的 `{"trap": true}` 开关 + 配置形状严格校验（评审 minor 3）**：`greet` 一进来就
+   panic —— 运行期「类型化服务调用」故障的夹具。配置形状只有 `null` / `{}` / `{"trap": true|false}` 三种；
+   别的形状（例如 `{"trap":true,"bogus":1}`）在 `configure` 里回 `Err`（宿主落 `config.invalid`）。上一版
+   在 `{"trap": true}` 时跳过了 `config.parse::<()>()`，配置形状因此不再被校验 —— 现在按形状逐条认。
+   重生成后这份 `greeter_provider.wasm` 与 `fail_guest.wasm` 字节变了（其余 15 份一致）。
 7. **`drive_now`（noop waker 推 future 到完成）复用 `drive_disposer` 的套路**，上限同为 10_000 次轮询；
-   推不完回 `None`（`InertiaDriver` 的 `Drop` 会 abort 并重排那一轮，不会静默卡住）——本条只用于
-   `GUEST_DEPTH == 0` 的入口，第 2 条解释了为什么嵌套时不走。
+   推不完回 `None`（`InertiaDriver` 的 `Drop` 会 abort 并重排那一轮，不会静默卡住）—— 返回值**必须**经过
+   `drive_or_warn`（记 `restart=deferred` 并挂回延后队列），第 2 条写了判据与两条调用路。
 8. **故障日志的形状**（§10.2 的故障一行，一处打）：`name=<插件> instance=<账本 id> code=<码> <定位字段> message=<插件名 + 入口 + trap 原文>`，
    定位字段按入口不同：`call=<函数名>`（类型化 / 动态服务调用）、`timer=<handle>`（定时器回调）、
-   `event=on-event`（事件回调）。`fire_timer` 只在**不是**故障四类（例如组件没 export `on-timer` →
-   `wasm.interface_missing`）时才自己记一条 error，避免一条故障两行日志。
+   `event=on-event`（事件回调）。`fire_timer` 只在**不是**故障四类、也不是 `wasm.stopped`（例如组件没
+   export `on-timer` → `wasm.interface_missing`）时才自己记一条 error，避免一条故障两行日志；**任何错都摘表 +
+   取消 `TimerPort` 上的调度**（第 2 轮评审 major 1 ③：槽 `Failed` 之后回调只会拿到 `wasm.stopped`，
+   不取消的话 `every` 会往一个进不去的实例上每周期空转）。
+9. **运行时入口的槽 `Failed` 统一在一处置（评审 major 1）**：四条运行期入口（类型化服务调用 / 动态服务调用 /
+   `on-event` / `on-timer`）都经 `InstanceSlot::call` 的 `EntryMode::Runtime` 那条路到
+   `InstanceSlot::raise_fault`（第 1–3 步），失败时把**实例槽**也置 `SlotPhase::Failed` —— 上一版只有
+   `call_dynamic` 那条路（`mark_failed`）置过，所以 `on-event` / `call_export` / `call_timer` 的故障之后
+   槽还是 `Live`：每次投递都会再进那口已经毒化的 `Store` 再 trap 一次（`traps` 涨、故障日志却因为故障位
+   早退不再记）。现在 `mark_failed` 删掉、统一在 `raise_fault` 里置（幂等），槽 `Failed` 之后同一实例的
+   **所有**运行期入口一律 `wasm.stopped`（消息写明 `failed earlier`）。`call_run_effect` 是 `Teardown` 入口仍放行
+   （T6 的 §4.14.1 第 6 条那条已知边界仍成立：一次故障会冻住同一实例的所有运行期入口）。
+10. **账本统计的口径（评审 minor 1 / 2）**：见本节的「统计字段」段（`calls` 只在真进过 guest 时 +1、没进 guest 的
+    尝试不覆写 `fuel_used` / `memory_bytes`；`memory_bytes` 是最近一次增长的那一块线性内存的字节数、不是
+    各块之和 —— 说明写在 `registry.rs` 的字段文档与 `engine.rs` 的 `HostLimits::memory_bytes` 文档里）。
+11. **故障位粘在哪（评审 minor 4 的注释改准）**：粘到**这个 `WasmPlugin` 实例** —— `WasmPluginFactory::spawn` 每次
+    都 `WasmPlugin::new` 建一个新的，所以同一条 fiber 上的 `restart()` / `update()` 重跑 `apply` 都还是这条错，
+    要清掉得重新解析 / 重新 spawn（新工厂 → 新 `WasmPlugin`）。注释里的「重新解析 / 重装 = 新对象」已改准。
 
 ## 5. Schema / CLI / App-Boot 辅助基线（参考）
 

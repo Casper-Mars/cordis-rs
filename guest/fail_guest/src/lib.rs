@@ -5,10 +5,13 @@
 //!
 //! | 配置 | 行为 | 宿主观测到的码 |
 //! | --- | --- | --- |
-//! | 空 / `{}` | 健康：登记一条清理、订阅 `hello/ping`、排一条远期定时器 | — |
+//! | 空 / `{}` | 健康：登记一条清理、订阅两个示例事件、排一条远期定时器 | — |
 //! | `{"trap":"start"}` | `start` 里 panic | `wasm.trap`（激活期） |
 //! | `{"trap":"timer"}` | 周期回调（`on-timer`）里 panic | `wasm.trap`（运行期，§8.5） |
-//! | `{"trap":"event"}` | `hello/ping` 回调（`on-event`）里 panic | `wasm.trap`（运行期，§8.5） |
+//! | `{"trap":"event"}` | 两个示例事件的回调（`on-event`）里 panic（**并排一条每 100ms 的定时器**：
+//!   「故障之后那个 every 有没有被取消」的用例要靠它） | `wasm.trap`（运行期，§8.5） |
+//! | `{"emit":"pong"}` | 收到 `hello/ping` 就回发一条 `hello/pong`（**guest → guest 嵌套派发**：宿主 → guest A →
+//!   A 的 `events-in::emit` → guest B 的 `on-event`） | — |
 //! | `{"spin":N}` | `start` 里打 N 条日志再返回（烧 fuel / 等 epoch） | `wasm.limit_fuel` / `wasm.limit_time` |
 //! | `{"alloc":N}` | `start` 里分配 N 字节（线性内存涨过限额） | `wasm.limit_memory` |
 //!
@@ -17,13 +20,15 @@
 
 use std::cell::Cell;
 
-use cordis_plugin_sdk::{Config, Ctx, HelloPing, Plugin};
+use cordis_plugin_sdk::{Config, Ctx, HelloPing, HelloPong, Plugin};
 
 thread_local! {
     /// `on-timer` 回调里要不要 trap（运行期定时器故障的开关）。
     static TIMER_TRAP: Cell<bool> = const { Cell::new(false) };
     /// `on-event` 回调里要不要 trap（运行期事件故障的开关）。
     static EVENT_TRAP: Cell<bool> = const { Cell::new(false) };
+    /// 收到 `hello/ping` 时要不要回发 `hello/pong`（嵌套派发那一发）。
+    static EMIT_PONG: Cell<bool> = const { Cell::new(false) };
 }
 
 /// 配置选出来的那一种行为。
@@ -36,8 +41,10 @@ enum Behaviour {
     TrapStart,
     /// 周期回调里 panic（运行期 `on-timer` 的崩溃）。
     TrapTimer,
-    /// 事件回调里 panic（运行期 `on-event` 的崩溃）。
+    /// 事件回调里 panic（运行期 `on-event` 的崩溃；另排一条 every 供「故障后有没有取消」的断言）。
     TrapEvent,
+    /// 收到 `hello/ping` 就回发 `hello/pong`（嵌套派发：别的 guest 在它的回调里再派发一次）。
+    EmitPong,
     /// `start` 里打 N 条日志（烧 fuel / 等 epoch 到期的载荷）。
     Spin(u64),
     /// `start` 里分配 N 字节（线性内存涨过限额）。
@@ -55,6 +62,9 @@ fn behaviour(raw: &str) -> Behaviour {
     }
     if flat.contains("\"trap\":\"event\"") {
         return Behaviour::TrapEvent;
+    }
+    if flat.contains("\"emit\":\"pong\"") {
+        return Behaviour::EmitPong;
     }
     if let Some(count) = number(&flat, "spin") {
         return Behaviour::Spin(count);
@@ -84,30 +94,47 @@ pub struct FailGuest {
 }
 
 impl Plugin for FailGuest {
-    /// 解析配置：选行为、把两个 trap 开关落进回调表要读的地方。
+    /// 解析配置：选行为、把几个开关落进回调表要读的地方。
     fn configure(&mut self, ctx: &Ctx, config: Config) -> Result<(), String> {
         self.behaviour = behaviour(config.raw());
         EVENT_TRAP.with(|flag| flag.set(self.behaviour == Behaviour::TrapEvent));
         TIMER_TRAP.with(|flag| flag.set(self.behaviour == Behaviour::TrapTimer));
+        EMIT_PONG.with(|flag| flag.set(self.behaviour == Behaviour::EmitPong));
         ctx.log("fail-guest").info("phase configure");
         Ok(())
     }
 
-    /// 启动：先登记三件可观察的东西（一条清理 / 一条事件订阅 / 定时器由行为决定），再按行为做那件会失败的事。
+    /// 启动：先登记可观察的东西（一条清理 / 两条事件订阅），再按行为做那件会失败的事。
     fn start(&mut self, ctx: &Ctx) -> Result<(), String> {
         ctx.log("fail-guest").info("phase start");
         let ctx = *ctx;
         ctx.effect("fail-guest/cleanup", move || {
             ctx.log("fail-guest").info("cleanup ran");
         });
-        let subscriber = ctx;
+
+        // hello/ping：`{"trap":"event"}` 时 panic；`{"emit":"pong"}` 时回发一条 hello/pong。
+        let ping_ctx = ctx;
         ctx.on::<HelloPing>(move |value: u32| {
             if EVENT_TRAP.with(Cell::get) {
                 panic!("fail-guest on-event trapped on purpose");
             }
-            subscriber
+            if EMIT_PONG.with(Cell::get) {
+                let _ = ping_ctx.emit::<HelloPong>(format!("pong-{value}"));
+            }
+            ping_ctx
                 .log("fail-guest")
                 .info(&format!("event hello/ping {value}"));
+        })?;
+
+        // hello/pong：`{"trap":"event"}` 时 panic（**嵌套派发**就落在这一支上）。
+        let pong_ctx = ctx;
+        ctx.on::<HelloPong>(move |text: String| {
+            if EVENT_TRAP.with(Cell::get) {
+                panic!("fail-guest on-event trapped on purpose");
+            }
+            pong_ctx
+                .log("fail-guest")
+                .info(&format!("event hello/pong {text}"));
         })?;
 
         match self.behaviour {
@@ -127,7 +154,13 @@ impl Plugin for FailGuest {
                 ctx.log("fail-guest").info("armed timer trap");
             }
             Behaviour::TrapEvent => {
+                // 事件回调里会 panic；**同时排一条每 100ms 的定时器** —— 故障之后它必须被摘表 / 取消
+                // （否则 every 会往一个进不去的实例上每周期空转）。
+                ctx.timer().every(100, || {});
                 ctx.log("fail-guest").info("armed event trap");
+            }
+            Behaviour::EmitPong => {
+                ctx.log("fail-guest").info("armed pong reply");
             }
             Behaviour::Spin(count) => {
                 for index in 0..count {
