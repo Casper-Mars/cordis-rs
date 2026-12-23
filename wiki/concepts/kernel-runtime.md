@@ -13,7 +13,7 @@
 ## 两级插件模型
 
 - **Tier 1 原生 Rust 插件**：`Plugin` trait（Config + Input + inject + apply）；服务存 `Rc<dyn Any>`，对象/回调/闭包零序列化传递。loader / timer / logger / hmr 都在这一级。
-- **Tier 2 动态插件（里程碑 M4：实现与三条退出条件已具备（T10 收尾；T12 补齐 `max_instances` 上限判定与 `auto_tick` ticker 线程）；T11 资源实测与 K-2 复核材料已交、负责人签字未落 —— 未签前不写「已完成」）**：**内核只依赖 `Plugin`，动态后端在 `cordis-wasm`** —— WIT 契约（`cordis:plugin@0.1.0`）+ wasmtime 宿主 + guest SDK（`guest/cordis-plugin-sdk`，独立 workspace，`wasm32-wasip2`）；受信任内部插件的 cdylib 句柄 ABI 仍是候选（未落）；不采用 JSON 边界（`docs/technical-design.md#两级插件模型`；落地页 `wiki/modules/wasm.md`）。
+- **Tier 2 动态插件（里程碑 M4：实现与三条退出条件已具备（T10 收尾；T12 补齐 `max_instances` 上限判定与 `auto_tick` ticker 线程）；T11 资源实测与 K-2 复核材料已交、负责人签字未落（未签前按建议线；K-2 记「待签 / 未结案」）—— 未签前不写「已完成」）**：**内核只依赖 `Plugin`，动态后端在 `cordis-wasm`** —— WIT 契约（`cordis:plugin@0.1.0`）+ wasmtime 宿主 + guest SDK（`guest/cordis-plugin-sdk`，独立 workspace，`wasm32-wasip2`）；受信任内部插件的 cdylib 句柄 ABI 仍是候选（未落）；不采用 JSON 边界（`docs/technical-design.md#两级插件模型`；落地页 `wiki/modules/wasm.md`）。
 
 ## 不变式（别碰）
 
@@ -36,4 +36,4 @@
 
 ## crate 现状
 
-已落地：`cordis-core` · `cordis-core-macros` · `cordis-loader` · `cordis-runtime` · 五个插件包（`cordis-plugin-{group,include,timer,logger-console,hmr}`）· `cordis-wasm` + `guest/cordis-plugin-sdk`（M4 实现；T11 资源实测与 K-2 复核材料已交、负责人签字未落）。仍是候选（未落）：`cordis-cdylib`（受信任动态库，句柄 ABI）。
+已落地：`cordis-core` · `cordis-core-macros` · `cordis-loader` · `cordis-runtime` · 五个插件包（`cordis-plugin-{group,include,timer,logger-console,hmr}`）· `cordis-wasm` + `guest/cordis-plugin-sdk`（M4 实现；T11 资源实测与 K-2 复核材料已交、负责人签字未落（未签前按建议线；K-2 记「待签 / 未结案」））。仍是候选（未落）：`cordis-cdylib`（受信任动态库，句柄 ABI）。

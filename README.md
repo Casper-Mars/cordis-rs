@@ -33,7 +33,7 @@ Context 树（isolate / intercept）· 依赖注入与收敛 · Fiber 生命周�
 - 路线图：[docs/roadmap.md](docs/roadmap.md)（v0.10）
 - 技术方案：[docs/technical-design.md](docs/technical-design.md)（v0.4）
 - 能力账本：[docs/parity.md](docs/parity.md)（§10 = Tier 2 语义对拍账本）· 行为基线：[docs/test-baseline.md](docs/test-baseline.md)（§4.18 = M4 汇总）
-- 内核库 API 最小契约：[docs/embedding-contract.md](docs/embedding-contract.md)（v1.16）
+- 内核库 API 最小契约：[docs/embedding-contract.md](docs/embedding-contract.md)（v1.18）
 - M4 技术方案：Wasm Component 动态插件运行时 v1.1（issue #5，方案正文在 issue / 任务文档，仓库内落点见 roadmap §6 / parity §10 / test-baseline §4.11–§4.18）
 - M1 内核技术方案：[docs/tech/m1-kernel-design-v1.1.md](docs/tech/m1-kernel-design-v1.1.md)
 - 后置背景（不在目标）：[docs/embedding-compatibility.md](docs/embedding-compatibility.md)、[docs/plugin-distribution.md](docs/plugin-distribution.md)

@@ -100,7 +100,7 @@ deepseek-harness 的框架层是 vendored 的 Cordis V4（TypeScript / Node）�
 - loader / timer / logger / hmr 等内置插件全部属于这一级。
 - 提供 derive 宏（Config、Plugin）优化 DX，不追求「零宏」。
 
-### 4.3 Tier 2：动态插件（里程碑 M4：实现与三条退出条件已具备（2026-12-23，T10 收尾；T12 补齐 `max_instances` 上限判定与 `auto_tick` ticker 线程）；T11 资源实测与 K-2 复核材料已交、负责人签字未落 —— 未签前不写「已完成」）
+### 4.3 Tier 2：动态插件（里程碑 M4：实现与三条退出条件已具备（2026-12-23，T10 收尾；T12 补齐 `max_instances` 上限判定与 `auto_tick` ticker 线程）；T11 资源实测与 K-2 复核材料已交、负责人签字未落（未签前按建议线；K-2 记「待签 / 未结案」）—— 未签前不写「已完成」）
 
 **内核只依赖 `Plugin`**（插件身份与四阶段），动态后端在 `cordis-wasm`：内核不感知具体后端，「移除动态后端后内核仍可编译运行」由 AC-09 判（`scripts/check-ac09-kernel-zero-specialization.sh`）。下面两条候选路径里，Wasm Component 已落成 M4（`cordis-wasm` + `guest/cordis-plugin-sdk`），cdylib 仍是候选。
 
@@ -145,7 +145,7 @@ cordis-core-macros  `Config` derive（M2 只此一个宏），由 cordis-core �
 cordis-loader   Plan、Entry 树、Group/Include、Patch、Resolver、热重读；YAML 方言与源码位置、patch 组合导出、注入的 FileStore / PluginResolver
 cordis-runtime  单线程执行器（tokio current_thread + LocalSet）、Runtime/RuntimeHandle、Logger sink 接线与阈值、StdFileStore（唯一碰 std::fs 的库位置）
 cordis-sdk      插件作者 API 包（**M3**；M2 的 Config derive 暂落 cordis-core-macros，插件作者 API 到 M3 才出现）
-cordis-wasm     M4 实现（实现与三条退出条件已具备：T10 收尾 + T12 补齐 max_instances 上限判定与 auto_tick ticker 线程；T11 资源实测与 K-2 复核材料已交、签字未落，未签前不写「已完成」）：WIT 接口（`wit/cordis-plugin.wit`）+ wasmtime 宿主 + guest SDK（`guest/cordis-plugin-sdk`，独立 workspace）+ wasm32-wasip2 组件
+cordis-wasm     M4 实现（实现与三条退出条件已具备：T10 收尾 + T12 补齐 max_instances 上限判定与 auto_tick ticker 线程；T11 资源实测与 K-2 复核材料已交、签字未落（未签前按建议线；K-2 记「待签 / 未结案」），未签前不写「已完成」）：WIT 接口（`wit/cordis-plugin.wit`）+ wasmtime 宿主 + guest SDK（`guest/cordis-plugin-sdk`，独立 workspace）+ wasm32-wasip2 组件
 cordis-cdylib   候选（未落）：受信任动态库（句柄 ABI）
 plugins/        group, include, timer, logger-console, hmr
 ```
@@ -167,7 +167,7 @@ plugins/        group, include, timer, logger-console, hmr
 | Phase 1 | 内核：Context / Service / Event / Fiber / Effect + 单线程 runtime | 移植 dsh 生命周期与 effect 测试，全绿 |
 | Phase 2 | 配置 + Loader：schema、惰性求值、volatile、entry 树 / patch / include（无表达式） | loader 行为测试与 dsh 关键用例一致 |
 | Phase 3 | 核心插件 + HMR + CLI（含 `--dump-config` 等价物） | 一份真实 profile 可启动、可热重读 |
-| Phase 4（M4 实现与三条退出条件已具备（T10 收尾 + T12 补齐 `max_instances` 上限判定与 `auto_tick` ticker 线程）；T11 资源实测与 K-2 复核材料已交、签字未落） | 动态后端：Wasm Component（`cordis-wasm` + guest SDK）—— 加载 / 卸载 / 服务 / 事件 / 清理 / 热换回滚；cdylib 仍是候选 | 动态插件加载、卸载、配置更新通过；内核零特化（AC-09）；W 账本缺项 0（`scripts/check-wasm-parity-items.sh`）；判据见 roadmap §6 / §11（T11 资源实测与 K-2 复核材料已交、负责人签字未落，未签前按建议线；K-2 记「待签 / 未结案」） |
+| Phase 4（M4 实现与三条退出条件已具备（T10 收尾 + T12 补齐 `max_instances` 上限判定与 `auto_tick` ticker 线程）；T11 资源实测与 K-2 复核材料已交、签字未落（未签前按建议线；K-2 记「待签 / 未结案」）） | 动态后端：Wasm Component（`cordis-wasm` + guest SDK）—— 加载 / 卸载 / 服务 / 事件 / 清理 / 热换回滚；cdylib 仍是候选 | 动态插件加载、卸载、配置更新通过；内核零特化（AC-09）；W 账本缺项 0（`scripts/check-wasm-parity-items.sh`）；判据见 roadmap §6 / §11（T11 资源实测与 K-2 复核材料已交、负责人签字未落，未签前按建议线；K-2 记「待签 / 未结案」） |
 | ~~Phase 5~~ | ~~dsh 集成 spike：preset / agent 模型接入~~ | **移出目标**（dsh 产品层） |
 
 **Kill criteria**：M4 的 Kill criteria 按方案 v1.1 §11.3 的 K-1 / K-2 / K-3 判（契约表达力 / 资源开销 / 内核污染）；回退是关 feature 或去掉 `cordis-wasm`，内核与既有成员不受影响（AC-09 守）。
@@ -208,4 +208,4 @@ plugins/        group, include, timer, logger-console, hmr
 - **只交付内核层**：Context / Service / Event / Fiber / Effect / Plugin + loader。内核 headless、不含 UI、不含协议、不含数据库。
 - **日志走门面**（`ctx.logger`），宿主自己装输出；内核不依赖具体日志后端。
 - 原 v0.1 的「外壳 - 协议 - 内核」三层与 Host Ports（LLM / Storage / Workspace / ToolExecutor / ApprovalPolicy / Secrets / Telemetry）、引擎协议、C ABI 属**产品层设想，已后置**（不属本项目目标，见 [roadmap.md](roadmap.md) §8 与 D14）；背景留在 [embedding-compatibility.md](embedding-compatibility.md)（标注后置）。
-- 内核库对外的最小接口见 [embedding-contract.md](embedding-contract.md) v1.16（只含内核库 API；M4 的加性面收口到 API-50）。
+- 内核库对外的最小接口见 [embedding-contract.md](embedding-contract.md) v1.18（只含内核库 API；M4 的加性面收口到 API-50）。

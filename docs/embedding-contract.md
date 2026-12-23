@@ -1,6 +1,8 @@
-# 内核库 API 最小契约（cordis-v4）v1.17
+# 内核库 API 最小契约（cordis-v4）v1.18
 
-> 状态：v1.17 · 2026-12-23（**M4 / T12 两个实现缺口**：`max_instances` 上限判定落进 API-36 / API-38 的语义列、`auto_tick = Some(interval)` 的 ticker 线程与加性 `WasmHost::auto_tick_running()` 落进 API-35；不改既有签名、不新增码、不重排条目；`docs/test-baseline.md` §4.20）
+> 状态：v1.18 · 2026-12-23（**M4 收尾口径对齐的文档补记；不动实现、不改 API 行**：§2.17（API-50 之后）追加「已知边界（热换『装回成功』的判据比 hmr 严）」一段 —— `cordis-wasm` 判 `to == EntryPhase::Active`、hmr 侧 `!matches!(to, Failed | Disabled)`；既有 API 行一字未动、未重排；标题版本号与状态行同步到 v1.18）
+>
+> 上一版：v1.17 · 2026-12-23（**M4 / T12 两个实现缺口**：`max_instances` 上限判定落进 API-36 / API-38 的语义列、`auto_tick = Some(interval)` 的 ticker 线程与加性 `WasmHost::auto_tick_running()` 落进 API-35；不改既有签名、不新增码、不重排条目；`docs/test-baseline.md` §4.20）
 >
 > 上一版：v1.16 · 2026-12-23（**M4 / T10 收尾回填**：新增 §2.17 的 API-50 —— T9 的公开面 `reload_entry_with_rollback` / `ReloadReport`（只追加、不重排既有条目）；写清 §10.2「热换」日志行的触发范围是 **§8.6 第 2–6 步**（解析期失败也打一行 `ok=false restored=false` 的 warn，方案 §10.2 表里那行由 T10 回填措辞）；标题版本号与状态行同步到 v1.16）
 >
@@ -247,7 +249,7 @@ workspace，**不是内核库 API**。`docs/parity.md` 的 W-15–W-17 三行本
 
 **这一节不改任何既有面**：`cordis-core` / `cordis-loader` / `cordis-plugin-hmr` / 五个插件包的签名、语义与既有断言一字不改；`wasm.reload` 码在 T2 基线已有（§2.11.1），T9 是它的第一个触发点。用例见 `crates/cordis-wasm/tests/reload.rs`（6 条集成 + 1 条单测）与 `docs/test-baseline.md` §4.17；§9.3 第 8 步的示例宿主在 `crates/cordis-runtime/examples/wasm_host.rs` 与 `crates/cordis-runtime/tests/wasm_smoke.rs`（T10 补齐）。
 
-**已知边界（热换「装回成功」的判据比 hmr 严；2026-12-23 文档对齐补记，不动实现）**：`cordis-wasm` 判「旧版本装回来了」= `EntryTree::reload_entry_with` 回来 `current.is_none() && to == EntryPhase::Active`（`crates/cordis-wasm/src/reload.rs` 的 `restore`）—— **`Disabled` / `Pending` 都不算装回成功**（装回是「旧版本继续服务」，停用 / 缺依赖都不算），按装回失败记 `restored = false` + 一条 `reload restore failed` warn（原因写 `the prior plugin did not come back (entry phase = …)`）。`cordis-plugin-hmr` 的同一处判据是 `current.is_none() && !matches!(to, EntryPhase::Failed | EntryPhase::Disabled)`（`crates/cordis-plugin-hmr/src/plugin.rs`）—— 只排 `Failed` / `Disabled`，`Pending` 算装回成功。**两处判据的分叉照旧留着**：M4 取更严的那一档，判据若收口（收进 `cordis-loader` 一处）另开卡、以 loader 为准；本条只把差异写进已知边界，**不改 `cordis-loader` / `cordis-plugin-hmr` / `cordis-wasm` 的任何判据**。口径原文见 `docs/test-baseline.md` §4.17.1 第 13 条。
+**已知边界（v1.18 补记：热换「装回成功」的判据比 hmr 严；文档对齐，不实现变动）**：`cordis-wasm` 判「旧版本装回来了」= `EntryTree::reload_entry_with` 回来 `current.is_none() && to == EntryPhase::Active`（`crates/cordis-wasm/src/reload.rs` 的 `restore`）—— **`Disabled` / `Pending` 都不算装回成功**（装回是「旧版本继续服务」，停用 / 缺依赖都不算），按装回失败记 `restored = false` + 一条 `reload restore failed` warn（原因写 `the prior plugin did not come back (entry phase = …)`）。`cordis-plugin-hmr` 的同一处判据是 `current.is_none() && !matches!(to, EntryPhase::Failed | EntryPhase::Disabled)`（`crates/cordis-plugin-hmr/src/plugin.rs`）—— 只排 `Failed` / `Disabled`，`Pending` 算装回成功。**两处判据的分叉照旧留着**：M4 取更严的那一档，判据若收口（收进 `cordis-loader` 一处）另开卡、以 loader 为准；本条只把差异写进已知边界，**不改 `cordis-loader` / `cordis-plugin-hmr` / `cordis-wasm` 的任何判据**。口径原文见 `docs/test-baseline.md` §4.17.1 第 13 条。
 
 ## 3 v1.0 移出的条目（dsh 产品层，不在目标）
 
@@ -289,6 +291,7 @@ workspace，**不是内核库 API**。`docs/parity.md` 的 W-15–W-17 三行本
 
 ## 6 变更记录
 
+- **v1.18（2026-12-23，M4 收尾口径对齐的文档补记；不动实现、不改 API 行、不重排）**：§2.17（API-50 之后）追加**已知边界**一段 —— `cordis-wasm` 判「旧版本装回来了」= `current.is_none() && to == EntryPhase::Active`（`Disabled` / `Pending` 不算装回成功），比 `cordis-plugin-hmr` 的 `current.is_none() && !matches!(to, EntryPhase::Failed | EntryPhase::Disabled)`（`Pending` 算成功）更严；两处判据的分叉照旧留着，判据若收口（收进 `cordis-loader` 一处）另开卡、以 loader 为准。**不改** `cordis-loader` / `cordis-plugin-hmr` / `cordis-wasm` 的任何判据；口径原文见 `docs/test-baseline.md` §4.17.1 第 13 条。
 - **v1.17（2026-12-23，M4 / T12 两个实现缺口回填；只改准对应 API 行，不重排）**：① API-35：`WasmHost::auto_tick_running() -> bool` 加性进签名列表，语义列写明 T12 接通 `auto_tick = Some(interval)` 的 ticker 线程（只碰 `Engine::increment_epoch()`、`None` 不起线程、宿主 drop 时线程停止、不是延后 restart 的可运行点；`advance_epoch()` 手动路径不变）；② API-36：`max_instances` 上限判定已实现（§7.6，`spawn` / 建 `Store` 前按 `live_count()` 卡，超限 `wasm.trap` + message 说明宿主实例数上限，被拒不占名额；默认 64 与阈值仍待签）；③ API-38：`live_count` 的口径按 T8 的 `store_live` 写准（旧句「`Failed`、`Store` 已丢仍算活着」作废；T12 的上限判定就用它）；④ §2.11.1 码表下的 `max_instances` 注补「T12 已实现」。**评审返工补**（同卡）：API-36 的 `validate` 增 `max_instances == 0`；API-35 / API-36 补 `tick_ms`（只算 deadline）与 `auto_tick`（推进周期）的关系及 `auto_tick` 选值口径（只拦零、别给极小值；收紧成 validate 归方案 / CTO）。既有 API 签名、既有码与既有断言一字不改；用例见 `docs/test-baseline.md` §4.20。
 - **v1.16（2026-12-23，M4 / T10 收尾回填）**：新增 §2.17 的 API-50 —— T9 的公开面 `reload_entry_with_rollback` / `ReloadReport` 进契约（`docs/test-baseline.md` §4.17 第 10 条记的「新公开面未进契约」收口；只追加、不重排既有条目）；写清 §10.2「热换」日志行的触发范围是 **§8.6 第 2–6 步**（解析期失败也打一行 `ok=false restored=false` 的 warn —— 方案 §10.2 表里那行由 T10 回填措辞，见 API-50 的语义列）；§0 的 API 最小集与标题 / 状态行同步到 v1.16。既有 API 签名、既有码与既有断言一字不改；§2.16 及之前各节不动。
 - **v1.15（2026-12-22，M4 / T6 + T7 合入解冲突）**：把 T6（PR #51，`7231fd3`）合进本分支并把两边同时新增的 §2.15 / API-47 顺位：**§2.15 = T6 的动态服务桥（API-47，原样保留）**、**§2.16 = T7 的事件双向桥（API-48 – API-49）**（T7 的 §4.14 / `w_m4_03_` 用例、适配器事件桥与 T6 的 §4.15 / `w_m4_13_` / 动态桥两张表并存；`BOUND_HOST_INTERFACES` 含 `events-in`、`register_services` 走 T6 的动态参数、之后挂 T7 的事件 hook）。`docs/test-baseline.md` 的 T6 节改号 **§4.15**（T7 节仍是 §4.14）；`docs/parity.md` 的 W-06–W-09 与 W-15–W-17 两组标记并存；guest SDK（T6 的动态服务 + T7 的事件面）合并后**重落全部夹具**（16 个插件目录）。缺项门 `bash scripts/check-wasm-parity-items.sh` 合并后为缺项 **8**（W-12 / W-13 / W-14 + W-06 / W-07 / W-09 + W-15 / W-16 / W-17，缺项归 T10）
