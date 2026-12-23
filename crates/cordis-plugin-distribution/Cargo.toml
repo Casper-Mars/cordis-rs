@@ -1,0 +1,20 @@
+[package]
+name = "cordis-plugin-distribution"
+description = "cordis-v4 #6 第二阶段的宿主侧 OCI 分发链路与真实签名校验：OCI pull/push、ed25519 验签、宿主信任根、CLI 接入；不改内核与 loader"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+# 本地 store / manifest / digest / lockfile 复用首期宿主 crate。
+cordis-plugin-manager = { path = "../cordis-plugin-manager" }
+# ed25519 验签（成熟库；本 crate 只做 verify，签名由发布方持有私钥完成）。
+ed25519-dalek = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# OCI registry HTTP 传输：ureq 2.x + native-tls（Windows 走 SChannel 纯 Rust 绑定，Linux 走系统 OpenSSL），
+# 避免 ring 的 C/汇编工具链依赖（本仓库环境 gcc 缺 cc1）；支持 --registry-ca 注入私有测试 CA 且禁用系统根。
+ureq = { version = "2", default-features = false, features = ["native-tls"] }
+native-tls = "0.2"
+# 解析 registry CA PEM（纯 Rust）。
+rustls-pemfile = "2"

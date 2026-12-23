@@ -1,0 +1,22 @@
+[package]
+name = "cordis-plugin-manager"
+description = "cordis-v4 #6 首期本地插件管理的宿主侧 crate：manifest 解析、版本与 API 范围分离、digest 校验；不进内核与 loader"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+# 三条版本轴的解析与范围比对（semver 1.x）。
+semver = "1"
+# manifest 反序列化（YAML 1.2）+ 未知字段保留。
+serde = { version = "1", features = ["derive"] }
+serde_yaml = "0.9"
+# 产物 sha256 digest 校验（digest = sha256:<hex>）。
+sha2 = "0.10"
+# grants.json 结构化读写。
+serde_json = "1"
+# 组件接口静态检查（不执行插件代码；纯 Rust，无 C 工具链依赖）。
+wasmparser = "0.221"
+
+[dev-dependencies]
+wasm-encoder = "0.221"

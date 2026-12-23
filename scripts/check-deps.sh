@@ -21,8 +21,15 @@
 #      cordis-plugin-include 的正常依赖只到装载层 —— 正常依赖树无 tokio / 异步运行时 / HTTP / fs
 #      crate，直接依赖只有 cordis-loader（不越级依赖 core / runtime），且 cordis-loader 不得反向
 #      依赖这个包（插件包 → loader 是单向边，反向会成环）；
-#   6. §9.1 的代码面断言：std::fs / std::process / std::net 只命中 crates/cordis-runtime/
-#      （不变式 6：唯一直接碰文件系统 / 进程的库位置）。
+#   6. §9.1 的代码面断言：std::fs / std::process / std::net 只命中宿主侧 crate
+#      crates/cordis-runtime/、crates/cordis-plugin-manager/、crates/cordis-plugin-distribution/ 与 crates/cordis-plugin-host/
+#      （不变式 6：内核与 loader 不碰文件系统 / 进程；distribution 测试用回环 std::net 做本地 registry）；
+#   9. #6 独立宿主 crate 的 tree 断言：cargo tree -p cordis-plugin-manager -e normal 无 tokio /
+#      异步运行时 / HTTP / fs crate（二进制 IO 只走 std::fs，不引 fs 类依赖）。
+#  10. #6 第二阶段 OCI 分发链路 tree 断言：cargo tree -p cordis-plugin-distribution -e normal 只依赖
+#      cordis-plugin-manager + ed25519-dalek / serde / serde_json / ureq / native-tls / rustls-pemfile，
+#      不碰 tokio 与 core/loader/runtime；
+#      且 core / loader / runtime 的正常依赖树不反向出现 distribution / ureq / ed25519-dalek。
 #   7. §9.1 / §5.2 的 hmr 插件包 tree 断言（工作项 4，M3 的最后一条正向断言）：cordis-plugin-hmr 的正常
 #      依赖只到 cordis-core / cordis-loader / cordis-plugin-timer / serde_json 这个范围 —— 深度 1 的直接
 #      依赖确实且只有这四个，整棵正常依赖树里没有别的 cordis-* 成员（不含 runtime / 其它插件），无
@@ -217,6 +224,55 @@ check_hmr_tree() {
   ok "cordis-plugin-hmr：正常依赖只到 cordis-core / cordis-loader / cordis-plugin-timer / serde_json，且下层未反向依赖它"
 }
 
+# #6 第二阶段 OCI 分发链路：宿主侧独立 crate，只到 cordis-plugin-manager + 成熟库
+# （ureq / ed25519-dalek / serde / serde_json），不得反向渗进 core / loader / runtime。
+check_distribution_tree() {
+  local names
+  if ! names=$(tree_names cordis-plugin-distribution); then
+    ng "cordis-plugin-distribution：cargo tree 失败"
+    return
+  fi
+  local hits
+  hits=$(printf '%s\n' "$names" | grep -Ex 'tokio|notify|cordis-core|cordis-loader|cordis-runtime' | sort -u || true)
+  if [ -n "$hits" ]; then
+    ng "cordis-plugin-distribution 的正常依赖里出现禁止的 crate：$(printf '%s' "$hits" | tr '\n' ' ')"
+    return
+  fi
+  local depth1 direct
+  if ! depth1=$(cargo tree -p cordis-plugin-distribution -e normal --prefix none --depth 1 --locked 2>&1); then
+    ng "cordis-plugin-distribution：cargo tree --depth 1 失败"
+    return
+  fi
+  direct=$(printf '%s\n' "$depth1" | awk '{print $1}')
+  local allowed='cordis-plugin-manager|ed25519-dalek|serde|serde_json|ureq|native-tls|rustls-pemfile'
+  local unexpected
+  unexpected=$(printf '%s\n' "$direct" | grep -vx 'cordis-plugin-distribution' | grep -Evx "$allowed" | sort -u || true)
+  if [ -n "$unexpected" ]; then
+    ng "cordis-plugin-distribution 的直接依赖超出 allow-list：$(printf '%s' "$unexpected" | tr '\n' ' ')"
+    return
+  fi
+  for needed in cordis-plugin-manager ureq ed25519-dalek; do
+    if ! printf '%s\n' "$direct" | grep -qx "$needed"; then
+      ng "cordis-plugin-distribution 的直接依赖里缺 $needed（依赖被删空不算过）"
+      return
+    fi
+  done
+  for dep in cordis-core cordis-loader cordis-runtime; do
+    local dep_names
+    if ! dep_names=$(tree_names "$dep"); then
+      ng "cordis-plugin-distribution：cargo tree -p $dep 失败"
+      return
+    fi
+    local back
+    back=$(printf '%s\n' "$dep_names" | grep -Ex 'cordis-plugin-distribution|ureq|ed25519-dalek' | sort -u || true)
+    if [ -n "$back" ]; then
+      ng "$dep 反向依赖了 $back（OCI 分发只许停在宿主侧）"
+      return
+    fi
+  done
+  ok "cordis-plugin-distribution：正常依赖只到 cordis-plugin-manager + 成熟库，core/loader/runtime 未反向依赖它"
+}
+
 # notify 的反向断言（§9.1 / T7 的 API-32）：`cargo tree -i notify` 只许列出 cordis-runtime。
 # 正向侧由 FORBIDDEN 名单兜「8 个成员的正**常**依赖树」（notify 在名单里，core / macros / loader /
 # 五个插件包都已断言过）；这里补的是「反向只有一处」，并且**连开发依赖一起看**（`-e normal,dev`）：
@@ -230,9 +286,10 @@ check_notify_reverse() {
   fi
   names=$(printf '%s\n' "$out" | awk '{print $1}' | grep -vx 'notify' | sort -u || true)
   local unexpected
-  unexpected=$(printf '%s\n' "$names" | grep -vx 'cordis-runtime' || true)
+  # #6 第三阶段：宿主 CLI crate cordis-plugin-host 打开 cordis-runtime 默认特性（含 std-watch→notify）。
+  unexpected=$(printf '%s\n' "$names" | grep -Evx 'cordis-runtime|cordis-plugin-host' || true)
   if [ -n "$unexpected" ]; then
-    ng "notify 只允许 cordis-runtime 依赖，但反向树里还列出：$(printf '%s' "$unexpected" | tr '\n' ' ')"
+    ng "notify 只允许 cordis-runtime（及宿主 cordis-plugin-host）依赖，但反向树里还列出：$(printf '%s' "$unexpected" | tr '\n' ' ')"
     return
   fi
   if ! printf '%s\n' "$names" | grep -qx 'cordis-runtime'; then
@@ -264,9 +321,10 @@ check_wasmtime_reverse() {
     ng "cargo tree -i wasmtime 里没有任何依赖方（wasmtime 在树里却没有 cordis-* 指向它，反向断言变空不算过）"
     return
   fi
-  unexpected=$(printf '%s\n' "$names" | grep -Evx 'cordis-wasm|cordis-runtime' || true)
+  # #6 第三阶段：宿主集成 crate cordis-plugin-host 依赖 cordis-wasm（经其引入 wasmtime，接口仍只在 cordis-wasm）。
+  unexpected=$(printf '%s\n' "$names" | grep -Evx 'cordis-wasm|cordis-runtime|cordis-plugin-host' || true)
   if [ -n "$unexpected" ]; then
-    ng "wasmtime 只允许 cordis-wasm（以及开了 wasm feature 的 cordis-runtime）依赖，但反向树里还列出：$(printf '%s' "$unexpected" | tr '\n' ' ')"
+    ng "wasmtime 只允许 cordis-wasm（以及开了 wasm feature 的 cordis-runtime / 宿主 cordis-plugin-host）依赖，但反向树里还列出：$(printf '%s' "$unexpected" | tr '\n' ' ')"
     return
   fi
   if ! printf '%s\n' "$names" | grep -qx 'cordis-wasm'; then
@@ -313,6 +371,10 @@ check_shell_tree cordis-plugin-group
 check_shell_tree cordis-plugin-include
 # M3 工作项 4 的 hmr 插件包：正常依赖只到 core / loader / timer / serde_json（一条正向 tree 断言 + 范围断言）。
 check_hmr_tree
+# #6 的独立宿主 crate：正常依赖树不得引入 tokio / 异步运行时 / HTTP / fs crate。
+check_tree cordis-plugin-manager
+# #6 第二阶段 OCI 分发链路：宿主侧独立 crate，只到 manager + 成熟库。
+check_distribution_tree
 # M3 的 T7（API-32）：notify 只许 cordis-runtime 依赖（一条反向断言）。
 check_notify_reverse
 # M4 §9.1 的 wasmtime 两条：反向只许 cordis-wasm（+ 开了 wasm feature 的 cordis-runtime），
@@ -320,15 +382,22 @@ check_notify_reverse
 check_wasmtime_reverse
 check_wasmtime_absent_from_core_loader
 
-# 代码面：std::fs / std::process / std::net 只允许出现在 crates/cordis-runtime/（不变式 6）。
+# 代码面：std::fs / std::process / std::net 只允许出现在宿主侧 crate（不变式 6 约束内核与 loader）。
 PATTERN='std::(fs|process|net)|std::\{[^}]*\b(fs|process|net)\b'
 hits=$(grep -rnE "$PATTERN" crates/ || true)
-others=$(printf '%s\n' "$hits" | grep -v '^crates/cordis-runtime/' | grep -v '^$' || true)
+others=$(printf '%s\n' "$hits" | grep -v '^crates/cordis-runtime/' | grep -v '^crates/cordis-plugin-manager/' | grep -v '^crates/cordis-plugin-distribution/' | grep -v '^crates/cordis-plugin-host/' | grep -v '^$' || true)
 if [ -n "$others" ]; then
-  ng "std::fs / std::process / std::net 出现在 crates/cordis-runtime/ 之外："
+  ng "std::fs / std::process / std::net 出现在宿主侧 crate 之外："
   printf '%s\n' "$others"
 else
-  ok "std::fs / std::process / std::net 只命中 crates/cordis-runtime/（不变式 6）"
+  ok "std::fs / std::process / std::net 只命中宿主侧 crate cordis-runtime / cordis-plugin-manager / cordis-plugin-distribution / cordis-plugin-host（不变式 6）"
+fi
+
+# #6 第四阶段：AC-09 隔离门回归 —— cordis-plugin-host 在 --no-default-features 下必须可编译。
+if "${CARGO:-cargo}" check -p cordis-plugin-host --no-default-features --locked --offline > /dev/null 2>&1; then
+  ok "cordis-plugin-host --no-default-features 可编译（AC-09 隔离门回归）"
+else
+  ng "cordis-plugin-host --no-default-features 编译失败（AC-09 隔离门回归）"
 fi
 
 echo

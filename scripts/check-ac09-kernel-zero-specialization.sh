@@ -53,13 +53,15 @@ mkdir -p "$work/crates"
 cp Cargo.toml Cargo.lock rust-toolchain.toml "$work/"
 for dir in crates/*; do
   name=$(basename "$dir")
-  [ "$name" = "cordis-wasm" ] && continue
+  # The host manifest also references the Wasm backend.
+  case "$name" in cordis-wasm|cordis-plugin-host) continue ;; esac
   mkdir -p "$work/crates/$name"
   cp -R "$dir/." "$work/crates/$name/"
   rm -rf "$work/crates/$name/target"
 done
 
-# 根 workspace：去掉 cordis-wasm 成员。
+# 从临时工作区移除后端和引用该路径的宿主。
+sed -i '/"crates\/cordis-plugin-host",/d' "$work/Cargo.toml"
 sed -i '/"crates\/cordis-wasm",/d' "$work/Cargo.toml"
 # cordis-runtime：去掉 wasm feature、cordis-wasm 可选依赖边与 wasm_host 示例的 required-features 声明
 #（示例源码与 wasm_smoke 测试一并删掉 —— 移掉后端之后本来就不该有「wasm 示例」这个构建面）。
