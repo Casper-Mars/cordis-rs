@@ -1116,7 +1116,7 @@ M4 的语义对拍编号 W-01–W-17 的缺项由 `scripts/check-wasm-parity-ite
 
 ### 4.16 M4 / T8 的 Rust 落点（四类失败、限额与隔离；W-M4-06 / W-M4-07 与 W-M4-05 的卸载残留）
 
-**落点**：`crates/cordis-wasm/tests/failures.rs`（**16 条**用例，本卡新建；第 2 轮追加 2 条、第 3 轮追加 2 条）、
+**落点**：`crates/cordis-wasm/tests/failures.rs`（**18 条**用例，本卡新建；第 2 轮追加 2 条、第 3 轮追加 2 条、T12 追加 2 条 —— `max_instances_limit_…` / `auto_tick_…`，见 §4.20）、
 `crates/cordis-wasm/src/adapter.rs`（§8.5 的故障路径 + 账本统计）、`src/engine.rs`（limiter 记线性内存字节数）、
 `src/registry.rs`（`live_count` 按「Store 还在不在」算）、`src/host.rs`（`advance_epoch` 兼作可运行点）；
 新夹具 `guest/fail_guest`（订阅两个示例事件、能发 `hello/pong`、trap-event 模式下另排一条 `every`）与
@@ -1142,6 +1142,8 @@ M4 的语义对拍编号 W-01–W-17 的缺项由 `scripts/check-wasm-parity-ite
 | `w_m4_06_a_malformed_guest_config_is_reported_as_config_invalid` | 第 3 轮 minor 4（配置形状校验的负向） | `greeter-provider` 配 `{"trap": true, "bogus": 1}` → guest 的 `configure` 回 `Err` → fiber `Failed`、`fiber.error().code == config.invalid`（消息带插件名与 `unexpected config`）、账本 `Failed`、`live_count() == 0`；正面对照 `{"trap": false}` 是合法形状、照常激活且 `greet` 正常 |
 | `w_m4_07_other_plugins_and_the_host_keep_working_after_each_failure_class` | AC4（W-M4-07 隔离） | 先把健康插件装上（`greeter-provider` + `fail-guest` 健康模式：服务 + 事件 + 清理 + 定时器），四类失败**各跑一遍**（缺接口 / 版本不兼容 … 见下），**每跑一遍之后**都验：原生 `proxy.greet("ok") == Ok("hello ok")`、宿主 `emit(hello/ping 7)` 让健康 guest 多打一条 `event hello/ping 7`、宿主还能再装一个 `fail-guest` 并卸掉一次；四类 = ① 缺接口（`subscribe: [hello/nope]`，加载前 `wasm.interface_missing`）② 版本（`>=0.2.0 <0.3.0`，`wasm.api_version`）③ 超限（`{"spin": 100000}`，落到三类限额码之一）④ 崩溃（`{"trap": "start"}`，`wasm.trap`） |
 | `w_m4_05_unloading_leaves_no_kernel_registrations_and_releases_the_instance` | AC5（W-M4-05 残留 0） | 装上 `greeter-provider` + `fail-guest`（健康），卸载前四类登记都在（`root.service(GREETER)` / `event_hook_count_of(uid) >= 1` / `clock.pending() > 基线` / 两 fiber 的 `effects()` 非空）；`dispose` 两条 fiber 之后：`root.service(GREETER)` 为 `None`、`event_hook_count_of(uid) == 0`、总 `event_hook_count()` 回到装卸之前的基线、`clock.pending()` / `port.pending()` / `service.ledger().pending` 全 0、两条 fiber 的 `effects()` 空、账本条目 `Disposed`、`live_count() == 0`；**`Weak` 探到实例数据已释放**：卸载前拿到的类型化代理再调 → `Err` 含 `the provider instance is gone`；另在卸载前断言账本统计记真（`calls >= 3`、`fuel_used > 0`、`memory_bytes > 0`） |
+| `max_instances_limit_rejects_the_third_instance_and_frees_the_slot_after_unload` | T12 / AC1（§7.6） | `max_instances = 2`：前两个装得上（`live_count() == 2`）；第 3 个 `spawn` → fiber `Failed`、`fiber.error().code == wasm.trap`、message 含插件名 + `host instance limit` + `max_instances = 2`；被拒后 `live_count()` / `count()` 仍为 2、账本里没有它（**检查在 `spawn` / 建 `Store` 之前**，不占名额）；`dispose` 一个后 `live_count() == 1` → 同一份工厂装得上（`live_count() == 2`）；全卸归 0 |
+| `auto_tick_interrupts_a_spinning_guest_without_a_manual_advance` | T12 / AC2（§2.6 / §9.5 第 8 项） | `auto_tick = Some(5ms)` + `time_ms = 20` / `tick_ms = 5`（ticks = 4）+ `fuel = 1_000_000_000`：不 arm 手动推进（`epoch_advances() == 0`）→ `fail-guest` 的 `{"spin": 100000}` 被 ticker 线程推的 epoch 打断 → fiber `Failed`、`wasm.limit_time`、消息含 `fail-guest`、账本 `Failed`；与 `w_m4_06_epoch_deadline_is_wasm_limit_time_with_a_manual_tick`（`auto_tick = None`、手动推、`epoch_advances == 1`）成对 |
 
 **统计字段（AC6②，T4 起恒 0 的那条；第 2 轮按评审 minor 1 / 2 写准）**：
 
@@ -1222,9 +1224,7 @@ ok=732 / failed=0）；`cargo test -p cordis-wasm` exit 0（**128 条**：43 单
      `Loading`（`error()` 到落地才有值）、账本已经 `Failed`、**Store 还在并且仍然占位**（见第 3 条）。
      要当场落地只能改内核（把别人的 driver 让出来），撞「不改内核语义」，记给 T9 / T10 复核；`run_unload` 是
      **先**等依赖方、**后**取 effect，停在那一步时一个 effect 都还没被拿走（不会泄漏）。
-     **生产形态下唯一可运行点是下一次进 guest**（这条给 T11 做 `max_instances` 判定的人看）：`pump_pending_restarts()`
-     的三个调用点里，`WasmHost::advance_epoch()` 是**手动** API（`auto_tick` 至今没有推进线程，见 §7.3 与
-     `config.rs` 的注释），所以生产宿主要么自己周期性 `advance_epoch`、要么靠后续的 wasm 调用 —— 若这次故障
+     **生产形态下的可运行点仍是「下一次进 guest / 手动 `advance_epoch`」**（T12 已把 `auto_tick = Some(interval)` 的 epoch ticker 线程接上，但 ticker **只碰 `Engine`** —— §2.6 的唯一跨线程许可 —— 不碰 `pump_pending_restarts()` 的延后队列 / 内核状态，**它不是可运行点**；见 §4.20 与 `adapter.rs` / `host.rs` 的注释）：`pump_pending_restarts()` 的调用点只有 `InstanceSlot::call` 的进出与 `WasmHost::advance_epoch()`（**手动** API），所以生产宿主（无论 `auto_tick` 开没开）要么自己周期性 `advance_epoch`、要么靠后续的 wasm 调用 —— 若这次故障
      （原生 `apply` / `unload` 里触发的 wasm 故障）之后**没有任何 wasm 调用**，那条 fiber 会一直停在转移中态
      `Loading` 且**仍然占位**（`live_count` 计它，见第 3 条）；此时 **`restart=deferred` 是唯一可见信号**。
    - `restart()` 落到 `Failed` 之后：`restart()` 与 `update()` 都还是同一条错（故障位粘住；`update`
@@ -1245,7 +1245,7 @@ ok=732 / failed=0）；`cargo test -p cordis-wasm` exit 0（**128 条**：43 单
    `a_failed_entry_keeps_occupying_until_its_store_is_released`（`registry.rs` 单测）与
    `w_m4_06_a_fault_during_a_native_dependents_apply_is_deferred_logged_and_lands_later`（延后失败 → `live_count() == 1`，
    落 `Failed` 之后 `live_count() == 0`）。账本条目停在 `Failed` 不转 `Disposed` 是**有意保留**（错误可见）。
-   **未覆盖**：`max_instances` 上限本身仍没做判定（阈值归 T11 + 负责人）。
+   **已实现（T12，见 §4.20）**：`max_instances` 上限判定在 `WasmPlugin::activate` 里 **`spawn` / 建 `Store` 之前**按 `live_count()` 卡（超限拒成 `wasm.trap` + message 说明宿主实例数上限，不新增码、被拒不占名额）；默认 64 与阈值仍归负责人签（本卡不调）。
 4. **`MAX_EVENT_DRAIN` 的口径定案（AC6④，T7 记给 T8）**：`64` **保持不变**（不调参：阈值与复核归 T11 +
    负责人）、**不新增错误码** —— 超限只记一条 error（`drain_limit=64 dropped=N` / `queue_limit=64`）。理由：
    这是宿主保护插件失控的**池级上限**（与 `max_instances` 同一类，§7.6：池级上限不新增码），不是插件的错；
@@ -1428,6 +1428,18 @@ M4（issue #5）的用例面与门禁一页看清（逐卡明细见 §4.11–§4
 T11 不加行为用例、不动库代码：交付物是 `docs/tech/m4-resource-measurement.md`（方案 §9.5 九项实测表 + K-2 首轮复核材料，签字处留白）+ 可复跑的驱动 `scripts/measure-resources.sh`（第 1–3 项直调 cargo / size / nm；第 4–9 项走独立 workspace `scripts/resource-measure`，实测用 guest 在 `scripts/resource-measure/guest/`，不进 `guest/` 的 workspace、不动 `tests/fixtures/` 的 19 份夹具）。复跑：`CARGO_TARGET_DIR=/target bash scripts/measure-resources.sh`（容器里；需要 `wasm32-wasip2` target）。本卡**不改** `docs/parity.md` 的 17 行判定列、不改 M4 的完成口径（负责人签字还没落）。
 
 > §4.18 末尾那句「剩余项（T11，未做…）」是 T10 交付时点的记录；**T11 材料已于 2026-12-23 交**（K-2 首轮复核结论 = 未触发（可接受），签字未落），`max_instances` 与 `MAX_EVENT_DRAIN` 两条池级上限的阈值随表交负责人（`docs/tech/m4-resource-measurement.md` §7.1）；本文件 §4.16.1 的两处「阈值归 T11 + 负责人」仍是事实源、不改。
+
+### 4.20 M4 / T12 的两个实现缺口（`max_instances` 上限判定与 `auto_tick` ticker 线程；无 W 行编号）
+
+T12（`m4_t12_gaps`，用户直接交办）补 M4 方案 **§7.6** 与 **§2.6 / §9.5 第 8 项**两处实现缺口 —— 就是 T8 / T11 记在 §4.16.1 第 2 / 3 条与 `docs/tech/m4-resource-measurement.md` 的「上限本体没做 / ticker 未接线」：
+
+- **① `max_instances` 上限判定（§7.6）**：`crates/cordis-wasm/src/adapter.rs` 的 `WasmPlugin::activate` 在 `registry.spawn` / `build_store` **之前**按 `WasmRegistry::live_count()`（T8 的占位口径：`Store` 还在就占位，延后失败也算）判上限；`live_count() >= max_instances` → **拒绝装载**，错误码 **`wasm.trap`**（不新增第 15 个 `wasm.*` 码），message 说明是宿主实例数上限（`plugin …: host instance limit reached (max_instances = N, live instances = M)`）。检查在 `spawn` 之前 ⇒ 被拒的这次**不落账本条目、不占名额**；卸一个（`Store` 释放 → `live_count` 下降）名额立刻归还。默认 `max_instances = 64` 不动。
+- **② `auto_tick` ticker 线程（§2.6 / §9.5 第 8 项）**：`crates/cordis-wasm/src/host.rs` 的 `EpochTicker`：`WasmConfig.auto_tick = Some(interval)` 时 `WasmHost::try_new` 起**一个**线程（`std::thread::Builder::name("wasm-epoch")`），周期用 `mpsc::recv_timeout(interval)`，到点只调 `Engine::increment_epoch()` —— **只碰 `Engine`**（`Send` / `Sync`），不碰内核 / adapter 的 `!Send` 状态（§5.2 唯一许可的跨线程用途）；`None` 时**不起线程**（行为与既有 `auto_tick = None` + 手动 `advance_epoch()` 口径一致，既有断言一条未改）；`WasmHost::advance_epoch()` 手动路径保持可用（仍 `increment_epoch` + `pump_pending_restarts()`）；宿主 drop → `EpochTicker::drop` 发停止信号并 join，线程不泄漏、不残留。观察面新增加性 getter `WasmHost::auto_tick_running() -> bool`（只报宿主是否持有 ticker，不读线程数）。
+- **AC3（被影响的口径，不夸大）**：T8 说「延后 restart 的可运行点 = 下一次进 guest / 手动 `advance_epoch`」。T12 的 ticker **没有**多出一个可运行点 —— 它只碰 `Engine`，不能跨线程碰 adapter 的 `PENDING_RESTARTS` / 内核状态（`!Send`）；所以生产宿主（无论 `auto_tick` 开没开）仍要自己周期性 `advance_epoch` 或靠后续 wasm 调用来兑现延后 restart。已改准 §4.16.1 第 2 条与 `adapter.rs` / `host.rs` / `lib.rs` / `config.rs` 的注释。
+- **新用例**（`crates/cordis-wasm/tests/failures.rs`，普通命名、**不造 W 行编号**）：`max_instances_limit_rejects_the_third_instance_and_frees_the_slot_after_unload`、`auto_tick_interrupts_a_spinning_guest_without_a_manual_advance`（判据见 §4.16 表末两行）；线程可观察在 `crates/cordis-runtime/tests/wasm_smoke.rs` 的 `auto_tick_starts_one_ticker_thread_and_stops_it_when_the_host_is_dropped`（Linux 读 `/proc/self/task/<tid>/comm` 里名为 `wasm-epoch` 的线程：`auto_tick = None` 0 条、`Some(5ms)` 多 1 条、drop 后回基线；`std::fs` 只在 `crates/cordis-runtime/`，不碰 `check-deps.sh` 第 6 条）。
+- **资源实测第 8 项重测**（细节与读数在 `docs/tech/m4-resource-measurement.md` §2 注 1 / 注 4、§4 末段、§7）：commit `2f91ac4…`、2026-12-23T06:54Z、同容器 / 同环境、三次复跑：`auto_tick = None` 线程 1 / 1、CPU 0.0 ms（不变）；`Some(5ms)` 线程 2 / 2（主线程 + `wasm-epoch`）、CPU **6 / 7 / 6 ticks = 60 / 70 / 60 ms** —— 线程线过、**CPU 越 10 ms 接受线与 50 ms 触发线**（裸 5 ms 唤醒线程对照 40–60 ms）：按 §11.3 K-2 判据，是否可接受待负责人签；**M4 仍未签、不写「已完成」**。
+- **门禁（本卡实测；容器内 `-j 1` / `CARGO_INCREMENTAL=0`）**：`cargo test --workspace` exit 0（93 个 `test result: ok` 行、passed=755 / failed=0 / ignored=3）；`cargo test -p cordis-wasm` exit 0（151 条 = 44 单测 + 11 adapter + 11 dynamic + 13 events + 18 failures + 7 host + 14 parity + 6 reload + 15 resolver + 7 services + 3 timers + 2 doctest）；`cargo test -p cordis-runtime --features wasm --test wasm_smoke` exit 0（2 passed）；`cd guest && cargo build --target wasm32-wasip2` exit 0；`cd guest && cargo test -p cordis-plugin-sdk` exit 0（10 passed / 2 ignored）；`bash scripts/check-deps.sh` exit 0（PASS 15 / FAIL 0）；`bash scripts/check-parity-items.sh` exit 0（40 / 38 / 2 / 缺项 0）；`bash scripts/check-wasm-parity-items.sh` exit 0（W 行 17 / 有具名用例 17 / 缺项 0）；`bash scripts/lint-wiki.sh` exit 0（PASS 216 / FAIL 0）；`cargo fmt --all -- --check` exit 0；`cargo clippy --workspace --all-targets -- -D warnings` exit 0；`cargo clippy -p cordis-runtime --features wasm --all-targets -- -D warnings` exit 0；`cargo doc --workspace --no-deps` exit 0（既有 2 条 warn：`cordis_wasm` 的 `engine` 私有链接、`cordis-core` 的 `ConfigOps::resolve_resolved`；本卡新增的 2 条 `EpochTicker` 私有链接 warn 已改掉）。
+- **边界**：默认值不动（`max_instances = 64`、`auto_tick = None`）；不新增 `wasm.*` 码；不改 `cordis-core` / `cordis-loader` / 五个插件包语义与既有断言；不改五个门禁脚本的判定逻辑；不授 WASI；不动 `docs/parity.md` 的 17 行判定列；不造 `w_m4_11_` 用例编号（缺项门仍 0）。`crates/cordis-wasm/Cargo.toml` / 根 `Cargo.toml` / `Cargo.lock` 未动（ticker 只用 `std::thread` 与 `std::sync::mpsc`）。
 
 ## 5. Schema / CLI / App-Boot 辅助基线（参考）
 
