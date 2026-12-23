@@ -81,6 +81,9 @@ build_wall_ms() {
   end=$(date +%s%N)
   echo $(( (end - start) / 1000000 ))
 }
+# 口径（评审 minor）：实验组多带 --timings（写一份 HTML 报告）、对照组不带 —— 这层开销很小
+# （量级 <1%，落在 §4 的 ±1–3% 抖动里；题注见 docs/tech/m4-resource-measurement.md §5 第 1 行）。
+# 不改它、也不为它多跑一次构建。
 item1_control_ms=$(build_wall_ms item1_control env CARGO_TARGET_DIR="$cold_control" cargo build --release --workspace --exclude cordis-wasm --locked)
 item1_with_ms=$(build_wall_ms item1_with env CARGO_TARGET_DIR="$cold_with" cargo build --release --workspace --timings --locked)
 say "item1.cold_control_wall_ms=$item1_control_ms"

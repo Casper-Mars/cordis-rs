@@ -124,6 +124,8 @@ fn dispose(fiber: &Fiber) {
 /// 最近秩百分位（`sorted` 必须已升序）：第 ceil(p/100 × n) 个样本。
 fn percentile(sorted: &[f64], percent: f64) -> f64 {
     let n = sorted.len();
+    // 空样本时 `rank.clamp(1, 0)` 会 panic（clamp 要求 min ≤ max）—— 先显式拦掉，错误消息说清原因。
+    assert!(n > 0, "percentile: need at least one sample");
     let rank = ((percent / 100.0) * n as f64).ceil() as usize;
     sorted[rank.clamp(1, n) - 1]
 }
@@ -183,8 +185,15 @@ fn cpu_ticks() -> u64 {
         None => panic!("/proc/self/stat has no comm field: {text}"),
     };
     let fields: Vec<&str> = after_comm.split_whitespace().collect();
-    let utime: u64 = fields[11].parse().expect("/proc/self/stat utime");
-    let stime: u64 = fields[12].parse().expect("/proc/self/stat stime");
+    // 用 `.get()` 而不是直接下标：字段少了 / 不是数字时给可读的 panic，不是越界。
+    let utime: u64 = fields
+        .get(11)
+        .and_then(|value| value.parse().ok())
+        .unwrap_or_else(|| panic!("/proc/self/stat utime (field index 11): {text}"));
+    let stime: u64 = fields
+        .get(12)
+        .and_then(|value| value.parse().ok())
+        .unwrap_or_else(|| panic!("/proc/self/stat stime (field index 12): {text}"));
     utime + stime
 }
 
@@ -346,7 +355,14 @@ fn measure_memory(hello_wasm: &str, hello_manifest: &str) {
         fibers.push(fiber);
     }
     let after_kib = vm_rss_kib();
-    let delta_kib = after_kib.saturating_sub(before_kib);
+    // 反常显形：起 50 个实例之后 RSS 不该降（`saturating_sub` 会把下降静默吞成 0）。
+    let delta_kib = if after_kib < before_kib {
+        panic!(
+            "VmRSS went down while spawning {MEMORY_INSTANCES} instances: before={before_kib} KiB, after={after_kib} KiB"
+        );
+    } else {
+        after_kib - before_kib
+    };
     println!("item6.instances={MEMORY_INSTANCES}");
     println!("item6.rss_before_kib={before_kib}");
     println!("item6.rss_after_kib={after_kib}");
