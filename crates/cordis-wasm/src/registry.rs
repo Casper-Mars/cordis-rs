@@ -352,6 +352,16 @@ impl WasmRegistry {
             .count()
     }
 
+    /// 某个插件仍持有 Store 的实例数，不计失败或释放后的历史记录。
+    pub fn live_count_for(&self, name: &str) -> usize {
+        self.inner
+            .borrow()
+            .entries
+            .iter()
+            .filter(|entry| entry.store_live && entry.snapshot.name == name)
+            .count()
+    }
+
     /// 按 id 取一条快照。
     pub fn get(&self, id: InstanceId) -> Option<InstanceSnapshot> {
         self.inner
