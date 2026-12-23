@@ -66,7 +66,7 @@ capabilities: [log, effect]
 
 ### 3.2 插件本体（只依赖 `cordis-plugin-sdk`）
 
-下面三个代码块为排版略去了注释、`//!` 模块文档与 `Cargo.toml` 的 `description` 字段，**逐字底本**见 `guest/hello/`（`Cargo.toml` / `build.rs` / `src/lib.rs`）。
+下面三个代码块为排版删掉了大部分注释（只保留了少数行内注释，如 `configure` 里那行 `// 宿主 entry 没写 config → JSON null → ()`）、`//!` 模块文档与 `Cargo.toml` 的 `description` 字段，**逐字底本**见 `guest/hello/`（`Cargo.toml` / `build.rs` / `src/lib.rs`）。
 
 `guest/hello/Cargo.toml` 只有一份依赖（`[dependencies]` 与 `[build-dependencies]` 都是同一个 SDK，没有第二个第三方 crate）：
 
@@ -421,7 +421,7 @@ let host = WasmHost::new(WasmConfig {
 | 结果 | `ok` / `restored` / `to` | 含义 |
 | --- | --- | --- |
 | 新版成功 | `true` / `false` / `Active` | 新版本在服务 |
-| 解析期失败 | `false` / `false` / 原样 | 清单 / 字节 / 编译 / 加载前校验就失败 —— 旧实例一个字段都不动；错误是解析器的根因错（`internal`，`details` 带 `entry:` / `stage: resolve`），不是 `wasm.reload` |
+| 解析期失败（旧实例在跑） | `false` / `false` / 原样 | 清单 / 字节 / 编译 / 加载前校验就失败 —— 旧实例一个字段都不动；错误是解析器的根因错（`internal`，`details` 带 `entry:` / `stage: resolve`），不是 `wasm.reload`（**例外见下「已知边界」**：重装前 entry 已是 `Failed` 残行时会走 `wasm.reload` 那条，`to = Failed`） |
 | 新版激活失败、装回成功 | `false` / `true` / `Active`，`error = wasm.reload` | 新版在 `init` / `configure` / `start` 出错 → 用旧工厂把旧版装回，旧版继续服务；根因码在 `message` / `details`（`root: <根因码>`） |
 | 新版激活失败、装回也失败（或没有旧工厂） | `false` / `false` / `Failed`，`error = wasm.reload` | 旧工厂在但装回也没起来（第二次失败只进一条 warn），或者这条 entry 从没装出过 fiber、没有旧工厂可试装回 —— 都停在 `Failed`，错误带根因码与 `restored=false` |
 | 停用的行（`disabled`） | `false` / `false` / `Disabled`，`error = None` | 不重挂：不动树、**不打热换日志**，直接给一份「没换成」的报告 |
@@ -429,6 +429,7 @@ let host = WasmHost::new(WasmConfig {
 - 机制：`reload_entry_with_rollback` 复用 loader 的 `reload_entry` / `reload_entry_with`（`Entry::current_factory()` 记旧工厂），**读清单 → 读字节 → 编译 → 加载前校验新版都在碰旧实例之前**；不另造 swap 入口。
 - `reload_entry` 是「一次调用一次重装」，不是幂等操作，重试语义由调用方定。
 - 两个边角：装回那趟 `reload_entry_with` 自己回 `Err`（entry 不在 / 树释放）时，报告的 `to` 取重新读到的树相位（不写死 `Failed`）、`restored = false`；`id` 在树上解析不到或树已释放时 `reload_entry_with_rollback` 直接回 `Err`（不打日志）。
+- **已知边界**（`crates/cordis-wasm/src/reload.rs` 模块文档 / `docs/embedding-contract.md` API-50）：重装前 entry 本身就是 `Failed` 残行时，解析期失败也是 `to = Failed`，会拿旧工厂试一次装回（有旧工厂时）——这一路也包成 `wasm.reload`（措辞中性，不带 `failed to activate`；装不上就照常报错，不 panic、不留半卸载）。所以「解析期失败不是 `wasm.reload`」只对**旧实例在跑**的非 `Failed` 观察态成立。
 - **示例宿主第 8 步就是这一幕**：`./greeter` 0.1.0 → 0.2.0（`ok=true restored=false`，服务 = `hello host from 0.2.0`）→ 0.3.0（`start` 里 trap，`ok=false restored=true`，错误码 `wasm.reload`，旧版仍在服务）。§6 的输出里能看到这两次（`name=greeter-provider from=active to=active ok=… restored=…` 是热换日志，`name=…` 取重装前那条 fiber 的名字）。
 - 换 hello 本身也一样：重编出新的 `hello.wasm` + 改 `manifest.yaml` 的 `version`，对 `id = "hello"` 那条调 `reload_entry_with_rollback`。
 
