@@ -36,4 +36,4 @@
 
 ## crate 现状
 
-已落地：`cordis-core` · `cordis-core-macros` · `cordis-loader` · `cordis-runtime` · 五个插件包（`cordis-plugin-{group,include,timer,logger-console,hmr}`）· `cordis-wasm` + `guest/cordis-plugin-sdk`（M4 实现；T11 资源实测与 K-2 复核材料已交、负责人签字未落（未签前按建议线；K-2 记「待签 / 未结案」））。仍是候选（未落）：`cordis-cdylib`（受信任动态库，句柄 ABI）。
+已落地：`cordis-core` · `cordis-core-macros` · `cordis-loader` · `cordis-runtime` · 五个插件包（`cordis-plugin-{group,include,timer,logger-console,hmr}`）· `cordis-wasm` + `guest/cordis-plugin-sdk`（M4 **实现与三条退出条件已具备**（2026-12-23，T10 收尾；T12 补齐 `max_instances` 上限判定与 `auto_tick` ticker 线程）；T11 资源实测与 K-2 复核材料已交、负责人签字未落（未签前按建议线；K-2 记「待签 / 未结案」））。仍是候选（未落）：`cordis-cdylib`（受信任动态库，句柄 ABI）。
