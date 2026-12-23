@@ -9,7 +9,7 @@
 //! - [`WasmLimits::epoch_ticks`]：`time_ms` 与 `tick_ms` 换算成 epoch 的 tick 数（`ticks = ceil(time_ms / tick_ms)`，
 //!   `time_ms == 0` 表示不设墙钟上限，返回 `None`）；
 //! - [`WasmLimits::validate`]：宿主配置的合法性（`max_stack_bytes == 0` 会让 `Engine::new` 失败；
-//!   `time_ms > 0` 而 `tick_ms == 0` 换算不出 tick）。
+//!   `time_ms > 0` 而 `tick_ms == 0` 换算不出 tick；`max_instances == 0` 被拦成 `config.invalid`（不采用「0 = 一个都不许装」））。
 
 use cordis_core::{CordisError, ErrorCode};
 
@@ -163,6 +163,7 @@ mod tests {
     }
 
     /// `validate`：`max_stack_bytes == 0` 与 `time_ms > 0 && tick_ms == 0` 都被拦，错误码 `config.invalid`。
+    /// 本用例覆盖这两条；`max_instances == 0` 见 `validate_rejects_zero_max_instances`。
     #[test]
     fn validate_rejects_degenerate_limits() {
         let zero_stack = WasmLimits {
