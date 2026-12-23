@@ -1,7 +1,7 @@
 # 写一个 Wasm 插件：helloworld 使用示例
 
 > 第一次写 Cordis Wasm 插件的人照着做就能跑：写一个只输出 `helloworld` 的 Wasm 插件 → 编成组件 → 装（放目录 + 配一行）→ 在终端看到输出。
-> 本文每条命令都在干净 checkout 上实跑过（2026-12-23；rustc 1.100.1 / cargo 1.100.1 / `wasm32-wasip2` target；Linux aarch64 容器 `rust:1-slim-bookworm`，`CARGO_TARGET_DIR=/target`），§6 的终端输出是那次运行的**原样拷贝**。
+> §6 的两条命令在干净 checkout 上实跑过（2026-12-23；rustc 1.100.1 / cargo 1.100.1，`wasm32-wasip2` target 已在容器内；Linux aarch64 容器 `rust:1-slim-bookworm`，`CARGO_TARGET_DIR=/target`），§6 的终端输出是那次运行的**原样拷贝**。
 > 底本：`guest/hello`（插件源）、`crates/cordis-runtime/examples/wasm_host.rs`（宿主接线九步）、`scripts/build-guest-fixtures.sh`（构建）。
 > 这篇是**使用示例**，不是分发方案：分发 / 市场链路是后置设计（可选 B，issue #6，`docs/plugin-distribution.md`），本文不涉及。
 
@@ -159,7 +159,7 @@ bash scripts/build-guest-fixtures.sh
 - 把 `guest/` 这个独立 workspace 按 `wasm32-wasip2 --release` 编一遍；
 - 把 `hello.wasm` 放到 `guest/hello/`（与 `manifest.yaml` 同目录、文件名 = 清单 `entry:` 的值）；顺带重写 `crates/cordis-wasm/tests/fixtures/` 下的 19 份夹具（已提交进仓库，与提交版逐字节一致）。
 
-不想跑全量夹具就只编 hello：
+脚本内部对 hello 做的就是下面两步（想只编 hello 可以照这个来；本次实跑走的是上面的脚本那条）：
 
 ```bash
 cd guest
