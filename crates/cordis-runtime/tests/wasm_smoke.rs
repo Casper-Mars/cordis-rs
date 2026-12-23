@@ -29,6 +29,7 @@
 mod support;
 
 use std::rc::Rc;
+use std::time::Duration;
 
 use cordis_core::{Context, CordisError, ServiceKey};
 use cordis_loader::entry::EntryOptions;
@@ -357,4 +358,87 @@ fn wasm_host_nine_steps_activate_hot_swap_and_shut_down_cleanly() {
             "{id} 的 fiber 应当 Disposed"
         );
     }
+}
+
+// ---------- T12 / AC2：auto_tick 的 ticker 线程可观察（开 ticker 多 1 条、drop 后回 0）----------
+
+/// 数本进程里**名叫 `wasm-epoch` 的线程**（`crates/cordis-wasm/src/host.rs` 的 `TICKER_THREAD_NAME`；
+/// Linux 的 `/proc/self/task/<tid>/comm` 可读名，名字短于 15 字符不会被截断）。
+///
+/// 为什么读 `/proc/self/task` 而不是 `/proc/self/status` 的 `Threads`：测试二进制里还有测试框架自己的
+/// 线程，按名字数才不把别的线程算进来；`std::fs` 只允许出现在 `crates/cordis-runtime/`（`check-deps.sh`
+/// 的代码面断言），所以这条观察放在这里而不是 `cordis-wasm` 的测试里。
+#[cfg(target_os = "linux")]
+fn epoch_ticker_threads() -> usize {
+    std::fs::read_dir("/proc/self/task")
+        .expect("read /proc/self/task")
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| {
+            std::fs::read_to_string(entry.path().join("comm"))
+                .map(|name| name.trim() == "wasm-epoch")
+                .unwrap_or(false)
+        })
+        .count()
+}
+
+/// 等 `wasm-epoch` 线程数变成 `expected`（最多等 2 秒，10 ms 一探）。
+///
+/// **为什么不能 spawn 完立刻数**：`std::thread::Builder::spawn` 返回时新线程只是被 `pthread_create` 建出来，
+/// 线程名（`prctl(PR_SET_NAME)`）是 Rust 的线程启动代码在**新线程里**设的 —— 有一小段竞态窗口。drop 侧
+/// 虽然 `join` 返回时线程已退出，也照同样方式等到 `/proc` 的任务消失，避免内核回收 task 的延迟抖动。
+#[cfg(target_os = "linux")]
+fn wait_for_epoch_ticker_threads(expected: usize) -> usize {
+    let mut count = epoch_ticker_threads();
+    for _ in 0..200 {
+        if count == expected {
+            return count;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+        count = epoch_ticker_threads();
+    }
+    count
+}
+
+/// T12 / AC2（§2.6 / §9.5 第 8 项）：`auto_tick = None` **不起线程**；`Some(5ms)` 起**一条** ticker
+/// 线程（`wasm-epoch`）；host 被 drop 后线程停止（`EpochTicker::drop` 发停止信号并 join）—— 不泄漏、
+/// 不残留。`auto_tick = None` 的既有行为（手动 `advance_epoch`）由本文件其余用例与
+/// `crates/cordis-wasm/tests/failures.rs` 的两条 epoch 用例覆盖。
+#[test]
+#[cfg(target_os = "linux")]
+fn auto_tick_starts_one_ticker_thread_and_stops_it_when_the_host_is_dropped() {
+    let baseline = epoch_ticker_threads();
+
+    // auto_tick = None（默认）：不起线程。
+    let quiet = WasmHost::new(WasmConfig::default());
+    assert_eq!(quiet.config().auto_tick, None);
+    assert!(!quiet.auto_tick_running(), "auto_tick = None 不持有 ticker");
+    assert_eq!(
+        wait_for_epoch_ticker_threads(baseline),
+        baseline,
+        "auto_tick = None 不起 ticker 线程"
+    );
+    drop(quiet);
+    assert_eq!(
+        wait_for_epoch_ticker_threads(baseline),
+        baseline,
+        "None 的宿主 drop 后不变"
+    );
+
+    // auto_tick = Some(5ms)：多一条 ticker 线程。
+    let ticking = WasmHost::new(WasmConfig {
+        auto_tick: Some(Duration::from_millis(5)),
+        ..WasmConfig::default()
+    });
+    assert!(ticking.auto_tick_running(), "Some(interval) 持有 ticker");
+    assert_eq!(
+        wait_for_epoch_ticker_threads(baseline + 1),
+        baseline + 1,
+        "Some(interval) 起恰好一条名为 wasm-epoch 的 ticker 线程"
+    );
+    drop(ticking);
+    assert_eq!(
+        wait_for_epoch_ticker_threads(baseline),
+        baseline,
+        "host 丢掉后 ticker 线程已停止（drop 里 join 完成）"
+    );
 }

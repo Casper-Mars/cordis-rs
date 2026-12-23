@@ -46,6 +46,10 @@ pub struct WasmLimits {
     /// wasm 栈上限（字节；`Config::max_wasm_stack`）。
     pub max_stack_bytes: usize,
     /// 一个宿主同时活着的实例数上限（保护宿主，不是保护插件）。
+    ///
+    /// **上限判定已实现**（§7.6，T12）：`WasmPlugin::activate` 在 `spawn` / 建 `Store` 之前按
+    /// `WasmRegistry::live_count()` 卡它，到上限拒绝装载（`wasm.trap` + message 说明宿主实例数上限）；
+    /// 被拒的那次不占名额。默认 64 不动（阈值仍待负责人签字）。
     pub max_instances: usize,
 }
 

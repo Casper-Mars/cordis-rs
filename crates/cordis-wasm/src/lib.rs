@@ -21,6 +21,7 @@
 //! | 契约版本常量（§6.5） | [`CONTRACT_VERSION`]（`0.1.0`，与 `cordis:plugin@0.1.0` 同升） |
 //! | 四类失败与限额触发（§8.5 / §8.8 / W-M4-06 / W-M4-07，T8） | 故障位 + `fiber.restart()`（`apply` 一进来先看故障位、返回那条错 → fiber `Failed`）；账本 `calls` / `traps` / `fuel_used` / `memory_bytes` 记真；`live_count` **按「`Store` 还在不在」**算占位（延后失败的实例仍占位，`Store` 丢了才放）；卸载残留 0（service / event hook / timer / effect） |
 //! | 热换与回滚（§8.6 / AC-08 / W-M4-08a · b，T9） | `reload` 模块的 [`reload_entry_with_rollback`]（复用 loader 的 `reload_entry` / `reload_entry_with` / `current_factory`，不新造 swap）+ [`ReloadReport`]；`wasm.reload`（根因码 + `restored=`）与 §10.2 的「热换」日志一行 |
+//! | 两个实现缺口（T12） | ① `max_instances` 上限判定（§7.6）：`activate` 在 `spawn` / 建 `Store` 之前按 `live_count()` 卡上限，到上限拒成 `wasm.trap`（message 说明宿主实例数上限，不新增码）；② `auto_tick = Some(interval)` 的 epoch ticker 线程（§2.6 / §9.5 第 8 项）：`host.rs` 的 `EpochTicker`，只碰 `Engine`，宿主 drop 即停 |
 //!
 //! WIT 契约包 `cordis:plugin@0.1.0` 落在 `crates/cordis-wasm/wit/cordis-plugin.wit`（§7.1 的形状：
 //! 五个接口 `logs` / `timers` / `effects` / `events-in` / `event-types` 给插件、三个接口
@@ -29,7 +30,10 @@
 //! ## 没落的（后续卡）
 //!
 //! - 不授 WASI、不引第二个后端（热换与回滚 T9 已落：见 [`reload_entry_with_rollback`]）；
-//! - `WasmConfig.auto_tick` 只是配置位（自动推进 epoch 的线程还没接上）。
+//! - `WasmConfig.auto_tick = Some(interval)` 的 epoch ticker 线程已接上（T12）：它**只碰 `Engine`**
+//!   （`increment_epoch`）、不碰内核 / adapter 的 `!Send` 状态，`None` 时不起线程；它不是延后 restart
+//!   的可运行点（仍只在「下一次进 guest / 手动 `advance_epoch`」推）。`max_instances` 上限判定也已落
+//!   （T12，超限在 `spawn` 之前拒成 `wasm.trap`）。
 //!
 //! ## 边界（每条都能查）
 //!

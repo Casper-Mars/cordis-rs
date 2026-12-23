@@ -12,9 +12,10 @@ pub const DEFAULT_LABEL: &str = "wasm";
 /// 宿主配置：限额、epoch 自动推进、日志 label、动态服务开关（§7.3）。
 ///
 /// - [`WasmConfig::limits`]：限额（§6.3）；宿主给，清单不能改；
-/// - [`WasmConfig::auto_tick`]：epoch 自动推进间隔；`None` = 关（测试与需要确定性的宿主用
-///   [`crate::WasmHost::advance_epoch`] 手动推进）。**自动推进线程随适配器（T4）接上**，
-///   本卡的骨架只把配置位落库；
+/// - [`WasmConfig::auto_tick`]：epoch 自动推进间隔；`Some(interval)` 时 [`crate::WasmHost`] 起**一个**
+///   ticker 线程，每隔 `interval` 只调 `Engine::increment_epoch()`（§2.6 / §9.5 第 8 项；只碰
+///   `Engine`、不碰内核 / adapter 的 `!Send` 状态），宿主 drop 时线程停止。`None` = 不起线程（测试与
+///   需要确定性的宿主用 [`crate::WasmHost::advance_epoch`] 手动推进，行为与没有自动推进时一致）；
 /// - [`WasmConfig::label`]：日志 / 观察面的 label；
 /// - [`WasmConfig::dynamic_services`]：默认 `true`；关掉退回「宿主认识所有服务接口」（D-M4-27，
 ///   动态桥的回退开关）。
@@ -22,7 +23,8 @@ pub const DEFAULT_LABEL: &str = "wasm";
 pub struct WasmConfig {
     /// 限额（§6.3）。
     pub limits: WasmLimits,
-    /// epoch 自动推进间隔；`None` = 手动（[`crate::WasmHost::advance_epoch`]）。
+    /// epoch 自动推进间隔；`Some(interval)` 时宿主起一个只碰 `Engine` 的 ticker 线程，
+    /// `None` = 不起线程、手动（[`crate::WasmHost::advance_epoch`]）。默认 `None` 不动。
     pub auto_tick: Option<Duration>,
     /// 日志 / 观察面的 label（缺省 `wasm`）。
     pub label: String,
