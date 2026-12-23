@@ -13,14 +13,14 @@
 ## 两级插件模型
 
 - **Tier 1 原生 Rust 插件**：`Plugin` trait（Config + Input + inject + apply）；服务存 `Rc<dyn Any>`，对象/回调/闭包零序列化传递。loader / timer / logger / hmr 都在这一级。
-- **Tier 2 动态插件（可选）**：内核只认 `PluginLoader` trait。候选主路径 Wasm Component（WIT + wasmtime）；受信任内部插件可评估 cdylib 句柄 ABI；不采用 JSON 边界（`docs/technical-design.md#两级插件模型`）。
+- **Tier 2 动态插件（里程碑 M4，已落）**：**内核只依赖 `Plugin`，动态后端在 `cordis-wasm`** —— WIT 契约（`cordis:plugin@0.1.0`）+ wasmtime 宿主 + guest SDK（`guest/cordis-plugin-sdk`，独立 workspace，`wasm32-wasip2`）；受信任内部插件的 cdylib 句柄 ABI 仍是候选（未落）；不采用 JSON 边界（`docs/technical-design.md#两级插件模型`；落地页 `wiki/modules/wasm.md`）。
 
 ## 不变式（别碰）
 
 1. **Effect 归属**：每个 effect 属于一个 generation；卸载先关闭注册门 → 逆序清理（同一个 effect 内先按逆序清子 effect、最后 own disposer）→ 等异步清理；卸载期注册直接失败（`docs/technical-design.md#可逆 Effect`）。
 2. **配置两段式**：`raw config AST →（inject 就绪后）resolved config`；volatile 字段单独提交不 remount。
 3. **Patch 语义**：按序应用；`insert` 立即建索引、后续可覆盖；未命中告警跳过。
-4. **动态后端隔离**：内核零特化；移除 Tier 2 仍可编译运行。
+4. **动态后端隔离**：内核零特化；移除 Tier 2 仍可编译运行 —— 判据是 AC-09（`scripts/check-ac09-kernel-zero-specialization.sh`：移掉 `cordis-wasm` 后 `cordis-core` / `cordis-loader` 的构建与既有测试仍绿、`cargo tree -p cordis-core` 无 wasmtime）。
 5. **不逐行翻译 JS**：不实现 Proxy/GC/`this`/模块缓存（`docs/technical-design.md#不逐行复刻 JS 实现细节`）。
 
 ## M1 设计落地
@@ -36,4 +36,4 @@
 
 ## crate 现状
 
-已落地：`cordis-core` · `cordis-runtime`。规划中：`cordis-loader`（M2） · `cordis-sdk` · `cordis-wasm`（可选） · `cordis-cdylib`（可选） · `plugins/`（M3）。
+已落地：`cordis-core` · `cordis-core-macros` · `cordis-loader` · `cordis-runtime` · 五个插件包（`cordis-plugin-{group,include,timer,logger-console,hmr}`）· `cordis-wasm` + `guest/cordis-plugin-sdk`（M4）。仍是候选（未落）：`cordis-cdylib`（受信任动态库，句柄 ABI）。

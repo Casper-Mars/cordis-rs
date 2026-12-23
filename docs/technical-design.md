@@ -1,6 +1,7 @@
 # Rust 重写 Cordis V4 技术方案
 
-> 状态：草案 v0.3 · 2026-12-18（**目标收回到 cordis-v4**；§4 / §4.1 / §6 / §12 按 M1 落地的 crate 切分改准——执行器在 `cordis-runtime`，`cordis-core` 不依赖 tokio）
+> 状态：v0.4 · 2026-12-23（**M4 收尾措辞收口**：Tier 2 不再是「可选边界」—— 动态插件运行时已随 D18 升为里程碑 M4 并落地（`cordis-wasm` + `cordis-plugin-sdk`）；§4 架构图 / §4.3 / §6 crate 划分 / §7 第 6 条红线 / §8 Phase 4 / §10 结论里的「可选」措辞按现状改准（§4.3 的「内核只依赖 `Plugin`，动态后端在 `cordis-wasm`」），§12 契约版本指针同步到 v1.16）
+> v0.3 · 2026-12-18（**目标收回到 cordis-v4**；§4 / §4.1 / §6 / §12 按 M1 落地的 crate 切分改准——执行器在 `cordis-runtime`，`cordis-core` 不依赖 tokio）
 > 目标：用 Rust 重写 deepseek-harness 所用的 **Cordis V4**（`vendor/cordis` + `vendor/loader` + 自带插件 include / group / timer / hmr / logger-console）的全部核心能力，不追求逐行一比一翻译。
 > v0.2 变更：删去 dsh 产品层的目标与落地项（agent / session / preset / Host Ports / 引擎协议 facade / dsh 集成），见 [roadmap.md](roadmap.md) v0.3 §0 / §8 与 D14。
 
@@ -74,7 +75,7 @@ deepseek-harness 的框架层是 vendored 的 Cordis V4（TypeScript / Node）�
 │                    cordis-runtime                    │
 │      单线程执行器：tokio current_thread + LocalSet      │
 ├───────────────────────┬──────────────────────────────┤
-│  Tier 1 原生插件       │  Tier 2 动态插件（可选）       │
+│  Tier 1 原生插件       │  Tier 2 动态插件（M4，cordis-wasm） │
 │  进程内 Rust crate     │  wasm component / cdylib      │
 │  Rc<dyn Any> 对象服务  │  句柄表 / WIT resources       │
 └───────────────────────┴──────────────────────────────┘
@@ -99,9 +100,9 @@ deepseek-harness 的框架层是 vendored 的 Cordis V4（TypeScript / Node）�
 - loader / timer / logger / hmr 等内置插件全部属于这一级。
 - 提供 derive 宏（Config、Plugin）优化 DX，不追求「零宏」。
 
-### 4.3 Tier 2：动态插件（可选边界）
+### 4.3 Tier 2：动态插件（里程碑 M4，已落）
 
-用 `PluginLoader` trait 抽象，内核不感知具体后端。
+**内核只依赖 `Plugin`**（插件身份与四阶段），动态后端在 `cordis-wasm`：内核不感知具体后端，「移除动态后端后内核仍可编译运行」由 AC-09 判（`scripts/check-ac09-kernel-zero-specialization.sh`）。下面两条候选路径里，Wasm Component 已落成 M4（`cordis-wasm` + `guest/cordis-plugin-sdk`），cdylib 仍是候选。
 
 **A. Wasm Component Model（默认推荐）**
 
@@ -144,8 +145,8 @@ cordis-core-macros  `Config` derive（M2 只此一个宏），由 cordis-core �
 cordis-loader   Plan、Entry 树、Group/Include、Patch、Resolver、热重读；YAML 方言与源码位置、patch 组合导出、注入的 FileStore / PluginResolver
 cordis-runtime  单线程执行器（tokio current_thread + LocalSet）、Runtime/RuntimeHandle、Logger sink 接线与阈值、StdFileStore（唯一碰 std::fs 的库位置）
 cordis-sdk      插件作者 API 包（**M3**；M2 的 Config derive 暂落 cordis-core-macros，插件作者 API 到 M3 才出现）
-cordis-wasm     可选：WIT 接口 + wasmtime 宿主 + guest SDK
-cordis-cdylib   可选：受信任动态库（句柄 ABI）
+cordis-wasm     M4 已落：WIT 接口（`wit/cordis-plugin.wit`）+ wasmtime 宿主 + guest SDK（`guest/cordis-plugin-sdk`，独立 workspace）+ wasm32-wasip2 组件
+cordis-cdylib   候选（未落）：受信任动态库（句柄 ABI）
 plugins/        group, include, timer, logger-console, hmr
 ```
 
@@ -156,7 +157,7 @@ plugins/        group, include, timer, logger-console, hmr
 3. **配置两段式**：`raw config →（inject 就绪后）校验后的配置`；volatile 字段单独提交并发射 `loader/volatile-update`，不触发重挂载。不做配置表达式（D9）。
 4. **Patch 语义**：按顺序应用；`insert` 的条目立刻建索引，允许同一 patch 列表后续项覆盖；不匹配的 patch 告警跳过。
 5. **性能不做成目标函数**：不为绕过类型系统的「快」牺牲对象能力与可预测性。
-6. **动态后端隔离**：内核只依赖 `PluginLoader` trait，Tier 2 实现可在后续阶段替换或删除。
+6. **动态后端隔离**：内核只依赖 `Plugin`（动态后端在 `cordis-wasm`），Tier 2 可以整体替换或删除；判据是 AC-09（移掉 `cordis-wasm` 后 `cordis-core` / `cordis-loader` 的构建与既有测试仍绿）。
 
 ## 8. 落地顺序
 
@@ -166,10 +167,10 @@ plugins/        group, include, timer, logger-console, hmr
 | Phase 1 | 内核：Context / Service / Event / Fiber / Effect + 单线程 runtime | 移植 dsh 生命周期与 effect 测试，全绿 |
 | Phase 2 | 配置 + Loader：schema、惰性求值、volatile、entry 树 / patch / include（无表达式） | loader 行为测试与 dsh 关键用例一致 |
 | Phase 3 | 核心插件 + HMR + CLI（含 `--dump-config` 等价物） | 一份真实 profile 可启动、可热重读 |
-| Phase 4（可选） | 动态后端：先 WIT/wasm spike，验证真实插件；cdylib 按需 | 动态插件加载、卸载、配置更新通过（触发条件见 roadmap §6） |
+| Phase 4（已落：M4） | 动态后端：Wasm Component（`cordis-wasm` + guest SDK）—— 加载 / 卸载 / 服务 / 事件 / 清理 / 热换回滚；cdylib 仍是候选 | 动态插件加载、卸载、配置更新通过；内核零特化（AC-09）；W 账本缺项 0（`scripts/check-wasm-parity-items.sh`）；判据见 roadmap §6 / §11 |
 | ~~Phase 5~~ | ~~dsh 集成 spike：preset / agent 模型接入~~ | **移出目标**（dsh 产品层） |
 
-**Kill criteria**：Phase 4 之前不为动态加载写任何内核代码；若始终没有第三方插件需求，保持纯静态版，总成本最低。
+**Kill criteria**：M4 的 Kill criteria 按方案 v1.1 §11.3 的 K-1 / K-2 / K-3 判（契约表达力 / 资源开销 / 内核污染）；回退是关 feature 或去掉 `cordis-wasm`，内核与既有成员不受影响（AC-09 守）。
 
 ## 9. 风险与开放问题
 
@@ -184,7 +185,7 @@ plugins/        group, include, timer, logger-console, hmr
 
 用 Rust 重写 Cordis V4 的核心能力可行。正确姿势：
 
-> **单线程逻辑内核（对齐 JS 的确定性语义）+ 类型化进程内插件（对齐 JS 的对象语义）+ 可选 wasm 动态边界（对齐 Node 的动态 import 能力）。**
+> **单线程逻辑内核（对齐 JS 的确定性语义）+ 类型化进程内插件（对齐 JS 的对象语义）+ wasm 动态边界（M4：对齐 Node 的动态 import 能力）。**
 
 不翻译 Proxy、GC、`this` 绑定、模块缓存等实现细节；也不让 JSON / `.so` 成为主干。
 
@@ -207,4 +208,4 @@ plugins/        group, include, timer, logger-console, hmr
 - **只交付内核层**：Context / Service / Event / Fiber / Effect / Plugin + loader。内核 headless、不含 UI、不含协议、不含数据库。
 - **日志走门面**（`ctx.logger`），宿主自己装输出；内核不依赖具体日志后端。
 - 原 v0.1 的「外壳 - 协议 - 内核」三层与 Host Ports（LLM / Storage / Workspace / ToolExecutor / ApprovalPolicy / Secrets / Telemetry）、引擎协议、C ABI 属**产品层设想，已后置**（不属本项目目标，见 [roadmap.md](roadmap.md) §8 与 D14）；背景留在 [embedding-compatibility.md](embedding-compatibility.md)（标注后置）。
-- 内核库对外的最小接口见 [embedding-contract.md](embedding-contract.md) v1.4（只含内核库 API；M1 的实现形态已对齐）。
+- 内核库对外的最小接口见 [embedding-contract.md](embedding-contract.md) v1.16（只含内核库 API；M4 的加性面收口到 API-50）。

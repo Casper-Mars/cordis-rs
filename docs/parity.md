@@ -84,7 +84,7 @@
 | L7 | patch 应用与「边插边索引」 | 必须 | 配置热更新 | M2 |
 | L8 | YAML 方言与源码位置 | 可改形态 | — | M2 |
 | L9 | 配置表达式求值与求值位置（!!js） | 不要 | — | — |
-| L10 | 模块解析与项目 scope | 可改形态 | — | M2（静态）/ M4（动态） |
+| L10 | 模块解析与项目 scope | 可改形态 | — | M2（静态）/ M4（动态，已落：`WasmResolver` + `WasmPluginFactory`） |
 | L11 | Loader 事件与自 dispose 判定 | 必须 | 生命周期 / 配置热更新 | M2 |
 | L12 | commit 回写与 schema simplify | 必须 | 配置热更新 | M2 |
 | L13 | --dump-config 组合等价物 | 必须 | — | M3（已落） |
@@ -107,7 +107,7 @@
 | X1 | Node 模块缓存身份（P9） | 不适用 | — | — |
 | X2 | Web 外壳的内建模块默认导入（P12） | 不适用 | — | — |
 | X3 | 构建与发布形态（B1–B7） | 不适用 | — | — |
-| X4 | 插件显示元数据（B8） | 可改形态 | — | M5 |
+| X4 | 插件显示元数据（B8） | 可改形态 | — | 可选 B（未触发） |
 | X5 | HTTP / fetch-file 的本地补丁（P14–P18） | 不适用 | — | — |
 | X6 | HMR 的 YAML locale 导入移除（P1） | 不适用 | — | — |
 
@@ -349,7 +349,7 @@
 - **测试**：scripts/cordis-loader-resolve.spec.ts 5 条
 - **处置**：可改形态——Node 解析器加生成 helper 文件换成 Rust 的 PluginResolver（静态注册加可选动态后端）；保留「按项目 scope 缓存解析、找不到报在 name 位置」。
 - **边界**：cordis: 内置名是数据契约（profile 里就写 cordis:include）；loader.internal 依赖 --expose-internals，见 §7。**差异注记（2026-12-18）**：Rust 实现的 `Builtins` 键是完整 specifier（`cordis:group` / `cordis:include`），不是 `name[7..]` 的 suffix（以 `docs/embedding-contract.md` API-22 为准；理由：内置名是数据契约，profile 里就写完整名字）；相对路径只做词法归一，不钳制越出项目根的路径（包含性检查归宿主解析器）。
-- **基线 / 里程碑**：— / M2（静态）/ M4（动态）
+- **基线 / 里程碑**：— / M2（静态）/ M4（动态，已落：`WasmResolver` + `WasmPluginFactory`）
 
 #### L11 · Loader 事件与自 dispose 判定
 
@@ -468,9 +468,9 @@
 - **dsh 行为**：timer/locale/{en,zh}.json 提供插件在 Settings 插件清单里的中英标题与描述，timer/package.json 导出并发布这两个 locale 资源。
 - **来源**：`vendor/timer/locale/en.json`、`vendor/timer/locale/zh.json`、`vendor/README.md#B8`
 - **测试**：无
-- **处置**：可改形态——做成插件 manifest 的 title / description（带 i18n 字段），随 M5 manifest 规范一起定；内核不感知文案。
+- **处置**：可改形态——做成插件 manifest 的 title / description（带 i18n 字段），随插件分发链路（可选 B）的 manifest 规范一起定；内核不感知文案。
 - **边界**：—
-- **基线 / 里程碑**：— / M5
+- **基线 / 里程碑**：— / 可选 B（未触发）
 
 #### X5 · HTTP / fetch-file 的本地补丁（P14–P18）
 
@@ -555,8 +555,8 @@
 **O2 已决（2026-12-17，人签认）**：preset 留在 loader / profile 层，内核不感知 agent / preset（wiki/decisions.md D10）。它不在七个包的账本内（属 dsh 层，见 §7 第 7 条），落地在 M6。
 
 
-**O3 / O4 不是 M0 的待决项**：动态插件与市场按 roadmap 的 M4 / M5 门槛走（触发条件是「确认需要运行期装插件 / 插件市场」时再做，见 docs/roadmap.md 的 M4/M5）；宿主语言 / 插件格式已定 Rust（D12，仓库名就是 cordis-rs）。本页只给事实与影响面，不给结论。
-wiki/decisions.md 的 D9–D13 已全部由人签认（2026-12-17）：D9 不做配置表达式、D10 preset 留在 loader / profile 层、D11 按 roadmap M4/M5 的门槛（不另立决策）、D12 宿主语言就是 Rust、D13 暂时不做 dsh Web UI 协议兼容层。本页已按它们收敛。
+**O3 / O4 不是 M0 的待决项**：动态插件（O3）已随 D18 升为里程碑 **M4** 并在 2026-12-23 完成（`crates/cordis-wasm`，判据见 `docs/roadmap.md` §6）；插件市场（O4）仍不是里程碑 —— 是 `docs/roadmap.md` §7 的**可选 B**（触发条件未满足：确认需要插件市场）。宿主语言 / 插件格式已定 Rust（D12，仓库名就是 cordis-rs）。本页只给事实与影响面，不给结论。
+wiki/decisions.md 的 D9–D13 已全部由人签认（2026-12-17）：D9 不做配置表达式、D10 preset 留在 loader / profile 层、D11 按 roadmap 走（动态插件运行时 = M4，已升为里程碑；分发链路 = 可选 B，不是里程碑；不另立决策）、D12 宿主语言就是 Rust、D13 暂时不做 dsh Web UI 协议兼容层。本页已按它们收敛。
 
 ## 7. 缺口与未覆盖范围
 
@@ -795,4 +795,4 @@ git -C /tmp/dsh rev-parse HEAD
 
 **共享用例集（AC-11 的那「同一组」）就是 W-01–W-14 的 14 条行为**，其中 W-01 / W-04 / W-05 / W-06 / W-10 / W-11 六条是「原生形态 + 动态形态」成对跑的；两条原生用例与两条 guest 用例的断言逐条比对，一致才算通过。**共享集是否包含同实例重入（W-08）的嵌套断言由 U-M4-04 定（已按默认结案：不含，差异记账本）；W-15–W-17 是 v1.1 新增的 Wasm 专属行，不进「原生/动态成对跑」的共享集**——它们是 dsh 与 Wasm 的固有差别，不是实现差异。
 
-**缺项门禁**：`bash scripts/check-wasm-parity-items.sh` 从本节抽 17 行的判定列编号（W-M4-xx），与 `crates/` 下的 `#[test]` 具名函数做差集；本卡落库时树里还没有 `cordis-wasm`，跑出来是「缺项 17」（预期红），由 T10 补齐 W-M4 用例后判「缺项 0」（接 CI 也归 T10；本卡不接 CI）。
+**缺项门禁**：`bash scripts/check-wasm-parity-items.sh` 从本节抽 17 行的判定列编号（W-M4-xx），与 `crates/` 下的 `#[test]` 具名函数做差集；W-01–W-17 十七行**全部有具名用例（缺项 0）**，门禁已接进 CI 的 `lint` job 与 `make check-wasm-parity`（2026-12-23，T10 补齐 `w_m4_11_` 之后判绿）。W-M4-11 的 14 条原生 / 动态对拍用例在 `crates/cordis-wasm/tests/parity.rs`（W-01–W-14 各一条：W-01 / W-04 / W-05 / W-06 / W-10 / W-11 六条成对跑，W-07 / W-08 / W-09 / W-12 按账本登记断形态替换，W-02 / W-03 / W-13 / W-14 同为「同」行逐条比对）。
