@@ -1,0 +1,20 @@
+// cordis:plugin-dyn@0.1.0 —— M4 / T6 的示例动态服务接口包（宿主绑定表里没有它）。
+//
+// 这个包由「定义包」guest/dyn_definition 发布（它的 build.rs 带这份包正文，不 import / export 服务
+// 接口）；实现包 guest/dyn_provider export `counter`、消费包 guest/dyn_consumer import 它
+// （W-M4-13 / W-15），guest/dyn_alpha export `alpha`（W-17 的重入链）。
+//
+// 约定（D-M4-12 / D-M4-25）：服务函数统一 `result<_, string>`、不含 resource —— 动态桥加载前会查。
+package cordis:plugin-dyn@0.1.0;
+
+interface counter {
+  /// 累计加 steps（返回新的累计值），并记一次调用计数。
+  bump: func(steps: u32) -> result<u32, string>;
+  /// 已经 bump 过几次（调用计数，供断言）。
+  calls: func() -> result<u32, string>;
+}
+
+interface alpha {
+  /// 调一次 counter（另一个动态服务）再返回；W-17 用它在 alpha 自己的调用栈里触发一次重入。
+  ping: func() -> result<string, string>;
+}

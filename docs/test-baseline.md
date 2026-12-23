@@ -967,6 +967,75 @@ timer_guest 106552 B；hello / fail_configure / early_dispose 因 SDK 改版同�
 | minor 6 `register_services` 失败后果 | `crates/cordis-wasm/src/adapter.rs` 的 `register_services` 文档注释 + §4.13.2 第 9 条 | 写明 `start` 副作用已跑、`wasm:stop` 未登记所以 guest `stop` 不跑（回滚跑 `wasm:instance` 与已登记的 guest 清理） |
 | minor 7 build 单测位置 | `guest/cordis-plugin-sdk/src/build.rs` 的 `mod tests` 顶部注释 | 写明 8 条 build 单测靠 `pub mod build` 才真会跑；挪成 crate 根 `build.rs` 会变空账 |
 
+### 4.14 M4 / T6 的 Rust 落点（动态服务桥；W-M4-13 与 W-15 / W-16 / W-17）
+
+**范围**：宿主**不认识**的服务接口走方案 §8.2 的第二条路径（动态桥）：组件 export 的接口不在宿主绑定表 →
+`ctx.provide_named(接口全名, WasmService 句柄)`；组件 import 的接口不在表里 → 激活期拿两边组件自带的类型做
+**结构比对**（不一致 `wasm.interface_mismatch`，消息给接口全名与两边类型摘要）→ 一致就为 import 的每个函数建
+`LinkerInstance::func_new` 转发、`Func::call(&[Val])` 把 `Val` 转给提供方的 export；provider trap 在桥接层
+接住 → consumer 那次调用得到 `err`（消息带提供方名、不级联）；同步回调链 A→B→A 返回 `err`；动态接口统一
+`result<_, string>`（含 resource / 返回不是 result → 加载前 `wasm.interface_unsupported`）；
+`WasmConfig.dynamic_services` 默认开、关掉退回「宿主认识所有服务接口」。`WasmService::call` 在进 guest **之前**
+按提供方 export 的函数签名校 `Val` 形状（错形状回 `Err`、不落 `Failed`、不投毒 `Store`）。`cordis-core` /
+`cordis-loader` / 五个插件包的可观察面与既有断言一字未改；`docs/parity.md` 只动 W-15–W-17 三行的判定列
+（补「已落」标记）。**评审 minor 1 / 2 / 9 的行为修正**见本节与 §4.14.1 第 3、4、6 条。
+
+- 实现落点：`crates/cordis-wasm/src/dynamic.rs`（新：`WasmService` / `interface_functions` /
+  `validate_params` / `validate_val` / `describe_val`（进 guest 前的 `Val` 形状校验，评审 minor 1）/
+  `compare_interface_types` / `summarize_interface` / `describe_type` / `write_error_result`）、
+  `src/adapter.rs`（`bind_service_imports` 的两条路径 + 句柄接口名核对（评审 minor 9）、
+  `bind_dynamic_import_functions`（`func_new`）、`register_services` 的 `provide_named`、
+  `InstanceSlot::call_dynamic` / `mark_failed` / `SlotPhase::Failed`（`Failed` 单独一档错误文案，评审
+  minor 2）、`check_unbound_imports` 的 `dynamic_services`）、`src/engine.rs`（`HostState::dynamic_service`）、
+  `src/lib.rs`（`WasmService` 与 `Val` 加性导出）。**没有新依赖**（根 `Cargo.toml` / `Cargo.lock` 一字未改；
+  wasmtime 仍是 T3 的 `=52.0.0` + 同一 feature 表）。
+- guest 夹具（`guest/` 独立 workspace，全部只依赖 `cordis-plugin-sdk`）：`dyn_definition`（定义包 A：只带
+  `guest/wit/dynamic.wit` 的包正文）、`dyn_provider`（实现包 B：export `counter`；配置 `{"trap":true}` 时
+  `bump` trap）、`dyn_consumer`（消费包 C：import `counter`，`start` 调 `bump(1)` / `bump(2)` / `calls()`，
+  结果（ok / err）写日志、不因 err 失败）、`dyn_provider_alt` / `dyn_consumer_alt`（用
+  `guest/wit/dynamic-changed.wit` 改了签名：`bump` 参数 `u32` → `u64`）、`dyn_alpha`（W-17 的 A：export
+  `alpha` / import `counter`）、`dyn_value_provider` / `dyn_value_consumer`（评审 minor 6 的**复合 `Val`** 夹具：
+  `guest/wit/dynamic-value.wit` 的 `shapes` 接口——`sum`（`list<point>` → `record point`）与 `describe`
+  （`list<point>` + `variant mark` + `option<string>` → `tuple<u32, string>`））。fixture 落
+  `crates/cordis-wasm/tests/fixtures/{dyn-definition,dyn-provider,dyn-consumer,dyn-provider-alt,dyn-consumer-alt,dyn-alpha,dyn-value-provider,dyn-value-consumer}/`；
+  `scripts/build-guest-fixtures.sh` 同步（新增 8 个目录的拷贝）。**可复现**：容器内 `CARGO_TARGET_DIR=/target/guest
+  CARGO_INCREMENTAL=0 bash scripts/build-guest-fixtures.sh` 连跑两遍，14 份 `.wasm` 的 sha256 全同（14/14）。
+- 命令与结果（2026-12-22，容器 `dsh-cordis-rs-dev`，`CARGO_TARGET_DIR=/target`、`CARGO_INCREMENTAL=0`）：
+  - `cargo test -p cordis-wasm` exit 0：36 单测 + 11 `tests/adapter.rs` + 7 `tests/host.rs` + 15
+    `tests/resolver.rs` + 7 `tests/services.rs` + 3 `tests/timers.rs` + **11** `tests/dynamic.rs` + 2 doctest
+    = **92** 条全过；
+  - `cargo test --workspace` exit 0；`cd guest && cargo test -p cordis-plugin-sdk` exit 0（9 条）；
+  - `bash scripts/check-deps.sh` exit 0（PASS 15 / FAIL 0；没有新依赖）；
+  - `bash scripts/check-parity-items.sh` exit 0（40 条编号 / 38 条有具名用例 / 2 条豁免 / 缺项 0）；
+  - `bash scripts/check-wasm-parity-items.sh`：**本卡前「缺项 14」→ 本卡后「缺项 11」**（PASS W-15 →
+    `w_m4_13_*`、PASS W-16 → `w_16_*`、PASS W-17 → `w_17_*`；W-04 / W-05 仍缺 T10 的 `w_m4_11_` /
+    `w_m4_07_` 共享集用例，故整个门禁仍红 —— 符合 T6 的预期，缺项 0 归 T10）；
+  - `cargo fmt --all -- --check` exit 0；`cargo clippy --workspace --all-targets -- -D warnings` exit 0；
+    `cargo doc --workspace --no-deps` exit 0。
+
+| 判定项（卡片 AC） | 用例 / 落点 | 判据 |
+| --- | --- | --- |
+| AC1 动态桥端到端（W-M4-13 / W-15） | `w_m4_13_dynamic_bridge_connects_plugin_defined_interface_without_host_binding`、`w_m4_13_dynamic_service_dependencies_converge_on_provider_unload`、`w_m4_13_dynamic_import_provided_by_a_non_handle_value_is_mismatch`（`crates/cordis-wasm/tests/dynamic.rs`） | 宿主绑定表**空**（`Contract::service_bindings().count() == 0`、`service_binding(COUNTER) == None`）；A（`dyn-definition`）定义接口包并 `Active`；B（`dyn-provider`）export 的 `counter` 不在表里 → `ctx.provide_named(接口全名, WasmService)` 登记（内核里 `root.service(COUNTER)` 能 downcast 到 `WasmService`、`plugin() == "dyn-provider"`）；C（`dyn-consumer`）import 的接口不在表里 → 激活期类型比对通过 → `func_new` 转发：日志 `consumer bump1=ok 1` / `bump2=ok 3` / `calls=ok 2`（返回值与调用计数）、提供方 `bump #1 steps=1 total=1` / `#2 steps=2 total=3` / `calls -> 2`；宿主直接拿动态句柄按 `Val` 再调 `bump(1)` → 累计 4；同名再 provide 撞 `lifecycle.service_conflict`（消息含接口全名）且第一个提供方不受影响；依赖面：C 先装 → `Pending`（`inject().names() == [接口全名]`）、B 就绪自动激活、卸 B → 收敛回 `Pending` + 服务退表、重搭 B → 重激活（新实例计数归零）。绑定日志 `iface=… provider=dyn-provider consumer=dyn-consumer ok=true` 一条。值不是动态句柄（`provide_named` 塞 `u32`）→ 激活期反向 downcast 失败 `wasm.interface_mismatch` |
+| AC2 类型比对（W-15） | `w_m4_13_dynamic_interface_type_mismatch_is_wasm_interface_mismatch_and_old_instances_stay`、`w_m4_13_changed_provider_signature_breaks_the_unmodified_consumer` | 用改了签名的接口包（`bump` 参数 `u32` → `u64`）编出的 C′ 对上一个没改的 B → C′ 装不上、`fiber.error().code == wasm.interface_mismatch`、消息含接口全名 + 提供方插件名 + 两边类型摘要（`func(steps: u32) -> result<u32, string>` 与 `func(steps: u64) -> result<u32, string>`）+ 失配说明；**旧实例不动**：B 与 C 仍 `Active`、B 的 `bump #` 日志条数不变、C′ 的 `phase start` 没打、旧实例再调 `bump(1)` → 4；反向（换改了签名的提供方 B′：`dyn-provider-alt`，`bump(u64)`）：原消费方 C（`bump(u32)`）同样 `wasm.interface_mismatch`，B′ 自己仍 `Active` |
+| AC3 不可表达边界（W-16 + W-17） | `w_16_dynamic_service_interface_violations_are_unsupported_before_load`、`w_17_synchronous_callback_chain_a_b_a_returns_err_and_does_not_cascade` | W-16：含 `(type (sub resource))` 的接口与返回不是 `result<_, string>`（`(result u32)`）的接口，宿主绑定表为空时在 **`resolver.load`（加载前）** 就拒成 `wasm.interface_unsupported`，消息含接口全名与触发点（`scheduled` / `greet`），`host.registry().count() == 0`（没 spawn 任何实例）；W-17：宿主调 A（`dyn-alpha`）的 `ping` → 动态桥进 B（`dyn-provider`）的 `bump` → B 的日志回调（测试 sink）同步再调 A 的 `ping`（A→B→A）→ 内层拿到 `Err(String)`（含 `reentrant`、`dyn-alpha`、接口全名、`ping`）、外层照常返回 `alpha ping total=1`；A / B 仍 `Active`、账本 `traps == 0`（重入是拒绝不是 trap）、提供方的 `bump #1` 照常跑完、A 的 `alpha ping done` 一条；再调一次照常成功（累计 2，不投毒、不级联） |
+| AC4 provider 陷阱隔离 | `w_m4_13_dynamic_provider_trap_becomes_err_and_provider_fails_in_the_ledger` | B 配 `{"trap": true}` 在 `bump` 里 panic → C 那次调用拿到 `err`（日志 `consumer bump1=err wasm.trap: plugin `dyn-provider` at `bump`: …`，含提供方名与 `wasm.trap`）、之后两次调用仍是 `err`（`bump2=err` / `calls=err` 含 `dyn-provider` 与 `failed earlier`、三次都无 `=ok`）、B 的**实例账本**落 `InstancePhase::Failed`（`error.code == wasm.trap`、`traps == 1`、一条 `name=dyn-provider instance=… code=wasm.trap call=bump message=…` 故障日志，只此一条）、C 仍 `Active`（账本与 fiber 都是）；宿主再调动态句柄仍是 `err`failed earlier``、`traps` 不涨（不级联、不重复 trap）。**提供方 fiber 保持 `Active`**（沿用 §4.13.2 第 8 条：fiber 级 `Failed` 走 §8.5 的 `restart` + `apply`，归 T8；见 §4.14.1 第 3 条） |
+| AC5 回退开关 | `w_m4_13_dynamic_services_off_falls_back_to_host_knows_all_service_interfaces` | `WasmConfig::default().dynamic_services == true`（默认值不改）；`dynamic_services: false` 时同一批插件装不上：C 在**加载前**（`validate` ⑤）拒 `wasm.interface_missing`（消息含接口全名与 `dynamic_services`）；B 的 `resolve` 能过（只查 import）、激活期登记服务时拒 `wasm.interface_missing`（同样带接口全名与 `dynamic_services`），且 `root.service(COUNTER)` 为 `None`（不留半条登记）。用默认开关跑这套插件的 `w_m4_13_*` 在关掉时按预期红（这就是开关的作用） |
+| AC6 文档同批与账本 | 本节；`docs/embedding-contract.md` §2.15（API-47）与 §0 / §6；`docs/parity.md` 的 W-15–W-17 | W-M4-13 与 W-15 / W-16 / W-17 的用例落点在本节；`embedding-contract` 追加 `dynamic_services` 与动态桥一行（API-47；旧 API-35 行的 `dynamic_services` 句只挂指针）；`parity.md` 只动 W-15–W-17 三行的判定列（补「已落」）；`bash scripts/check-wasm-parity-items.sh` 缺项 **14 → 11**（W-15 / W-16 / W-17 三行被满足）；用例名只落 `w_m4_13_` / `w_16_` / `w_17_` |
+| 评审补充（minor 1 / 6） | `w_m4_13_dynamic_handle_wrong_val_shape_is_err_without_failing_provider`、`w_m4_13_dynamic_bridge_carries_composite_values`（`crates/cordis-wasm/tests/dynamic.rs`） | **minor 1**：宿主传错 `Val` 形状（`bump` 参数给 `Val::String`）→ 进 guest **之前**按提供方 export 的签名校掉、这次调用 `Err`（消息含 `dyn-provider` 与「期望 `u32`、实得 string」），提供方账本仍 `Active`、`traps == 0`、不打 `call=bump` 故障日志、之后正确的 `bump(2)` 照常调通（`bump #1 steps=2 total=2`）。改前会红：`call_dynamic` 按 `error.code == wasm.trap` 判 `mark_failed`，账本变 `Failed` / `traps == 1` / 再调回 `failed earlier`（且那次 `Func::call` 把提供方 `Store` 置毒）。**minor 6**：`dyn-value-provider` + `dyn-value-consumer` 过 `shapes` 接口——消费方日志 `value sum=ok (4, 6)` / `value describe=ok 10 l:text(t)` / `value describe2=ok 10 none:number(7)`，提供方入参日志 `sum -> (4, 6)` / `describe -> (10, l:text(t))` / `describe -> (10, none:number(7))`（record / list / option / variant / tuple 都过桥） |
+| AC7 回归与门禁 | `cargo test --workspace`、`cargo test -p cordis-wasm`、`cd guest && cargo test -p cordis-plugin-sdk`、`bash scripts/check-deps.sh`、`bash scripts/check-parity-items.sh`、`cargo fmt --check` / `clippy` / `doc` | 退出码全 0（`check-deps.sh` PASS 15 / FAIL 0；`check-parity-items.sh` 缺项 0）；既有断言只改 §4.14.1 第 1 条登记的那一条 T5 边界用例（开关显式关掉，断言性质不变），其余一字未改 |
+
+#### 4.14.1 口径变更与实现口径（T6 落地时定的，请 Leader / CTO 确认）
+
+1. **T5 的边界用例 `unknown_service_export_and_import_are_rejected_as_interface_missing` 改成「`dynamic_services = false`」口径**（`crates/cordis-wasm/tests/services.rs`）：T5 写它时用默认开关（`true`）并断言「表里没有的服务接口一律拒」；T6 的动态桥正好把默认口径改成「表里没有就走动态桥」（AC1 要求），所以这条改成显式关掉开关（`Harness::without_bindings_and_dynamic_off`）验回退行为：export 仍在激活期登记服务时拒 `wasm.interface_missing`、import 仍在加载前拒 `wasm.interface_missing`，消息由「指向 T6」改为「带接口全名与 `dynamic_services`」。断言的性质不变；**这是本卡唯一改动的既有用例**（其余既有断言一字未改）。
+2. **结构比对按 component-model 的实例子类型口径**（`dynamic.rs` 的 `compare_interface_types`）：组件类型里 consumer 的 import 接口只列**它真用到的函数**（wit-bindgen 把没调用的函数裁掉；例如 W-17 的 `dyn-alpha` 只 import `counter::bump` 一条），provider 的 export 接口是完整实现。所以比对规则是：consumer **要求的**每个导出必须在 provider 里且函数签名（参数类型按序 / 返回类型按序）与类型导出结构一致；**provider 多出来的导出不算失配**（consumer 没要求它）。参数名不比（canonical ABI 只认类型）。**命名类型按名对齐（评审 minor 5）**：consumer 导出的 `type X = …` 必须在 provider 的 export 里**同名**存在再比结构（`Type` 的结构等值），名字不同 / 缺一个都算失配。consumer 要求的缺一个 / 签名不对 → `wasm.interface_mismatch`（消息给接口全名 + 两边类型摘要 + 一句失配说明）。
+3. **provider trap 的 `Failed` 落在实例账本、fiber 保持 `Active`**：一次动态服务调用里提供方**自己出错**（`Func::call` 回来的 trap / 进 guest 失败 / limiter 拒绝；评审 minor 1 的宿主错 `Val` 形状在 `WasmService::call` 进 guest 之前就校掉了，见第 8 条）→ `InstanceSlot::mark_failed` 把槽置 `SlotPhase::Failed`、账本 `registry.fail`（`InstancePhase::Failed`、`error` = 那个 `wasm.trap`）、`record_trap`（`traps += 1`）、打一条 §10.2 的故障日志（`name=… instance=… code=… call=… message=…`），之后这个实例的动态调用一律走 `SlotPhase::Failed` 回 `err("… failed earlier …")`（不重复 trap、不级联）。**提供方 fiber 不转 `Failed`**（沿用 T5 §4.13.2 第 8 条的现状口径：fiber 级失败走 §8.5 的 `restart` + `apply` 返回错，归 T8）——这也是 AC4 的「consumer 仍 `Active`」能成立的前提（提供方 fiber 真下线会触发依赖方收敛回 `Pending`）。这一条请在 T8 接 §8.5 时一起收：fault 位粘住、`restart` 后仍 `Failed`。
+4. **W-17 的 A→B→A 触发形状**：两个 guest 互相 import 会在内核 `inject` 上成环（两边都等对方先提供、都停在 `Pending`），所以 W-17 的用例用**宿主日志回调**当同步回调面：宿主调 A（`dyn-alpha`）的 `ping` → 动态桥进 B（`dyn-provider`）的 `bump` → B 的日志经测试 sink 同步再调 A 的 `ping` → 被 `InstanceSlot` 的槽借用检查（`Store` 还在外层调用里）挡成 `wasm.stopped` + 消息写 `reentrant`（带 A 的插件名与接口 / 函数），不级联（A / B 仍 `Active`、账本 `traps == 0`）。**实际拦截点是 `InstanceSlot` 的槽借用检查（评审 minor 7）**：`reentrant` 在 wasmtime 自己的组件重入检查**之前**就挡下了（`Store` 借在外层调用里），不是 wasmtime 那一层；重入入口来自宿主日志 sink 同步再调 A，不是 B 的 wasm 栈亲自回叫 A。W-17 的「账本登记」= `docs/parity.md` §10 的 W-17 行（本卡补「已落」）。
+5. **新增的公开面（加性）**：`cordis_wasm::WasmService`（`plugin()` / `interface()` / `call(&self, func: &str, params: &[Val]) -> Result<Vec<Val>, String>`；动态句柄，不是给原生消费者 downcast 的）与 `cordis_wasm::Val`（wasmtime 组件模型值的再加性导出）；消费方激活期每次类型比对打一条 §10.2 的「动态服务绑定」日志 `iface=… provider=… consumer=… ok=true|false`（消费方 logger 门面）。
+6. **槽失败对同一实例的所有入口生效（评审 minor 2）**：`mark_failed` 置的是实例槽的 `SlotPhase::Failed`——`call_export`（类型化服务）/ `call_timer` 走 `call(false)`，在 `Failed` 下被挡回 `wasm.stopped`（`call()` 给 `Failed` 单独一档文案：`plugin …: the wasm instance failed earlier (…); entry into the guest is rejected`）；`call_run_effect` 是 `teardown = true` 仍放行。所以**同一个组件若同时 export 类型化接口与动态接口，一次动态 trap 会连带冻结它的类型化调用与定时器回调**——T6 的已知边界（不是只影响动态路径）；记给 T8 / T9 一并收。
+7. **运行期动态 trap 后被卸载的账本条目收口（评审 minor 4，记给 T8）**：`registry.fail` 已把条目置 `Failed`；之后 provider 被卸载时，`wasm:stop` / `wasm:instance` 的 `Stopping` / `Stopped` 转移被状态机 `can_transition` 拒、`if !failed` 又跳过 `Disposed` 的转移日志（§10.2 的「卸载」行也不打）——条目**永远停在 `Failed`**、`live_count` 一直计它。本卡不改状态机（`cordis-core` 不许动）；与第 3 条的 fiber 级失败一起由 T8 收（fault 位粘住、`restart` 后仍 `Failed`、账本收口与 `live_count` 口径）。
+8. **`Val` 形状在进 guest 之前校（评审 minor 1）**：`WasmService` 构造时从 export 类型摘出每个函数的参数签名（`FunctionSpec`），`WasmService::call` 先按签名递归校 `Val` 结构（基本类型 / list / map / record / tuple / variant / enum / option / result / flags / fixed-length list）：形状不对或函数名不存在 → 直接回 `Err`（消息写 `wasm.interface_mismatch` 之外的普通宿主错文案、带提供方插件名与期望/实得类型），**不调 `Func::call`**——wasmtime 对任何一次失败的 `Func::call` 会把那个 `Store` 置毒（之后再进是 `cannot enter component instance`），所以这一步是「不落 `Failed`、不涨 `traps`、不打故障日志、之后还能照常调」的前提。真进到 `Func::call` 之后回来的错（guest trap / wasi trap stub / limiter 拒绝 / 进 guest 失败）一律算提供方故障，走第 3 条。
+9. **句柄接口名核对（评审 minor 9）**：`bind_service_imports` 从 `ctx.service(接口全名)` downcast 出 `WasmService` 后先核 `service.interface() == name`（宿主把句柄登记到别的名字下时不能让句柄自带的接口类型去比）——不一致 → `wasm.interface_mismatch`，消息带两个接口全名与提供方插件名。
+
 ## 5. Schema / CLI / App-Boot 辅助基线（参考）
 
 - `scripts/test-invariants.spec.ts`：无效配置在延迟 invariant readiness 后 dispose；pending target 不等 companion readiness 就 dispose（M1/M2 可参考）。

@@ -3,6 +3,8 @@
 # 成员：cordis-plugin-sdk（四阶段 trait / Ctx / export_plugin! / build.rs 的 world 生成）与
 # 两个示例插件（hello = AC-12 的底本；fail_configure = 最小失败插件，W-03）。
 # M4 / T5 起再加三个：greeter_provider（服务 export）、greeter_consumer（服务 import）、timer_guest（定时器）。
+# M4 / T6 再加六个：dyn_definition（定义包 A）、dyn_provider（实现包 B）、dyn_consumer（消费包 C）、
+# dyn_provider_alt / dyn_consumer_alt（改了签名的类型比对对照）、dyn_alpha（W-17 重入链的 A）。
 [workspace]
 resolver = "2"
 members = [
@@ -14,6 +16,16 @@ members = [
     "greeter_provider",
     "greeter_consumer",
     "timer_guest",
+    # M4 / T6（§8.2 第二条路径 / W-15 / W-16 / W-17）：动态服务桥的 A / B / C 与类型比对对照。
+    "dyn_definition",
+    "dyn_provider",
+    "dyn_consumer",
+    "dyn_provider_alt",
+    "dyn_consumer_alt",
+    "dyn_alpha",
+    # M4 / T6 评审 minor 6：复合值（record / list / option / variant / tuple）的动态服务夹具。
+    "dyn_value_provider",
+    "dyn_value_consumer",
 ]
 
 # 产物进仓库的两个 fixture（crates/cordis-wasm/tests/fixtures/）之前先在这一档编：

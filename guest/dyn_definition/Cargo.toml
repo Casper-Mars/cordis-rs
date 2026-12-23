@@ -1,0 +1,15 @@
+[package]
+name = "dyn_definition"
+description = "M4 / T6 的动态服务定义包（A）：只发布 cordis:plugin-dyn@0.1.0 包正文，不 import / export 服务接口"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+cordis-plugin-sdk = { path = "../cordis-plugin-sdk" }
+
+[build-dependencies]
+cordis-plugin-sdk = { path = "../cordis-plugin-sdk" }

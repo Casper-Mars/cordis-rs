@@ -1,0 +1,10 @@
+# dyn_consumer_alt 的清单（AC2 的类型比对：拿改过签名的接口包编出来的消费方）。
+manifest: 1
+name: dyn-consumer-alt
+version: 0.1.0
+runtime: wasm-component
+api: ">=0.1.0 <0.2.0"
+entry: dyn_consumer_alt.wasm
+subscribe: []
+emit: []
+capabilities: [log]

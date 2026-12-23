@@ -24,6 +24,62 @@ dependencies = [
 ]
 
 [[package]]
+name = "dyn_alpha"
+version = "0.1.0"
+dependencies = [
+ "cordis-plugin-sdk",
+]
+
+[[package]]
+name = "dyn_consumer"
+version = "0.1.0"
+dependencies = [
+ "cordis-plugin-sdk",
+]
+
+[[package]]
+name = "dyn_consumer_alt"
+version = "0.1.0"
+dependencies = [
+ "cordis-plugin-sdk",
+]
+
+[[package]]
+name = "dyn_definition"
+version = "0.1.0"
+dependencies = [
+ "cordis-plugin-sdk",
+]
+
+[[package]]
+name = "dyn_provider"
+version = "0.1.0"
+dependencies = [
+ "cordis-plugin-sdk",
+]
+
+[[package]]
+name = "dyn_provider_alt"
+version = "0.1.0"
+dependencies = [
+ "cordis-plugin-sdk",
+]
+
+[[package]]
+name = "dyn_value_consumer"
+version = "0.1.0"
+dependencies = [
+ "cordis-plugin-sdk",
+]
+
+[[package]]
+name = "dyn_value_provider"
+version = "0.1.0"
+dependencies = [
+ "cordis-plugin-sdk",
+]
+
+[[package]]
 name = "early_dispose"
 version = "0.1.0"
 dependencies = [

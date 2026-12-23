@@ -1,0 +1,15 @@
+[package]
+name = "dyn_value_provider"
+description = "M4 / T6 的复合值动态服务实现包：export cordis:plugin-dyn/shapes@0.1.0（record / list / option / variant / tuple）"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+cordis-plugin-sdk = { path = "../cordis-plugin-sdk" }
+
+[build-dependencies]
+cordis-plugin-sdk = { path = "../cordis-plugin-sdk" }

@@ -42,16 +42,23 @@
 //!   未绑的宿主 import（本期就是 `events-in`）当场拒成 `wasm.interface_missing`；只有 `wasi:*` 走
 //!   `define_unknown_imports_as_traps` 的 trap stub（宿主一个都不授予：真调用即 `wasm.trap`）。
 //!
-//! ## 服务：类型化路径（§8.2 / T5）
+//! ## 服务：两条路径（§8.2 / T5 类型化 + T6 动态桥）
 //!
-//! - **提供**（`start` 成功后）：组件 export 的服务接口全名（`cordis:plugin/` 与 `wasi:` 之外的包限定
-//!   接口）逐个查宿主绑定表（`Contract::service_binding`）。表里有 → 造 `GuestCall`、调绑定表的
-//!   `provide`（`ctx.provide(ServiceKey::<Proxy>, proxy)`，同名冲突 = `lifecycle.service_conflict`）；
-//!   表里没有 → `wasm.interface_missing`（宿主不认识的服务接口由 T6 的动态桥接，本卡不做）。
-//! - **消费**（`apply` 建 `Linker` 时）：组件 import 的服务接口全名逐个查绑定表；表里有 → 从
-//!   `ctx.service(全名)` 取出内核里那个代理（`inject` 已经保证有提供方），反向 downcast 过绑定表的
-//!   `accepts` 后存进本实例的 `services` 表，再调绑定的 `bind_import` 把这个接口绑进 `Linker`
-//!   （`func_wrap` 转发到代理方法）；表里没有 → `wasm.interface_missing`（T6）。
+//! - **类型化路径**（接口在宿主绑定表里）：**提供**（`start` 成功后）组件 export 的服务接口全名逐个查
+//!   绑定表 → 造 `GuestCall`、调绑定的 `provide`（`ctx.provide(ServiceKey::<Proxy>, proxy)`，同名冲突 =
+//!   `lifecycle.service_conflict`）；**消费**（建 `Linker` 时）从 `ctx.service(全名)` 取出代理
+//!   （`inject` 已经保证有提供方）、过 `accepts` 反向 downcast 后存进本实例的 `services` 表，再调绑定
+//!   的 `bind_import` 把接口绑进 `Linker`（`func_wrap` 转发到代理方法）。
+//! - **动态桥**（接口**不在**绑定表里、`WasmConfig.dynamic_services = true`；§8.2 第二条路径 / D-M4-21 / 22 /
+//!   24 / 25 / 26 / 27）：**提供** → 造 [`crate::WasmService`] 句柄（提供方实例槽 + 接口的 export 类型），
+//!   `ctx.provide_named(接口全名, 句柄)` 登记（内核名 = 接口全名，含版本）；**消费** → `ctx.service(全名)` 取
+//!   出的值必须是那个动态句柄，**激活期结构比对**（consumer 的 import 类型 vs provider 的 export 类型）→
+//!   不一致 `wasm.interface_mismatch`（消息给接口全名与两边类型摘要）→ 一致就为 import 的每个函数建
+//!   `LinkerInstance::func_new` 转发函数，`Func::call(&[Val])` 把 `Val` 转给提供方的 export（细节在
+//!   [`crate::dynamic`]）。提供方 trap 在桥接层接住 → consumer 那次调用得到 `err`（消息带提供方名）、
+//!   提供方实例账本落 `Failed`、consumer 不级联；重入（A→B→A）返回 `err("… reentrant …")`。
+//!   `dynamic_services = false`（回退开关，D-M4-27）时两条边都退回「宿主认识所有服务接口」：
+//!   不认识的服务接口一律 `wasm.interface_missing`。
 //!
 //! ## 日志（§10.2 / API-38）
 //!
@@ -97,13 +104,18 @@ use cordis_core::{
     Context, CordisError, Disposer, ErrorCode, Inject, LocalBoxFuture, LogLevel, Logger, Plugin,
 };
 use serde_json::Value;
+use wasmtime::component::types::{ComponentFunc, ComponentItem};
 use wasmtime::component::{
-    Component, ComponentNamedList, Instance, Lift, Linker, Lower, Resource, ResourceType, TypedFunc,
+    Component, ComponentNamedList, Func, Instance, Lift, Linker, Lower, Resource, ResourceType,
+    TypedFunc, Val,
 };
-use wasmtime::{Store, StoreContextMut};
+use wasmtime::{Engine, Store, StoreContextMut};
 
 use crate::capability::{is_host_interface, Capability};
 use crate::contract::Contract;
+use crate::dynamic::{
+    compare_interface_types, downcast_service, summarize_interface, write_error_result, WasmService,
+};
 use crate::engine::{build_linker, build_store, reset_budgets, HostState};
 use crate::fault::{classify_error, fault_error};
 use crate::host::WasmHost;
@@ -214,7 +226,12 @@ impl WasmPlugin {
         let logger = ctx.logger(&format!("{}:{}", host.config().label, plugin));
 
         // 实例槽：Store / Instance 都在里面；adapter 经 Weak 指回来（环在卸载时解，见模块文档）。
-        let slot = Rc::new(InstanceSlot::new(plugin.clone(), logger.clone()));
+        let slot = Rc::new(InstanceSlot::new(
+            plugin.clone(),
+            logger.clone(),
+            registry.clone(),
+            id,
+        ));
         let adapter = Rc::new(AdapterCtx::new(
             ctx.clone(),
             logger.clone(),
@@ -304,20 +321,31 @@ impl WasmPlugin {
             })?;
         }
 
-        // ③ 预检未绑 import（只放行宿主绑了的 logs / timers / effects、绑定表认识的服务接口与 wasi:*），
-        //    再建每实例 Store + Linker（宿主 import + 类型化服务 import）。
-        check_unbound_imports(&self.component, host.engine(), plugin, &self.contract)?;
+        // ③ 预检未绑 import（只放行宿主绑了的 logs / timers / effects、绑定表认识的服务接口、
+        //    dynamic_services 开时的动态服务接口与 wasi:*），再建每实例 Store + Linker
+        //    （宿主 import + 类型化 / 动态服务 import）。
+        let dynamic_services = host.config().dynamic_services;
+        check_unbound_imports(
+            &self.component,
+            host.engine(),
+            plugin,
+            &self.contract,
+            dynamic_services,
+        )?;
         let mut store = build_store(host.engine(), &host.config().limits)?;
         store.data_mut().adapter = Some(Rc::clone(adapter));
         let mut linker = build_linker(host.engine());
         bind_host_imports(&mut linker)?;
         bind_service_imports(
             &mut linker,
+            &self.component,
+            host.engine(),
             &self.service_imports,
             &self.contract,
             ctx,
             adapter,
             plugin,
+            dynamic_services,
         )?;
         // 只给 `wasi:*` 兜 trap stub（上一步的预检保证走到这里时，未绑的非 `wasi:*` import 已经没有了）：
         // guest 按 wasm32-wasip2 编必然带 wasi import，宿主一个都不授 —— 真调用即 `wasm.trap`。
@@ -357,7 +385,16 @@ impl WasmPlugin {
         //    先停实例、再摘服务（依赖方收敛）、再跑 guest 清理，§8.4 第 2–5 步）→ 注册 wasm:stop
         //    （注册最晚 ⇒ LIFO 最先清）→ Active。
         slot.call_start()?;
-        register_services(ctx, slot, &self.service_exports, &self.contract, plugin)?;
+        register_services(
+            ctx,
+            slot,
+            &self.service_exports,
+            &self.contract,
+            plugin,
+            &self.component,
+            host.engine(),
+            dynamic_services,
+        )?;
         {
             let slot = Rc::clone(slot);
             let registry = registry.clone();
@@ -527,9 +564,10 @@ fn bound_host_interfaces() -> [&'static str; BOUND_HOST_INTERFACES.len()] {
 /// 这个方法给它们兜底。
 fn check_unbound_imports(
     component: &Component,
-    engine: &wasmtime::Engine,
+    engine: &Engine,
     plugin: &str,
     contract: &Contract,
+    dynamic_services: bool,
 ) -> Result<(), CordisError> {
     let bound = bound_host_interfaces();
     for (name, _) in component.component_type().imports(engine) {
@@ -549,12 +587,16 @@ fn check_unbound_imports(
             // 宿主认识的服务接口：类型化路径（`bind_service_imports` 负责绑）。
             continue;
         }
+        if !is_host_interface(name) && name.contains(':') && dynamic_services {
+            // 宿主不认识的服务接口 + 动态桥开着：`bind_service_imports` 会做激活期结构比对并绑 `func_new`
+            // 转发函数（T6 / §8.2 第二条路径）。**宿主接口（`cordis:plugin/` 前缀）不走这条**——它们
+            // 必须在宿主接口表里（[BOUND_HOST_INTERFACES]），没绑的（本期 `events-in`）仍在这里拒。
+            continue;
+        }
         let hint = if is_host_interface(name) {
             format!("`events-in` lands in T7; bound: {}", bound.join(", "))
         } else if name.contains(':') {
-            format!(
-                "service interface `{name}` is not in the host service binding table (the dynamic bridge lands in T6)"
-            )
+            "dynamic_services is disabled and the host has no service binding for it".to_owned()
         } else {
             format!("bound: {}", bound.join(", "))
         };
@@ -592,30 +634,29 @@ fn service_exports_of(component: &Component, engine: &wasmtime::Engine) -> Vec<S
         .collect()
 }
 
-/// 消费方（§8.2 类型化路径）：对组件 import 的每个宿主认识的服务接口，把内核里已经提供的代理
-/// 存进本实例的 `services` 表，并把接口绑进 `Linker`（import 名 = 接口全名）。
+/// 消费方（§8.2 的两条路径）：对组件 import 的每个服务接口，按宿主绑定表分派。
 ///
-/// `inject` 已经保证「有提供方」；这里再检查两件宿主侧能立刻看出来的事：
-/// - 取不到值 → `wasm.interface_missing`（依赖就绪了却没有服务：提供方不是按这个接口提供的）；
-/// - 取到的不是绑定表认识的代理 → `wasm.interface_mismatch`（反向 downcast 失败）。
+/// - **类型化**（绑定表里有）：把内核里已经提供的代理存进本实例的 `services` 表，并把接口绑进
+///   `Linker`（import 名 = 接口全名）。`inject` 已经保证「有提供方」；取不到值 →
+///   `wasm.interface_missing`；取到的不是绑定表认识的代理 → `wasm.interface_mismatch`。
+/// - **动态桥**（绑定表里没有且 `dynamic_services` 开着）：取 `ctx.service(全名)` 的值，必须是
+///   [`WasmService`] 句柄（不是 → `wasm.interface_mismatch`）；**激活期结构比对** consumer 的 import
+///   类型 vs provider 的 export 类型（不一致 → `wasm.interface_mismatch`，消息给接口全名与两边类型
+///   摘要）→ 一致就把句柄记进本实例的 `dynamic_services` 表、为 import 的每个函数建 `func_new`
+///   转发函数。每次比对打一条 §10.2 的「动态服务绑定」日志：`iface=… provider=… consumer=… ok=…`。
+#[allow(clippy::too_many_arguments)]
 fn bind_service_imports(
     linker: &mut Linker<HostState>,
+    component: &Component,
+    engine: &Engine,
     imports: &[String],
     contract: &Contract,
     ctx: &Context,
     adapter: &AdapterCtx,
     plugin: &str,
+    dynamic_services: bool,
 ) -> Result<(), CordisError> {
     for name in imports {
-        let Some(binding) = contract.service_binding(name) else {
-            // 预检（`check_unbound_imports`）已经拒过；走到这里说明有漏网的 import。
-            return Err(CordisError::new(
-                ErrorCode::WasmInterfaceMissing,
-                format!(
-                    "plugin `{plugin}`: service interface `{name}` is not in the host service binding table (the dynamic bridge lands in T6)"
-                ),
-            ));
-        };
         let value = ctx.service(name).ok_or_else(|| {
             CordisError::new(
                 ErrorCode::WasmInterfaceMissing,
@@ -624,55 +665,241 @@ fn bind_service_imports(
                 ),
             )
         })?;
-        if !(binding.accepts)(value.as_ref()) {
+        if let Some(binding) = contract.service_binding(name) {
+            if !(binding.accepts)(value.as_ref()) {
+                return Err(CordisError::new(
+                    ErrorCode::WasmInterfaceMismatch,
+                    format!(
+                        "plugin `{plugin}`: service `{name}` is provided, but not by a host-bound guest proxy (reverse downcast failed)"
+                    ),
+                ));
+            }
+            adapter.bind_service(binding.name, value);
+            (binding.bind_import)(linker)?;
+            continue;
+        }
+        if !dynamic_services {
+            // 兜底：正常路径到不了这里——`dynamic_services = false` 时服务接口 import 在加载前就被
+            // `validate`（⑤）拒掉，`check_unbound_imports` 也会先拦一遍（评审 minor 3）。留着是防
+            // 「绕过加载前校验」的入口（例如直接用 `WasmHost::factory` 拼出来的工厂）。
             return Err(CordisError::new(
-                ErrorCode::WasmInterfaceMismatch,
+                ErrorCode::WasmInterfaceMissing,
                 format!(
-                    "plugin `{plugin}`: service `{name}` is provided, but not by a host-bound guest proxy (reverse downcast failed)"
+                    "plugin `{plugin}`: service interface `{name}` is not in the host service binding table and dynamic_services is disabled"
                 ),
             ));
         }
-        adapter.bind_service(binding.name, value);
-        (binding.bind_import)(linker)?;
+        let Some(service) = downcast_service(&value) else {
+            return Err(CordisError::new(
+                ErrorCode::WasmInterfaceMismatch,
+                format!(
+                    "plugin `{plugin}`: service interface `{name}` is provided, but not by a dynamic wasm service handle (reverse downcast failed)"
+                ),
+            ));
+        };
+        let Some(import_type) = component_import_type(component, engine, name) else {
+            return Err(CordisError::new(
+                ErrorCode::WasmInterfaceMissing,
+                format!(
+                    "plugin `{plugin}`: the component does not import service interface `{name}`"
+                ),
+            ));
+        };
+        // 评审 minor 9：句柄自带的接口全名必须就是消费方 import 的这个名字——宿主把句柄登记到别的名字下时
+        // 不能拿句柄自带的那个接口类型去比（比出来的结论会张冠李戴）。
+        if service.interface() != name {
+            return Err(CordisError::new(
+                ErrorCode::WasmInterfaceMismatch,
+                format!(
+                    "plugin `{plugin}`: service interface `{name}` is provided by a dynamic handle that declares interface `{}` (provider `{}`); the handle must declare the same interface full name",
+                    service.interface(),
+                    service.plugin()
+                ),
+            ));
+        }
+        let provider = service.plugin().to_owned();
+        match compare_interface_types(engine, &import_type, service.export_type()) {
+            Ok(()) => {
+                adapter.logger.info(format!(
+                    "iface={name} provider={provider} consumer={plugin} ok=true"
+                ));
+                adapter.bind_dynamic_service(name.clone(), Rc::clone(&service));
+                bind_dynamic_import_functions(linker, engine, name, &import_type, plugin)?;
+            }
+            Err(difference) => {
+                adapter.logger.error(format!(
+                    "iface={name} provider={provider} consumer={plugin} ok=false"
+                ));
+                let consumer_summary = summarize_interface(engine, &import_type);
+                let provider_summary = summarize_interface(engine, service.export_type());
+                return Err(CordisError::new(
+                    ErrorCode::WasmInterfaceMismatch,
+                    format!(
+                        "plugin `{plugin}`: service interface `{name}` type mismatch between the consumer import and provider `{provider}`: consumer {consumer_summary} vs provider {provider_summary} ({difference})"
+                    ),
+                ));
+            }
+        }
     }
     Ok(())
 }
 
-/// 提供方（§8.2 类型化路径）：`start` 成功后，把组件 export 的每个服务接口按宿主绑定表登记进内核。
+/// 组件 import 的某个服务接口的类型项（`ComponentItem`；结构比对的左边）。
+fn component_import_type(
+    component: &Component,
+    engine: &Engine,
+    name: &str,
+) -> Option<ComponentItem> {
+    component
+        .component_type()
+        .imports(engine)
+        .find(|(import_name, _)| *import_name == name)
+        .map(|(_, external)| external.ty)
+}
+
+/// 把动态服务接口绑进消费方的 `Linker`：为 import 的**每个函数**建一条 `func_new` 转发函数。
 ///
-/// - 表里有 → 造 `GuestCall`，调绑定的 `provide`（`ctx.provide`；同名冲突原样回
+/// 闭包不捕获 `Rc`（wasmtime 要求 `Send + Sync`）：它只捕获接口 / 函数名，调用时按接口全名从
+/// `store.data()` 取本实例绑到的 [`WasmService`] 句柄（[`HostState::dynamic_service`]）。提供方返回
+/// 的 `Val` 原样填进结果槽；桥接层接住的错误（提供方 trap / 重入 / 提供方没了）写成 `err(message)`
+/// —— 动态接口统一 `result<_, string>`，所以 consumer 这次调用只拿 `err`，不级联。
+fn bind_dynamic_import_functions(
+    linker: &mut Linker<HostState>,
+    engine: &Engine,
+    interface: &str,
+    import_type: &ComponentItem,
+    plugin: &str,
+) -> Result<(), CordisError> {
+    let ComponentItem::ComponentInstance(instance) = import_type else {
+        return Err(CordisError::new(
+            ErrorCode::WasmInterfaceMismatch,
+            format!(
+                "plugin `{plugin}`: service interface `{interface}` is not an interface instance"
+            ),
+        ));
+    };
+    let mut target = linker.instance(interface).map_err(|error| {
+        CordisError::new(
+            ErrorCode::Internal,
+            format!("cordis-wasm: cannot bind dynamic service import `{interface}`: {error}"),
+        )
+    })?;
+    for (func_name, external) in instance.exports(engine) {
+        if !matches!(external.ty, ComponentItem::ComponentFunc(_)) {
+            continue;
+        }
+        let interface_name = interface.to_owned();
+        let function_name = func_name.to_owned();
+        target
+            .func_new(
+                func_name,
+                move |store: StoreContextMut<'_, HostState>,
+                      ty: ComponentFunc,
+                      params: &[Val],
+                      results: &mut [Val]|
+                      -> Result<(), wasmtime::Error> {
+                    let service = store.data().dynamic_service(&interface_name);
+                    let Some(service) = service else {
+                        return Err(wasmtime::Error::msg(format!(
+                            "cordis-wasm: dynamic service `{interface_name}` / `{function_name}` is not bound in this instance"
+                        )));
+                    };
+                    match service.call(&function_name, params) {
+                        Ok(values) => {
+                            if values.len() != results.len() {
+                                return Err(wasmtime::Error::msg(format!(
+                                    "cordis-wasm: dynamic service `{interface_name}` / `{function_name}` returned {} value(s), expected {}",
+                                    values.len(),
+                                    results.len()
+                                )));
+                            }
+                            for (slot, value) in results.iter_mut().zip(values) {
+                                *slot = value;
+                            }
+                            Ok(())
+                        }
+                        Err(message) => write_error_result(&ty, results, message),
+                    }
+                },
+            )
+            .map_err(|error| {
+                CordisError::new(
+                    ErrorCode::Internal,
+                    format!(
+                        "cordis-wasm: cannot bind dynamic service import `{interface}` / `{func_name}`: {error}"
+                    ),
+                )
+            })?;
+    }
+    Ok(())
+}
+
+/// 提供方（§8.2 的两条路径）：`start` 成功后，把组件 export 的每个服务接口登记进内核。
+///
+/// - 表里有（类型化）→ 造 `GuestCall`，调绑定的 `provide`（`ctx.provide`；同名冲突原样回
 ///   `lifecycle.service_conflict`）；
-/// - 表里没有 → `wasm.interface_missing`（宿主不认识的服务接口归 T6 的动态桥，本卡不做）。
+/// - 表里没有且 `dynamic_services` 开着（动态桥）→ 造 [`WasmService`] 句柄（提供方实例槽 + 该接口的
+///   export 类型），`ctx.provide_named(接口全名, 句柄)` 登记（内核名 = 接口全名，含版本；同名冲突照旧
+///   `lifecycle.service_conflict`）；
+/// - 表里没有且 `dynamic_services` 关着 → `wasm.interface_missing`（退回「宿主认识所有服务接口」）。
 ///
-/// **失败时机与后果（评审 minor 6，记账）**：这一拒发生在 `start` 成功之后（登记服务这一步），
+/// **失败时机与后果（评审 minor 6，T5 记账、T6 延续）**：这一拒发生在 `start` 成功之后（登记服务这一步），
 /// 所以 **`start` 的副作用已经跑过**；又因为 `wasm:stop` 还没登记（它在本函数之后注册，见
 /// [WasmPlugin::run_activation] 第 ⑥ 步），内核 LIFO 回滚时**不会调 guest 的 `stop`**。回滚会跑的
 /// 是：`wasm:instance`（丢 `Store`、账本到 `Failed` 不覆盖成 `Disposed`）与 `start` 里已经登记过的
-/// guest 清理（各一次）。要「加载前就拒」得等 T6 的动态桥口径（本卡不提前收紧，见
-/// `docs/test-baseline.md` §4.13.2 第 9 条）。
+/// guest 清理（各一次）。
+#[allow(clippy::too_many_arguments)]
 fn register_services(
     ctx: &Context,
     slot: &Rc<InstanceSlot>,
     exports: &[String],
     contract: &Contract,
     plugin: &str,
+    component: &Component,
+    engine: &Engine,
+    dynamic_services: bool,
 ) -> Result<(), CordisError> {
     for name in exports {
-        let Some(binding) = contract.service_binding(name) else {
+        if let Some(binding) = contract.service_binding(name) {
+            let call = Rc::new(GuestCall::new(
+                Rc::downgrade(slot),
+                plugin.to_owned(),
+                name.clone(),
+            ));
+            // `provide` 自己就是一条 effect：随这个 fiber 卸载退役，依赖方收敛（W-05）。
+            (binding.provide)(ctx, call)?;
+            continue;
+        }
+        if !dynamic_services {
             return Err(CordisError::new(
                 ErrorCode::WasmInterfaceMissing,
                 format!(
-                    "plugin `{plugin}`: the component exports service interface `{name}`, which is not in the host service binding table (the dynamic bridge lands in T6)"
+                    "plugin `{plugin}`: the component exports service interface `{name}`, which is not in the host service binding table and dynamic_services is disabled"
+                ),
+            ));
+        }
+        let Some(export_type) = component
+            .component_type()
+            .get_export(engine, name)
+            .map(|external| external.ty)
+        else {
+            return Err(CordisError::new(
+                ErrorCode::WasmInterfaceMissing,
+                format!(
+                    "plugin `{plugin}`: the component does not export service interface `{name}`"
                 ),
             ));
         };
-        let call = Rc::new(GuestCall::new(
+        let service = WasmService::new(
             Rc::downgrade(slot),
             plugin.to_owned(),
             name.clone(),
-        ));
-        // `provide` 自己就是一条 effect：随这个 fiber 卸载退役，依赖方收敛（W-05）。
-        (binding.provide)(ctx, call)?;
+            export_type,
+            engine,
+        );
+        // `provide_named` 自己就是一条 effect：随本 fiber 卸载退役；同名冲突照旧
+        // `lifecycle.service_conflict`（W-04 的动态侧）。
+        ctx.provide_named(name, Rc::new(service))?;
     }
     Ok(())
 }
@@ -687,6 +914,9 @@ enum SlotPhase {
     Stopping,
     /// 已停：运行期入口一律 `wasm.stopped`，只有清理回调还放行。
     Stopped,
+    /// 运行期动态服务调用里 trap / 超限（T6 / §8.8 的「动态调用里提供方 trap」）：实例账本已经
+    /// 落 `Failed`，之后再进来的动态调用一律回 `err("… failed earlier …")`（不重复 trap、不级联）。
+    Failed,
 }
 
 #[derive(Default)]
@@ -694,6 +924,8 @@ struct SlotInner {
     store: Option<Store<HostState>>,
     instance: Option<Instance>,
     phase: SlotPhase,
+    /// 失败的动态服务调用；`SlotPhase::Failed` 时给下一次调用一条可读的原因。
+    failed: Option<CordisError>,
     /// 被要求「现在就跑」但当时正处在 guest 调用里的清理回调（`effects::dispose`）：挂起到这次调用
     /// 返回之后再跑（同一实例不许重入，§1.3.2）。
     pending_run_effects: Vec<u32>,
@@ -707,6 +939,10 @@ pub(crate) struct InstanceSlot {
     plugin: String,
     /// 这一实例的日志门面（推迟跑的清理回调失败时报一条；与 adapter 用同一个 label）。
     logger: Logger,
+    /// 共享的实例账本（动态服务调用里 trap 时把本实例落 `Failed`，T6）。
+    registry: WasmRegistry,
+    /// 本实例在账本里的 id。
+    id: InstanceId,
     /// 这实例**登记成功过**几条 guest 清理（§10.2 的「卸载」那行的 `effects=` 字段）。
     ///
     /// 口径：`effects::register` 成功一次 +1（登记被拒的那次不算）—— 每条登记成功的清理**恰好跑一次**
@@ -729,10 +965,12 @@ impl fmt::Debug for InstanceSlot {
 }
 
 impl InstanceSlot {
-    fn new(plugin: String, logger: Logger) -> Self {
+    fn new(plugin: String, logger: Logger, registry: WasmRegistry, id: InstanceId) -> Self {
         Self {
             plugin,
             logger,
+            registry,
+            id,
             guest_effects: Cell::new(0),
             inner: RefCell::new(SlotInner::default()),
         }
@@ -809,8 +1047,26 @@ impl InstanceSlot {
     ) -> Result<R, CordisError> {
         let (mut store, instance) = {
             let mut inner = self.inner.borrow_mut();
-            if !teardown && inner.phase != SlotPhase::Live {
-                return Err(self.stopped_error());
+            if !teardown {
+                match inner.phase {
+                    SlotPhase::Live => {}
+                    SlotPhase::Failed => {
+                        // 评审 minor 2：`Failed` 单独一档文案（不是含糊的 stopped / busy）。
+                        let earlier = inner
+                            .failed
+                            .as_ref()
+                            .map(|error| format!("{}: {}", error.code.as_str(), error.message))
+                            .unwrap_or_else(|| "unknown failure".to_owned());
+                        return Err(CordisError::new(
+                            ErrorCode::WasmStopped,
+                            format!(
+                                "plugin `{}`: the wasm instance failed earlier ({earlier}); entry into the guest is rejected",
+                                self.plugin
+                            ),
+                        ));
+                    }
+                    SlotPhase::Stopping | SlotPhase::Stopped => return Err(self.stopped_error()),
+                }
             }
             match (inner.store.take(), inner.instance) {
                 (Some(store), Some(instance)) => (store, instance),
@@ -964,6 +1220,141 @@ impl InstanceSlot {
         })
     }
 
+    /// 动态服务调用 —— 进 guest 调提供方 export 的一个函数（§8.2 第二条路径 / T6）。
+    ///
+    /// 与 [`InstanceSlot::call_export`] 的差别：参数与返回值走 `Val`（`Func::call(&[Val])` 的
+    /// untyped 面），并且**先看槽的状态**给出三档可读返回（全是 `Err(String)` 给消费方那次调用的
+    /// `err`，不级联）：
+    ///
+    /// - `SlotPhase::Live` 但 `Store` 已借出（实例还在）= 正在别的调用里 → **重入**（A→B→A，W-17）：
+    ///   `wasm.stopped` + 消息写 `reentrant`（含提供方插件名与接口 / 函数）；
+    /// - 实例已经失败过（`SlotPhase::Failed`，之前一次动态调用 trap 过）→ `unavailable (failed earlier)`；
+    ///   已经停 / 正在停 / 已丢 `Store` → `unavailable`；
+    /// - 正常进入后 **trap / 超限**（`wasm.trap` / `wasm.limit_*`）→ 把提供方实例落 `Failed`（账本
+    ///   `registry.fail` + `record_trap` + 一条 §10.2 的故障日志）再把那个错回去；之后的调用走上一档
+    ///   （不再重复 trap）。
+    ///
+    /// **调用前沿用 `reset_budgets`**（§8.2 第 4 步：provider 这一次也记一次预算）。
+    pub(crate) fn call_dynamic(
+        &self,
+        interface: &str,
+        func: &str,
+        params: &[Val],
+    ) -> Result<Vec<Val>, CordisError> {
+        {
+            let inner = self.inner.borrow();
+            match inner.phase {
+                SlotPhase::Live => {
+                    if inner.store.is_none() && inner.instance.is_some() {
+                        return Err(self.reentrant_error(interface, func));
+                    }
+                    if inner.store.is_none() {
+                        return Err(self.unavailable_dynamic_error(
+                            interface,
+                            func,
+                            "the provider instance is gone",
+                        ));
+                    }
+                }
+                SlotPhase::Failed => {
+                    let earlier = inner
+                        .failed
+                        .as_ref()
+                        .map(|error| format!("{}: {}", error.code.as_str(), error.message))
+                        .unwrap_or_else(|| "unknown failure".to_owned());
+                    return Err(self.unavailable_dynamic_error(
+                        interface,
+                        func,
+                        &format!("the provider instance failed earlier ({earlier})"),
+                    ));
+                }
+                SlotPhase::Stopping | SlotPhase::Stopped => {
+                    return Err(self.unavailable_dynamic_error(
+                        interface,
+                        func,
+                        "the provider instance is stopping or stopped",
+                    ));
+                }
+            }
+        }
+        // 评审 minor 1：宿主传错 `Val` 形状在 `WasmService::call` 里**进 guest 之前**就按提供方
+        // export 的签名校掉（不调 `Func::call`、不投毒 Store、不落 `Failed`）。所以走到这里的
+        // `function.call` 出错就是提供方实例自己的故障（真 trap、wasmtime 的进 guest 失败、limiter 拒绝
+        // 等）——一律落 `Failed` + `traps += 1`（wasmtime 也会把这个 `Store` 置毒，不能再进 guest）。
+        let faulted = Cell::new(false);
+        let outcome = self.call(false, |store, instance| {
+            reset_budgets(store)?;
+            let function = export_func(store, instance, &self.plugin, interface, func)?;
+            let result_count = function.ty(&*store).results().len();
+            let mut results = vec![Val::Bool(false); result_count];
+            if let Err(error) = function.call(&mut *store, params, &mut results) {
+                faulted.set(true);
+                return Err(self.trap_error(store, func, &error));
+            }
+            Ok(results)
+        });
+        if faulted.get() {
+            if let Err(error) = &outcome {
+                self.mark_failed(interface, func, error.clone());
+            }
+        }
+        outcome
+    }
+
+    /// 动态调用里的提供方 trap / 超限：把实例落 `Failed`（账本 + 槽），打一条 §10.2 的故障日志
+    /// （`name` / `instance` / `code` / `call` / `message`）。之后这个实例的动态调用都回 `err`。
+    ///
+    /// **触发面（评审 minor 2 写准）**：只有**动态调用里提供方自己出错**（`Func::call` 回来的 trap /
+    /// 进 guest 失败 / limiter 拒绝）会走到这里（T6）。评审 minor 1 的宿主错 `Val` 形状在
+    /// `WasmService::call` 进 guest 之前就校掉了，不落 `Failed`。置的是**实例槽**的
+    /// [`SlotPhase::Failed`]，它对**同一实例的所有入口**生效：`call_export`（类型化服务）与 `call_timer`
+    /// 走 `call(false)`，在 `Failed` 下回 `wasm.stopped`（消息写明 failed earlier）；`call_run_effect` 是
+    /// `teardown = true` 仍放行。所以同一个组件若同时 export 类型化接口与动态接口，一次动态 trap 会连带
+    /// 冻结它的类型化调用与定时器回调 —— T6 的**已知边界**，记在 `docs/test-baseline.md` §4.14.1 第 6 条。
+    /// 类型化路径自己发起的 trap 仍按 T5 口径只回 `Err(String)`、不落 `Failed`（统一归 T8 的 §8.5）。
+    /// 账本 `fail` 只在 `Live` 时做一次（已经 `Failed` 就不重复记）。
+    fn mark_failed(&self, interface: &str, func: &str, error: CordisError) {
+        {
+            let mut inner = self.inner.borrow_mut();
+            if inner.phase != SlotPhase::Live {
+                return;
+            }
+            inner.phase = SlotPhase::Failed;
+            inner.failed = Some(error.clone());
+        }
+        self.registry.fail(self.id, error.clone());
+        self.registry.record_trap(self.id);
+        self.logger.error(format!(
+            "name={} instance={} code={} call={func} message=dynamic service `{interface}` / `{func}`: {}",
+            self.plugin,
+            self.id.get(),
+            error.code.as_str(),
+            error.message
+        ));
+    }
+
+    /// 重入（A→B→A）：提供方 `Store` 还借在外层调用里（W-17 的边界，返回 `err`、不级联）。
+    fn reentrant_error(&self, interface: &str, func: &str) -> CordisError {
+        CordisError::new(
+            ErrorCode::WasmStopped,
+            format!(
+                "plugin `{}`: dynamic service `{interface}` / `{func}` is reentrant (the provider instance is busy with another call); synchronous A→B→A callback chains are not supported",
+                self.plugin
+            ),
+        )
+    }
+
+    /// 动态调用里提供方不在 / 已停 / 已失败：一条可读的 `err`（消息含提供方插件名与接口 / 函数）。
+    fn unavailable_dynamic_error(&self, interface: &str, func: &str, reason: &str) -> CordisError {
+        CordisError::new(
+            ErrorCode::WasmStopped,
+            format!(
+                "plugin `{}`: dynamic service `{interface}` / `{func}` is unavailable ({reason})",
+                self.plugin
+            ),
+        )
+    }
+
     /// 宿主定时器到点 → 调 guest 的 `callbacks::on-timer(handle)`（W-13）。
     ///
     /// `handle` 是本实例内 `after` / `every` 的调用序号（宿主与 SDK 各记一份、按同一调用序对齐）。
@@ -1051,6 +1442,37 @@ where
     })
 }
 
+/// 取一个组件导出函数（`interface` -> `func`）的 **untyped** 视图（动态桥用：`Func::call(&[Val])`）。
+///
+/// 与 [`typed_export`] 的区别只是不钉 Rust 类型（动态接口的签名由激活期的结构比对保证一致）；缺导出
+/// 仍归 `wasm.interface_missing`。类型是否对得上由后面 `Func::call` 的 `Val` 校验兜底（对不上是
+/// 宿主侧绑定缺陷，落一个 wasmtime 错误 → 这次动态调用被桥接层接住变成 `err`）。
+fn export_func(
+    store: &mut Store<HostState>,
+    instance: Instance,
+    plugin: &str,
+    interface: &str,
+    func: &str,
+) -> Result<Func, CordisError> {
+    let missing = |what: &str| {
+        CordisError::new(
+            ErrorCode::WasmInterfaceMissing,
+            format!(
+                "plugin `{plugin}`: the component does not export `{interface}` / `{func}` ({what})"
+            ),
+        )
+    };
+    let iface = instance
+        .get_export_index(&mut *store, None, interface)
+        .ok_or_else(|| missing("interface"))?;
+    let index = instance
+        .get_export_index(&mut *store, Some(&iface), func)
+        .ok_or_else(|| missing("function"))?;
+    instance
+        .get_func(&mut *store, index)
+        .ok_or_else(|| missing("not a function"))
+}
+
 /// 适配器与内核之间的桥：宿主 import（`logs` / `timers` / `effects`）、服务代理与每条清理的
 /// disposer 都经它。
 pub(crate) struct AdapterCtx {
@@ -1065,6 +1487,8 @@ pub(crate) struct AdapterCtx {
     next_handle: Cell<u32>,
     /// 本实例绑到的类型化服务代理（接口全名 → 内核里取出的值；`Linker` 的 `func_wrap` 闭包按名字取）。
     services: RefCell<BTreeMap<&'static str, Rc<dyn Any>>>,
+    /// 本实例绑到的动态服务句柄（接口全名 → [`WasmService`]；`func_new` 闭包按接口全名取，T6）。
+    dynamic_services: RefCell<BTreeMap<String, Rc<WasmService>>>,
     /// 本实例的定时器：句柄（调用序号）→ `TimerPort` 的 job id。
     timers: RefCell<BTreeMap<u32, u64>>,
     /// 下一个定时器句柄（`after` / `every` 的调用序号，从 0 起；与 SDK 的回调表下标同序）。
@@ -1098,6 +1522,7 @@ impl AdapterCtx {
             disposers: RefCell::new(BTreeMap::new()),
             next_handle: Cell::new(0),
             services: RefCell::new(BTreeMap::new()),
+            dynamic_services: RefCell::new(BTreeMap::new()),
             timers: RefCell::new(BTreeMap::new()),
             next_timer: Cell::new(0),
         }
@@ -1111,6 +1536,16 @@ impl AdapterCtx {
     /// 本实例按接口全名绑到的服务（`HostState::service` 的落点）。
     pub(crate) fn service(&self, name: &str) -> Option<Rc<dyn Any>> {
         self.services.borrow().get(name).cloned()
+    }
+
+    /// 把消费方绑到的动态服务句柄记进表里（`func_new` 闭包按接口全名取；T6）。
+    fn bind_dynamic_service(&self, name: String, service: Rc<WasmService>) {
+        self.dynamic_services.borrow_mut().insert(name, service);
+    }
+
+    /// 本实例按接口全名绑到的动态服务句柄（`HostState::dynamic_service` 的落点）。
+    pub(crate) fn dynamic_service(&self, name: &str) -> Option<Rc<WasmService>> {
+        self.dynamic_services.borrow().get(name).cloned()
     }
 
     /// `timers::after` / `timers::every`：经 `TimerPort` 排一次，返回本实例的定时器句柄

@@ -55,6 +55,17 @@ impl HostState {
             .as_ref()
             .and_then(|adapter| adapter.service(name))
     }
+
+    /// 本实例按接口全名绑到的**动态服务句柄**（动态桥的 `func_new` 闭包经它取提供方；T6）。
+    ///
+    /// 值为消费方激活时从 `ctx.service(接口全名)` 取出并过了结构比对的 [`crate::WasmService`]；
+    /// 没绑这个接口 / 还没激活时回 `None`。闭包要 `Send + Sync`、不能捕获 `Rc`，所以句柄挂在
+    /// `Store` 数据里（与类型化路径的 [`HostState::service`] 同一个落法）。
+    pub fn dynamic_service(&self, name: &str) -> Option<Rc<crate::WasmService>> {
+        self.adapter
+            .as_ref()
+            .and_then(|adapter| adapter.dynamic_service(name))
+    }
 }
 
 /// limiter 的表元素上限：一个组件实例化的表里塞的是函数引用。T4 实测 hello 组件要 ≥ 14 个（`tables`
