@@ -1,0 +1,10 @@
+// cordis:plugin-dyn@0.1.0 —— 改了一个函数签名的对照包（M4 / T6 的类型比对用例，AC2）。
+//
+// 与 guest/wit/dynamic.wit 同包名、同接口名，只把 `counter::bump` 的参数从 `u32` 改成 `u64`：
+// 用它编出来的提供方 / 消费方与另一方做激活期结构比对时应当 `wasm.interface_mismatch`。
+package cordis:plugin-dyn@0.1.0;
+
+interface counter {
+  bump: func(steps: u64) -> result<u32, string>;
+  calls: func() -> result<u32, string>;
+}

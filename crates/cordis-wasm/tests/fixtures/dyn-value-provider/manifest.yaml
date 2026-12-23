@@ -1,0 +1,10 @@
+# dyn_value_provider 的清单（复合值动态接口：record / list / option / variant / tuple）。
+manifest: 1
+name: dyn-value-provider
+version: 0.1.0
+runtime: wasm-component
+api: ">=0.1.0 <0.2.0"
+entry: dyn_value_provider.wasm
+subscribe: []
+emit: []
+capabilities: [log]

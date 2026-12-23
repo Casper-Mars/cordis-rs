@@ -1,0 +1,10 @@
+# dyn_provider_alt 的清单（AC2 的类型比对：同一个接口全名、bump 的参数类型与 dyn_provider 不同）。
+manifest: 1
+name: dyn-provider-alt
+version: 0.1.0
+runtime: wasm-component
+api: ">=0.1.0 <0.2.0"
+entry: dyn_provider_alt.wasm
+subscribe: []
+emit: []
+capabilities: [log]

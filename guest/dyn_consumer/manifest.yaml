@@ -1,0 +1,10 @@
+# dyn_consumer 的清单（消费包 C：import counter；依赖由组件 import 推导进 Inject）。
+manifest: 1
+name: dyn-consumer
+version: 0.1.0
+runtime: wasm-component
+api: ">=0.1.0 <0.2.0"
+entry: dyn_consumer.wasm
+subscribe: []
+emit: []
+capabilities: [log]

@@ -1,0 +1,10 @@
+# dyn_alpha 的清单（W-17 的 A：export alpha、import counter；宿主绑定表都不认识它们）。
+manifest: 1
+name: dyn-alpha
+version: 0.1.0
+runtime: wasm-component
+api: ">=0.1.0 <0.2.0"
+entry: dyn_alpha.wasm
+subscribe: []
+emit: []
+capabilities: [log]
