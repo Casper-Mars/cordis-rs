@@ -66,6 +66,8 @@ capabilities: [log, effect]
 
 ### 3.2 插件本体（只依赖 `cordis-plugin-sdk`）
 
+下面三个代码块为排版略去了注释、`//!` 模块文档与 `Cargo.toml` 的 `description` 字段，**逐字底本**见 `guest/hello/`（`Cargo.toml` / `build.rs` / `src/lib.rs`）。
+
 `guest/hello/Cargo.toml` 只有一份依赖（`[dependencies]` 与 `[build-dependencies]` 都是同一个 SDK，没有第二个第三方 crate）：
 
 ```toml
@@ -177,8 +179,8 @@ cp target/wasm32-wasip2/release/hello.wasm hello/hello.wasm
 
 1. **放目录**：一个目录里两个文件 —— `manifest.yaml` + 清单 `entry:` 指向的组件（本示例 `hello.wasm`）。放哪儿由宿主的 `base_url` 决定；仓库里就是 `guest/hello/`（这目录同时有源码，宿主只读 `manifest.yaml` 与 `entry` 指的那一个文件 —— 示例宿主把这两个文件按清单复制进临时目录再加载，不整目录拷）。
 2. **宿主配一行**：entry 树里加一条 entry，`name` 指向插件目录：
-   - 示例宿主（`examples/wasm_host.rs`）在代码里建这一行：`EntryOptions::from_json(&json!({ "id": "hello", "name": "./hello" }))`，`base_url` 是 `<工作目录>/cordis.example.yaml`；
-   - 宿主从配置文件起树时，同一行就是 entry 选项里的 `id: hello` / `name: ./hello` 两行。
+   - 示例宿主（`examples/wasm_host.rs`）在代码里建这一行：`EntryOptions::from_json(&json!({ "id": "hello", "name": "./hello" }))`。它用临时工作目录 `/tmp/cordis-wasm-host-<pid>/`，`base_url` 指向其中的 `cordis.example.yaml`（**该文件不存在也不读，只作路径基准**：`base_url` 的目录就是 `./hello` 相对解析的起点，示例宿主把插件目录的两个文件复制到临时目录下的 `hello/` 里）；
+   - 宿主从配置文件起树时，同一行就是 entry 选项里的 `id: hello` / `name: ./hello` 两行（**未实跑口径**：按 loader 的 entry 选项与 `resolve_name` 的相对路径规则写，本期示例宿主走的是上面那条 `EntryOptions::from_json`）。
    - `name` 是相对 `base_url` 所在目录的相对路径，loader 把它解析成绝对目录路径交给 `WasmResolver`；`name` 也可以直接写指向 `manifest.yaml` 的路径。
 
 宿主**启动 / 装载时**做的事（不是安装期）：按 `name` 找到目录 → 读 `<目录>/manifest.yaml`（字段校验、未知字段拒收）→ 读 `entry:` 指向的组件字节 → 编译成 component → 加载前校验（`api` / 事件表 / 宿主接口 / 能力，§8）→ 进四阶段。
@@ -314,7 +316,7 @@ cargo run -p cordis-runtime --features wasm --example wasm_host
 - `[info] wasm:hello hello: helloworld`：`helloworld` 出现**一次**。每行 = `[级别] <门面名> <正文>`：`wasm:hello` 是宿主 Logger 的门面名（`<WasmConfig.label>:<插件名>`，默认 label = `wasm`），`hello: helloworld` 是正文（`ctx.log("hello")` 的日志名 + 消息）。
 - 四阶段按序：`phase init` → `phase configure` → `phase start`，关停时 `phase stop`；夹在中间的 `name=hello instance=1 phase=Configuring/Starting/Active/…` 是宿主侧实例账本的转移日志（可观测性日志，不是你的代码打的）。
 - 三条清理按**逆注册序**各跑一次：`cleanup c` → `cleanup b` → `cleanup a`，之后 `phase=Disposed effects=3`。
-- 第 8 步那两行 `ok=true restored=false`（热换成 0.2.0）与 `ok=false restored=true`（0.3.0 在 `start` 里 trap → 装回 0.2.0，错误码 `wasm.reload`）是示例在演示热换（§9）；中间那段 `[error] ... wasm.trap ... unknown import: ...wasi:cli/environment...` 是**故意**的失败夹具（`reload-trap` 调了不授的 WASI，§8.2），不是 hello 出错。
+- 第 8 步那两行 `ok=true restored=false`（热换成 0.2.0）与 `ok=false restored=true`（0.3.0 在 `start` 里 trap → 装回 0.2.0，错误码 `wasm.reload`）是示例在演示热换（§9）；中间那段 `[error] ... wasm.trap ... unknown import: ...wasi:cli/environment...` 是**故意**的失败夹具（`reload-trap` 在 `start` 里 `panic!` → trap；backtrace 尾巴上是 panic 格式化路径撞到未绑定的 wasi import，§8.2），不是 hello 出错 —— 也别读成「不显式调 WASI 就不会 trap」：`panic!` 这类 std 路径也可能踩到未绑定的 wasi import。
 - 最后四行 `== 第 N 步 ==` 与 `== 关停完成 ==` 是示例自己的观察面（第 9 步计数都应为 0）。
 
 ## 7 常见错误（码 → 意思 → 怎么改）
@@ -354,11 +356,19 @@ cargo run -p cordis-runtime --features wasm --example wasm_host
 | `effect` | `cordis:plugin/effects@0.1.0`（`ctx.effect(..)` 清理登记） |
 | `event` | `cordis:plugin/events-in@0.1.0`（`ctx.emit`；订阅还看清单 `subscribe`） |
 
-加载前就有三条硬校验（进四阶段之前，旧实例不受影响）：
+加载前就把硬校验做完（进四阶段之前，旧实例不受影响）。**顺序按实现走，第一个不满足的码先返回**（`crates/cordis-wasm/src/validate.rs`）：
 
-- `capabilities` 没覆盖组件的某个宿主 import → `wasm.capability_denied`（`message` 指出接口与要加的 capability）；
-- 宿主不认识的宿主接口（`cordis:plugin/` 前缀但不在宿主接口表里，或 `subscribe` / `emit` 的事件名不在宿主事件表）→ `wasm.interface_missing`；
-- 清单 `api` 范围不覆盖宿主契约版本 `0.1.0` → `wasm.api_version`；组件字节读不到 / 不是合法 component → `wasm.artifact`。
+1. 清单 `api` 范围不覆盖宿主契约版本 `0.1.0` → `wasm.api_version`；
+2. 宿主事件表整表自洽（每行声明的变体 == 载荷类型编出的变体；每个变体分支只被一行绑）→ 不自洽 `wasm.interface_missing`；
+3. 清单 `subscribe` / `emit`：同一事件重复出现 → `wasm.manifest`；事件名不在宿主事件表 → `wasm.interface_missing`；
+4. 逐个组件 import 查过来：
+   - `cordis:plugin/` 前缀的宿主接口：宿主不认识 → `wasm.interface_missing`（`cordis:plugin/event-types@0.1.0` 是类型接口，放行）；
+   - 宿主接口没被清单 `capabilities` 覆盖 → `wasm.capability_denied`（`message` 指出接口与要加的 capability）；
+   - 服务接口（`cordis:plugin/` 之外、包限定的）：`dynamic_services = false` 且宿主绑定表里没有 → `wasm.interface_missing`；签名不符合 `result<_, string>` 或含 `resource` → `wasm.interface_unsupported`；
+   - `wasi:*` 放行（§8.2），不要求 `capabilities`；
+5. `subscribe` 非空但组件没导出 `cordis:plugin/on-events@0.1.0` → `wasm.interface_missing`；`emit` 非空但组件没 import `cordis:plugin/events-in@0.1.0` → `wasm.interface_missing`。
+
+比上面更早一步的是读清单与编译组件：清单读不到 / 字段非法 / 未知字段 → `wasm.manifest`；组件字节读不到 / 不是合法 component / 目标架构不支持 → `wasm.artifact`。
 
 ### 8.2 WASI：能装，但一个能力都不授
 
@@ -406,16 +416,19 @@ let host = WasmHost::new(WasmConfig {
 1. 把插件目录里的组件换成新版（`hello.wasm`），清单 `version` 改高（`version` 只用于观察与热换判定，不参与兼容性判断）；
 2. 对那条 entry 调 `cordis_wasm::reload_entry_with_rollback(&tree, id)`，读回 `ReloadReport { id, name, from, to, ok, restored, error }`。
 
-三种结束态（都可观察）：
+结束态（都可观察，照 `crates/cordis-wasm/src/reload.rs`）：
 
 | 结果 | `ok` / `restored` / `to` | 含义 |
 | --- | --- | --- |
 | 新版成功 | `true` / `false` / `Active` | 新版本在服务 |
-| 解析期失败 | `false` / `false` / 原样 | 清单 / 字节 / 编译 / 加载前校验就失败 —— 旧实例一个字段都不动 |
-| 新版激活失败 | `false` / `true` / `Active`，`error = wasm.reload` | 新版在 `init` / `configure` / `start` 出错 → 用旧工厂把旧版装回，旧版继续服务；根因码在 `message` / `details`（`root: <根因码>`） |
+| 解析期失败 | `false` / `false` / 原样 | 清单 / 字节 / 编译 / 加载前校验就失败 —— 旧实例一个字段都不动；错误是解析器的根因错（`internal`，`details` 带 `entry:` / `stage: resolve`），不是 `wasm.reload` |
+| 新版激活失败、装回成功 | `false` / `true` / `Active`，`error = wasm.reload` | 新版在 `init` / `configure` / `start` 出错 → 用旧工厂把旧版装回，旧版继续服务；根因码在 `message` / `details`（`root: <根因码>`） |
+| 新版激活失败、装回也失败（或没有旧工厂） | `false` / `false` / `Failed`，`error = wasm.reload` | 旧工厂在但装回也没起来（第二次失败只进一条 warn），或者这条 entry 从没装出过 fiber、没有旧工厂可试装回 —— 都停在 `Failed`，错误带根因码与 `restored=false` |
+| 停用的行（`disabled`） | `false` / `false` / `Disabled`，`error = None` | 不重挂：不动树、**不打热换日志**，直接给一份「没换成」的报告 |
 
 - 机制：`reload_entry_with_rollback` 复用 loader 的 `reload_entry` / `reload_entry_with`（`Entry::current_factory()` 记旧工厂），**读清单 → 读字节 → 编译 → 加载前校验新版都在碰旧实例之前**；不另造 swap 入口。
 - `reload_entry` 是「一次调用一次重装」，不是幂等操作，重试语义由调用方定。
+- 两个边角：装回那趟 `reload_entry_with` 自己回 `Err`（entry 不在 / 树释放）时，报告的 `to` 取重新读到的树相位（不写死 `Failed`）、`restored = false`；`id` 在树上解析不到或树已释放时 `reload_entry_with_rollback` 直接回 `Err`（不打日志）。
 - **示例宿主第 8 步就是这一幕**：`./greeter` 0.1.0 → 0.2.0（`ok=true restored=false`，服务 = `hello host from 0.2.0`）→ 0.3.0（`start` 里 trap，`ok=false restored=true`，错误码 `wasm.reload`，旧版仍在服务）。§6 的输出里能看到这两次（`name=greeter-provider from=active to=active ok=… restored=…` 是热换日志，`name=…` 取重装前那条 fiber 的名字）。
 - 换 hello 本身也一样：重编出新的 `hello.wasm` + 改 `manifest.yaml` 的 `version`，对 `id = "hello"` 那条调 `reload_entry_with_rollback`。
 
