@@ -1385,6 +1385,10 @@ M4 的语义对拍编号 W-01–W-17 的缺项由 `scripts/check-wasm-parity-ite
 
 **门禁（本卡实测；评审返工后复跑）**：`cargo test --workspace` exit 0（**91** 个 `test result: ok` 行、ok=**739** / failed=0；返工前 736，T8 时 732）；`cargo test -p cordis-wasm` exit 0（**135 条**：44 单测 + 11 adapter + 11 dynamic + 13 events + 16 failures + 7 host + **6 reload** + 15 resolver + 7 services + 3 timers + 2 doctest；返工前 132，T8 时 128）；`cargo test -p cordis-wasm --test reload` exit 0（6 passed）；`cd guest && cargo test -p cordis-plugin-sdk` exit 0（10 passed / 2 ignored）；`bash scripts/check-deps.sh` exit 0（PASS 15 / FAIL 0）；`bash scripts/check-parity-items.sh` exit 0（40 / 38 / 2 / 缺项 0）；`bash scripts/check-wasm-parity-items.sh` **缺项 6**（= T8 时的 6，本卡未增未减；缺项 0 归 T10）；`cargo fmt --all -- --check` exit 0；`cargo clippy --workspace --all-targets -- -D warnings` exit 0；`cargo doc --workspace --no-deps` exit 0（2 条既有 warn：`cordis_wasm` 的 `engine` 私有 intra-doc 链接、`cordis-core` 的 `ConfigOps::resolve_resolved`，本卡未新增）。
 
+### 4.18 M4 / T11 的资源实测（不是用例；无编号 W 行）
+
+T11 不加行为用例、不动 `crates/`：交付物是 `docs/tech/m4-resource-measurement.md`（方案 §9.5 九项实测表 + K-2 首轮复核材料，签字处留白）+ 可复跑的驱动 `scripts/measure-resources.sh`（第 1–3 项直调 cargo / size / nm；第 4–9 项走独立 workspace `scripts/resource-measure`，实测用 guest 在 `scripts/resource-measure/guest/`，不进 `guest/` 的 workspace、不动 `tests/fixtures/` 的 19 份夹具）。复跑：`CARGO_TARGET_DIR=/target bash scripts/measure-resources.sh`（容器里；需要 `wasm32-wasip2` target）。本卡**不改** `docs/parity.md` 的 17 行判定列、不改 M4 的完成口径（负责人签字还没落）。
+
 ## 5. Schema / CLI / App-Boot 辅助基线（参考）
 
 - `scripts/test-invariants.spec.ts`：无效配置在延迟 invariant readiness 后 dispose；pending target 不等 companion readiness 就 dispose（M1/M2 可参考）。

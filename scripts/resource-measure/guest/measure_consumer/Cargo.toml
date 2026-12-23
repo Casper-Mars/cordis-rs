@@ -1,0 +1,15 @@
+[package]
+name = "measure_consumer"
+description = "M4 / T11 资源实测的消费方：import 两条 noop 接口并 export probe（import 哪条就调哪条）"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+cordis-plugin-sdk = { path = "../../../../guest/cordis-plugin-sdk" }
+
+[build-dependencies]
+cordis-plugin-sdk = { path = "../../../../guest/cordis-plugin-sdk" }

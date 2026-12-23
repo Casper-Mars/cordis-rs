@@ -1,0 +1,25 @@
+# M4 / T11 资源实测程序（方案 §9.5 的第 4–9 项；第 1–3 项由 scripts/measure-resources.sh 直接用 cargo 测）。
+#
+# 独立 workspace（[workspace] 在下面）：**不进根 workspace** —— 根 Cargo.lock 不动、根 workspace 的
+# 成员清单不动、cargo clippy --workspace / cargo test --workspace 的构建面不扩大。它有自己的
+# Cargo.lock（--locked 复跑）。
+#
+# 为什么不在 crates/cordis-wasm/examples/：本程序要读 /proc/self/status 与 /proc/self/stat（第 6 / 8 项），
+# 而 scripts/check-deps.sh 的代码面 grep 断言「std::fs / std::process / std::net 只命中
+# crates/cordis-runtime/」—— 放进 crates/ 会把那条门禁变红；放 scripts/ 下则不进那条断言的面。
+# 也**不碰库代码**：测量只用 cordis-wasm 的公开 API（WasmHost / WasmResolver / WasmPluginFactory /
+# WasmService / bind_service!）。
+[package]
+name = "m4-resource-measure"
+description = "M4 方案 §9.5 的资源实测程序（第 4–9 项：组件冷编译 / 实例化激活 / 常驻内存 / 调用延迟 / 空闲开销 / 动态桥延迟）"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+cordis-core = { path = "../../crates/cordis-core" }
+cordis-loader = { path = "../../crates/cordis-loader" }
+cordis-wasm = { path = "../../crates/cordis-wasm" }
+serde_json = "1"
