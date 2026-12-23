@@ -28,7 +28,7 @@
 3. **不授 WASI**（D-M4-11）：`wasi:*` import 放行但**一个都不绑**（调用即 `wasm.trap`）；日志走宿主 `logs` 接口（`ctx.log("hello").info("helloworld")`）。
 4. **热换不为 `cordis-loader` / `cordis-plugin-hmr` / `WasmResolver` / `WasmPluginFactory` 加接口**：机制面全是 loader 的既有重载入口，`reload_entry_with_rollback` 只串 §8.6 的第 2–6 步；判据在 `crates/cordis-wasm/tests/reload.rs`。
 5. **17 行 W 账本的判定列不要动**：`docs/parity.md` §10 是差集门禁的输入（`scripts/check-wasm-parity-items.sh` 从判定列抽 `W-M4-<nn>` 编号）；改「dsh 行为」原文或判定列会直接改门禁口径（W-16 / W-17 是「不可表达」边界行，按行号前缀 `w_16_` / `w_17_` 判）。
-6. **`WasmConfig.auto_tick` 默认 `None`**：测试用手动 `advance_epoch()`、示例宿主用 `Some(5ms)`；别在库里起线程（§5.2 的 epoch 线程边界）。
+6. **`WasmConfig.auto_tick` 默认 `None`**：`Some(interval)` 时宿主起**一个**只碰 `Engine` 的 `wasm-epoch` ticker 线程（§2.6 / §5.2 唯一许可的跨线程用途；`None` 不起线程、宿主 drop 时线程停止），测试用手动 `advance_epoch()`、示例宿主用 `Some(5ms)`；别让线程碰内核 / adapter 的 `!Send` 状态（延后 restart 仍只在「下一次进 guest / 手动 `advance_epoch`」推）。另：`max_instances` 上限判定在 `activate` 里 `spawn` / 建 `Store` 之前按 `live_count()` 卡（超限 `wasm.trap` + message 说明宿主实例数上限；见 `docs/test-baseline.md` §4.20）。
 7. **被 #[ignore] / #[cfg(...)] 包住的 W 用例不算命中**：门禁按文本判（不求值 cfg 表达式），`w_m4_11_*` 这组别用跨文件 cfg 门控（门禁的已知盲区：跨文件的 mod 门控看不见）。
 
 ## 为什么

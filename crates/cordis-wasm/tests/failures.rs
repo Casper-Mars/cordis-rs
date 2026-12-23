@@ -14,6 +14,8 @@
 //! | `w_m4_06_fault_bit_is_sticky_across_restart_and_update` | AC3 | 故障之后 `restart()` 仍 `Failed`（同一条错、不新增账本条目）；`update()` 清 error 之后重跑 `apply` 也被故障位挡回同一条错（**不实例化、不登记任何 effect**） |
 //! | `w_m4_07_other_plugins_and_the_host_keep_working_after_each_failure_class` | AC4（W-M4-07） | 四类失败各跑一遍之后：健康插件的服务调用与事件照常，宿主还能再装一个、再卸一次 |
 //! | `w_m4_05_unloading_leaves_no_kernel_registrations_and_releases_the_instance` | AC5（W-M4-05 残留 0） | 卸载后内核侧 service / event hook / timer / effect 计数为 0、账本条目 `Disposed`、`Weak` 探到实例数据已释放 |
+//! | `max_instances_limit_rejects_the_third_instance_and_frees_the_slot_after_unload` | T12 / AC1（§7.6） | `max_instances = 2` 装到第 3 个 → 拒绝装载：`wasm.trap` + message 说明宿主实例数上限、`live_count / count` 不动（被拒的那次不占名额）；卸掉一个后第 3 个装得上（名额归还） |
+//! | `auto_tick_interrupts_a_spinning_guest_without_a_manual_advance` | T12 / AC2（§2.6 / §9.5 第 8 项） | `auto_tick = Some(5ms)` + 小 `time_ms`：guest 自旋被 ticker 线程推的 epoch 打断 → `wasm.limit_time`，**没有手动 `advance_epoch`**（`epoch_advances == 0`） |
 //!
 //! 被测件是真组件：`guest/fail_guest`（T8 新增：按配置 trap / 自旋烧 fuel 与 epoch / 涨内存）、
 //! `guest/greeter_provider`（T5 的提供方，T8 加了 `{"trap": true}` 开关）、`guest/greeter_consumer`、`guest/hello`。
@@ -25,6 +27,7 @@ use std::cell::{Cell as StdCell, RefCell};
 use std::future::Future;
 use std::rc::{Rc, Weak};
 use std::task::{Context as TaskContext, Poll, Waker};
+use std::time::Duration;
 
 use cordis_core::{
     Context, CordisError, ErrorCode, Event, EventScope, Fiber, FiberState, LogRecord, LogSink,
@@ -1358,6 +1361,142 @@ fn w_m4_06_an_activation_failure_before_the_store_exists_does_not_keep_occupying
     assert_eq!(harness.host.registry().live_count(), 1, "活着的实例占位");
     dispose(&fiber);
     assert_eq!(harness.host.registry().live_count(), 0, "卸掉之后放掉占位");
+}
+
+/// T12 / AC1（§7.6）：**宿主实例数上限**在**建新 Store 之前**按 `live_count()` 卡：到上限拒绝装载
+/// （`wasm.trap`，message 说明是宿主实例数上限，不新增码）；被拒的那次不落账本条目、不占名额；
+/// 卸掉一个之后名额归还，同一份工厂能装上。
+#[test]
+fn max_instances_limit_rejects_the_third_instance_and_frees_the_slot_after_unload() {
+    let harness = Harness::new(WasmConfig {
+        limits: WasmLimits {
+            max_instances: 2,
+            ..WasmLimits::default()
+        },
+        auto_tick: None,
+        ..WasmConfig::default()
+    });
+    let hello = harness
+        .load("hello", HELLO_MANIFEST, "hello.wasm", HELLO_WASM)
+        .expect("resolve hello");
+    let fail_guest = harness.load_fail_guest();
+    let provider = harness.load_provider();
+
+    // 名额 2：前两个装得上，账本两条都占位。
+    let first = harness.spawn_active(&hello, Value::Null);
+    let second = harness.spawn_active(&fail_guest, Value::Null);
+    assert_eq!(
+        harness.host.registry().live_count(),
+        2,
+        "两个活实例占满名额"
+    );
+    assert_eq!(harness.host.registry().count(), 2);
+
+    // 第 3 个：到上限 → 拒绝装载（wasm.trap + message 说明宿主实例数上限）。
+    let rejected = harness.spawn(&provider, serde_json::json!({ "trap": false }));
+    assert_eq!(
+        rejected.state(),
+        FiberState::Failed,
+        "到 max_instances 上限要拒绝装载（error: {:?}）",
+        rejected.error()
+    );
+    let error = rejected.error().expect("fiber.error() 要可读");
+    assert_eq!(error.code, ErrorCode::WasmTrap, "码按 §7.6 沿用 wasm.trap");
+    assert_eq!(error.code.as_str(), "wasm.trap");
+    assert!(
+        error.message.contains("greeter-provider"),
+        "消息带插件名：{}",
+        error.message
+    );
+    assert!(
+        error.message.contains("host instance limit")
+            && error.message.contains("max_instances = 2"),
+        "message 说明是宿主实例数上限（带上限值）：{}",
+        error.message
+    );
+    // 被拒的那次不占名额、不落账本条目（检查在 spawn 之前）。
+    assert_eq!(
+        harness.host.registry().live_count(),
+        2,
+        "被拒的实例不留占位"
+    );
+    assert_eq!(harness.host.registry().count(), 2, "被拒的实例不落账本条目");
+    assert!(
+        harness.host.registry().find("greeter-provider").is_none(),
+        "被拒的实例不该出现在账本里"
+    );
+
+    // 卸一个 → 名额归还 → 第 3 个装得上。
+    dispose(&first);
+    assert_eq!(harness.host.registry().live_count(), 1, "卸掉的归还名额");
+    let third = harness.spawn_active(&provider, serde_json::json!({ "trap": false }));
+    assert_eq!(
+        harness.host.registry().live_count(),
+        2,
+        "名额归还后第 3 个装上"
+    );
+    dispose(&second);
+    dispose(&third);
+    assert_eq!(harness.host.registry().live_count(), 0, "全卸掉归零");
+}
+
+/// T12 / AC2（§2.6 / §9.5 第 8 项）：`auto_tick = Some(5ms)` 时宿主起 ticker 线程，guest 自旋被
+/// **ticker 线程**推的 epoch 打断（`wasm.limit_time`）—— 测试**不调 `advance_epoch`**、不靠手动推进。
+///
+/// 这条和 `w_m4_06_epoch_deadline_is_wasm_limit_time_with_a_manual_tick` 成对：那条是 `auto_tick = None`
+/// + 手动推（断言 `epoch_advances == 1`），这条是 `Some(5ms)` + 不推（断言 `epoch_advances == 0`）。
+#[test]
+fn auto_tick_interrupts_a_spinning_guest_without_a_manual_advance() {
+    let harness = Harness::new(WasmConfig {
+        limits: WasmLimits {
+            // ticks = ceil(20 / 5) = 4：ticker 每 5 ms 推一次，约 20 ms 到期。
+            time_ms: 20,
+            tick_ms: 5,
+            // fuel 给足：这条要验的是 epoch（墙钟）打断，不是燃料兜底。
+            fuel: 1_000_000_000,
+            ..WasmLimits::default()
+        },
+        auto_tick: Some(Duration::from_millis(5)),
+        ..WasmConfig::default()
+    });
+    assert_eq!(
+        harness.host.config().auto_tick,
+        Some(Duration::from_millis(5)),
+        "这条走 ticker 线程（不是手动推进）"
+    );
+    // **不** arm_epoch_advance：sink 不调 advance_epoch（epoch_advances 全程为 0）。
+
+    let factory = harness.load_fail_guest();
+    let fiber = harness.spawn(&factory, serde_json::json!({ "spin": SPIN }));
+
+    assert_eq!(
+        harness.sink.epoch_advances(),
+        0,
+        "epoch 是 ticker 线程推的，不是测试手动 advance_epoch"
+    );
+    assert_eq!(
+        fiber.state(),
+        FiberState::Failed,
+        "自旋要被 ticker 推的 epoch 打断（error: {:?}）",
+        fiber.error()
+    );
+    let error = fiber.error().expect("fiber.error() 要可读");
+    assert_eq!(error.code, ErrorCode::WasmLimitTime);
+    assert_eq!(error.code.as_str(), "wasm.limit_time");
+    assert!(
+        error.message.contains("fail-guest"),
+        "消息带插件名：{}",
+        error.message
+    );
+    assert_eq!(
+        harness
+            .host
+            .registry()
+            .find("fail-guest")
+            .map(|entry| entry.phase),
+        Some(InstancePhase::Failed),
+        "账本同一步落 Failed"
+    );
 }
 
 /// 第 3 轮评审 minor 4：`greeter_provider` 的配置形状校验要有负向用例 —— 多带一个字段的配置要在 `configure`

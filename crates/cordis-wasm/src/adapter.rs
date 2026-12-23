@@ -113,6 +113,11 @@
 //! 驱动没在预算内收敛时（最典型：调用方是**原生**插件的 `apply` —— 那一轮转移在 `cordis-wasm` 里
 //! 观察不到）**不静默丢**：记一条 `restart=deferred` 的 error、把这次 restart 挂回延后队列；
 //! `InertiaDriver` 的 `Drop` 会把那一轮 abort 并重排，fiber 不会卡在转移中态。
+//!
+//! **`auto_tick = Some` 的 ticker 线程不是可运行点**（§2.6 的跨线程许可只到 `Engine`）：它只调
+//! `Engine::increment_epoch()`，不碰这里的 `PENDING_RESTARTS` / 内核状态（`!Send`）。所以 ticker 开没开，
+//! 延后 restart 仍只在**主线程**上的两个入口被推：下一次进 guest、手动 `WasmHost::advance_epoch()`。
+//!
 //! 口径与边界记在 `docs/test-baseline.md` §4.16.1 第 2 条。
 //!
 //! **激活期失败**（`init` / `configure` / `start` 的错）不走这条路：错原样回给 `apply`，由内核
@@ -280,13 +285,38 @@ impl WasmPlugin {
         let limits = *host.limits();
         let plugin = self.manifest.name.clone();
         let artifact = self.artifact.clone().unwrap_or_else(zero_artifact);
+        let logger = ctx.logger(&format!("{}:{}", host.config().label, plugin));
+
+        // 宿主实例数上限（§7.6）：**建新 Store 之前**按 `live_count()` 判（T8 的占位口径：`Store` 还在就
+        // 占位，延后失败的实例也算）。到上限就拒绝装载，错误码按方案 §7.6 沿用 `wasm.trap`（不新增第 15
+        // 个码），message 说明是**宿主实例数上限**。**检查在 `spawn` 之前**：被拒的这次不落账本条目、
+        // 不占名额（卸掉一个之后名额立刻归还，见 `max_instances_*` 用例）。
+        // 注：`max_instances == 0` 不采用「一个都不许装」的语义 —— `WasmLimits::validate` 已把它拦成
+        // `config.invalid`（否则 `live_count() >= 0` 恒真，所有装载都会被报成插件侧的 `wasm.trap`）。
+        let live = registry.live_count();
+        if live >= limits.max_instances {
+            let error = CordisError::new(
+                ErrorCode::WasmTrap,
+                format!(
+                    "plugin `{plugin}`: host instance limit reached (max_instances = {}, live instances = {live})",
+                    limits.max_instances
+                ),
+            );
+            // §10.2 的「装载 / 激活失败」一行（这次没有账本条目，所以 phase 记 `Loading`、不记 instance）。
+            logger.error(format!(
+                "name={plugin} phase=Loading code={} message={}",
+                error.code.as_str(),
+                error.message
+            ));
+            return Err(error);
+        }
+
         let id = registry.spawn(
             plugin.clone(),
             self.manifest.version.to_string(),
             artifact.clone(),
             limits,
         );
-        let logger = ctx.logger(&format!("{}:{}", host.config().label, plugin));
 
         // 实例槽：Store / Instance 都在里面；adapter 经 Weak 指回来（环在卸载时解，见模块文档）。
         // 槽里带故障位（与 `WasmPlugin` 共享同一个 `Rc`）与这条 fiber 的句柄（§8.5 的 `restart()` 落点）。
@@ -1172,6 +1202,10 @@ impl Drop for ApplyGuard {
 }
 
 /// **§8.5 第 4 步的「下一个可运行点」**：把延后队列里的 restart 往前推一次。
+///
+/// **调用点只有主线程上的两个**：下一次进 guest（`InstanceSlot::call` 的进出）与手动
+/// `WasmHost::advance_epoch()`。`auto_tick = Some` 的 ticker 线程不调它（§2.6 只许跨线程碰 `Engine`，
+/// 这里的队列与内核状态都是 `!Send`）。
 ///
 /// 只在 [transitions_quiescent] 时动手（否则什么都不做）；推成功的摘掉，推不动的留在队列里并记一条
 /// `restart=deferred` 的 error（不静默丢）。**重入守卫** [PUMPING]：驱动里的 disposer 会再进 guest
