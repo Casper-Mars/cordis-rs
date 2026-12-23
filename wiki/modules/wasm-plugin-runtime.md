@@ -1,6 +1,6 @@
 # 模块页：Wasm Component 插件运行时
 
-> 代码未落地；本页对应规划中的 `cordis-wasm`（宿主侧）与 `cordis-plugin-sdk`（guest 侧）。
+> 代码已落地（**M4 已完成（2026-12-23）**：**K-2 首轮复核已签（2026-12-23）：可接受（未触发）**；实现与三条退出条件已具备（2026-12-23，T10 收尾；T12 补齐 `max_instances` 上限判定与 `auto_tick` ticker 线程）；T11 资源实测与 K-2 复核材料已交并已签）—— 本页对应 `crates/cordis-wasm`（宿主侧）与 `guest/cordis-plugin-sdk`（guest 侧，独立 workspace），均已交付；契约见 `docs/embedding-contract.md` 的 API-35 / 36 / 38 / 50 行。
 
 ## 契约
 
