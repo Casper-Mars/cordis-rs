@@ -3,7 +3,7 @@
 > 第一次写 Cordis Wasm 插件的人照着做就能跑：写一个只输出 `helloworld` 的 Wasm 插件 → 编成组件 → 装（放目录 + 配一行）→ 在终端看到输出。
 > §6 的两条命令在干净 checkout 上实跑过（2026-12-23；rustc 1.100.1 / cargo 1.100.1，`wasm32-wasip2` target 已在容器内；Linux aarch64 容器 `rust:1-slim-bookworm`，`CARGO_TARGET_DIR=/target`），§6 的终端输出是那次运行的**原样拷贝**。
 > 底本：`guest/hello`（插件源）、`crates/cordis-runtime/examples/wasm_host.rs`（宿主接线九步）、`scripts/build-guest-fixtures.sh`（构建）。
-> 这篇是**使用示例**，不是分发方案：分发 / 市场链路是后置设计（可选 B，issue #6，`docs/plugin-distribution.md`），本文不涉及。
+> 这篇是**使用示例**，不是分发方案：分发 / 市场链路是里程碑 **M5**（2026-12-23 升为目标，D19；issue #6，`docs/plugin-distribution.md`），本文不涉及。
 
 ## 1 这篇能带你走通什么
 
@@ -11,7 +11,7 @@
 
 1. 写一个插件（四阶段，`start` 里打一条 `helloworld` 日志 + 登记三条清理）。
 2. 把它编成 Wasm Component（`wasm32-wasip2`）。
-3. 「装」它：**一个目录（`manifest.yaml` + 组件 `.wasm`）+ 宿主配置里一行 `name`**——本期没有安装器。
+3. 「装」它：**一个目录（`manifest.yaml` + 组件 `.wasm`）+ 宿主配置里一行 `name`**——M4 交付态没有安装器（安装器与分发 / 市场属 M5，issue #6）。
 4. 跑起来：终端依次看到 `phase init` / `phase configure` / `phase start` / `helloworld`，关停时看到 `phase stop` 与按逆序跑的 `cleanup c` / `cleanup b` / `cleanup a`。
 
 读完你会知道：清单每个字段什么意思、能力与限额在哪张表、错误码怎么查、怎么把插件接进自己的宿主（九步），以及本期**不做什么**。
@@ -175,7 +175,7 @@ cp target/wasm32-wasip2/release/hello.wasm hello/hello.wasm
 
 ## 5 装（放目录 + 配一行）
 
-**本期没有安装器**：没有 `cordis plugin add` 之类的命令，也没有 registry / 签名 / lockfile（那是可选 B = issue #6，后置设计）。「装」只有两件事：
+**M4 交付态没有安装器**：没有 `rscordis plugin add` 之类的命令，也没有 registry / 签名 / lockfile（安装器与分发 / 市场属 M5 = issue #6，2026-12-23 升为目标，D19；当前未开始）。「装」只有两件事：
 
 1. **放目录**：一个目录里两个文件 —— `manifest.yaml` + 清单 `entry:` 指向的组件（本示例 `hello.wasm`）。放哪儿由宿主的 `base_url` 决定；仓库里就是 `guest/hello/`（这目录同时有源码，宿主只读 `manifest.yaml` 与 `entry` 指的那一个文件 —— 示例宿主把这两个文件按清单复制进临时目录再加载，不整目录拷）。
 2. **宿主配一行**：entry 树里加一条 entry，`name` 指向插件目录：
@@ -436,9 +436,9 @@ let host = WasmHost::new(WasmConfig {
 ## 10 不做什么
 
 - **不授 WASI**：`wasi:*` import 放行但一个都不绑，调用即 `wasm.trap`（§8.2）。日志走宿主 `logs` 接口，不写 stdout。
-- **没有市场 / 安装器 / lockfile**：没有 `cordis plugin add` 这类命令，没有 registry、签名、索引、升级回滚 CLI。装插件只有「放目录 + 配一行」（§5）。分发链路是后置设计（可选 B / issue #6，`docs/plugin-distribution.md`），不是本期能力。
+- **M4 交付态没有市场 / 安装器 / lockfile**：没有 `rscordis plugin add` 这类命令，没有 registry、签名、索引、升级回滚 CLI。装插件只有「放目录 + 配一行」（§5）。安装器与分发 / 市场属 M5（issue #6，2026-12-23 升为目标，D19；`docs/plugin-distribution.md`），当前未开始。
 - **不兼容 JS 插件**：Cordis 的 JS 插件不能直接装进来（不逐行复刻 JS 实现）；Tier 1 原生插件是进程内 Rust crate，Tier 2 是 Wasm Component，没有 JS 这条路。
-- **没有 CLI**：本仓库是库形态（内核 + loader + 运行时），示例宿主是一个 example，不是命令行工具；接进自己的宿主照 §5 的九步写。
+- **M4 交付态没有 CLI**：本仓库当前是库形态（内核 + loader + 运行时），示例宿主是一个 example，不是命令行工具；插件管理 CLI `rscordis` 属 M5（issue #6，未开始）；接进自己的宿主照 §5 的九步写。
 - **清单不能设限额**：限额只从宿主 `WasmConfig.limits` 来（第三方清单能调上限就等于没有上限）。
 - **订阅是静态的**：事件订阅靠清单 `subscribe` + 激活时挂 hook；运行期动态订阅不支持（要加就改清单再重新激活）。
 - **插件目录要带清单**：宿主按 `<目录>/manifest.yaml` 读，再按 `entry:` 读一个组件文件；一个目录两个文件是本期的最小形态。
@@ -452,4 +452,4 @@ let host = WasmHost::new(WasmConfig {
 - 测试口径与示例宿主输出：`docs/test-baseline.md` §4.12（§4.18 是 M4 汇总）
 - 示例宿主源码：`crates/cordis-runtime/examples/wasm_host.rs`；示例插件：`guest/hello/`
 - 知识层（改哪儿 / 别碰哪儿）：`wiki/modules/wasm.md`
-- 路线图：`docs/roadmap.md` §6（M4）与 §7（可选 B：分发与市场，本期不做）
+- 路线图：`docs/roadmap.md` §6（M4）与 §7（M5：分发与市场，2026-12-23 升为目标，D19；未开始）

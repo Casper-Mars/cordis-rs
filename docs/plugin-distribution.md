@@ -1,9 +1,9 @@
 # 插件格式与分发：构建 - 发布 - 安装
 
-> 状态：草案 v0.1 · 2026-12-17（**已后置，不在当前目标内**）
+> 状态：草案 v0.1 · 2026-12-17（**M5 的前置设计**：2026-12-23 起为当前目标，D19；方案待技术方案评审）
 > 关联：[technical-design.md](technical-design.md) · [roadmap.md](roadmap.md)
 
-> **后置（不在本项目目标内）** · 2026-12-17：本文档描述的是把 cordis-rs 做成 agent 产品时的设计（Wasm 动态插件 + 分发链路），属 [roadmap.md](roadmap.md) §7 的「可选 B」。当前项目目标只是重写 dsh 的 Cordis V4（见 roadmap v0.4 §0 / §8），本文档不构成里程碑。
+> **M5 的前置设计** · 2026-12-23：本文档描述的是插件分发与市场链路的设计（Wasm 动态插件 + 分发链路），2026-12-23 起属 [roadmap.md](roadmap.md) §7 的**里程碑 M5**（D19；2026-12-17 的「后置 / 可选 B」是当时口径）。方案待 M5 技术方案评审；CLI 命令面细节以 M5 技术方案为准，本页按负责人 2026-12-23 定的名称写成 `rscordis`。
 
 ## 1. 结论
 
@@ -13,7 +13,7 @@
 - **产物**：单个跨平台 `.wasm` component + manifest
 - **加载**：Rust 宿主用 wasmtime 在运行时加载实例化（非 `dlopen`）
 - **发布**：OCI Registry（`wkg`）或 npm/GitHub Packages 承载
-- **安装**：宿主 CLI（如 `cordis plugin add`）拉取、校验、落盘、写 lockfile
+- **安装**：插件管理 CLI `rscordis`（如 `rscordis plugin add`）拉取、校验、落盘、写 lockfile
 
 核心原则：**插件安装不需要用户有 Rust/Go 工具链，不需要重编宿主，一个平台无关文件即可运行。**
 
@@ -160,14 +160,14 @@ let price = instance.call_quote(&mut store, "SKU-1").await?;
 - 卸载 = drop Store/Instance；热换 = 加载新 component 新建实例。
 - 缺失 import、接口版本不匹配在实例化前就会失败。
 
-## 5. 安装（Install，宿主 CLI 负责）
+## 5. 安装（Install，插件管理 CLI `rscordis` 负责）
 
-Wasm Component 本身没有「安装」语义；安装由宿主插件管理器完成。核心三步：**拉取 → 校验 → 登记**。
+Wasm Component 本身没有「安装」语义；安装由插件管理 CLI（`rscordis`，M5）完成。核心三步：**拉取 → 校验 → 登记**。
 
 ### 5.1 安装流程
 
 ```text
-cordis plugin add pricing@0.1.0
+rscordis plugin add pricing@0.1.0
   1. 解析：market 查 pricing@0.1.0 → OCI ref
   2. 拉取：OCI pull 得到 plugin.wasm + manifest
   3. 校验：
@@ -207,16 +207,18 @@ plugins:
     capabilities: [logger, timer]
 ```
 
-### 5.3 CLI 命令面
+### 5.3 CLI 命令面（`rscordis`）
 
 ```text
-cordis plugin add <name>[@<version>]     # 拉取+校验+安装+登记
-cordis plugin remove <name>              # 卸载（先卸载运行实例）
-cordis plugin upgrade [<name>]           # 拉新版本，并存，切换 lockfile
-cordis plugin list                       # 已安装/已启用/权限
-cordis plugin enable|disable <name>
-cordis plugin doctor                     # 校验损坏/接口不兼容/缓存
+rscordis plugin add <name>[@<version>]     # 拉取+校验+安装+登记
+rscordis plugin remove <name>              # 卸载（先卸载运行实例）
+rscordis plugin upgrade [<name>]           # 拉新版本，并存，切换 lockfile
+rscordis plugin list                       # 已安装/已启用/权限
+rscordis plugin enable|disable <name>
+rscordis plugin doctor                     # 校验损坏/接口不兼容/缓存
 ```
+
+命令名 `rscordis` 是负责人 2026-12-23 定的；命令面的最终拼写与子命令细节以 M5 技术方案为准（本页只做形态示例）。
 
 ### 5.4 升级与回滚
 
@@ -232,7 +234,7 @@ cordis plugin doctor                     # 校验损坏/接口不兼容/缓存
 
 ## 6. 设计边界与未决问题
 
-1. **标准缺口**：Wasm 生态只有分发标准（OCI artifact），没有标准安装语义（lockfile/权限/升级策略）；`cordis plugin add` 需要自建 npm-like 层。
+1. **标准缺口**：Wasm 生态只有分发标准（OCI artifact），没有标准安装语义（lockfile/权限/升级策略）；`rscordis plugin add` 需要自建 npm-like 层。
 2. **接口演进**：WIT world 需采用版本号 + 兼容窗口；新增宿主能力要发新版 WIT，旧插件按旧 world 继续运行。
 3. **资源语义**：宿主对象以 resource 暴露；需定义对象生命周期、引用语义与错误映射（详见 M4）。
 4. **跨重启状态**：插件持久化状态归属（插件目录 / 宿主 stateDir）需在 manifest 中声明。

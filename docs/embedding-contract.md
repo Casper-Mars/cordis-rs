@@ -286,7 +286,7 @@ workspace，**不是内核库 API**。`docs/parity.md` 的 W-15–W-17 三行本
 | 项 | 最早时点 | 契约里现在怎么表述 |
 | --- | --- | --- |
 | 动态插件后端（`PluginLoader` / WIT / cdylib ABI） | M4（2026-12-22 由「可选扩展 A」升为目标，D18；退出条件见 roadmap §6） | 库 API 不暴露；内核只留插件身份。**M4 已开卷**：内核侧的两个加性面与码表已进契约（§2.11 的 API-33 / API-34 与 §2.11.1 的 14 个 `wasm.*` 码），动态插件后端自己的宿主 API（`cordis-wasm`）**M4 / T3 已落宿主骨架**（§2.12 的 API-35 – API-39：`WasmHost` / `WasmConfig` / `WasmLimits` / `WasmResolver` / `WasmRegistry` + `wasm` 服务 + 引擎 / 校验 / 故障面），`Plugin` 适配器、四阶段、服务 / 事件桥与热换由后续卡追加 |
-| 插件分发与安装 | 可选 B（roadmap §7） | 不进契约 |
+| 插件分发与安装 | M5（2026-12-23 由「可选 B」升为目标，D19；roadmap §7） | 不进契约 |
 | agent 循环 / session / preset / profile | 不在本项目 | 不进契约（§3） |
 | 引擎协议 / Host Ports | 不在本项目 | 不进契约（§3） |
 | 配置表达式 | 不做（D9） | 配置只放静态值 |
