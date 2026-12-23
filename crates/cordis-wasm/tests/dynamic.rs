@@ -834,8 +834,10 @@ fn w_m4_13_dynamic_provider_trap_becomes_err_and_provider_fails_in_the_ledger() 
         "provider trap 之后三次调用全是 err：{logs:?}"
     );
 
-    // provider 的实例账本落 Failed、error 是 wasm.trap、traps 记一次；fiber 层不动（§8.5 的 restart +
-    // apply 归 T8，本卡沿用 T5 的「fiber 不转 Failed」口径）。
+    // provider 的实例账本落 Failed、error 是 wasm.trap、traps 记一次。T8 起 §8.5 的 restart + apply 已接上：
+    // 这条故障发生在 guest → guest 的调用栈上，延后的 restart 由下一个可运行点兑现（口径见
+    // docs/test-baseline.md §4.16.1 第 2 条），所以用例里的 provider fiber 此刻仍是 Active —— 下面那条
+    // 「provider 的 fiber 保持 Active」断言因此继续成立（不是「fiber 不转 Failed」的旧口径）。
     let registry = harness.host.registry();
     let provider_entry = registry.find("dyn-provider").expect("provider entry");
     assert_eq!(

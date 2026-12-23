@@ -1005,7 +1005,7 @@ fn register_services(
 /// 「事件太多」这一项，加码是加性改动，留给需要的时候再评审。口径落在这份文档、
 /// `crates/cordis-wasm/tests/events.rs` 的 `w_m4_03_event_drain_stops_at_the_limit_and_drops_the_rest` /
 /// `w_m4_03_event_queue_full_drops_new_events_with_one_error` 与 `docs/test-baseline.md` §4.16 的记账；
-/// `docs/embedding-contract.md` API-48 里那句「待 T8 / T10 定」在本卡的文件边界之外，交给 Leader 回填。
+/// `docs/embedding-contract.md` API-48 里那句「待 T8 / T10 定」已在第 2 轮由 Leader 授权回填成「已由 T8 定案」。
 ///
 /// 两条触发路径：
 /// - **队列满**（`InstanceSlot::deliver_event`，guest 调用期间排队的长度到上限）：新事件丢弃 + 记一条 error
