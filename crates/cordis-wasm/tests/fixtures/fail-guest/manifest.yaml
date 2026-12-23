@@ -1,0 +1,10 @@
+# fail_guest 的清单：capabilities 声明 log / timer / effect；订阅 hello/ping（on-event 故障的落点）。
+manifest: 1
+name: fail-guest
+version: 0.1.0
+runtime: wasm-component
+api: ">=0.1.0 <0.2.0"
+entry: fail_guest.wasm
+subscribe: [hello/ping]
+emit: []
+capabilities: [log, timer, effect]

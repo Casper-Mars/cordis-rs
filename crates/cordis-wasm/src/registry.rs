@@ -264,19 +264,19 @@ impl WasmRegistry {
         self.inner.borrow().entries.len()
     }
 
-    /// 还活着（非 `Disposed`）的条目数（`max_instances` 的上限判定用）。
+    /// 还活着（**既非 `Disposed` 也非 `Failed`**）的条目数 —— 「还占着 `Store` / 还在服务」的条目。
     ///
-    /// **已知后果（评审 minor 7，T8 做限额时看）**：激活失败的实例账本停在 `Failed`（不随后续回滚转
-    /// `Disposed`，见 `adapter` 模块文档），所以它的 `Store` 已经丢掉了，这条却仍被 `live_count`
-    /// 算成「活着」。本期没有 `max_instances` 判定（T8），因此不影响任何断言；T8 真按它卡上限时要么
-    /// 把 `Failed` 当作不占位（改这里的判定），要么在丢 `Store` 之后另设一个「占位已释放」的标记 ——
-    /// **别**直接拿 `live_count` 当资源占用数。
+    /// **`Failed` 不算占位（T8 定案，评审 minor 7 的收口）**：一条实例落 `Failed` 之后它的 `Store`
+    /// 就被丢了（激活失败由内核的 LIFO 回滚丢掉，运行期故障由 §8.5 的 `restart` → 卸载丢掉），账本
+    /// 那条留在 `Failed` 只是为了让「错误可见」撑到查询那一刻（`adapter` 模块文档），不代表还占着
+    /// 资源。所以 `live_count` 把 `Failed` 与 `Disposed` 一起排除；要「按条数算上限」（`max_instances`）
+    /// 就用它，别拿 `count()`（`count()` 含历史条目，是「账本里有多少条」）。
     pub fn live_count(&self) -> usize {
         self.inner
             .borrow()
             .entries
             .iter()
-            .filter(|entry| entry.phase != InstancePhase::Disposed)
+            .filter(|entry| !matches!(entry.phase, InstancePhase::Disposed | InstancePhase::Failed))
             .count()
     }
 

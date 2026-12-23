@@ -93,6 +93,12 @@ pub const INSTANCES: usize = 8;
 pub struct HostLimits {
     limits: StoreLimits,
     denied: Option<Denied>,
+    /// 最近一次被允许的 `memory_growing` 的 `desired` = 当前线性内存字节数（T8 的账本 `memory_bytes`）。
+    ///
+    /// 为什么从 limiter 记而不是从 `Store` 读：wasmtime 没有「这个 Store 现在多少线性内存」的查询面
+    /// （组件模型下内存藏在核心实例里），而每一次内存增长（含初始分配）都要过 `memory_growing`——
+    /// 被放行的那一刻的 `desired` 就是增长之后的字节数。被拒的那次不改它（内存没涨）。
+    memory_bytes: usize,
 }
 
 impl HostLimits {
@@ -108,7 +114,15 @@ impl HostLimits {
         Self {
             limits: store_limits,
             denied: None,
+            memory_bytes: 0,
         }
+    }
+
+    /// 当前线性内存字节数（最近一次被放行的 `memory_growing` 的 `desired`；还没分配过是 0）。
+    ///
+    /// 账本 `InstanceSnapshot::memory_bytes` 的来源（§6.2 的「当前线性内存字节数」）。
+    pub fn memory_bytes(&self) -> usize {
+        self.memory_bytes
     }
 
     /// 当前的 limiter 拒绝标记。
@@ -135,7 +149,10 @@ impl ResourceLimiter for HostLimits {
             desired,
             maximum,
         )?;
-        if !allowed {
+        if allowed {
+            // 被放行的那一刻的 desired 就是增长之后的字节数（初始分配也走这里）。
+            self.memory_bytes = desired;
+        } else {
             self.denied = Some(Denied::Memory);
         }
         Ok(allowed)

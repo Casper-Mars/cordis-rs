@@ -1,0 +1,15 @@
+[package]
+name = "fail_guest"
+description = "M4 / T8 的四类失败夹具：按配置 trap（激活期 / on-timer / on-event）、自旋烧 fuel 与 epoch、涨内存（限额触发）"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+cordis-plugin-sdk = { path = "../cordis-plugin-sdk" }
+
+[build-dependencies]
+cordis-plugin-sdk = { path = "../cordis-plugin-sdk" }
