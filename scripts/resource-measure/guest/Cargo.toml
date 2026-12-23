@@ -1,0 +1,18 @@
+# M4 / T11 资源实测用的 guest 组件（两个：提供方与消费方，只依赖 guest/cordis-plugin-sdk）。
+#
+# 独立 workspace（在 scripts/resource-measure/guest/ 下）：**不进 guest/ 的 workspace** ——
+# guest/Cargo.toml 与其 Cargo.lock 不动、crates/cordis-wasm/tests/fixtures/ 的 19 份夹具不动、
+# scripts/build-guest-fixtures.sh 不动。产出的 wasm 只在测量运行时落到 scratch 目录，不进仓库。
+#
+# 两个组件只做一件事：`noop` 返回固定值 1、不做任何事（不打日志、不登记清理）—— 延迟与内存的靶子。
+[workspace]
+resolver = "2"
+members = ["measure_provider", "measure_consumer"]
+
+# 与 guest/Cargo.toml 同一档（fixture 体积压到最小，免得测量夹具反过来影响编译耗时）。
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

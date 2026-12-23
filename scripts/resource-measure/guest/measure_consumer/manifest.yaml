@@ -1,0 +1,11 @@
+# measure_consumer 的清单（M4 / T11 实测夹具；服务接口从组件 import / export 类型推导，不在清单里）。
+manifest: 1
+name: measure-consumer
+version: 0.1.0
+runtime: wasm-component
+api: ">=0.1.0 <0.2.0"
+entry: measure_consumer.wasm
+subscribe: []
+emit: []
+# 不用任何宿主能力（不打日志、不登记清理、不碰事件 / 定时器）：一跳的耗时里不掺日志开销。
+capabilities: []

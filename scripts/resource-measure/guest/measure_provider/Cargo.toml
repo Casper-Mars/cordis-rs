@@ -1,0 +1,15 @@
+[package]
+name = "measure_provider"
+description = "M4 / T11 资源实测的提供方：export 两条 noop 接口（类型化 + 动态各一条），不做任何事"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+cordis-plugin-sdk = { path = "../../../../guest/cordis-plugin-sdk" }
+
+[build-dependencies]
+cordis-plugin-sdk = { path = "../../../../guest/cordis-plugin-sdk" }

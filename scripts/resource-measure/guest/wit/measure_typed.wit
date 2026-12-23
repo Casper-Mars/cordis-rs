@@ -1,0 +1,19 @@
+// cordis:measure-typed@0.1.0 —— M4 / T11 资源实测的类型化服务接口（**宿主绑定表认识它**）。
+//
+// 两条接口各给一条路径的靶子：
+//   - noop：无操作，返回固定值 1（第 7 项「跨边界调用延迟」的靶子：宿主经类型化代理调 1000 次）；
+//   - probe：消费方（measure_consumer）export 的「调一次 noop」：把 import 的 noop 调一次并返回
+//     它的结果（第 9 项类型化路径：宿主调 probe.once()，一跳进消费方、再一跳进提供方）。
+//
+// 约定与其余服务接口相同（D-M4-12 / W-12）：统一 result<_, string>、不含 resource。
+package cordis:measure-typed@0.1.0;
+
+interface noop {
+  /// 无操作：返回 1。
+  noop: func() -> result<u32, string>;
+}
+
+interface probe {
+  /// 把 import 的 noop 调一次并返回它的结果（B → A 的一跳）。
+  once: func() -> result<u32, string>;
+}

@@ -1423,6 +1423,12 @@ M4（issue #5）的用例面与门禁一页看清（逐卡明细见 §4.11–§4
 1. **W-M4-11 的 14 条对拍用例在 `crates/cordis-wasm/tests/parity.rs`**：每条都是「原生 fixture（同文件里的 `FnPlugin` 闭包插件，用 `cordis-core` 直接写）+ guest 实现（真组件）」两份，逐条比可观察轨迹（状态序列 / 事件顺序 / 清理顺序 / 错误语义）。报文比对前剥掉 guest SDK 拼的 `<target>: ` 前缀（两侧正文逐条可比；W-14 的门面名 `wasm:hello` 另行断言）—— 不是放宽断言：前缀不进账本口径。
 2. **W-11 的失败实例清理回滚用 `early-dispose`（`start` 回 `Err`）而不是 `fail-guest` 的 `trap`**：`trap` 会把 wasm 实例毒化（之后的 `run-effect` 也拿 `wasm.trap: cannot enter component instance`），guest 清理跑不了 —— 这是 T8 已知口径（`reload_trap` 在 trap 前不登记清理）。「失败实例的资源按归属清」在两条实现上可比的形态是 `apply` 回 `Err` 的内核回滚（原生 effect disposer ↔ guest `run-effect` 各一次）。
 
+### 4.19 M4 / T11 的资源实测（不是用例；无编号 W 行）
+
+T11 不加行为用例、不动库代码：交付物是 `docs/tech/m4-resource-measurement.md`（方案 §9.5 九项实测表 + K-2 首轮复核材料，签字处留白）+ 可复跑的驱动 `scripts/measure-resources.sh`（第 1–3 项直调 cargo / size / nm；第 4–9 项走独立 workspace `scripts/resource-measure`，实测用 guest 在 `scripts/resource-measure/guest/`，不进 `guest/` 的 workspace、不动 `tests/fixtures/` 的 19 份夹具）。复跑：`CARGO_TARGET_DIR=/target bash scripts/measure-resources.sh`（容器里；需要 `wasm32-wasip2` target）。本卡**不改** `docs/parity.md` 的 17 行判定列、不改 M4 的完成口径（负责人签字还没落）。
+
+> §4.18 末尾那句「剩余项（T11，未做…）」是 T10 交付时点的记录；**T11 材料已于 2026-12-23 交**（K-2 首轮复核结论 = 未触发（可接受），签字未落），`max_instances` 与 `MAX_EVENT_DRAIN` 两条池级上限的阈值随表交负责人（`docs/tech/m4-resource-measurement.md` §7.1）；本文件 §4.16.1 的两处「阈值归 T11 + 负责人」仍是事实源、不改。
+
 ## 5. Schema / CLI / App-Boot 辅助基线（参考）
 
 - `scripts/test-invariants.spec.ts`：无效配置在延迟 invariant readiness 后 dispose；pending target 不等 companion readiness 就 dispose（M1/M2 可参考）。
