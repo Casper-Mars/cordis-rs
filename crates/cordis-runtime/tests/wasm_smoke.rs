@@ -29,6 +29,7 @@
 mod support;
 
 use std::rc::Rc;
+#[cfg(target_os = "linux")]
 use std::time::Duration;
 
 use cordis_core::{Context, CordisError, ServiceKey};

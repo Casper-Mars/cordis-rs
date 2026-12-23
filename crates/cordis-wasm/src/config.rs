@@ -15,7 +15,13 @@ pub const DEFAULT_LABEL: &str = "wasm";
 /// - [`WasmConfig::auto_tick`]：epoch 自动推进间隔；`Some(interval)` 时 [`crate::WasmHost`] 起**一个**
 ///   ticker 线程，每隔 `interval` 只调 `Engine::increment_epoch()`（§2.6 / §9.5 第 8 项；只碰
 ///   `Engine`、不碰内核 / adapter 的 `!Send` 状态），宿主 drop 时线程停止。`None` = 不起线程（测试与
-///   需要确定性的宿主用 [`crate::WasmHost::advance_epoch`] 手动推进，行为与没有自动推进时一致）；
+///   需要确定性的宿主用 [`crate::WasmHost::advance_epoch`] 手动推进，行为与没有自动推进时一致）。
+///   **与 `limits.tick_ms` 的关系（评审 minor 2）**：`tick_ms` 只算 deadline（`set_epoch_deadline(ceil(time_ms / tick_ms))`），
+///   真正的推进周期是这里的 `interval` —— `time_ms` 的墙钟语义以 `auto_tick == Some(tick_ms)` 为前提；
+///   不等时实际到期约 = `ceil(time_ms / tick_ms) × interval`（`Some(50ms)` + 默认 `tick_ms = 5` + `time_ms = 250`
+///   ≈ 2.5 s；`Some(1ms)` 偏紧 5×）。**选值口径（评审 minor 5）**：`validate` 只拦零，不拦极小值 ——
+///   `Some(1ns)` 会让线程退化成忙等；建议 `interval ≥ 1 ms` 并与 `tick_ms` 对齐（第 8 项：5 ms 唤醒本身
+///   在容器里已约 0.6–0.7% 单核）。是否收紧成 `validate` 归方案 / CTO，本卡不改。
 /// - [`WasmConfig::label`]：日志 / 观察面的 label；
 /// - [`WasmConfig::dynamic_services`]：默认 `true`；关掉退回「宿主认识所有服务接口」（D-M4-27，
 ///   动态桥的回退开关）。
@@ -25,6 +31,10 @@ pub struct WasmConfig {
     pub limits: WasmLimits,
     /// epoch 自动推进间隔；`Some(interval)` 时宿主起一个只碰 `Engine` 的 ticker 线程，
     /// `None` = 不起线程、手动（[`crate::WasmHost::advance_epoch`]）。默认 `None` 不动。
+    ///
+    /// **这是真正的推进周期**（`limits.tick_ms` 只算 deadline）：`time_ms` 的墙钟语义以
+    /// `auto_tick == Some(limits.tick_ms)` 为前提，否则实际到期 ≈ `ceil(time_ms / tick_ms) × interval`。
+    /// 选值口径：`validate` 只拦零，别给极小值（`Some(1ns)` 会变成忙等）；建议 `≥ 1 ms` 并与 `tick_ms` 对齐。
     pub auto_tick: Option<Duration>,
     /// 日志 / 观察面的 label（缺省 `wasm`）。
     pub label: String,

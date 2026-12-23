@@ -291,6 +291,8 @@ impl WasmPlugin {
         // 占位，延后失败的实例也算）。到上限就拒绝装载，错误码按方案 §7.6 沿用 `wasm.trap`（不新增第 15
         // 个码），message 说明是**宿主实例数上限**。**检查在 `spawn` 之前**：被拒的这次不落账本条目、
         // 不占名额（卸掉一个之后名额立刻归还，见 `max_instances_*` 用例）。
+        // 注：`max_instances == 0` 不采用「一个都不许装」的语义 —— `WasmLimits::validate` 已把它拦成
+        // `config.invalid`（否则 `live_count() >= 0` 恒真，所有装载都会被报成插件侧的 `wasm.trap`）。
         let live = registry.live_count();
         if live >= limits.max_instances {
             let error = CordisError::new(
