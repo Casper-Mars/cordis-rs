@@ -208,4 +208,4 @@ plugins/        group, include, timer, logger-console, hmr
 - **只交付内核层**：Context / Service / Event / Fiber / Effect / Plugin + loader。内核 headless、不含 UI、不含协议、不含数据库。
 - **日志走门面**（`ctx.logger`），宿主自己装输出；内核不依赖具体日志后端。
 - 原 v0.1 的「外壳 - 协议 - 内核」三层与 Host Ports（LLM / Storage / Workspace / ToolExecutor / ApprovalPolicy / Secrets / Telemetry）、引擎协议、C ABI 属**产品层设想，已后置**（不属本项目目标，见 [roadmap.md](roadmap.md) §8 与 D14）；背景留在 [embedding-compatibility.md](embedding-compatibility.md)（标注后置）。
-- 内核库对外的最小接口见 [embedding-contract.md](embedding-contract.md) v1.18（只含内核库 API；M4 的加性面收口到 API-50）。
+- 内核库对外的最小接口见 [embedding-contract.md](embedding-contract.md) v1.19（只含内核库 API；M4 的加性面收口到 API-50）。
