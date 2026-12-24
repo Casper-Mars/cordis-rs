@@ -12,6 +12,7 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -29,6 +30,10 @@ pub const SUPPORTED_MAJOR: u64 = 1;
 pub const CORDIS_WKG: &str = "CORDIS_WKG";
 /// 默认超时：120 s（§7.4）。
 pub const DEFAULT_TIMEOUT_SECS: u64 = 120;
+/// 子进程退出（或超时被终止）之后，读者线程收尾的上限：兜住「工具派生的子进程握着 stdout / stderr
+/// 管道」的情况——不设它的话「120 s 超时」在墙钟上就不是上界（读者线程会一直等到那个子进程退出）。
+/// 到点放弃捕获（按空输出处理），读者线程自己留着慢慢退。
+pub const READER_GRACE_SECS: u64 = 1;
 
 /// 工具查找：`CORDIS_WKG`（绝对路径）否则 `PATH`。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -343,8 +348,14 @@ fn run_tool(program: &Path, args: &[String], timeout: Duration) -> Result<RunOut
             ));
         }
     };
-    let stdout_reader = thread::spawn(move || read_all(stdout_pipe));
-    let stderr_reader = thread::spawn(move || read_all(stderr_pipe));
+    let (stdout_tx, stdout_rx) = mpsc::channel::<Vec<u8>>();
+    let (stderr_tx, stderr_rx) = mpsc::channel::<Vec<u8>>();
+    let stdout_reader = thread::spawn(move || {
+        let _ = stdout_tx.send(read_all(stdout_pipe));
+    });
+    let stderr_reader = thread::spawn(move || {
+        let _ = stderr_tx.send(read_all(stderr_pipe));
+    });
     let deadline = Instant::now() + timeout;
     let status = loop {
         match child.try_wait() {
@@ -367,8 +378,8 @@ fn run_tool(program: &Path, args: &[String], timeout: Duration) -> Result<RunOut
             }
         }
     };
-    let stdout = join_reader(stdout_reader);
-    let stderr = join_reader(stderr_reader);
+    let stdout = collect_reader(stdout_rx, stdout_reader);
+    let stderr = collect_reader(stderr_rx, stderr_reader);
     match status {
         None => Err(ToolError::timeout(timeout, stderr)),
         Some(status) if status.success() => Ok(RunOutput { stdout, stderr }),
@@ -383,10 +394,16 @@ fn read_all(mut pipe: impl Read) -> Vec<u8> {
     buffer
 }
 
-/// 等读者线程收完（丢了就按空串）。
-fn join_reader(handle: thread::JoinHandle<Vec<u8>>) -> String {
-    match handle.join() {
-        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+/// 收一条管道的捕获结果：最多等 [`READER_GRACE_SECS`] 秒。
+///
+/// 等到就 join 读者线程（它已经送完就走）；等不到（工具派生的子进程还握着管道）就放弃捕获、按空串
+/// 处理，读者线程不 join 自己退——这样「超时」在墙钟上仍有上界（超时 + 这一秒）。
+fn collect_reader(receiver: mpsc::Receiver<Vec<u8>>, handle: thread::JoinHandle<()>) -> String {
+    match receiver.recv_timeout(Duration::from_secs(READER_GRACE_SECS)) {
+        Ok(bytes) => {
+            let _ = handle.join();
+            String::from_utf8_lossy(&bytes).into_owned()
+        }
         Err(_) => String::new(),
     }
 }

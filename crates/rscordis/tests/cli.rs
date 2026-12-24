@@ -197,6 +197,8 @@ fn unknown_subcommands_and_missing_args_are_plugin_usage_exit_2() {
         vec!["plugin", "remove"],
         vec!["plugin", "index"],
         vec!["plugin", "publish", "plugin-dir"],
+        // §7.2 的 --no-probe 只属 add / upgrade：enable 不收这个开关（命令面是共用契约）。
+        vec!["plugin", "enable", "helloworld", "--no-probe"],
     ] {
         let result = run(&argv);
         assert_eq!(result.code, 2, "{argv:?} → stderr: {}", result.stderr);
@@ -304,4 +306,78 @@ fn unimplemented_command_is_a_clear_usage_error_not_a_panic() {
         result.stderr
     );
     assert!(!result.stderr.contains("panicked"), "{}", result.stderr);
+}
+
+#[test]
+fn command_table_covers_every_command_id_exactly_once() {
+    assert_eq!(COMMAND_TABLE.len(), CommandId::ALL.len());
+    for id in CommandId::ALL {
+        let rows = COMMAND_TABLE.iter().filter(|entry| entry.id == *id).count();
+        assert_eq!(rows, 1, "{id:?} 在 COMMAND_TABLE 里应恰好一行");
+    }
+    for id in REQUIRED_COMMANDS {
+        assert!(CommandId::ALL.contains(id), "{id:?} 不在 CommandId::ALL 里");
+    }
+}
+
+#[test]
+fn parse_failures_pick_the_recognised_command_usage_line() {
+    // 已知子命令缺必填参数：用该命令自己的 usage 行（不是根用法行）。
+    let add = run(&["plugin", "add"]);
+    assert_eq!(add.code, 2);
+    assert!(add.stderr.contains("plugin.usage"), "{}", add.stderr);
+    assert!(
+        add.stderr
+            .contains("usage: rscordis plugin add <spec> [--source <ref|path>]"),
+        "{}",
+        add.stderr
+    );
+    assert!(
+        !add.stderr.contains("usage: rscordis [--home"),
+        "不是根用法行：{}",
+        add.stderr
+    );
+
+    let index_add = run(&["plugin", "index", "add"]);
+    assert_eq!(index_add.code, 2);
+    assert!(
+        index_add
+            .stderr
+            .contains("usage: rscordis plugin index add <url> [--name <id>]"),
+        "{}",
+        index_add.stderr
+    );
+
+    let publish = run(&["plugin", "publish", "plugin-dir"]);
+    assert_eq!(publish.code, 2);
+    assert!(
+        publish
+            .stderr
+            .contains("usage: rscordis plugin publish <dir|file> --ref <ref>"),
+        "{}",
+        publish.stderr
+    );
+
+    // --json 外壳的 command 字段同样按认出来的命令给。
+    let json = run(&["--json", "plugin", "upgrade"]);
+    assert_eq!(json.code, 2);
+    let value: serde_json::Value = serde_json::from_str(&json.stdout).expect("json envelope");
+    assert_eq!(value["command"], "upgrade");
+    assert_eq!(value["errors"][0]["code"], "plugin.usage");
+    let message = value["errors"][0]["message"]
+        .as_str()
+        .expect("message string");
+    assert!(
+        message.contains("usage: rscordis plugin upgrade"),
+        "{message}"
+    );
+
+    // 认不出来的（未知子命令）仍退回根用法行。
+    let unknown = run(&["plugin", "frobnicate"]);
+    assert_eq!(unknown.code, 2);
+    assert!(
+        unknown.stderr.contains("usage: rscordis [--home"),
+        "{}",
+        unknown.stderr
+    );
 }

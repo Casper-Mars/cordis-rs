@@ -62,7 +62,7 @@ where
     // 解析失败时还拿不到 Cli，先在原始 argv 里看有没有 --json / --verbose（外层退出码与外壳要一致）。
     let wants_json = args.iter().any(|arg| arg.as_os_str() == "--json");
     let wants_verbose = args.iter().any(|arg| arg.as_os_str() == "--verbose");
-    match cli::parse_args(args) {
+    match cli::parse_args(&args) {
         Ok(cli::ParseOutcome::Info(text)) => {
             print!("{text}");
             0
@@ -76,7 +76,12 @@ where
             }
         },
         Err(error) => {
-            report_raw(wants_json, wants_verbose, "unknown", &error);
+            // 解析失败时按已认出来的命令给 JSON 外壳的 command 字段（认不出是 unknown）；
+            // usage 行已在 cli::parse_args 里用同一条匹配选好。
+            let command = commands::match_invocation(&args)
+                .map(|entry| entry.command)
+                .unwrap_or("unknown");
+            report_raw(wants_json, wants_verbose, command, &error);
             error.exit_code()
         }
     }

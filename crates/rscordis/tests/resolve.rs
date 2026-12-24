@@ -493,32 +493,116 @@ fn local_index_reads_index_sources_and_cached_json() {
 }
 
 #[test]
-fn local_index_is_lenient_on_broken_cache_and_missing_sources() {
+fn local_index_skips_missing_cache_and_reports_broken_cache() {
     let mut fx = Fixture::new();
     // 没有 index-sources.yaml：空索引。
     assert!(fx.index.lookup("helloworld").is_none());
+    assert!(LocalIndex::load(&fx.home)
+        .expect("no sources file is not an error")
+        .lookup("helloworld")
+        .is_none());
 
-    // index_version 不是 1：整份当没有。
-    fx.write_cache("wrong-version", r#"{"index_version":2,"plugins":[{"name":"helloworld","versions":[{"version":"0.1.0","source":"ghcr.io/x/helloworld:0.1.0"}]}]}"#);
-    assert!(fx.index.lookup("helloworld").is_none());
+    // 配了一个源但还没缓存：跳过、不算错。
+    fs::write(
+        fx.home.index_sources_yaml(),
+        "sources:\n  - id: casper-mars\n    url: https://example.com/casper-mars/index.json\n",
+    )
+    .expect("write index-sources.yaml");
+    let index = LocalIndex::load(&fx.home).expect("missing cache is not an error");
+    assert!(index.lookup("helloworld").is_none());
 
-    // 坏 JSON：当没有。
-    fx.write_cache("broken", "not json at all");
-    assert!(fx.index.lookup("helloworld").is_none());
+    // 缓存文件在但 index_version 不支持：Err 带路径与具体原因（不吞成「无命中」；定码归 T8）。
+    fs::create_dir_all(fx.home.cache_indexes_dir()).expect("create cache dir");
+    let cache = fx.home.cache_indexes_dir().join("casper-mars.json");
+    fs::write(
+        &cache,
+        r#"{"index_version":2,"plugins":[{"name":"helloworld","versions":[{"version":"0.1.0","source":"ghcr.io/x/helloworld:0.1.0"}]}]}"#,
+    )
+    .expect("write cache");
+    let error = LocalIndex::load(&fx.home).expect_err("unsupported index_version");
+    assert!(
+        error.path().ends_with("casper-mars.json"),
+        "{}",
+        error.path()
+    );
+    assert!(
+        error.reason().contains("index_version 2 is not supported"),
+        "{}",
+        error.reason()
+    );
 
-    // 同一个名字在第二个索引源里：命中它的 source。
+    // 坏 JSON：Err 带原因。
+    fs::write(&cache, "not json at all").expect("rewrite cache");
+    let error = LocalIndex::load(&fx.home).expect_err("bad json");
+    assert!(
+        error.reason().contains("invalid JSON"),
+        "{}",
+        error.reason()
+    );
+
+    // 坏的 index-sources.yaml：Err 带文件与原因。
+    fs::write(fx.home.index_sources_yaml(), "sources: 3\n").expect("rewrite sources");
+    let error = LocalIndex::load(&fx.home).expect_err("bad sources yaml");
+    assert!(
+        error.path().ends_with("index-sources.yaml"),
+        "{}",
+        error.path()
+    );
+
+    // 修好之后，同一个名字在第二个索引源里也命中：按 index-sources 的顺序，先配的源赢。
+    fx.write_cache(
+        "casper-mars",
+        r#"{"index_version":1,"plugins":[{"name":"helloworld","versions":[{"version":"0.1.0","source":"ghcr.io/casper-mars/helloworld:0.1.0"}]}]}"#,
+    );
     fx.write_cache(
         "other",
         r#"{"index_version":1,"plugins":[{"name":"helloworld","versions":[{"version":"0.1.0","source":"ghcr.io/other/helloworld:0.1.0"}]}]}"#,
     );
     let resolved = fx
         .resolve(&fx.request("helloworld@0.1.0"))
-        .expect("second index source hits");
+        .expect("index hit");
     assert_eq!(resolved.rule, ResolutionRule::IndexExact);
     assert_eq!(
         resolved.reference.as_deref(),
-        Some("ghcr.io/other/helloworld:0.1.0")
+        Some("ghcr.io/casper-mars/helloworld:0.1.0"),
+        "先配的索引源赢"
     );
+}
+
+#[test]
+fn host_yaml_problems_are_plugin_usage_exit_2() {
+    let fx = Fixture::new();
+    let cases: Vec<(&str, &str)> = vec![
+        ("registry: [unclosed\n", "invalid yaml"),
+        ("registry: 3\n", "registry: expected a mapping"),
+        (
+            "registry:\n  default: 5\n",
+            "registry.default: expected a string",
+        ),
+        (
+            "registry:\n  ref_template: 7\n",
+            "registry.ref_template: expected a string",
+        ),
+        (
+            "registry:\n  ref_template: \"\"\n",
+            "registry.ref_template: must not be empty",
+        ),
+    ];
+    for (yaml, needle) in cases {
+        fs::write(fx.home.host_yaml(), yaml).expect("write host.yaml");
+        let error = HostSettings::load(&fx.home).expect_err("broken host.yaml");
+        assert_eq!(error.code(), error::USAGE, "{needle}");
+        assert_eq!(error.exit_code(), 2, "{needle}");
+        let message = error.message();
+        assert!(message.contains("host.yaml"), "{needle} → {message}");
+        assert!(message.contains(needle), "{needle} → {message}");
+        assert!(message.contains("usage: rscordis"), "{needle} → {message}");
+    }
+
+    // 缺 host.yaml = 默认设置（不是错）。
+    fs::remove_file(fx.home.host_yaml()).expect("remove host.yaml");
+    let settings = HostSettings::load(&fx.home).expect("missing host.yaml is default");
+    assert_eq!(settings, HostSettings::default());
 }
 
 #[test]

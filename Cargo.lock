@@ -250,6 +250,7 @@ version = "0.1.0"
 dependencies = [
  "cordis-loader",
  "semver",
+ "serde_json",
  "sha2",
  "wasm-encoder",
  "wasmparser",

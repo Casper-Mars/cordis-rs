@@ -149,13 +149,13 @@ pub struct UpgradeArgs {
 }
 
 /// `plugin enable <name>` 的参数（§8.4）。
+///
+/// **没有** `--no-probe`：§7.2 的 `--no-probe` 只属 `add` / `upgrade`；`enable` 先探针、失败退出 6
+/// （D-M5-07）。命令面是 T3–T10 共用的契约，不留非规格开关。
 #[derive(Debug, Args)]
 pub struct EnableArgs {
     /// 插件名。
     pub name: String,
-    /// 跳过探针（仍做静态校验）。
-    #[arg(long)]
-    pub no_probe: bool,
 }
 
 /// `plugin disable <name>` 的参数（§8.4）。
@@ -246,8 +246,11 @@ pub enum ParseOutcome {
 
 /// 解析 argv：`--help` / `--version` 走 [`ParseOutcome::Info`]（退出 0）；
 /// 其余解析错（未知子命令、缺必填参数……）一律 `plugin.usage`（退出 2）。
-pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<ParseOutcome, CliError> {
-    match Cli::try_parse_from(args) {
+///
+/// 解析失败时按已认出来的前几个 token 选那条命令**自己的** usage 行（[crate::commands::match_invocation]），
+/// 认不出才退回 [`ROOT_USAGE`]。
+pub fn parse_args(args: &[OsString]) -> Result<ParseOutcome, CliError> {
+    match Cli::try_parse_from(args.iter().cloned()) {
         Ok(cli) => Ok(ParseOutcome::Parsed(cli)),
         Err(error)
             if matches!(
@@ -257,6 +260,11 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<ParseOutco
         {
             Ok(ParseOutcome::Info(error.render().to_string()))
         }
-        Err(error) => Err(error::usage_error(ROOT_USAGE, error.render().to_string())),
+        Err(error) => {
+            let usage = crate::commands::match_invocation(args)
+                .map(|entry| entry.usage)
+                .unwrap_or(ROOT_USAGE);
+            Err(error::usage_error(usage, error.render().to_string()))
+        }
     }
 }

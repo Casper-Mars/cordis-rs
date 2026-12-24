@@ -67,10 +67,13 @@ impl ToolError {
     }
 
     /// 工具版本不在支持的线（`actual` 是实际版本或原始输出文本）。
+    ///
+    /// `exit` 是 `None`：`wkg --version` 自己是成功退出的，失败的是「版本不在线」这条判据，
+    /// 不是一个进程退出码（与 [`ToolError`] 的字段文档一致）。
     pub fn version_unsupported(actual: impl Into<String>) -> Self {
         Self {
             kind: ToolErrorKind::VersionUnsupported,
-            exit: Some(0),
+            exit: None,
             stderr: actual.into(),
             timeout: None,
         }

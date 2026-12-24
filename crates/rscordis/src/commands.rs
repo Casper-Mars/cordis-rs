@@ -6,6 +6,8 @@
 //!
 //! T2 的分支全部返回 `plugin.usage`（退出 2）：不静默成功，也不 panic。
 
+use std::ffi::OsString;
+
 use crate::cli::{Cli, Command, PluginCommand};
 use crate::error::{self, CliError};
 
@@ -100,7 +102,7 @@ pub const COMMAND_TABLE: &[CommandEntry] = &[
         id: CommandId::PluginEnable,
         name: "plugin enable",
         command: "enable",
-        usage: "rscordis plugin enable <name> [--no-probe]",
+        usage: "rscordis plugin enable <name>",
         required: true,
     },
     CommandEntry {
@@ -168,6 +170,30 @@ pub const COMMAND_TABLE: &[CommandEntry] = &[
     },
 ];
 
+impl CommandId {
+    /// **全部**命令标识（表要把它逐条覆盖掉、每条恰好一行：`COMMAND_TABLE.len() == CommandId::ALL.len()`
+    /// 且每个 id 在表里出现一次；用例 `command_table_covers_every_command_id_exactly_once` 断这条）。
+    ///
+    /// 新增命令时两处一起加（枚举变体 + 这里的列表 + `COMMAND_TABLE` 一行）。
+    pub const ALL: &'static [CommandId] = &[
+        CommandId::Host,
+        CommandId::PluginAdd,
+        CommandId::PluginRemove,
+        CommandId::PluginUpgrade,
+        CommandId::PluginList,
+        CommandId::PluginEnable,
+        CommandId::PluginDisable,
+        CommandId::PluginDoctor,
+        CommandId::PluginSearch,
+        CommandId::PluginInfo,
+        CommandId::IndexAdd,
+        CommandId::IndexRemove,
+        CommandId::IndexList,
+        CommandId::Pack,
+        CommandId::Publish,
+    ];
+}
+
 /// 七条必需子命令的标识（需求第 2 章：`add / remove / upgrade / list / enable / disable / doctor`）。
 pub const REQUIRED_COMMANDS: &[CommandId] = &[
     CommandId::PluginAdd,
@@ -179,7 +205,10 @@ pub const REQUIRED_COMMANDS: &[CommandId] = &[
     CommandId::PluginDoctor,
 ];
 
-/// 按标识取表里的那一行（表是常量，找不到时退回第一行，不 panic）。
+/// 按标识取表里的那一行。
+///
+/// 表的覆盖由用例 `command_table_covers_every_command_id_exactly_once` 兜住（[CommandId::ALL] 的每个 id
+/// 在表里恰好一行），所以 `find` 不会落空；落空时退回第一行只是为了不 panic（不是行为承诺）。
 pub fn entry_of(id: CommandId) -> &'static CommandEntry {
     COMMAND_TABLE
         .iter()
@@ -252,4 +281,40 @@ pub fn dispatch(cli: &Cli) -> Result<(), CliError> {
 /// 「这条命令还没实现」：`plugin.usage`（退出 2），消息里带正确用法一行。
 fn not_yet(entry: &CommandEntry) -> Result<(), CliError> {
     Err(error::not_implemented(entry.usage, entry.name))
+}
+
+/// 从原始 argv 里认「用户想调的那条命令」：**解析失败时**用它挑那条命令自己的 usage 行与 `--json`
+/// 外壳的 `command` 字段（认不出返回 `None`，调用方退回根用法行 / `"unknown"`）。
+///
+/// 启发式（只看 token，不重新解析参数）：找 `plugin` 之后的第一个子命令词；`index` 再找它的子命令词。
+/// 旗标的取值（如 `--home dir` 的 `dir`）若冒出来当子命令词、认不出就返回 `None`——宁可退回根用法行，
+/// 也不猜错命令。
+pub fn match_invocation(args: &[OsString]) -> Option<&'static CommandEntry> {
+    let position = args.iter().position(|arg| arg.as_os_str() == "plugin")?;
+    let mut tokens = args[position + 1..]
+        .iter()
+        .filter(|arg| !arg.to_string_lossy().starts_with('-'))
+        .map(|arg| arg.to_string_lossy().into_owned());
+    let first = tokens.next()?;
+    let id = match first.as_str() {
+        "add" => CommandId::PluginAdd,
+        "remove" => CommandId::PluginRemove,
+        "upgrade" => CommandId::PluginUpgrade,
+        "list" => CommandId::PluginList,
+        "enable" => CommandId::PluginEnable,
+        "disable" => CommandId::PluginDisable,
+        "doctor" => CommandId::PluginDoctor,
+        "search" => CommandId::PluginSearch,
+        "info" => CommandId::PluginInfo,
+        "pack" => CommandId::Pack,
+        "publish" => CommandId::Publish,
+        "index" => match tokens.next()?.as_str() {
+            "add" => CommandId::IndexAdd,
+            "remove" => CommandId::IndexRemove,
+            "list" => CommandId::IndexList,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    Some(entry_of(id))
 }

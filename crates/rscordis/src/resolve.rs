@@ -21,6 +21,7 @@
 //! `--offline`，§5.7）。真网络是 T7 / T9。
 //!
 //! 本模块**不做**：索引抓取（T8）、包内容校验 / 安装事务（T4）、`vendor.lock` 与摘要校验（T9）。
+//! 索引解析只有一份实现，在 `cordis_plugin_store::index`（这里只消费 [`IndexLookup`]）。
 
 use std::path::{Path, PathBuf};
 
@@ -30,6 +31,7 @@ use cordis_plugin_store::lock::{valid_plugin_name, Source, SourceKind};
 use cordis_plugin_store::Home;
 use semver::Version;
 
+use crate::cli::ROOT_USAGE;
 use crate::error::{self, CliError};
 use crate::index::IndexLookup;
 
@@ -61,8 +63,9 @@ impl Default for HostSettings {
 impl HostSettings {
     /// 读 `<home>/host.yaml`（缺失 / 空文件 = 默认设置）。
     ///
-    /// 解析不了 / 字段类型不对 → `plugin.internal`（退出 1）：`host.yaml` 是使用者可选文件，
-    /// §7.3 没给它单独的码，归兜底码、消息里带文件与字段。
+    /// 解析不了 / 字段类型不对 → `plugin.usage`（退出 2），消息带文件 + 字段（或 yaml 的行列位置）：
+    /// 与 §8.6 D16（`host.yaml` 能解析 → 错误级 finding `plugin.usage`）同一档；T4 的 `add` 与 T6 的
+    /// `doctor` 都按这一档，不出现「同一条错误两处退出码不同」。
     pub fn load(home: &Home) -> Result<Self, CliError> {
         let path = home.host_yaml();
         let label = path.display().to_string();
@@ -72,9 +75,9 @@ impl HostSettings {
                 return Ok(Self::default())
             }
             Err(error) => {
-                return Err(CliError::new(
-                    error::INTERNAL,
-                    format!("cannot read {label}: {error}"),
+                return Err(host_yaml_error(
+                    &label,
+                    format!("cannot read host.yaml: {error}"),
                 ));
             }
         };
@@ -82,10 +85,10 @@ impl HostSettings {
             Ok(Some(document)) => document,
             Ok(None) => return Ok(Self::default()),
             Err(error) => {
-                return Err(CliError::new(
-                    error::INTERNAL,
+                return Err(host_yaml_error(
+                    &label,
                     format!(
-                        "{label}: invalid yaml: {} (at {})",
+                        "invalid yaml: {} (at {})",
                         error.message(),
                         error.location()
                     ),
@@ -97,22 +100,19 @@ impl HostSettings {
             return Ok(settings);
         };
         if !matches!(registry, ConfigValue::Object(_)) {
-            return Err(CliError::new(
-                error::INTERNAL,
-                format!(
-                    "{label}: registry: expected a mapping, got {}",
-                    value_kind(registry)
-                ),
+            return Err(host_yaml_error(
+                &label,
+                format!("registry: expected a mapping, got {}", value_kind(registry)),
             ));
         }
         if let Some(default) = registry.get("default") {
             match default {
                 ConfigValue::Str(text) => settings.registry_default = Some(text.to_string()),
                 other => {
-                    return Err(CliError::new(
-                        error::INTERNAL,
+                    return Err(host_yaml_error(
+                        &label,
                         format!(
-                            "{label}: registry.default: expected a string, got {}",
+                            "registry.default: expected a string, got {}",
                             value_kind(other)
                         ),
                     ));
@@ -125,16 +125,16 @@ impl HostSettings {
                     settings.ref_template = text.to_string();
                 }
                 ConfigValue::Str(_) => {
-                    return Err(CliError::new(
-                        error::INTERNAL,
-                        format!("{label}: registry.ref_template: must not be empty"),
+                    return Err(host_yaml_error(
+                        &label,
+                        "registry.ref_template: must not be empty",
                     ));
                 }
                 other => {
-                    return Err(CliError::new(
-                        error::INTERNAL,
+                    return Err(host_yaml_error(
+                        &label,
                         format!(
-                            "{label}: registry.ref_template: expected a string, got {}",
+                            "registry.ref_template: expected a string, got {}",
                             value_kind(other)
                         ),
                     ));
@@ -151,6 +151,12 @@ impl HostSettings {
             .replace("{name}", name)
             .replace("{version}", version)
     }
+}
+
+/// `host.yaml` 不合法：`plugin.usage`（退出 2），消息带文件 + 字段 / 位置 + 正确用法一行
+/// （§8.6 D16 的同一档；T4 的 `add` 与 T6 的 `doctor` 沿用）。
+fn host_yaml_error(label: &str, detail: impl AsRef<str>) -> CliError {
+    error::usage_error(ROOT_USAGE, format!("{label}: {}", detail.as_ref()))
 }
 
 /// 值的类型名（错误消息里用）。

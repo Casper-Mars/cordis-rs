@@ -6,7 +6,7 @@ mod support;
 use std::ffi::OsString;
 use std::fs;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use semver::Version;
 
@@ -84,6 +84,10 @@ fn version_mismatch_translates_to_tool_version_exit_5() {
     let transport = transport_for("version-mismatch");
     let error = transport.version().expect_err("0.10.0 is off the 1.x line");
     assert_eq!(error.kind, ToolErrorKind::VersionUnsupported);
+    assert_eq!(
+        error.exit, None,
+        "版本不符不是进程退出码（与 ToolError 的字段文档一致）"
+    );
     let cli = translate_tool_error(ToolOperation::VersionCheck, None, &error);
     assert_eq!(cli.code(), error::TOOL_VERSION);
     assert_eq!(cli.exit_code(), 5);
@@ -311,4 +315,36 @@ fn pull_argv_is_an_argument_array_not_a_shell_string() {
     assert_eq!(path, temp.path().join("hellotouch.wasm"));
     assert!(path.is_file());
     assert!(!temp.join("pwned").exists());
+}
+
+#[test]
+fn timeout_is_wall_clock_bounded_even_when_a_grandchild_holds_the_pipes() {
+    // 假 wkg 的 timeout-orphan 变体：派生一个握着 stdout / stderr 的 sleep 5 后台进程再 exec 长睡。
+    // 父进程被 kill 之后管道不会立刻关；读者线程有 READER_GRACE_SECS 上限，所以总时长约
+    // 「1 s 超时 + 1 s 收尾」，不会等到孙子进程 5 s 后才回来。
+    let temp = support::TempDir::new("pull-orphan");
+    let transport = transport_for("timeout-orphan").with_timeout(Duration::from_secs(1));
+    let started = Instant::now();
+    let error = transport.pull(REFERENCE, temp.path()).expect_err("timeout");
+    let elapsed = started.elapsed();
+    let PullError::Tool(tool_error) = &error else {
+        panic!("expected a tool error, got {error:?}");
+    };
+    assert_eq!(tool_error.kind, ToolErrorKind::Timeout);
+    let cli = translate_pull_error(REFERENCE, &error);
+    assert_eq!(cli.code(), error::SOURCE_UNREACHABLE);
+    assert_eq!(cli.exit_code(), 5);
+    assert!(
+        cli.message().contains("timed out after 1s"),
+        "{}",
+        cli.message()
+    );
+    assert!(
+        elapsed >= Duration::from_secs(1),
+        "至少等到超时：{elapsed:?}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(4),
+        "读者线程有上限（约 1 s 超时 + 1 s READER_GRACE），不该等孙子进程 5 s：{elapsed:?}"
+    );
 }

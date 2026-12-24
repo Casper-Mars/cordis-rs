@@ -90,6 +90,8 @@ pub fn exit_code_for(code: &str) -> u8 {
         | TOOL_FAILED => 5,
         ACTIVATION_FAILED | PROBE_TIMEOUT => 6,
         STATE_CONFLICT | DIGEST_CONFLICT | LOCK_BROKEN | ENTRIES_BROKEN => 7,
+        // `plugin.store_missing` 一律 8：§7.3 写「8（`doctor`）/ 解析期失败」，两个入口共用这一档
+        // （T4 / T6 沿用；`doctor` 的「有错误级 finding → 8」与解析期失败落到同一个退出码）。
         STORE_MISSING | STORE_ORPHAN | ENTRY_BROKEN | VENDOR_MISMATCH => 8,
         INTERNAL => 1,
         other if other.starts_with("wasm.") => 4,
@@ -107,7 +109,14 @@ pub struct CliError {
 
 impl CliError {
     /// 用码与消息造一个错误（消息里必须带 §7.3「消息必须包含」列的东西，优先用本模块的构造函数）。
+    ///
+    /// `code` 必须是 [`ALL_CODES`] 里的 `plugin.*` 码或 M4 的 `wasm.*` 码：拼错的码会静默落到退出 1，
+    /// 所以在 debug 构建里直接断言住（新码要先回 CTO 改方案、再进 [`ALL_CODES`]）。
     pub fn new(code: &'static str, message: impl Into<String>) -> Self {
+        debug_assert!(
+            code.starts_with("wasm.") || ALL_CODES.contains(&code),
+            "unknown CLI error code `{code}`: add it to the §7.3 table (ALL_CODES) first"
+        );
         Self {
             code,
             message: message.into(),

@@ -3,7 +3,7 @@
 #
 # 行为由环境变量控制（`tests/support/bin/wkg-<mode>` 这些包壳脚本会替你设 FAKE_WKG_MODE）：
 #   FAKE_WKG_MODE     ok（缺省）| version-mismatch | version-fail | pull-fail | push-fail | timeout |
-#                     zero-files | two-files
+#                     timeout-orphan | zero-files | two-files
 #   FAKE_WKG_VERSION  `wkg --version` 打印的版本（缺省 1.2.3）
 #   FAKE_WKG_LINES    pull-fail / push-fail 往 stderr 写几行（缺省 5：够断言「只带前 3 行」）
 #
@@ -50,6 +50,12 @@ if [ "$1" = "oci" ] && [ "$2" = "pull" ]; then
     timeout)
       # exec 换掉 shell：超时后父进程 kill 的是 sleep 本身，管道才会关（不 exec 会留下孤儿 sleep
       # 握着 stdout / stderr，测试里的读者线程要等 30 s）。
+      exec sleep 30
+      ;;
+    timeout-orphan)
+      # 故意派生一个握着 stdout / stderr 管道的子进程（5 s 后才退）再 exec 长睡：父进程被 kill 之后
+      # 管道不会立刻关，用来验「超时 + 读者线程上限」在墙钟上仍有上界（见 READER_GRACE_SECS）。
+      sleep 5 &
       exec sleep 30
       ;;
     zero-files)
