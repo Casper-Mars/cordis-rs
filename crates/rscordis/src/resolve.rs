@@ -29,6 +29,7 @@ use cordis_loader::value::ConfigValue;
 use cordis_loader::yaml::parse_entry_yaml;
 use cordis_plugin_store::lock::{valid_plugin_name, Source, SourceKind};
 use cordis_plugin_store::Home;
+use cordis_wasm::WasmLimits;
 use semver::Version;
 
 use crate::cli::ROOT_USAGE;
@@ -38,17 +39,44 @@ use crate::index::IndexLookup;
 /// `host.yaml` 没写 `ref_template` 时的缺省模板（§6.5）。
 pub const DEFAULT_REF_TEMPLATE: &str = "{registry}/{name}:{version}";
 
+/// `host.yaml` 的 `wasm.auto_tick_ms` 缺省值（§6.5；D-M5-17 的 `auto_tick = Some(5ms)`）。
+pub const DEFAULT_AUTO_TICK_MS: u64 = 5;
+
 /// `<spec>` 的用法一行（`plugin.usage` 的消息里带它）。
 pub const SPEC_USAGE: &str =
     "rscordis plugin add <spec> [--source <ref|path>] [--registry <host>] [--vendor]";
 
-/// `host.yaml` 的 `registry` 段（§6.5）：缺省 registry 与 ref 模板。
+/// `host.yaml` 的 `wasm` 段（§6.5）：宿主接线的 `WasmConfig` 从它来（缺失用默认）。
+///
+/// `limits` 的七个字段与 M4 的 `WasmLimits` 同名同义（`fuel` / `time_ms` / `tick_ms` /
+/// `memory_bytes` / `max_handles` / `max_stack_bytes` / `max_instances`）；没写的字段用默认值，
+/// 写了不认识的键 / 类型不对都是 `plugin.usage`（退出 2，与 `registry` 段同一档）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WasmSettings {
+    /// M4 的限额（缺省 [`WasmLimits::default`]）。
+    pub limits: WasmLimits,
+    /// epoch 自动推进间隔（ms；缺省 [`DEFAULT_AUTO_TICK_MS`] = 5）。
+    pub auto_tick_ms: u64,
+}
+
+impl Default for WasmSettings {
+    fn default() -> Self {
+        Self {
+            limits: WasmLimits::default(),
+            auto_tick_ms: DEFAULT_AUTO_TICK_MS,
+        }
+    }
+}
+
+/// `host.yaml` 的两段（§6.5）：`registry`（来源解析用）与 `wasm`（宿主接线用）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostSettings {
     /// `registry.default`：缺省 registry（`--registry` 覆盖它）。
     pub registry_default: Option<String>,
     /// `registry.ref_template`：拼 ref 的模板（`{registry}` / `{name}` / `{version}`）。
     pub ref_template: String,
+    /// `wasm` 段：限额与 `auto_tick_ms`（§6.5；宿主接线 T3 消费）。
+    pub wasm: WasmSettings,
 }
 
 impl Default for HostSettings {
@@ -56,6 +84,7 @@ impl Default for HostSettings {
         Self {
             registry_default: None,
             ref_template: DEFAULT_REF_TEMPLATE.to_owned(),
+            wasm: WasmSettings::default(),
         }
     }
 }
@@ -96,50 +125,17 @@ impl HostSettings {
             }
         };
         let mut settings = Self::default();
-        let Some(registry) = document.value().get("registry") else {
-            return Ok(settings);
-        };
-        if !matches!(registry, ConfigValue::Object(_)) {
-            return Err(host_yaml_error(
-                &label,
-                format!("registry: expected a mapping, got {}", value_kind(registry)),
-            ));
-        }
-        if let Some(default) = registry.get("default") {
-            match default {
-                ConfigValue::Str(text) => settings.registry_default = Some(text.to_string()),
-                other => {
-                    return Err(host_yaml_error(
-                        &label,
-                        format!(
-                            "registry.default: expected a string, got {}",
-                            value_kind(other)
-                        ),
-                    ));
-                }
+        if let Some(registry) = document.value().get("registry") {
+            if !matches!(registry, ConfigValue::Object(_)) {
+                return Err(host_yaml_error(
+                    &label,
+                    format!("registry: expected a mapping, got {}", value_kind(registry)),
+                ));
             }
+            parse_registry(&mut settings, registry, &label)?;
         }
-        if let Some(template) = registry.get("ref_template") {
-            match template {
-                ConfigValue::Str(text) if !text.trim().is_empty() => {
-                    settings.ref_template = text.to_string();
-                }
-                ConfigValue::Str(_) => {
-                    return Err(host_yaml_error(
-                        &label,
-                        "registry.ref_template: must not be empty",
-                    ));
-                }
-                other => {
-                    return Err(host_yaml_error(
-                        &label,
-                        format!(
-                            "registry.ref_template: expected a string, got {}",
-                            value_kind(other)
-                        ),
-                    ));
-                }
-            }
+        if let Some(wasm) = document.value().get("wasm") {
+            parse_wasm(&mut settings, wasm, &label)?;
         }
         Ok(settings)
     }
@@ -150,6 +146,173 @@ impl HostSettings {
             .replace("{registry}", registry)
             .replace("{name}", name)
             .replace("{version}", version)
+    }
+}
+
+/// `host.yaml` 的 `registry` 段（§6.5）：`default` 与 `ref_template`。
+fn parse_registry(
+    settings: &mut HostSettings,
+    registry: &ConfigValue,
+    label: &str,
+) -> Result<(), CliError> {
+    if let Some(default) = registry.get("default") {
+        match default {
+            ConfigValue::Str(text) => settings.registry_default = Some(text.to_string()),
+            other => {
+                return Err(host_yaml_error(
+                    label,
+                    format!(
+                        "registry.default: expected a string, got {}",
+                        value_kind(other)
+                    ),
+                ));
+            }
+        }
+    }
+    if let Some(template) = registry.get("ref_template") {
+        match template {
+            ConfigValue::Str(text) if !text.trim().is_empty() => {
+                settings.ref_template = text.to_string();
+            }
+            ConfigValue::Str(_) => {
+                return Err(host_yaml_error(
+                    label,
+                    "registry.ref_template: must not be empty",
+                ));
+            }
+            other => {
+                return Err(host_yaml_error(
+                    label,
+                    format!(
+                        "registry.ref_template: expected a string, got {}",
+                        value_kind(other)
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `host.yaml` 的 `wasm` 段（§6.5）：`limits`（七个字段，与 `WasmLimits` 同名）与 `auto_tick_ms`。
+///
+/// 未知子键 / 未知 limits 键 / 类型不对 → `plugin.usage`（退出 2）：拼错的字段名不该静默落回默认值。
+/// 值域（如 `max_stack_bytes == 0`）不在这里判：那是 `WasmConfig::validate` 的事，宿主启动时报
+/// 同一档（`plugin.usage`）。
+fn parse_wasm(
+    settings: &mut HostSettings,
+    wasm: &ConfigValue,
+    label: &str,
+) -> Result<(), CliError> {
+    if !matches!(wasm, ConfigValue::Object(_)) {
+        return Err(host_yaml_error(
+            label,
+            format!("wasm: expected a mapping, got {}", value_kind(wasm)),
+        ));
+    }
+    for (key, value) in wasm_object(wasm) {
+        match key {
+            "limits" => parse_wasm_limits(&mut settings.wasm.limits, value, label)?,
+            "auto_tick_ms" => match value {
+                ConfigValue::Int(number) if *number > 0 => {
+                    settings.wasm.auto_tick_ms = *number as u64;
+                }
+                ConfigValue::Int(_) => {
+                    return Err(host_yaml_error(
+                        label,
+                        "wasm.auto_tick_ms: must be greater than 0",
+                    ));
+                }
+                other => {
+                    return Err(host_yaml_error(
+                        label,
+                        format!(
+                            "wasm.auto_tick_ms: expected an integer, got {}",
+                            value_kind(other)
+                        ),
+                    ));
+                }
+            },
+            other => {
+                return Err(host_yaml_error(
+                    label,
+                    format!("wasm: unknown key `{other}` (wasm accepts: limits, auto_tick_ms)"),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `wasm.limits`（§6.5）：七个字段与 `WasmLimits` 同名；没写的用默认值。
+fn parse_wasm_limits(
+    limits: &mut WasmLimits,
+    value: &ConfigValue,
+    label: &str,
+) -> Result<(), CliError> {
+    if !matches!(value, ConfigValue::Object(_)) {
+        return Err(host_yaml_error(
+            label,
+            format!("wasm.limits: expected a mapping, got {}", value_kind(value)),
+        ));
+    }
+    for (key, value) in wasm_object(value) {
+        let ConfigValue::Int(number) = value else {
+            return Err(host_yaml_error(
+                label,
+                format!(
+                    "wasm.limits.{key}: expected an integer, got {}",
+                    value_kind(value)
+                ),
+            ));
+        };
+        if *number < 0 {
+            return Err(host_yaml_error(
+                label,
+                format!("wasm.limits.{key}: must not be negative"),
+            ));
+        }
+        let number = *number as u64;
+        let convert = |target: &str, error: std::num::TryFromIntError| {
+            host_yaml_error(
+                label,
+                format!("wasm.limits.{target}: out of range ({error})"),
+            )
+        };
+        match key {
+            "fuel" => limits.fuel = number,
+            "time_ms" => limits.time_ms = number,
+            "tick_ms" => limits.tick_ms = number,
+            "memory_bytes" => {
+                limits.memory_bytes = usize::try_from(number).map_err(|e| convert(key, e))?
+            }
+            "max_handles" => {
+                limits.max_handles = u32::try_from(number).map_err(|e| convert(key, e))?
+            }
+            "max_stack_bytes" => {
+                limits.max_stack_bytes = usize::try_from(number).map_err(|e| convert(key, e))?
+            }
+            "max_instances" => {
+                limits.max_instances = usize::try_from(number).map_err(|e| convert(key, e))?
+            }
+            other => {
+                return Err(host_yaml_error(
+                    label,
+                    format!(
+                        "wasm.limits: unknown key `{other}` (limits accepts: fuel, time_ms, tick_ms, memory_bytes, max_handles, max_stack_bytes, max_instances)"
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 对象值里按插入序迭代的 `(键, 值)`（非对象给空：调用方已经判过形状）。
+fn wasm_object(value: &ConfigValue) -> Vec<(&str, &ConfigValue)> {
+    match value {
+        ConfigValue::Object(object) => object.iter().collect(),
+        _ => Vec::new(),
     }
 }
 

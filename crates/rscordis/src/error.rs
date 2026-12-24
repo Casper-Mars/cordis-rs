@@ -352,6 +352,14 @@ pub fn tool_timed_out(
     }
 }
 
+/// `plugin.internal`（退出 1）：关停期间收到第二个信号 → 不等关停，立刻退出（§5.5 第 10 步）。
+pub fn interrupted() -> CliError {
+    CliError::new(
+        INTERNAL,
+        "a second signal arrived during shutdown; exiting immediately",
+    )
+}
+
 /// 输出文本的前 `count` 行（非空行也算一行；保持原顺序）。
 pub fn first_lines(text: &str, count: usize) -> String {
     let lines: Vec<&str> = text.lines().take(count).collect();

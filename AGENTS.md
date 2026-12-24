@@ -81,6 +81,7 @@ cargo tree -p cordis-plugin-hmr -e normal             # 依赖边界：hmr 插�
 cargo tree -p cordis-plugin-timer -e normal             # 依赖边界：timer 插件包只到 core，不得依赖 tokio / 异步运行时 / HTTP / fs crate
 bash scripts/check-parity-items.sh                       # 行为项差集门：docs/parity.md §9 的 M3 行为项编号 ↔ crates/ 里的编号用例（组小写 + _b<n>_ 前缀）；差集非空即红；本期 40 条编号 / 缺项 0
 cargo test -p cordis-runtime --test m3_smoke            # M3 库内 smoke：五行按名字起树（AC-01）→ 改一次只重载一行（AC-14）→ 关停全清（AC-15）
+cargo run -p rscordis -- --home <dir>                   # M5 / T3：`rscordis` 无子命令起宿主（§5.5 的十步：两条 `cordis:include` 根 `user` / `managed` + `StoreResolver` 按名解析 + 契约面空事件表 / 无服务绑定 / `dynamic_services = false`）；SIGINT / SIGTERM → `shutdown_timeout(5s)` → 退出 0；`<dir>` 是 home（`cordis.yaml` / `plugins.yaml` / `cordis.lock` / `plugins/<name>/<version>/`），用例在 `crates/rscordis/tests/host*.rs`
 make lint-wiki                                          # 仓库根 wiki/ 与 wiki/index.md 锚点存活（不需要 toolchain）
 bash scripts/lint-wiki.sh                               # 同上，容器里没有 make 时直接跑脚本
 git log --oneline -10
