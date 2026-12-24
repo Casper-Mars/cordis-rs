@@ -45,7 +45,20 @@ cargo run -p cordis-runtime --features wasm --example wasm_host
 - 干净 checkout 里还没有 `guest/hello/hello.wasm`：它是 `guest/.gitignore` 里的构建产物（根 `.gitignore` 没有 wasm 条目），不先跑 `bash scripts/build-guest-fixtures.sh` 会在装插件时报 `wasm.artifact`。
 - 示例宿主默认读 `guest/hello`、热换夹具根 `crates/cordis-wasm/tests/fixtures`；也可显式传：`cargo run -p cordis-runtime --features wasm --example wasm_host -- guest/hello crates/cordis-wasm/tests/fixtures`。
 
-**完整教程：写插件 → 编成组件 → 装（放目录 + 配一行；M4 交付时没有安装器，安装器属 M5 = issue #6）→ 跑起来 → [docs/plugins/hello.md](docs/plugins/hello.md)**（helloworld 使用示例：清单字段、能力与限额、错误码、怎么把插件接进自己的宿主）。
+```bash
+# 装好插件再起宿主（M5：`rscordis`，命令面见 docs/plugin-distribution.md §5.3）
+cargo build -p rscordis                 # 产物：target/debug/rscordis（`cargo run -p rscordis -- …` 等价）
+mkdir -p /tmp/cordis-home
+target/debug/rscordis --home /tmp/cordis-home plugin add guest/hello --yes   # 本地目录来源：校验 + 落盘 + 探针 + 启用
+target/debug/rscordis --home /tmp/cordis-home                              # 无子命令 = 起宿主；Ctrl-C（SIGINT）干净退出
+# registry 来源（真 GHCR）：add <name>@<version> --registry <host>，例：
+#   target/debug/rscordis --home /tmp/cordis-home plugin add helloworld@0.1.0 --registry ghcr.io/casper-mars --yes
+# 发布侧（打包 + 推组件）：pack <dir> -o <file> / publish <dir|file> --ref <ref>（docs/plugin-distribution.md §5.10）
+```
+
+宿主的全部可变状态都在 `--home` 那个目录里（`cordis.yaml` / `plugins.yaml` / `cordis.lock` / `plugins/<name>/<version>/`），两个 home 之间不共享任何文件；`rscordis plugin list` 看已装与启停，`plugin remove` 三处清干净。各子命令与退出码见 [docs/plugin-distribution.md](docs/plugin-distribution.md) §5.3。
+
+**完整教程：写插件 → 编成组件 → 装（放目录 + 配一行；M4 交付时没有安装器，安装器属 M5 = issue #6，现已落地 `rscordis plugin add`，手工装法仍可用）→ 跑起来 → [docs/plugins/hello.md](docs/plugins/hello.md)**（helloworld 使用示例：清单字段、能力与限额、错误码、怎么把插件接进自己的宿主）。
 
 ## 必须保留的核心能力
 
@@ -60,11 +73,11 @@ Context 树（isolate / intercept）· 依赖注入与收敛 · Fiber 生命周�
 | M2 | 配置 + Loader：schema、惰性、volatile、entry 树 / group / include / patch / 热重读（已完成） |
 | M3 | 核心插件 + HMR：group / include / timer / logger-console / hmr（已完成） |
 | M4 | Wasm Component 动态插件运行时（依赖 M3；2026-12-22 升为目标，D18；**已完成（2026-12-23）**：**K-2 首轮复核已签（2026-12-23）：可接受（未触发）**；实现与三条退出条件已具备（2026-12-23，T10 收尾；T12 补齐 `max_instances` 上限判定与 `auto_tick` ticker 线程）；T11 资源实测与 K-2 复核材料已交并已签（`docs/tech/m4-resource-measurement.md` §7）**：`cordis-wasm` + guest SDK + 17 行语义对拍缺项 0 + AC-09 零特化判据；退出条件与判据见 roadmap §6 / §11） |
-| M5 | 插件分发与市场链路（依赖 M4（已完成）；2026-12-23 由「可选 B」升为目标，D19；CLI = `rscordis`，落本仓库；**未开始**；退出条件见 roadmap §7；验收含真实 GHCR 推送） |
+| M5 | 插件分发与市场链路（依赖 M4（已完成）；2026-12-23 由「可选 B」升为目标，D19；CLI = `rscordis`，落本仓库；**进行中（未完成）**：已合入 `feature/cordis-rs-4` 的卡 = T1 store 数据层 / T2 命令面与 `wkg` 适配器 / T3 宿主接线 / T4 本地生命周期 / T5 升级回滚 / T7 registry 来源 / T8 索引与检索 / T10 发布侧（`pack` / `publish` + 真实 GHCR 端到端，本卡）；**未合入** = T6 `doctor`、T9 vendored 来源——所以 M5 尚未完成；退出条件见 roadmap §7；验收含真实 GHCR 推送） |
 
 ## 文档
 
-- 路线图：[docs/roadmap.md](docs/roadmap.md)（v0.12）
+- 路线图：[docs/roadmap.md](docs/roadmap.md)（v0.13）
 - 技术方案：[docs/technical-design.md](docs/technical-design.md)（v0.4）
 - 能力账本：[docs/parity.md](docs/parity.md)（§10 = Tier 2 语义对拍账本）· 行为基线：[docs/test-baseline.md](docs/test-baseline.md)（§4.18 = M4 汇总）
 - 内核库 API 最小契约：[docs/embedding-contract.md](docs/embedding-contract.md)（v1.19）
@@ -72,5 +85,5 @@ Context 树（isolate / intercept）· 依赖注入与收敛 · Fiber 生命周�
 - Wasm 插件入门（helloworld 使用示例：写插件 → 编成组件 → 装 → 跑起来）：[docs/plugins/hello.md](docs/plugins/hello.md)
 - M1 内核技术方案：[docs/tech/m1-kernel-design-v1.1.md](docs/tech/m1-kernel-design-v1.1.md)
 - 后置背景（不在目标）：[docs/embedding-compatibility.md](docs/embedding-compatibility.md)
-- 插件分发设计（M5 的前置设计，2026-12-23 由 D19 升为目标）：[docs/plugin-distribution.md](docs/plugin-distribution.md)
+- 插件分发与安装（M5 现行口径：home 布局 / 包格式与载荷摘要 / 命令面与退出码 / 索引 / 发布侧 `pack` `publish` / `wkg` 0.16.x）：[docs/plugin-distribution.md](docs/plugin-distribution.md)（技术方案：[docs/tech/m5-plugin-distribution-design-v1.2.md](docs/tech/m5-plugin-distribution-design-v1.2.md)）
 - 知识层（wiki）：[wiki/index.md](wiki/index.md)

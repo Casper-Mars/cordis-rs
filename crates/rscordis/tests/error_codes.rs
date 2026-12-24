@@ -134,21 +134,25 @@ fn version_required_and_source_unresolved_carry_the_required_hints() {
 
 #[test]
 fn tool_messages_carry_tool_name_version_line_and_first_three_stderr_lines() {
-    let missing = error::tool_missing("1.x", "wkg was not found on PATH");
+    let missing = error::tool_missing("0.16.x", "wkg was not found on PATH");
     assert_eq!(missing.code(), error::TOOL_MISSING);
     assert_eq!(missing.exit_code(), 5);
     assert!(missing.message().contains("wkg"), "{}", missing.message());
-    assert!(missing.message().contains("1.x"), "{}", missing.message());
+    assert!(
+        missing.message().contains("0.16.x"),
+        "{}",
+        missing.message()
+    );
 
-    let version = error::tool_version("0.10.0", "1.x");
+    let version = error::tool_version("1.2.3", "0.16.x");
     assert_eq!(version.code(), error::TOOL_VERSION);
     assert_eq!(version.exit_code(), 5);
+    assert!(version.message().contains("1.2.3"), "{}", version.message());
     assert!(
-        version.message().contains("0.10.0"),
+        version.message().contains("0.16.x"),
         "{}",
         version.message()
     );
-    assert!(version.message().contains("1.x"), "{}", version.message());
 
     let stderr = "first\nsecond\nthird\nfourth\nfifth\n";
     let failed = error::tool_failed(

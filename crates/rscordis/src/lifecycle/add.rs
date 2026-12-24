@@ -683,7 +683,9 @@ fn success_lines(package: &LocalPackage, source: &Source, probe_state: &str) -> 
 }
 
 /// 清单 `entry` 的词法归一（去掉 `./` 这类 CurDir 段；`Manifest::parse` 已拒绝绝对路径与 `..`）。
-fn normalize_entry(entry: &str) -> PathBuf {
+///
+/// 发布侧（[`crate::publish`] 的 `pack`）读目录时用**同一份**归一，不另写一份。
+pub(crate) fn normalize_entry(entry: &str) -> PathBuf {
     let mut normalized = PathBuf::new();
     for component in Path::new(entry).components() {
         if let Component::Normal(part) = component {

@@ -22,10 +22,16 @@ use super::{extract_digest, PullError, PushedArtifact, ToolError, Transport};
 
 /// 工具名（错误消息与日志里用）。
 pub const TOOL_NAME: &str = "wkg";
-/// 支持的工具版本线（M5 方案 §7.4 / §9.1：`wkg` 1.x 线；实际版本由 T10 写进文档与 `doctor`）。
-pub const SUPPORTED_VERSION_LINE: &str = "1.x";
+/// 支持的工具版本线。
+///
+/// M5 方案 §9.1 原文写的是「1.x 线」并允许「实施时把实际版本写进 `docs/plugin-distribution.md` 与
+/// `doctor` 的输出；版本不符在验收前对齐」——真实工具线是 **0.x**（本卡实测 `wkg 0.16.3`），
+/// 所以这里对齐到 **0.16.x**（口径变更见 `docs/plugin-distribution.md` §5.7；CTO 在方案 v1.2 改口径）。
+pub const SUPPORTED_VERSION_LINE: &str = "0.16.x";
 /// 支持的版本线的主版本号。
-pub const SUPPORTED_MAJOR: u64 = 1;
+pub const SUPPORTED_MAJOR: u64 = 0;
+/// 支持的版本线的次版本号（0.x 线的「线」定在次版本上：`0.16.x`）。
+pub const SUPPORTED_MINOR: u64 = 16;
 /// `CORDIS_WKG`：工具的绝对路径（不设就在 `PATH` 上找）。
 pub const CORDIS_WKG: &str = "CORDIS_WKG";
 /// 默认超时：120 s（§7.4）。
@@ -160,8 +166,8 @@ impl WkgTransport {
 
     /// 版本检查（`wkg --version`）：一次调用内最多跑一次，结果缓存。
     ///
-    /// 不在版本线上（含输出解析不出 semver）→ `VersionUnsupported`（`stderr` 里是实际版本或原始输出），
-    /// 由转译层给 `plugin.tool_version`（退出 5）。
+    /// 不在版本线上（`major` / `minor` 对不上 [`SUPPORTED_VERSION_LINE`]，含输出解析不出 semver）→
+    /// `VersionUnsupported`（`stderr` 里是实际版本或原始输出），由转译层给 `plugin.tool_version`（退出 5）。
     pub fn version(&self) -> Result<WkgVersion, ToolError> {
         if let Some(version) = self.version.get() {
             return Ok(version.clone());
@@ -177,7 +183,11 @@ impl WkgTransport {
             .or_else(|| first_non_empty(&output.stderr))
             .unwrap_or_default();
         match parse_semver_in(&raw) {
-            Some(version) if version.major == SUPPORTED_MAJOR => Ok(WkgVersion { raw, version }),
+            Some(version)
+                if version.major == SUPPORTED_MAJOR && version.minor == SUPPORTED_MINOR =>
+            {
+                Ok(WkgVersion { raw, version })
+            }
             Some(version) => Err(ToolError::version_unsupported(version.to_string())),
             None => Err(ToolError::version_unsupported(if raw.is_empty() {
                 "unknown".to_owned()

@@ -73,8 +73,8 @@ fn missing_tool_translates_to_tool_missing_exit_5() {
 fn version_ok_is_parsed_and_cached() {
     let transport = transport_for("ok");
     let version = transport.version().expect("version");
-    assert_eq!(version.version, Version::new(1, 2, 3));
-    assert!(version.raw.contains("wkg 1.2.3"), "{}", version.raw);
+    assert_eq!(version.version, Version::new(0, 16, 3));
+    assert!(version.raw.contains("wkg 0.16.3"), "{}", version.raw);
     // 第二次读缓存（同一个结论）。
     assert_eq!(transport.version().expect("cached"), version);
 }
@@ -82,7 +82,9 @@ fn version_ok_is_parsed_and_cached() {
 #[test]
 fn version_mismatch_translates_to_tool_version_exit_5() {
     let transport = transport_for("version-mismatch");
-    let error = transport.version().expect_err("0.10.0 is off the 1.x line");
+    let error = transport
+        .version()
+        .expect_err("1.2.3 is off the 0.16.x line");
     assert_eq!(error.kind, ToolErrorKind::VersionUnsupported);
     assert_eq!(
         error.exit, None,
@@ -91,7 +93,7 @@ fn version_mismatch_translates_to_tool_version_exit_5() {
     let cli = translate_tool_error(ToolOperation::VersionCheck, None, &error);
     assert_eq!(cli.code(), error::TOOL_VERSION);
     assert_eq!(cli.exit_code(), 5);
-    assert!(cli.message().contains("0.10.0"), "{}", cli.message());
+    assert!(cli.message().contains("1.2.3"), "{}", cli.message());
     assert!(
         cli.message().contains(SUPPORTED_VERSION_LINE),
         "{}",

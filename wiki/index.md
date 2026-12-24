@@ -21,12 +21,13 @@
 
 | 页面 | 一句话 | 主锚点 |
 |---|---|---|
-| [ops/plugin-distribution](ops/plugin-distribution.md) | **M5 前置设计**：构建 wasm32-wasip2、OCI/wkg 发布、插件管理 CLI `rscordis` 安装与 lockfile | `docs/plugin-distribution.md#wkg oci push` |
+| [modules/plugin-store](modules/plugin-store.md) | 插件分发数据层与 CLI（**M5 进行中（未完成）**：T1 / T2 / T3 / T4 / T5 / T7 / T8 / T10 已合入项目分支，T6 `doctor` 与 T9 vendored 未合入）：home 布局、`cordis.lock` 字段、解析器链、`cordis.manifest` 段与载荷摘要、doctor 检查表 | `crates/cordis-plugin-store/src/package.rs#embed_manifest` |
+| [ops/plugin-distribution](ops/plugin-distribution.md) | M5 现行口径：构建 wasm32-wasip2、`pack` / `publish` + `wkg`（版本线 0.16.x）发布、`rscordis` 安装与 lockfile | `docs/plugin-distribution.md#wkg oci push` |
 | [ops/embedding-shells](ops/embedding-shells.md) | **后置**：外壳-协议-内核三层；Host Ports；Web/桌面/移动/服务矩阵 | `docs/embedding-compatibility.md#Host Ports（原清单，后置）` |
 | [../docs/embedding-contract.md](../docs/embedding-contract.md) | 内核库 API 最小契约（只含 cordis-v4；协议 / Host Ports 已移出） | `docs/embedding-contract.md#后置清单` |
 | [../docs/tech/m1-kernel-design-v1.1.md](../docs/tech/m1-kernel-design-v1.1.md) | M1 内核技术方案 v1.3：Cordis V4 内核（Context/Service/Event/Fiber/Effect）+ 单线程执行器的模块、状态、接口与验收（与 M1 实现对齐） | `docs/tech/m1-kernel-design-v1.1.md#Fiber` |
 | [ops/wrapup-checklist](ops/wrapup-checklist.md) | 卡收尾清单：验收后清 `/target` 的陈旧指纹目录与 `incremental`；PR 正文与账本数字（门禁 `PASS <n>` / 缺项 / 用例数）一致性检查 | `AGENTS.md#bash scripts/lint-wiki.sh` |
-| [ops/roadmap](ops/roadmap.md) | M0–M5 里程碑（M0–M3 已完成；**M4 已完成（2026-12-23）**：K-2 首轮复核已签（2026-12-23）：可接受（未触发）；实现与三条退出条件已具备（T10 收尾 + T12 补齐 max_instances 上限判定与 auto_tick ticker 线程）、T11 资源实测与 K-2 复核材料已交并已签）+ **M5 未开始**（2026-12-23 由「可选 B」升为目标，D19）、issues #1–#7、退出条件与 kill criteria | `docs/roadmap.md#M0` |
+| [ops/roadmap](ops/roadmap.md) | M0–M5 里程碑（M0–M3 已完成；**M4 已完成（2026-12-23）**：K-2 首轮复核已签（2026-12-23）：可接受（未触发）；实现与三条退出条件已具备（T10 收尾 + T12 补齐 max_instances 上限判定与 auto_tick ticker 线程）、T11 资源实测与 K-2 复核材料已交并已签）+ **M5 进行中（未完成）**（2026-12-23 由「可选 B」升为目标，D19；已合入 T1 / T2 / T3 / T4 / T5 / T7 / T8 / T10，未合入 T6 doctor 与 T9 vendored）；issues #1–#7、退出条件与 kill criteria | `docs/roadmap.md#M0` |
 | [decisions](decisions.md) | 已定决策 D1–D19 与未决问题；决策正文在 git log | `wiki/decisions.md#D14 项目边界` |
 
 ## 陷阱
