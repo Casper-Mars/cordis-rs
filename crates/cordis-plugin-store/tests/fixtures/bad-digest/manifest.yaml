@@ -1,0 +1,12 @@
+# hello 的清单（方案 §6.1 / §7.2 的 v1 形态；v1.1 起不再写 provides / requires）。
+manifest: 1
+name: hello
+version: 0.1.0
+runtime: wasm-component
+api: ">=0.1.0 <0.2.0"
+entry: hello.wasm
+subscribe: []
+emit: []
+# 本示例只用日志（helloworld 走宿主 Logger，不授 WASI）与清理登记（AC-02 的三条清理）。
+capabilities: [log, effect]
+digest: "sha256:6f2952e26a2038b62ac86eca1b1737b67a9f6627708df96437fdf2157333a292"

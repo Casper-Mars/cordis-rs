@@ -184,28 +184,74 @@ rscordis plugin add pricing@0.1.0
 
 安装阶段**不执行插件代码**（可选做 wasmtime 预编译到本地缓存）。
 
-### 5.2 本地布局与 lockfile
+### 5.2 宿主 home 布局与 cordis.lock
+
+M5 的 home 布局（方案 §5.2）：`--home` > `CORDIS_HOME` > `$HOME/.cordis`（Windows `%USERPROFILE%\.cordis`）；路径规范化为绝对路径后使用，写命令顺手建缺失目录。
 
 ```text
-~/.cordis/
+$CORDIS_HOME (缺省 $HOME/.cordis)         谁写        说明
+├── cordis.yaml                          使用者      用户 entry 树（顶层是 entry 数组）；CLI 只读
+├── plugins.yaml                         rscordis    托管 entry 树（CLI 独占写；用户可改 config，排版与注释会被重写）
+├── cordis.lock                          rscordis    安装记录（CLI 独占写）
 ├── plugins/
-│   └── pricing/0.1.0/{plugin.wasm, manifest.yaml}
-├── cache/
-│   └── wasmtime-43-x86_64/pricing-0.1.0.cwasm   # 可选预编译缓存
-├── grants.json
-└── cordis.lock
+│   └── <name>/<version>/
+│       ├── manifest.yaml                安装时从包/目录拷入
+│       └── <entry: 指定的组件>           同上
+├── vendor/                              分发者      随宿主分发的单文件组件（*.wasm）
+│   └── vendor.lock                      分发者      名字 / 版本 / 文件 / 整文件摘要
+├── index-sources.yaml                   rscordis    索引源清单（index add/remove 写）
+├── host.yaml                            使用者      宿主设置（可选：默认 registry、wasm 限额）
+├── cache/indexes/<source-id>.json        rscordis    索引缓存
+├── .lock                                rscordis    写命令的排他锁
+└── .tmp/                                rscordis    暂存（每次命令的临时目录，退出即删）
 ```
 
+四条不变量（施工与测试都按这四条断）：
+
+1. **可变状态只在 home 下**；仓库里没有任何路径被 `rscordis` 写过。
+2. **宿主 = 一个 home**：两个 `--home` 之间不共享任何文件。
+3. **`cordis.yaml` 永不被 CLI 改写**（用户手写内容的排版、注释都保留）；CLI 只写 `plugins.yaml`。
+4. `--home` 的解析顺序：命令行 `--home` > 环境变量 `CORDIS_HOME` > `$HOME/.cordis`；规范化成绝对路径后使用；写命令顺手建缺失目录。
+
+**为什么把托管 entry 单独放 `plugins.yaml`**：把 entry 写进用户 `cordis.yaml` 需要「读 YAML → 改一行 → 回写」，回写会重排用户文件的排版、丢注释、并且把 `!!js` 之类的写法交给一个本不该懂它的序列化器——用户手写文件与机器写文件互相踩。改成 CLI 独占一个文件，宿主启动时挂两条 `cordis:include` 根（`user` → `cordis.yaml`、`managed` → `plugins.yaml`），「entry 树里就有这一条」照样成立。代价：一个插件的 entry 有两个地方能写（用户自己在 `cordis.yaml` 里写一条也行），`doctor` 会把用户手写的同插件 entry 报成信息项。
+
+**托管 entry 树 `plugins.yaml`**：顶层是 entry 数组，与 `cordis.yaml` 同格式（loader 直接能吃）；每行 `id` = 插件名、`name` = 插件名（裸名）。写回时**只改 `disabled`**，其余键（`config` / `group` / `isolate` / `inject` / `intercept` / 未知键）原样保留；解析不了 / 有 loader 拒绝的值时不改任何东西并给 `plugin.entries_broken`。
+
 ```yaml
-# cordis.lock
-plugins:
-  - name: pricing
-    version: 0.1.0
-    source: oci://ghcr.io/casper-mars/cordis-plugin-pricing:0.1.0
-    digest: sha256:9f2c...
-    api: ">=0.2 <0.3"
-    capabilities: [logger, timer]
+# 由 rscordis 维护；注释与排版在每次写回时会被重写。config 字段可以手改，rscordis 会保留。
+- id: helloworld
+  name: helloworld
+  disabled: false
 ```
+
+**安装记录 `cordis.lock`**（YAML，`lock_version: 1`）：
+
+```yaml
+lock_version: 1
+plugins:
+  - name: helloworld
+    active: 0.1.0            # 当前指针；缺省 = 已装但未激活
+    previous: 0.0.9          # 可选：上一次的 active（--rollback 用）
+    installed:
+      - version: 0.1.0
+        source:
+          kind: registry     # registry | local | vendor
+          ref: ghcr.io/casper-mars/helloworld:0.1.0
+        digest: sha256:<64 hex>          # 载荷摘要（见 5.6）
+        manifest_sha256: sha256:<64 hex> # 落盘那份 manifest.yaml 的 sha256
+        api: ">=0.1.0 <0.2.0"
+        capabilities: [log, effect]
+        installed_at: 2026-12-23T12:00:00Z
+    last_failure:            # 可选：最近一次失败的激活尝试
+      version: 0.2.0
+      code: wasm.trap
+      message: "..."
+      at: 2026-12-23T12:01:00Z
+```
+
+- 校验：`lock_version` 必须 `1`（别的值 → `plugin.lock_broken`）；未知顶层键 → `plugin.lock_broken`；`active` / `previous` 必须是 `installed` 里的版本（指针悬空 → `plugin.lock_broken`）；插件名 / 版本唯一、版本是 semver、`digest` 与 `manifest_sha256` 是 `sha256:` + 64 位小写 hex；`source` 的 `kind` 是闭集，按 kind 恰好写 `ref` / `path` / `vendor` 之一；空文件 / 缺文件 = 合法空表。
+- 写回：整文件重写（同目录临时文件 → `fsync` → `rename`）；键序固定（按上表）；数组按 `name` / `version` 升序。
+- 摘要的用法：安装时算一次 `sha256(载荷)` 与清单 `digest` 比对并把两个摘要写进锁；`doctor` 重算重验；宿主启动时不重算。
 
 ### 5.3 CLI 命令面（`rscordis`）
 
@@ -231,6 +277,40 @@ rscordis plugin doctor                     # 校验损坏/接口不兼容/缓存
 - manifest 的 `capabilities` 是**请求**；宿主 `grants.json` 是**授权**。
 - 实例化时只注入已授权的服务与 WASI 权限；未授权功能不可调用。
 - 升级若新增权限，需要重新授权。
+
+### 5.6 包格式与载荷摘要（M5）
+
+**格式**：一个 wasm component 文件（`.wasm`），外加一个**自定义段** `cordis.manifest`（内容 = `manifest.yaml` 的 UTF-8 字节，原样）。分发形态只有一件；安装到 store 之后仍是两件（`manifest.yaml` + 组件）。清单格式版本仍是 `manifest: 1`，M5 补两个**可选**字段：`digest`（`^sha256:[0-9a-f]{64}$`）与 `config_schema`（任意映射，原样保留）；未知字段照旧拒收（`signature` 本期不做，出现仍按未知字段拒——这是预期的）。
+
+```text
+<component>                          <- 原来那份组件（前面的字节不变）
+   sections ...
+   custom section "cordis.manifest"    <- 只是追加在末尾
+```
+
+**装载规则（写与读同一条）**：
+
+| 事 | 规则 |
+| --- | --- |
+| 写（`pack`） | 清单先算好 `digest`；用 `wasm-encoder` 在组件**末尾追加**一个 custom section（名字 `cordis.manifest`，payload = 清单字节）。**纯追加**，前面字节一个不动 |
+| 读（`add` / `doctor`） | 用 `wasmparser` 遍历**组件顶层**的段，找名字按字节等于 `cordis.manifest` 的 custom section；**恰好一个**（没有 / 多个 → `plugin.package_invalid`）；把它抽出来当 `manifest.yaml` |
+| 摘要 | `digest` = `sha256(去掉 cordis.manifest 段后其余字节)`：发布时先算后嵌、安装时先剥再算，两边同值。**目录形态**（没有段）等价于 `sha256(组件)` |
+| 大小 | 组件 ≤ 128 MiB；清单 ≤ 64 KiB；清单不是合法 UTF-8；超过 / 非法 → `plugin.package_invalid` |
+| 重编码 | 任何改动组件字节的工具（优化、去调试信息）都会让载荷摘要变 → 安装 / `doctor` 报 `plugin.digest_mismatch`。发布流程里 embed 是最后一步 |
+
+**为什么摘要定在「载荷」上**：清单要写摘要、清单又在组件里，直接写「组件自己的摘要」是自指。定在「去掉清单段后的字节」上，既保留「清单自带摘要」的口径，又能让两边算出同一个值（写的时候是纯追加）。代价是这条规则本身要讲清楚——就是本节。
+
+**目录安装（本地开发形态）**：读目录里的 `manifest.yaml` 与 `entry` 指的那个文件；不要求组件带段；清单可缺 `digest`（缺则安装时算并记进锁）。
+
+**收包校验（任一条不过即拒绝）**：
+
+| 检查 | 规则 |
+| --- | --- |
+| 段 | `cordis.manifest` 恰好一个；只认组件顶层；名字按字节比较 |
+| 清单 | 解析与字段校验走 `cordis_wasm::manifest`（M4 同一份）；`entry` 越界仍按 M4 的 `wasm.manifest` 拒 |
+| 摘要 | `sha256(载荷)` 必须等于清单 `digest`；不等 → `plugin.digest_mismatch` |
+
+**兼容性后果**：带 `digest` / `config_schema` 的包在 M4 宿主（`8649201`）上会以 `wasm.manifest: unknown field` 被拒——这是预期的清晰失败（M4 的「未知字段拒收」本来就是为这个设计的）。反过来，M5 宿主读老清单（不带这两个字段）照常。
 
 ## 6. 设计边界与未决问题
 
