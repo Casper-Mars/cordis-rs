@@ -7,8 +7,8 @@ use std::path::Path;
 
 use cordis_plugin_store::codes;
 use cordis_plugin_store::{
-    check_structure, sha256_digest, Home, InstalledVersion, Lock, LockedPlugin, Severity, Source,
-    COMPONENT_INVALID_PREFIX, DIGEST_MISMATCH_PREFIX,
+    check_structure, locate_version, sha256_digest, Home, InstalledVersion, Lock, LockedPlugin,
+    Severity, Source, VersionDefect, COMPONENT_INVALID_PREFIX, DIGEST_MISMATCH_PREFIX,
 };
 use support::{append_raw_section, hello_component, manifest_text, TempDir};
 
@@ -593,6 +593,86 @@ fn severity_orders_error_as_the_heaviest() {
         Some(Severity::Error),
         "max() 必须拿到最重的 Error"
     );
+}
+
+/// D2 的唯一实现 `locate_version` + `VersionFiles::component`（`doctor` 的 D2 与宿主解析期同源）：
+/// 三件都在 → 读得出来；缺哪件回哪一类 defect；清单读不出 `entry` → `Ok(None)`（归清单校验那一层）。
+#[test]
+fn locate_version_and_component_are_the_shared_d2_criterion() {
+    let (_temp, home) = setup("locate-version");
+    let files = locate_version(&home, "hello", "0.1.0").expect("dir + manifest present");
+    assert_eq!(files.dir, home.version_dir("hello", "0.1.0"));
+    assert_eq!(
+        files.manifest_bytes,
+        fs::read(&files.manifest_path).expect("read manifest")
+    );
+    let component = files
+        .component()
+        .expect("no defect")
+        .expect("manifest has an entry");
+    assert_eq!(component.entry, "hello.wasm");
+    assert_eq!(component.bytes, hello_component());
+    assert_eq!(component.path, files.dir.join("hello.wasm"));
+
+    // 版本目录缺。
+    fs::remove_dir_all(home.version_dir("hello", "0.1.0")).expect("remove dir");
+    match locate_version(&home, "hello", "0.1.0") {
+        Err(VersionDefect::MissingDirectory { dir }) => {
+            assert_eq!(dir, home.version_dir("hello", "0.1.0"));
+        }
+        other => panic!("expected MissingDirectory, got {other:?}"),
+    }
+
+    // 清单缺。
+    let (_temp, home) = setup("locate-manifest");
+    fs::remove_file(home.version_dir("hello", "0.1.0").join("manifest.yaml"))
+        .expect("remove manifest");
+    match locate_version(&home, "hello", "0.1.0") {
+        Err(VersionDefect::MissingManifest { path }) => {
+            assert!(path.ends_with("manifest.yaml"), "{}", path.display());
+        }
+        other => panic!("expected MissingManifest, got {other:?}"),
+    }
+
+    // 组件缺（目录与清单都在）。
+    let (_temp, home) = setup("locate-component");
+    fs::remove_file(home.version_dir("hello", "0.1.0").join("hello.wasm"))
+        .expect("remove component");
+    let files = locate_version(&home, "hello", "0.1.0").expect("dir + manifest present");
+    match files.component() {
+        Err(VersionDefect::ComponentUnreadable { entry, path, .. }) => {
+            assert_eq!(entry, "hello.wasm");
+            assert!(path.ends_with("hello.wasm"), "{}", path.display());
+        }
+        other => panic!("expected ComponentUnreadable, got {other:?}"),
+    }
+
+    // 清单读不出 `entry`：D2 不报缺件（归清单校验那一层）。
+    let (_temp, home) = setup("locate-no-entry");
+    fs::write(
+        home.version_dir("hello", "0.1.0").join("manifest.yaml"),
+        "manifest: 1\n",
+    )
+    .expect("write manifest");
+    let files = locate_version(&home, "hello", "0.1.0").expect("dir + manifest present");
+    assert!(
+        files.component().expect("no defect").is_none(),
+        "读不出 entry 时 D2 不报缺件"
+    );
+
+    // `entry` 越界。
+    let (_temp, home) = setup("locate-escape");
+    let manifest = manifest_text("hello", "0.1.0", "../evil.wasm");
+    fs::write(
+        home.version_dir("hello", "0.1.0").join("manifest.yaml"),
+        &manifest,
+    )
+    .expect("write manifest");
+    let files = locate_version(&home, "hello", "0.1.0").expect("dir + manifest present");
+    match files.component() {
+        Err(VersionDefect::EscapingEntry { entry, .. }) => assert_eq!(entry, "../evil.wasm"),
+        other => panic!("expected EscapingEntry, got {other:?}"),
+    }
 }
 
 /// 目录树快照：相对路径 → 文件内容（目录记 `None`），按路径排序。

@@ -254,3 +254,32 @@ fn unreadable_entry_tree_is_a_startup_failure() {
     assert!(stderr.contains("plugin.entries_broken"), "{stderr}");
     assert!(stderr.contains("cannot read entry tree"), "{stderr}");
 }
+
+/// D2 的缺件判据优先于清单字段校验（T6 收口的口径）：清单里读得出 `entry`、组件又不在、清单其余字段
+/// 还不合法（未知键）→ entry 落 `plugin.store_missing`（不是 `wasm.manifest`）；宿主照常起来，SIGTERM → 退出 0。
+#[test]
+fn invalid_manifest_fields_plus_missing_component_is_store_missing() {
+    let (_temp, home) = home_with_stored_hello("host-manifest-invalid-component-missing");
+    let dir = home.version_dir("helloworld", "0.1.0");
+    let manifest = fs::read_to_string(dir.join("manifest.yaml")).expect("read manifest");
+    // 清单加一个未知键（`Manifest::parse` 会报 `wasm.manifest`），`entry:` 还在；组件删掉。
+    fs::write(dir.join("manifest.yaml"), format!("{manifest}bogus: 1\n")).expect("write manifest");
+    fs::remove_file(dir.join("hello.wasm")).expect("remove component");
+    fs::write(
+        home.plugins_yaml(),
+        "- id: helloworld\n  name: helloworld\n  disabled: false\n",
+    )
+    .expect("write plugins.yaml");
+
+    let mut host = support::HostProcess::start(&home);
+    let line = host.wait_for_line("entry=managed:helloworld phase=failed");
+    assert!(
+        line.contains("plugin.store_missing"),
+        "缺件优先于清单字段校验：{line}"
+    );
+    assert!(line.contains("component is missing"), "{line}");
+    assert!(!line.contains("wasm.manifest"), "{line}");
+    assert!(host.is_running(), "stderr: {}", host.stderr());
+    host.signal("TERM");
+    assert_eq!(host.wait_exit(), 0, "stderr: {}", host.stderr());
+}

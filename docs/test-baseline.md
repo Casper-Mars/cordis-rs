@@ -1445,7 +1445,7 @@ T12（`m4_t12_gaps`，用户直接交办）补 M4 方案 **§7.6** 与 **§2.6 /
 
 ### 4.21 M5 的 Rust 落点（插件分发与市场链路：`cordis-plugin-store` + `rscordis`；附录 D 的 ID → 文件）
 
-M5（issue #6）的用例面按 M5 技术方案**附录 D** 的 ID 记账（验收 17 条 + 支撑面）。**文件列以本仓库实际文件为准**：附录 D 写的是计划名，落地时几个文件按卡拆成了现行名字（下表注明）。**未落的两组**（`doctor` 相关、vendored 相关）归 T6 / T9 —— 那两张卡还没合入项目分支，所以现在**不写「已落」**。
+M5（issue #6）的用例面按 M5 技术方案**附录 D** 的 ID 记账（验收 17 条 + 支撑面）。**文件列以本仓库实际文件为准**：附录 D 写的是计划名，落地时几个文件按卡拆成了现行名字（下表注明）。**未落的一组**（vendored 相关）归 T9 —— 那张卡还没合入项目分支，所以现在**不写「已落」**；`doctor` 相关（T6）已落 `crates/rscordis/tests/doctor.rs`（T6 / PR #75 交付时点）。
 
 | ID（附录 D） | 判定面 | 实际落点（文件 → 关键用例） |
 | --- | --- | --- |
@@ -1461,13 +1461,13 @@ M5（issue #6）的用例面按 M5 技术方案**附录 D** 的 ID 记账（验�
 | M5-AC10 | 验收 10：回滚 | `tests/upgrade.rs` → `rollback_swaps_pointers_and_host_loads_the_previous_version`、`rollback_without_previous_exits_7_and_changes_nothing` |
 | M5-AC11 | 验收 11：`remove` 三处清干净 | `tests/local_install.rs` → `remove_cleans_store_lock_and_entry_row`、`remove_version_requires_force_for_active_and_falls_back_to_previous` |
 | M5-AC12 | 验收 12：`disable` / `enable` | `tests/local_install.rs` → `disable_and_enable_gate_the_host_and_keep_the_lock_untouched`、`enable_probe_failure_exits_6_and_keeps_the_row_disabled` |
-| M5-AC13 | 验收 13：`doctor` 报不一致、不改文件 | **未落**（`doctor` 归 T6，该卡未合入项目分支） |
+| M5-AC13 | 验收 13：`doctor` 报不一致、不改文件 | `crates/rscordis/tests/doctor.rs` → 四种不一致各退出 8：`deleting_a_version_directory_is_store_missing_exit_8`、`tampering_the_lock_digests_is_digest_or_manifest_mismatch_exit_8`、`tampering_the_component_is_digest_mismatch_exit_8`、`an_entry_pointing_at_an_uninstalled_plugin_is_entry_broken_exit_8`；只读 `doctor_is_read_only_over_the_whole_home`（T6） |
 | M5-AC14 | 验收 14：离线本地文件；载荷摘要不符被拒 | 本地单文件形态已落 `tests/local_install.rs` → `single_file_package_installs_and_keeps_the_original_component`；`--offline` 的 registry 拒绝在 `tests/registry_install.rs`（T7）；附录 D 记的 `tests/offline.rs` 归 T9，**未落** |
 | M5-AC15 | 验收 15：私有 registry 来源入锁（假 `wkg`） | `tests/registry_install.rs` → `private_registry_install_with_flag_lands_in_store_and_lock` 等 12 条（含工具缺失 / 版本不符 / 非 0 / 超时 / 落成 0 或 2 个文件的转译） |
 | M5-AC16 | 验收 16：vendored | **未落**（vendored 与 `vendor.lock` 归 T9，该卡未合入项目分支） |
 | M5-AC17 | 验收 17：两份 home | `tests/local_install.rs` → `two_homes_are_isolated` |
 | M5-AC18 | 验收 18：索引 + `search` / `info` | `tests/index_search.rs`（15 条） |
-| M5-U01 | 七条子命令 smoke（`--json` / 退出码） | `tests/cli.rs`（10 条：命令表对账 15 行、未接实现的那条给 `plugin.usage`、`--help` / `--version`） |
+| M5-U01 | 七条子命令 smoke（`--json` / 退出码） | `tests/cli.rs`（8 条：命令表对账 15 行、用法错 / 未知子命令的 `plugin.usage`、`--help` / `--version`、全局开关与 `--json` 错误外壳）；各命令自己的用例在各自文件（`local_install` / `upgrade` / `doctor` / `index_search` / `pack_publish`） |
 | M5-U02 | 清单段往返：pack → 读回 → 载荷摘要一致；两次 pack 字节相同 | `crates/cordis-plugin-store/tests/package.rs` → `embed_round_trip_keeps_payload_digest_and_is_deterministic`；CLI 侧 `crates/rscordis/tests/pack_publish.rs` → `pack_writes_one_wasm_and_reports_path_size_digest_and_manifest`、`packing_twice_produces_identical_bytes` |
 | M5-U03 | 清单段异常：缺段 / 多段 / 超大 / 非 UTF-8 | `crates/cordis-plugin-store/tests/package.rs` → `read_requires_exactly_one_manifest_section`、`oversized_manifest_is_rejected`、`oversized_component_is_rejected`、`non_utf8_manifest_is_rejected`、`embed_rejects_non_components_and_already_embedded_components`；CLI 侧 `tests/verify.rs` → `broken_single_file_packages_are_package_invalid_exit_4` |
 | M5-U04 | 保留名拒装 | `tests/verify.rs` → `reserved_names_are_rejected_with_name_reserved_exit_4` |
@@ -1475,18 +1475,20 @@ M5（issue #6）的用例面按 M5 技术方案**附录 D** 的 ID 记账（验�
 | M5-U06 | 条目文件保留 `config`、只改 `disabled` | `crates/cordis-plugin-store/tests/entries.rs`（7 条） |
 | M5-U07 | 索引容错 | `crates/cordis-plugin-store/tests/index.rs`（11 条） |
 | M5-U08 | 工具适配器：缺失 / 版本 / 非 0 / 超时的转译 | `tests/tool.rs`（16 条，假 `wkg`）+ `tests/tool_env.rs`（1 条）；发布侧 `tests/pack_publish.rs` → `publish_translates_tool_failures_per_the_code_table` |
-| M5-U09 | 崩溃残留只报不修 | **未落**（`doctor` 归 T6） |
+| M5-U09 | 崩溃残留只报不修 | `tests/doctor.rs` → `tmp_residue_is_an_info_item_and_doctor_leaves_it_alone`（`.tmp` 残留只报信息、doctor 不清理）+ `doctor_is_read_only_over_the_whole_home`（残留文件仍在、整树快照一致）（T6） |
 | M5-U10 | 并发写：第二个进程拿不到锁 | `tests/local_install.rs` → `concurrent_write_is_state_conflict_with_the_lock_holder_pid` |
 | M5-U11 | 幂等 `add`（同摘要 0、异摘要冲突） | `tests/local_install.rs` → `idempotent_add_same_digest_exits_0_without_writing`；`tests/verify.rs` → `same_version_with_different_payload_is_digest_conflict_exit_7` |
 | M5-U12 | 坏 entry 不拖垮宿主 | `tests/host.rs`（7 条）；`tests/host_signals.rs`（4 条） |
-| M5-U13 | `doctor` 只读 | **未落**（`doctor` 归 T6） |
+| M5-U13 | `doctor` 只读 | `tests/doctor.rs` → `doctor_is_read_only_over_the_whole_home`、`empty_home_reports_nothing_to_check_exits_0_and_is_not_created`（不建 home）、`findings_suppress_the_nothing_to_check_line`（T6） |
 | M5-U14 | 索引缓存 / 陈旧 / `--offline` | `tests/index_search.rs`（15 条） |
 | M5-U15 | `vendor.lock` 校验 | **未落**（vendored 归 T9） |
-| M5-U16 | 手工装法仍可跑 + `doctor` 标未托管 | 手工装法（路径 entry）已落 `tests/host.rs`；`doctor` 的未托管项归 T6，**未落** |
+| M5-U16 | 手工装法仍可跑 + `doctor` 标未托管 | 手工装法（路径 entry）已落 `tests/host.rs` → `manual_path_entry_in_cordis_yaml_still_works`；`doctor` 的未托管项落 `tests/doctor.rs` → `manual_cordis_yaml_entries_are_info_entry_unmanaged_and_never_errors`（T6） |
 
-**用例计数（本卡 T10 交付时点，`cargo test` 默认不含 `#[ignore]`）**：`cordis-plugin-store` 6 个文件 **58 passed / 0 failed**（check 14 / entries 7 / home 8 / index 11 / lock 9 / package 9）；`rscordis` 15 个用例文件 + `src/` 的 4 条单测 = **159 passed / 0 failed / 1 ignored**（cli 10 / e2e_ghcr **1 条 ignored** / error_codes 10 / host 7 / host_contract 3 / host_signals 4 / index_search 15 / local_install 19 / **pack_publish 14** / registry_install 12 / resolve 18 / tool 16 / tool_env 1 / upgrade 15 / verify 11）。`cargo test --workspace` 全绿（119 个 `test result: ok` 行、FAILED 0 行）。**真跑一次的 GHCR 端到端** = `CORDIS_E2E_GHCR=1 cargo test -p rscordis --test e2e_ghcr -- --ignored --nocapture`（1 passed；命令与退出码记在任务 PR）。
+**用例计数（T6 交付时点，2026-12-24，`cargo test` 默认不含 `#[ignore]`；T6 合并后同步）**：`cordis-plugin-store` 6 个文件 **59 passed / 0 failed**（check 15 / entries 7 / home 8 / index 11 / lock 9 / package 9）；`rscordis` 16 个用例文件 + `src/` 的 5 条单测 = **182 passed / 0 failed / 1 ignored**（cli 8 / **doctor 20** / e2e_ghcr **1 条 ignored** / error_codes 10 / host 8 / host_contract 3 / host_signals 4 / index_search 15 / local_install 19 / **pack_publish 17** / registry_install 12 / resolve 18 / tool 16 / tool_env 1 / upgrade 15 / verify 11）。`cargo test --workspace` 全绿（120 个 `test result: ok` 行、FAILED 0 行）。**真跑一次的 GHCR 端到端** = `CORDIS_E2E_GHCR=1 cargo test -p rscordis --test e2e_ghcr -- --ignored --nocapture`（1 passed；命令与退出码记在任务 PR）。
 
-**发布侧（T10 / §8.8）的落点**：`crates/rscordis/src/publish.rs`（`pack` = 读目录 → 载荷摘要 → 静态校验 → 末尾纯追加 `cordis.manifest` 段 → 单个 `.wasm`；`publish` = `wkg oci push` + 打印 `index_entry`）；用例 `crates/rscordis/tests/pack_publish.rs`（14 条：happy path / 两次一致 / 清单已有 digest 不重复 / 摘要不符 / 静态校验拦坏包 / 非目录输入与目录输出 / 人读输出 / 目录与文件两种 publish / 坏包不调工具 / 工具三类失败转译 / `--offline` / 空 ref / `index_entry` 形状）。
+**doctor（T6 / §8.6 / §10.3）的落点**：`crates/rscordis/src/doctor.rs`（D1–D16 全量、只报不改、不启动插件；D1–D4 / D7 / D8 / D10 走 store 的 `check_structure`，D2 判据与宿主解析期共用 `locate_version` + `VersionFiles::component`；D16 与宿主共用 `host::wasm_config` / `host::wasm_config_error`）；用例 `crates/rscordis/tests/doctor.rs`（20 条：四种不一致各退出 8 / 只读整树快照 / `--json` 字段 / `--fast` 跳 D6 / 健康与空 home / D5·D9·D10·D11·D12·D13·D14·D15·D16·D1·D7 / 「无可检查项」与 finding 互斥）；文档见 `docs/plugin-distribution.md` §5.11。
+
+**发布侧（T10 / §8.8）的落点**：`crates/rscordis/src/publish.rs`（`pack` = 读目录 → 载荷摘要 → 静态校验 → 末尾纯追加 `cordis.manifest` 段 → 单个 `.wasm`；`publish` = `wkg oci push` + 打印 `index_entry`）；用例 `crates/rscordis/tests/pack_publish.rs`（happy path / 两次一致 / 清单已有 digest 不重复 / 摘要不符 / 静态校验拦坏包 / 非目录输入与目录输出 / 人读输出 / 目录与文件两种 publish / 坏包不调工具 / 工具三类失败转译 / `--offline` / 空 ref / `index_entry` 形状；条数以上面计数行的 `pack_publish 17` 为准）。
 
 **`wkg` 版本线**：支持的线 = `0.16.x`（实测 `wkg 0.16.3`；`SUPPORTED_VERSION_LINE = "0.16.x"` / `SUPPORTED_MAJOR = 0` / `SUPPORTED_MINOR = 16`）——按 M5 方案 §9.1 的「实施时把实际版本写进 `docs/plugin-distribution.md` 与 `doctor` 的输出；版本不符在验收前对齐」对齐，`plugin.tool_version` 的负向用例（假 `wkg` 报不在线的版本）随之改到新线。
 
