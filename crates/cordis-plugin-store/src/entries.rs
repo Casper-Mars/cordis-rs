@@ -13,7 +13,7 @@ use std::path::Path;
 
 use cordis_loader::emit::{stringify_entries, StringifyOptions};
 use cordis_loader::entry::{format_option_path, validate_options, EntryOptions};
-use cordis_loader::value::ConfigValue;
+use cordis_loader::value::{ConfigObject, ConfigValue};
 use cordis_loader::yaml::parse_entry_yaml;
 
 use crate::error::{StoreError, ENTRIES_BROKEN};
@@ -142,6 +142,31 @@ impl Entries {
         true
     }
 
+    /// 确保有一行（`id` / `name` = 插件名，`disabled` = 给定值）；返回是否**新增**了行（T4 的 `add` / `disable`）。
+    ///
+    /// 已存在（按 `id` 优先、缺省 `name` 认）→ 只改 `disabled`，其余键原样保留，返回 `false`；
+    /// 不存在 → 在末尾追加一行 `{ id, name, disabled }`（键序与 §6.2 的样例一致），返回 `true`。
+    pub fn ensure_row(&mut self, id: &str, name: &str, disabled: bool) -> bool {
+        if self.set_disabled(id, disabled) {
+            return false;
+        }
+        let mut row = ConfigObject::new();
+        row.insert("id", ConfigValue::str(id));
+        row.insert("name", ConfigValue::str(name));
+        row.insert("disabled", ConfigValue::Bool(disabled));
+        self.rows.push(ConfigValue::object(row));
+        true
+    }
+
+    /// 删掉一行（按 `id` 优先、缺省 `name` 认）；返回是否真删掉了（T4 的 `remove`）。
+    pub fn remove_row(&mut self, id: &str) -> bool {
+        let Some(index) = self.rows.iter().position(|row| row_key(row) == Some(id)) else {
+            return false;
+        };
+        self.rows.remove(index);
+        true
+    }
+
     /// 序列化整份托管 entry 树（顶层数组；走 loader 的 emitter，不输出 alias）。
     pub fn to_yaml(&self) -> String {
         stringify_entries(
@@ -176,7 +201,10 @@ impl Entries {
 }
 
 /// 一行的身份：`id` 优先，缺省用 `name`（托管行两者都是插件名）。
-fn row_key(row: &ConfigValue) -> Option<&str> {
+///
+/// 公开给 CLI 层（`list` 的 entry id / 将来的 `doctor` / `info` 共用这一条规则）：不另写第二份
+/// 「`id` 优先、缺省 `name`」的判定。
+pub fn row_key(row: &ConfigValue) -> Option<&str> {
     match row.get("id") {
         Some(ConfigValue::Str(text)) => Some(text.as_ref()),
         _ => match row.get("name") {

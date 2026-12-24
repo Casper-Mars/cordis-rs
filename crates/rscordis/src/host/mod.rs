@@ -191,46 +191,18 @@ impl Host {
         let lock = load_lock(home)?;
         let roots = Roots::probe(home)?;
 
-        // 第 2 步：建 Runtime + 日志 sink（stderr）。
-        let runtime = Runtime::builder(RuntimeConfig::default())
-            .build()
-            .map_err(internal)?;
-        let handle = runtime.handle();
-        let root = runtime.root_context();
-        root.install_log_sink(Rc::new(StderrSink));
-
-        // 第 3 步：建 WasmHost（D-M5-17 的 WasmConfig）。
-        let wasm_config = WasmConfig {
-            limits: settings.wasm.limits,
-            auto_tick: Some(Duration::from_millis(settings.wasm.auto_tick_ms)),
-            label: WASM_LABEL.to_owned(),
-            dynamic_services: false,
-        };
-        let wasm = WasmHost::try_new(wasm_config.clone())
-            .map_err(|error| wasm_config_error(home, &error))?;
-
-        // 第 4 步：装 wasm 服务插件与 timer 原生插件（TokioTimerDriver）。
-        let wasm_fiber = root
-            .plugin(wasm.host_plugin(), Value::Null)
-            .map_err(internal)?;
-        settle(&handle, &wasm_fiber)?;
-        let timer_fiber = root
-            .plugin(
-                TimerPlugin::new(Rc::new(TokioTimerDriver::new())),
-                Value::Null,
-            )
-            .map_err(internal)?;
-        settle(&handle, &timer_fiber)?;
-        let timer = root.get(&TIMER_KEY).ok_or_else(|| {
-            CliError::new(
-                INTERNAL,
-                "the timer service is missing after installing the timer plugin",
-            )
-        })?;
-
-        // 第 5 步：建契约（D-M5-17：空事件表、无服务绑定表、TimerPort）。
-        let timer_port: Rc<dyn TimerPort> = Rc::new(TimerServicePort::new(timer.clone()));
-        let contract = Rc::new(Contract::builder().timer(timer_port).build());
+        // 第 2–5 步：Runtime + 日志 sink、WasmHost（D-M5-17 的 WasmConfig）、wasm / timer 服务插件、
+        // 契约。这一段抽成 [`build_wasm_stack`]，探针（§5.6）复用同一份接线，不另写一套「像宿主的」。
+        let WasmStack {
+            runtime,
+            handle,
+            root,
+            wasm,
+            contract,
+            timer,
+            wasm_config,
+            registry,
+        } = build_wasm_stack(home, &settings, Rc::new(StderrSink))?;
 
         // 第 6 步：FileStore + 解析器链（StoreResolver → StaticResolver → WasmResolver）。
         let store: Rc<dyn FileStore> = Rc::new(StdFileStore::new());
@@ -287,7 +259,6 @@ impl Host {
             log_line(&entry_line(snapshot));
         }
 
-        let registry = wasm_registry(&root)?;
         Ok(Self {
             _runtime: runtime,
             handle,
@@ -366,29 +337,124 @@ impl Host {
 
     /// 关停后的观察面：`Active` 实例数与残留登记数（§10.1 的关停摘要）。
     fn summary(&self) -> ShutdownSummary {
-        let active = self
-            .registry
-            .snapshot()
-            .iter()
-            .filter(|entry| entry.phase == InstancePhase::Active)
-            .count();
-        let dangling = self
-            .tree
-            .entries()
-            .iter()
-            .filter(|entry| {
-                entry
-                    .fiber()
-                    .is_some_and(|fiber| !fiber.effects().is_empty())
-            })
-            .count();
-        let residual = usize::from(self.root.service(WASM_SERVICE).is_some())
-            + self.root.event_hook_count()
-            + self.timer.ledger().pending
-            + self.root.fiber().effects().len()
-            + dangling;
-        ShutdownSummary { active, residual }
+        shutdown_counts(&self.root, &self.tree, &self.registry, &self.timer)
     }
+}
+
+/// 宿主契约栈（§5.5 的第 2–5 步）：`Runtime` + 日志 sink、`WasmHost`（D-M5-17 的 `WasmConfig`）、
+/// `wasm` 服务插件与 `timer` 原生插件、契约（空事件表、无服务绑定表、`TimerPort`）与注册表观察面。
+///
+/// 抽出来是为了让探针（§5.6）与宿主用**同一份**接线：契约、限额、`WasmResolver` 的来源都是这里，
+/// 探针不另写一套「像宿主的」契约（拆解计划 §4 第 4 条）。
+pub(crate) struct WasmStack {
+    /// 保住执行器（句柄只是编号 + 线程 id）；只持有、不读。
+    pub(crate) runtime: Runtime,
+    /// 运行时句柄。
+    pub(crate) handle: RuntimeHandle,
+    /// 根上下文（wasm / timer 服务装在这里）。
+    pub(crate) root: Context,
+    /// `WasmHost`（引擎 + 注册表观察面）。
+    pub(crate) wasm: Rc<WasmHost>,
+    /// 契约（D-M5-17：空事件表、无服务绑定表、`TimerPort`）。
+    pub(crate) contract: Rc<Contract>,
+    /// timer 服务（契约 `TimerPort` 的来源，也是残留观察面）。
+    pub(crate) timer: Rc<TimerService>,
+    /// 宿主用的 `WasmConfig`。
+    pub(crate) wasm_config: WasmConfig,
+    /// `wasm` 注册表观察面（关停摘要 / 探针断言用）。
+    pub(crate) registry: WasmRegistry,
+}
+
+/// 建宿主契约栈（§5.5 的第 2–5 步）：宿主与探针共用这一份接线。
+///
+/// `sink` 是日志 sink：宿主给 stderr sink，探针给静默 sink（§5.6 第 ① 步）。
+pub(crate) fn build_wasm_stack(
+    home: &Home,
+    settings: &HostSettings,
+    sink: Rc<dyn LogSink>,
+) -> Result<WasmStack, CliError> {
+    // 第 2 步：建 Runtime + 日志 sink。
+    let runtime = Runtime::builder(RuntimeConfig::default())
+        .build()
+        .map_err(internal)?;
+    let handle = runtime.handle();
+    let root = runtime.root_context();
+    root.install_log_sink(sink);
+
+    // 第 3 步：建 WasmHost（D-M5-17 的 WasmConfig）。
+    let wasm_config = WasmConfig {
+        limits: settings.wasm.limits,
+        auto_tick: Some(Duration::from_millis(settings.wasm.auto_tick_ms)),
+        label: WASM_LABEL.to_owned(),
+        dynamic_services: false,
+    };
+    let wasm =
+        WasmHost::try_new(wasm_config.clone()).map_err(|error| wasm_config_error(home, &error))?;
+
+    // 第 4 步：装 wasm 服务插件与 timer 原生插件（TokioTimerDriver）。
+    let wasm_fiber = root
+        .plugin(wasm.host_plugin(), Value::Null)
+        .map_err(internal)?;
+    settle(&handle, &wasm_fiber)?;
+    let timer_fiber = root
+        .plugin(
+            TimerPlugin::new(Rc::new(TokioTimerDriver::new())),
+            Value::Null,
+        )
+        .map_err(internal)?;
+    settle(&handle, &timer_fiber)?;
+    let timer = root.get(&TIMER_KEY).ok_or_else(|| {
+        CliError::new(
+            INTERNAL,
+            "the timer service is missing after installing the timer plugin",
+        )
+    })?;
+
+    // 第 5 步：建契约（D-M5-17：空事件表、无服务绑定表、TimerPort）。
+    let timer_port: Rc<dyn TimerPort> = Rc::new(TimerServicePort::new(timer.clone()));
+    let contract = Rc::new(Contract::builder().timer(timer_port).build());
+    let registry = wasm_registry(&root)?;
+
+    Ok(WasmStack {
+        runtime,
+        handle,
+        root,
+        wasm,
+        contract,
+        timer,
+        wasm_config,
+        registry,
+    })
+}
+
+/// 关停后的观察面（§10.1 / §5.6）：`Active` 实例数与残留登记数（`wasm` 服务 / 事件监听 / timer 未结 /
+/// 根 effect / entry 上的 effect）。
+pub(crate) fn shutdown_counts(
+    root: &Context,
+    tree: &EntryTree,
+    registry: &WasmRegistry,
+    timer: &TimerService,
+) -> ShutdownSummary {
+    let active = registry
+        .snapshot()
+        .iter()
+        .filter(|entry| entry.phase == InstancePhase::Active)
+        .count();
+    let dangling = tree
+        .entries()
+        .iter()
+        .filter(|entry| {
+            entry
+                .fiber()
+                .is_some_and(|fiber| !fiber.effects().is_empty())
+        })
+        .count();
+    let residual = usize::from(root.service(WASM_SERVICE).is_some())
+        + root.event_hook_count()
+        + timer.ledger().pending
+        + root.fiber().effects().len()
+        + dangling;
+    ShutdownSummary { active, residual }
 }
 
 /// `rscordis` 无子命令（T3 / §5.5 / §7.1 的 Host 行）：起宿主、等信号、关停。
@@ -553,7 +619,7 @@ pub fn entry_line(snapshot: &EntrySnapshot) -> String {
 }
 
 /// 错误文本拆成 `code` 与消息（`CordisError::to_string` 的 `<code>: <message> (<details>)` 形态）。
-fn split_error(error: &str) -> (&str, &str) {
+pub(crate) fn split_error(error: &str) -> (&str, &str) {
     match error.split_once(": ") {
         Some((code, message)) => (code, message),
         None => (error, ""),

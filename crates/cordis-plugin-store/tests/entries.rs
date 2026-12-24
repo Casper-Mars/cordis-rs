@@ -189,6 +189,46 @@ fn rows_without_id_match_by_name_and_disabled_defaults_to_false() {
     );
 }
 
+/// T4：`ensure_row` 增行（键序 `id` / `name` / `disabled`）与已存在时只改 `disabled`；
+/// `remove_row` 只删目标行、别的行原样。
+#[test]
+fn ensure_row_adds_once_and_remove_row_removes_only_the_target() {
+    let mut entries = Entries::parse(MANAGED, "/home/plugins.yaml").expect("parse managed entries");
+    let before = entries.len();
+
+    // 已存在的行：只改 disabled，不新增、不丢别的键。
+    assert!(!entries.ensure_row("helloworld", "helloworld", true));
+    assert_eq!(entries.len(), before);
+    assert_eq!(entries.disabled("helloworld"), Some(true));
+    let row = entries.row("helloworld").expect("row kept");
+    assert!(row.get("config").is_some(), "保留键不该丢：{row:?}");
+    assert!(row.get("x-custom").is_some(), "未知键也不该丢：{row:?}");
+
+    // 不存在的行：追加一行 { id, name, disabled }，键序固定。
+    assert!(entries.ensure_row("fresh", "fresh", true));
+    assert_eq!(entries.len(), before + 1);
+    let added = entries.row("fresh").expect("new row");
+    let keys: Vec<&str> = match added {
+        ConfigValue::Object(object) => object.keys().collect(),
+        other => panic!("row must be a mapping, got {other:?}"),
+    };
+    assert_eq!(keys, vec!["id", "name", "disabled"]);
+    assert_eq!(entries.disabled("fresh"), Some(true));
+
+    // 写回后再解析：新行仍是一行合法的托管 entry。
+    let mut reparsed =
+        Entries::parse(&entries.to_yaml(), "/home/plugins.yaml").expect("round trip after add");
+    assert_eq!(reparsed.disabled("fresh"), Some(true));
+    assert_eq!(reparsed.len(), before + 1);
+
+    // 删行：只删目标，别的行不动；再删一次返回 false。
+    assert!(reparsed.remove_row("fresh"));
+    assert_eq!(reparsed.len(), before);
+    assert!(reparsed.row("fresh").is_none());
+    assert!(reparsed.row("helloworld").is_some());
+    assert!(!reparsed.remove_row("fresh"));
+}
+
 /// group 行的子条目也过 loader 的选项校验；合法子条目原样保留。
 #[test]
 fn group_children_are_validated_and_preserved() {
