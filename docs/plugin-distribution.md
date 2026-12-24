@@ -564,7 +564,7 @@ sources:
 | ③ | 清单**缺** `digest` → 把算出来的值写进**包内**清单（源目录的 `manifest.yaml` **不改**；常规是追加一行 `digest: <载荷摘要>`，追加后回读校验，不成立就退回「解析成值 → 插 `digest` → 用 loader 的 emitter 整份重写」）；清单**有**但与载荷不符 → `plugin.digest_mismatch`（退出 4） |
 | ④ | `WasmResolver::load(<暂存目录>)` 做静态校验（编译 + api / 事件表 / 接口 / 能力）——打包前就拦住坏包（`wasm.*`，退出 4） |
 | ⑤ | `wasm-encoder` 在组件**末尾纯追加** `cordis.manifest` 自定义段（payload = 包内清单的 UTF-8 字节）；**前面字节一个不动**；嵌入之后再按读包规则算回来，载荷摘要必须还是那个值 |
-| ⑥ | 写 `-o` 指定的单个 `.wasm`（原子写：同目录临时文件 → `fsync` → `rename`；父目录缺就建）；`-o` 指到已存在的目录 → `plugin.usage`（退出 2） |
+| ⑥ | 写 `-o` 指定的单个 `.wasm`（原子写：同目录临时文件 → `fsync` → `rename`；父目录缺就建）；两处 `-o` 守卫都是 `plugin.usage`（退出 2）：指到已存在的目录、或**落在源目录里**（`-o <dir>/<entry>` 会盖掉源组件，之后该目录再 pack 会因「组件已有 `cordis.manifest` 段」被拒 4；比较前两边按当前目录词法归一） |
 | ⑦ | 输出 `path` / `size` / 载荷摘要（`payload_digest`）/ `manifest{name,version,digest}`（`--json` 的 `data` 同形状；人读写 stderr） |
 
 **两次 pack 逐字节一致**：整条链上没有时间戳、没有临时路径进字节、没有重编码——同一份目录读两次得到同一份字节（`crates/rscordis/tests/pack_publish.rs` 断言：不同输出路径各跑一次、同一路径连跑两次）。
@@ -575,6 +575,7 @@ sources:
 2. 按收包规则读一遍（`cordis.manifest` 段恰好一个、清单必须声明 `digest`、载荷摘要相等）——坏包在**调工具之前**就拒（`plugin.package_invalid` / `plugin.digest_mismatch`，退出 4），`wkg` 一次都不调；
 3. `wkg oci push <ref> <file.wasm>`（T2 的 `Transport::push`；推之前先跑一次 `wkg --version`，不在 `0.16.x` → `plugin.tool_version`，退出 5）；
 4. 输出：`ref`、**载荷摘要**（`payload_digest`）、**工具报的 manifest digest**（`digest`：`wkg oci push` 打的那行 `digest: sha256:…` 是 **artifact** digest，与载荷摘要不是一回事，两个字段分开给）、以及一段**可直接贴进索引的 JSON**（`index_entry`，形状见下）。
+5. **`--ref` 与清单不一致只提示**（不改退出码）：ref 末段的仓库名与清单 `name` 不一致、或 `:tag` 与清单 `version` 不一致，各给一条 warning（人读写 stderr，`--json` 进 `data.warnings`）；照常推——装的时候认的是**包内清单**（名 / 版本 / 摘要），ref 只定位。按 `@sha256:…` 固定的 ref 没有 tag，跳过 tag 那条。
 
 `index_entry`（§6.4 的 `plugins[]` 一条；`digest` 与清单同口径 = **载荷**摘要）：
 
@@ -599,6 +600,8 @@ sources:
 **错误与退出码**（§7.3）：`wkg` 缺失 → `plugin.tool_missing`（5）；版本不在线 → `plugin.tool_version`（5）；`oci push` 非 0 / 超时 → `plugin.tool_failed`（5，消息带 ref + 退出码 + stderr 前 3 行）；`--offline` 下要网络 → `plugin.source_unreachable`（5，**不调** `wkg`）；`--ref` 是空白串 → `plugin.usage`（2）。**没有 `--sign`**（签名本期不做）。**凭证**由 `wkg` 自己读它的配置，本仓库不读、不存、不打印。
 
 **真实 GHCR 端到端（验收 2）**：`crates/rscordis/tests/e2e_ghcr.rs`（`#[ignore]` + `CORDIS_E2E_GHCR=1`；附录 D 的 M5-AC02）——pack → `publish --ref ghcr.io/casper-mars/helloworld:0.1.0` → 干净 home 上 `plugin add helloworld@0.1.0 --registry ghcr.io/casper-mars --yes` → 锁里 `source.kind=registry` + `source.ref` → 起宿主出现 `hello: helloworld` → SIGTERM 退出 0。**工具本身的正确性只由这一条（真 `wkg`）证明**，假 `wkg` 只模拟退出码与输出文本。
+
+**home 要求（读什么 / 写什么）**：`pack` / `publish` 都要**可解析的 home**（`--home` > `CORDIS_HOME` > `$HOME/.cordis`）——静态校验读 `<home>/host.yaml` 的 `wasm` 限额、暂存走 `<home>/.tmp/<op>/`、写的时候持 `<home>/.lock`（§7.6）。所以两条命令**会写** `<home>/`、`<home>/.tmp/<op>/`（退出即删）与 `<home>/.lock`（排他锁 + 本进程 pid）——同一 home 上再跑一条写命令会撞锁 → `plugin.state_conflict`（退出 7）；**不写**的是 home 里的状态文件（`cordis.lock` / `plugins.yaml` / `plugins/` / `cordis.yaml` / `index-sources.yaml` / `cache/`，`host.yaml` 也只读），发布不改任何已装插件 / 条目 / 索引。
 
 **不在本节**：签名 / 验签（后期，5.7）；索引抓取与 `search` / `info` / `index`（5.9）；vendored（T9）；`doctor`（T6）。
 

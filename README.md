@@ -53,8 +53,12 @@ target/debug/rscordis --home /tmp/cordis-home plugin add guest/hello --yes   # �
 target/debug/rscordis --home /tmp/cordis-home                              # 无子命令 = 起宿主；Ctrl-C（SIGINT）干净退出
 # registry 来源（真 GHCR）：add <name>@<version> --registry <host>，例：
 #   target/debug/rscordis --home /tmp/cordis-home plugin add helloworld@0.1.0 --registry ghcr.io/casper-mars --yes
-# 发布侧（打包 + 推组件）：pack <dir> -o <file> / publish <dir|file> --ref <ref>（docs/plugin-distribution.md §5.10）
+# 发布侧（打包 + 推组件）：也要一个 home（同样 `--home`；静态校验要 host.yaml 的限额、暂存走 <home>/.tmp/）
+target/debug/rscordis --home /tmp/cordis-home plugin pack guest/hello -o /tmp/hello-0.1.0.wasm
+target/debug/rscordis --home /tmp/cordis-home plugin publish /tmp/hello-0.1.0.wasm --ref ghcr.io/casper-mars/hello:0.1.0
 ```
+
+`pack` / `publish` 需要**可解析的 home**（`--home` > `CORDIS_HOME` > `~/.cordis`），会建 `<home>/`、`<home>/.lock`、`<home>/.tmp/`（同一 home 上并行跑会撞排他锁 → `plugin.state_conflict`，退出 7）；它们**不写** home 里的状态文件（`cordis.lock` / `plugins.yaml` / `plugins/`）。`pack` 的 `-o` 不能落在源目录里（会盖掉源组件 → `plugin.usage`，退出 2），`--ref` 的仓库名 / tag 与清单不一致只打 warning、不改退出码。细节见 [docs/plugin-distribution.md](docs/plugin-distribution.md) §5.10。
 
 宿主的全部可变状态都在 `--home` 那个目录里（`cordis.yaml` / `plugins.yaml` / `cordis.lock` / `plugins/<name>/<version>/`），两个 home 之间不共享任何文件；`rscordis plugin list` 看已装与启停，`plugin remove` 三处清干净。各子命令与退出码见 [docs/plugin-distribution.md](docs/plugin-distribution.md) §5.3。
 

@@ -32,14 +32,21 @@
 //! `oci push` 非 0 / 超时 → `plugin.tool_failed`（5）；`--offline` 下要网络 → `plugin.source_unreachable`
 //! （5，不调 `wkg`）。**凭证**由 `wkg` 自己读它的配置，本仓库不读、不存、不打印。
 //!
-//! ## 两条命令都要 home 的原因
+//! ## 两条命令都要 home 的原因（读了什么、写了什么）
 //!
 //! `pack` 的静态校验要 `<home>/host.yaml` 的 `wasm` 限额与 `WasmHost` 接线（与 `add` 同一份
 //! `crate::host::build_wasm_stack`），暂存走 `<home>/.tmp/<op>/`，写的时候持 `<home>/.lock`
-//! （§7.6）。`pack` / `publish` 都**不写** home 里的任何状态文件（锁 / 条目 / store）。
+//! （§7.6）。所以两条命令都要**可解析的 home**（`--home` > `CORDIS_HOME` > `$HOME/.cordis`），
+//! 并且**会写**这三样东西：`<home>/` 与 `<home>/.tmp/<op>/`（建目录）、`<home>/.lock`（排他锁 +
+//! 把本进程 pid 写进去）——同一 home 上再跑一条写命令会撞锁 → `plugin.state_conflict`（退出 7）；
+//! 暂存目录退出即删，`.lock` 文件留着（同 `add` / `remove` 等写命令一样）。
+//!
+//! **不写**的是 home 里的**状态文件**：`cordis.lock`（安装记录）、`plugins.yaml`（托管 entry 树）、
+//! `plugins/`（store）、`cordis.yaml`（用户树）、`index-sources.yaml`、`cache/` —— 发布侧一个字节
+//! 都不改它们（`host.yaml` 也只读），发布不改变任何已装插件 / 条目 / 索引。
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use cordis_loader::emit::{stringify, AliasPolicy, StringifyOptions};
 use cordis_loader::value::ConfigValue;
@@ -53,7 +60,7 @@ use crate::cli::{GlobalFlags, PackArgs, PublishArgs};
 use crate::commands::{entry_of, CommandId};
 use crate::error::{self, CliError};
 use crate::lifecycle::add::{normalize_entry, read_local_package, static_check};
-use crate::lifecycle::{acquire_lock, now_rfc3339, package_invalid, Printer, TmpOp};
+use crate::lifecycle::{acquire_lock, now_rfc3339, package_invalid, with_warnings, Printer, TmpOp};
 use crate::resolve::HostSettings;
 use crate::tools::{translate_tool_error, ToolLocator, ToolOperation, Transport, WkgTransport};
 
@@ -84,11 +91,28 @@ struct Packed {
 
 /// 跑 `plugin pack <dir> -o <file>`（§8.8 ①–⑦）：成功退出 0。
 ///
-/// `-o` 指到已存在的目录 → `plugin.usage`（退出 2，带正确用法一行）：`pack` 的产物永远是**一个文件**。
+/// 两处 `-o` 的用法守卫，命中都是 `plugin.usage`（退出 2，带正确用法一行）：
+///
+/// - `-o` 指到已存在的目录 —— `pack` 的产物永远是**一个文件**；
+/// - `-o` 落在**源目录**里（例如 `-o <dir>/<entry>`）—— 那会覆盖源组件：写完之后这个目录再 pack 会因
+///   「组件已有 `cordis.manifest` 段」被拒（退出 4），先把话讲清楚。比较前两边都按当前目录做词法
+///   归一（不解析符号链接），所以 `./hello` 与 `/abs/hello`、`hello/../hello/x.wasm` 都算得出来。
 pub fn run_pack(global: &GlobalFlags, args: &PackArgs) -> Result<u8, CliError> {
     let printer = Printer::new(global, CommandId::Pack);
     let home = Home::discover(global.home.as_deref())?;
     let settings = HostSettings::load(&home)?;
+    let source_dir = absolute_lexical(&args.dir)?;
+    let output = absolute_lexical(&args.output)?;
+    if output.starts_with(&source_dir) {
+        return Err(error::usage_error(
+            pack_usage(),
+            format!(
+                "-o {} is inside the plugin directory {}; write the package outside it (packing into the source directory would overwrite the component it packs)",
+                args.output.display(),
+                args.dir.display()
+            ),
+        ));
+    }
     if args.output.is_dir() {
         return Err(error::usage_error(
             pack_usage(),
@@ -182,6 +206,16 @@ pub fn run_publish(global: &GlobalFlags, args: &PublishArgs) -> Result<u8, CliEr
         &component_file.display().to_string(),
     )?;
 
+    // ③′ 只提示不拦：`--ref` 末段的仓库名 / tag 与清单 `name` / `version` 不一致时打 warning
+    //    （**不改退出码**，也不阻止推送：装的时候认的是包内清单，不是 ref 的 tag）。`--json` 进
+    //    `data.warnings`，人读写 stderr。
+    let warnings = ref_warnings(reference, &package.manifest.name, &package.version);
+    if !printer.is_json() {
+        for warning in &warnings {
+            eprintln!("warning: {warning}");
+        }
+    }
+
     // ③ 推：`wkg oci push <ref> <file.wasm>`（T2 的 `Transport::push`，不另写调用）；推之前跑一次
     //    `wkg --version`（不在支持的版本线 → `plugin.tool_version`，退出 5）。
     let locator = ToolLocator::from_env();
@@ -198,12 +232,15 @@ pub fn run_publish(global: &GlobalFlags, args: &PublishArgs) -> Result<u8, CliEr
     //    可直接贴进索引的 JSON（§6.4 的 `plugins[]` 一条）。
     let index_entry = index_entry(&package, &pushed.reference);
     let index_json = serde_json::to_string_pretty(&index_entry).unwrap_or_else(|_| "{}".to_owned());
-    let data = json!({
-        "ref": pushed.reference,
-        "digest": pushed.digest,
-        "payload_digest": package.digest,
-        "index_entry": index_entry,
-    });
+    let data = with_warnings(
+        json!({
+            "ref": pushed.reference,
+            "digest": pushed.digest,
+            "payload_digest": package.digest,
+            "index_entry": index_entry,
+        }),
+        &warnings,
+    );
     let human = vec![
         format!("pushed {}", pushed.reference),
         format!("  payload digest:  {}", package.digest),
@@ -221,6 +258,32 @@ pub fn run_publish(global: &GlobalFlags, args: &PublishArgs) -> Result<u8, CliEr
     ];
     printer.success(data, &human);
     Ok(0)
+}
+
+/// 把路径按当前目录规范成绝对路径（**词法**归一：去掉 `.`、消掉 `..`，不解析符号链接、不要求存在）。
+///
+/// 与 `cordis-plugin-store` 的 `Home` 归一同一套口径：用来比「`-o` 是不是落在源目录里」，所以
+/// `-o` 还没写出来（文件不存在）也判得出来。
+fn absolute_lexical(path: &Path) -> Result<PathBuf, CliError> {
+    let cwd = std::env::current_dir().map_err(|error| {
+        error::internal(format!("cannot determine the current directory: {error}"))
+    })?;
+    let joined = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        cwd.join(path)
+    };
+    let mut normalized = PathBuf::new();
+    for component in joined.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    Ok(normalized)
 }
 
 /// 打包一个插件目录（`pack` 与 `publish` 的目录分支共用）：产出单个 `.wasm` 写到 `output`。
@@ -351,6 +414,39 @@ fn declares_digest(text: &str, digest: &str, label: &str) -> bool {
     Manifest::parse(text, label)
         .map(|manifest| manifest.digest.as_deref() == Some(digest))
         .unwrap_or(false)
+}
+
+/// `--ref` 与包内清单的一致性**提示**（只提示、不拦，退出码不变）。
+///
+/// ref 的末段 `<repo>[:<tag>][@<digest>]`：`<repo> ≠ 清单 name` 给一条，`<tag>` 存在且 `≠ 清单 version`
+/// 再给一条；按 `@sha256:…` 固定的 ref 没有 tag，跳过 tag 那条。为什么只提示：装的时候认的是**包内
+/// 清单**（名 / 版本 / 摘要）与锁里记的 `source.ref`，ref 的 tag 只是定位用的（§5.7 / §6.4 的
+/// 「索引与 ref 只定位，不参与安全判定」），所以不拿它当判据——但名 / 版本对不上通常是发布者写错了
+/// 命令，说一句比静默推上去有用。
+fn ref_warnings(reference: &str, name: &str, version: &str) -> Vec<String> {
+    let tail = reference.rsplit('/').next().unwrap_or(reference);
+    let before_digest = match tail.split_once('@') {
+        Some((before, _digest)) => before,
+        None => tail,
+    };
+    let (repo, tag) = match before_digest.split_once(':') {
+        Some((repo, tag)) => (repo, Some(tag)),
+        None => (before_digest, None),
+    };
+    let mut warnings = Vec::new();
+    if repo != name {
+        warnings.push(format!(
+            "`--ref {reference}`: the repository name `{repo}` does not match the manifest name `{name}`; pushing anyway (an installer takes the name from the manifest, not from the ref)"
+        ));
+    }
+    if let Some(tag) = tag {
+        if tag != version {
+            warnings.push(format!(
+                "`--ref {reference}`: the tag `{tag}` does not match the manifest version `{version}`; pushing anyway (an installer records the manifest version, not the tag)"
+            ));
+        }
+    }
+    warnings
 }
 
 /// `index_entry`：可直接贴进 `index.json`（§6.4 的 `plugins[]`）的一条。
