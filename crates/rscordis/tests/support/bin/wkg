@@ -1,0 +1,93 @@
+#!/bin/sh
+# 假 `wkg`（M5 拆解计划 §4 第 5 条：T2 建，T4 / T7 / T10 复用）：只模拟退出码与输出文本，不碰网络。
+#
+# 行为由环境变量控制（`tests/support/bin/wkg-<mode>` 这些包壳脚本会替你设 FAKE_WKG_MODE）：
+#   FAKE_WKG_MODE     ok（缺省）| version-mismatch | version-fail | pull-fail | push-fail | timeout |
+#                     zero-files | two-files
+#   FAKE_WKG_VERSION  `wkg --version` 打印的版本（缺省 1.2.3）
+#   FAKE_WKG_LINES    pull-fail / push-fail 往 stderr 写几行（缺省 5：够断言「只带前 3 行」）
+#
+# 只认真工具的三条 argv（argv 形态见 M5 方案 §7.4）：
+#   wkg --version
+#   wkg oci pull <ref> -o <file>
+#   wkg oci push <ref> <file>
+mode="${FAKE_WKG_MODE:-ok}"
+version="${FAKE_WKG_VERSION:-1.2.3}"
+lines="${FAKE_WKG_LINES:-5}"
+digest="sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+fail_lines() {
+  i=1
+  while [ "$i" -le "$lines" ]; do
+    echo "wkg: $1 error line $i for $2" >&2
+    i=$((i + 1))
+  done
+}
+
+if [ "$1" = "--version" ]; then
+  case "$mode" in
+    version-mismatch) echo "wkg 0.10.0"; exit 0 ;;
+    version-fail) echo "wkg: cannot report version" >&2; exit 3 ;;
+    *) echo "wkg $version"; exit 0 ;;
+  esac
+fi
+
+if [ "$1" = "oci" ] && [ "$2" = "pull" ]; then
+  ref="$3"
+  out=""
+  shift 3
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -o) out="$2"; shift 2 ;;
+      *) shift ;;
+    esac
+  done
+  case "$mode" in
+    pull-fail)
+      fail_lines pull "$ref"
+      exit 1
+      ;;
+    timeout)
+      # exec 换掉 shell：超时后父进程 kill 的是 sleep 本身，管道才会关（不 exec 会留下孤儿 sleep
+      # 握着 stdout / stderr，测试里的读者线程要等 30 s）。
+      exec sleep 30
+      ;;
+    zero-files)
+      exit 0
+      ;;
+    two-files)
+      dir=`dirname "$out"`
+      printf 'fake-wasm-a' > "$dir/a.wasm"
+      printf 'fake-wasm-b' > "$dir/b.wasm"
+      exit 0
+      ;;
+    *)
+      if [ -n "$out" ]; then
+        printf 'fake-component-bytes' > "$out"
+      fi
+      echo "pulled $ref"
+      exit 0
+      ;;
+  esac
+fi
+
+if [ "$1" = "oci" ] && [ "$2" = "push" ]; then
+  ref="$3"
+  case "$mode" in
+    push-fail)
+      fail_lines push "$ref"
+      exit 2
+      ;;
+    timeout)
+      exec sleep 30
+      ;;
+    *)
+      echo "pushed $ref"
+      echo "manifest digest: $digest"
+      exit 0
+      ;;
+  esac
+fi
+
+echo "wkg: unsupported arguments: $*" >&2
+exit 64

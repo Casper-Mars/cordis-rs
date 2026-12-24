@@ -1,0 +1,28 @@
+[package]
+name = "rscordis"
+description = "Cordis V4 插件分发与市场链路（M5）的宿主与插件管理 CLI：命令面骨架与分发表、wkg 适配器、来源解析顺序、§7.3 的码表"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "rscordis"
+path = "src/main.rs"
+
+[lib]
+name = "rscordis"
+path = "src/lib.rs"
+
+[dependencies]
+# 数据层（home 布局 / 锁 / 包段 / 结构检查）由 cordis-plugin-store 定形，本 crate 只消费
+# （拆解计划 §4 第 2 条：要新增读写回 store 的模块，不在这里另开一份）。
+cordis-plugin-store = { path = "../cordis-plugin-store" }
+# host.yaml / index-sources.yaml 复用装载层的同一份 YAML 解析（parse_entry_yaml），不另开一个解析器。
+cordis-loader = { path = "../cordis-loader" }
+# 命令面（M5 方案 §9.1：clap 4.5.x，derive）。
+clap = { version = "~4.5", features = ["derive"] }
+# `--json` 外壳（§7.2 的 schema 1）与本地索引缓存的读取。
+serde_json = "1"
+# 版本字符串的校验与比较（与 store 同线）。
+semver = "1"
