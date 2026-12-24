@@ -1,6 +1,7 @@
 # 运维页：插件构建 - 发布 - 安装
 
-> 2026-12-24 状态同步（roadmap v0.13；**M5 进行中（未完成）**）：已合入项目分支 `feature/cordis-rs-4` 的卡 = T1 数据层 / T2 命令面与 `wkg` 适配器 / T3 宿主接线 / T4 本地生命周期 / T5 升级与回滚 / T7 registry 来源 / T8 索引与检索 / T10 发布侧（`pack` / `publish` + 真推 GHCR 并在干净 home 上装一遍）；**未合入** = T6 `doctor`、T9 vendored。本页按**现行落地**写（命令面、包格式、发布侧）；模块细节见 `wiki/modules/plugin-store.md`，设计与验收口径以 `docs/plugin-distribution.md` 与 `docs/tech/m5-plugin-distribution-design-v1.2.md` 为准。
+> 2026-12-24 状态同步（roadmap v0.14；**M5 已完成（2026-12-24）**）：已合入项目分支 `feature/cordis-rs-4` 的卡 = **T1–T10 十张卡全部**（T1 数据层 / T2 命令面与 `wkg` 适配器 / T3 宿主接线 / T4 本地生命周期 / T5 升级与回滚 / T6 `doctor` / T7 registry 来源 / T8 索引与检索 / T9 vendored（`vendor.lock` + `--vendor` / `--offline`）/ T10 发布侧 `pack` / `publish` + 真推 GHCR 并在干净 home 上装一遍）；末张 = T9（PR 76，merge `1e9e344`）—— 本页的 `--vendor` / `--offline` 与 `doctor` 都是**现行**能力。本页按**现行落地**写（命令面、包格式、发布侧）；模块细节见 `wiki/modules/plugin-store.md`，设计与验收口径以 `docs/plugin-distribution.md` 与 `docs/tech/m5-plugin-distribution-design-v1.2.md` 为准。
+> 2026-12-24 状态同步（roadmap v0.13，**已被上一条 v0.14 取代**；当时记的是 M5 尚未收口：已合入 T1 / T2 / T3 / T4 / T5 / T7 / T8 / T10，T6 `doctor` 与 T9 vendored 当时还在路上、现均已在项目分支上，见上一条）。
 > 2026-12-23 状态同步（D19）：插件分发与市场链路已升为里程碑 **M5**（此前为「可选 B / 后置」）；CLI 名 `rscordis` 由负责人 2026-12-23 定。
 
 ## 构建
@@ -38,10 +39,10 @@ rscordis --home <home> plugin publish <dir|file> --ref ghcr.io/<owner>/<pkg>:<ve
 rscordis --home <home> plugin add <spec> [--source <ref|path>] [--registry <host>] [--vendor] [--yes] [--no-probe]
 ```
 
-- `<spec>` 的解析顺序（§7.1 的 1–10 行）：本地路径 → `file:<path>` → `--vendor`（归 T9，未合入）→ `--source <ref|path>` → OCI ref 形态 → `<name>@<ver>` + 索引命中 → `<name>@<ver>` + `--registry` / `host.yaml` 默认 registry → `<name>` + 索引取最新稳定 → 否则 `plugin.version_required` / `plugin.source_unresolved`（退出 2）。
+- `<spec>` 的解析顺序（§7.1 的 1–10 行）：本地路径 → `file:<path>` → `--vendor`（vendored 来源，T9，**已合入**：读 `<home>/vendor/` + `vendor.lock`，整文件摘要不符 → 退出 8）→ `--source <ref|path>` → OCI ref 形态 → `<name>@<ver>` + 索引命中 → `<name>@<ver>` + `--registry` / `host.yaml` 默认 registry → `<name>` + 索引取最新稳定 → 否则 `plugin.version_required` / `plugin.source_unresolved`（退出 2）。
 - 十二步：解析来源 → 取 `<home>/.lock` 排他锁 + 暂存 → 取包（目录读两件 / 单文件抽 `cordis.manifest` 段 / registry 走 `wkg oci pull`）→ 摘要校验 → 尺寸与字段校验 → **静态校验**（`WasmResolver::load`：编译 + api / 接口 / 能力）→ 幂等 → **确认**（`--yes` 跳过；非 TTY 且没 `--yes` → 退出 2、不落盘）→ 提交（目录 rename + 写锁，**提交点 1**）→ **探针**（最小宿主）→ 成功写 `active` + entry 行（**提交点 2**）；失败退出 6、`last_failure` 入锁。
 - 落盘：`<home>/plugins/<name>/<version>/` 两个文件（`manifest.yaml` + 组件）；`cordis.lock` 记 `installed[]`（含 `digest`（载荷摘要）/ `manifest_sha256` / `source`）/ `active` / `previous` / `last_failure`；`plugins.yaml` 一行 `{id, name, disabled}`。
-- 命令：`plugin add / remove / upgrade / list / enable / disable`（`doctor` 归 T6，**未合入**；`search` / `info` / `index add|remove|list` 见 T8；`pack` / `publish` 见上）。
+- 命令（`COMMAND_TABLE` 15 行，§7.1）：`plugin add / remove / upgrade / list / enable / disable / doctor`（`doctor` = T6，已合入）、`search` / `info` / `index add|remove|list`（T8）、`pack` / `publish`（见上）+ 无子命令起宿主。
 - **权限模型**：清单声明即授权——**没有 `grants.json`**（M5 方案 §5.5 改口径）；能力不在清单里 → `wasm.capability_denied`（退出 4）。
 - **宿主接线**：`rscordis` 无子命令起宿主，读 `cordis.yaml`（用户树，CLI 只读）与 `plugins.yaml`（托管树）；`StoreResolver` 按名解析已装插件（先 store 后原生名再路径），解析失败只在该 entry 上留 `Failed`、不拖垮宿主；SIGINT / SIGTERM → 关停（`shutdown_timeout(5s)`）→ 退出 0。
 - 生效时机：装 / 卸 / 启停都在**下一次宿主启动**生效；`remove` 不查也不杀正在跑的宿主进程。
