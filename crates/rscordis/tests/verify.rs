@@ -63,8 +63,9 @@ fn payload_digest_mismatch_is_plugin_digest_mismatch_exit_4() {
     assert_eq!(value["ok"], false);
     assert_eq!(value["errors"][0]["code"], "plugin.digest_mismatch");
 
-    // 什么也没落盘（确认前不落盘的口径在这里也成立：连确认都没走到）。
+    // 什么也没落盘（确认前不落盘的口径在这里也成立：连确认都没走到）；空 plugins/ 目录也不留。
     assert!(support::snapshot_store(&home).is_empty());
+    assert!(!home.plugins_dir().exists());
 }
 
 /// 验收 ③ ②：api 不兼容 → `wasm.api_version`（退出 4），原码透出。

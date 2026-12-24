@@ -11,6 +11,7 @@
 //! - `--json` 的 `data`：`name / removed_versions[] / entry_removed`（§7.2）。
 
 use std::fs;
+use std::path::Path;
 
 use cordis_plugin_store::Home;
 use serde_json::json;
@@ -192,8 +193,17 @@ fn remove_all(
     Ok((versions, entry_removed, store_removed, lock_removed))
 }
 
-/// `remove <name>@<version>`：删那个版本的目录与锁条目；`active` 指向它时退到 `previous`（或清空）；
-/// entry 行不动。返回 `(removed_versions, entry_removed, store_removed, lock_removed)`。
+/// 目录存在且为空（读不了 / 不是目录都算「不空」，调用方不删）。
+fn is_empty_dir(path: &Path) -> bool {
+    match fs::read_dir(path) {
+        Ok(mut listing) => listing.next().is_none(),
+        Err(_) => false,
+    }
+}
+
+/// `remove <name>@<version>`：删那个版本的目录与锁条目（删空父目录 `plugins/<name>/`）；
+/// `active` 指向它时退到 `previous`（或清空）；entry 行不动。返回
+/// `(removed_versions, entry_removed, store_removed, lock_removed)`。
 fn remove_version(
     home: &Home,
     lock: &mut cordis_plugin_store::Lock,
@@ -205,6 +215,14 @@ fn remove_version(
         fs::remove_dir_all(&dir).map_err(|error| {
             error::internal(format!("cannot remove {}: {error}", dir.display()))
         })?;
+        // 删空父目录 `plugins/<name>/`（三处 residue = 0 的口径含空父目录；`plugins/` 根留着）。
+        if let Some(parent) = dir.parent() {
+            if parent != home.plugins_dir() && is_empty_dir(parent) {
+                fs::remove_dir(parent).map_err(|error| {
+                    error::internal(format!("cannot remove {}: {error}", parent.display()))
+                })?;
+            }
+        }
         true
     } else {
         false

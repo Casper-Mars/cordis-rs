@@ -137,11 +137,17 @@ impl std::fmt::Debug for HomeLock {
 
 /// 取 `<home>/.lock` 的排他锁（不阻塞）。
 ///
-/// - 先 `Home::ensure_dirs`（写命令顺手建 home / `plugins/` / `.tmp/`）；
+/// - 先建缺失的 home 根与 `.tmp/`（锁文件 / 暂存要用）；**不建 `plugins/`** —— 那是提交点的活
+///   （`add` 在 rename 前 `create_dir_all(parent)` 建），这样被拒 / 校验失败的 `add` 不留下空
+///   `plugins/` 目录（验收 ② 的目录层面快照也干净）；
 /// - `try_lock` 拿不到（另一个 `rscordis` 持锁）→ `plugin.state_conflict`（退出 7，消息带占锁进程 pid）；
 /// - 拿到后把本进程 pid 写进 `.lock`（给下一个抢锁的人看「谁占着」）。
 pub(crate) fn acquire_lock(home: &Home) -> Result<HomeLock, CliError> {
-    home.ensure_dirs()?;
+    for directory in [home.root().to_path_buf(), home.tmp_dir()] {
+        fs::create_dir_all(&directory).map_err(|error| {
+            error::internal(format!("cannot create {}: {error}", directory.display()))
+        })?;
+    }
     let path = home.lock_guard();
     let mut file = OpenOptions::new()
         .read(true)

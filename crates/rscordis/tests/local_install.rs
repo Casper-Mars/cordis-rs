@@ -207,6 +207,10 @@ fn add_without_yes_in_non_interactive_mode_exits_2_and_writes_nothing() {
     );
     assert_eq!(support::snapshot_store(&home), before);
     assert!(!home.tmp_dir().join("add").exists(), ".tmp/add 应删干净");
+    assert!(
+        !home.plugins_dir().exists(),
+        "被拒的 add 不该留下空 plugins/ 目录"
+    );
     assert!(run.stdout.is_empty(), "stdout: {}", run.stdout);
 }
 
@@ -242,6 +246,10 @@ fn add_confirmation_rejects_with_cancelled_and_leaves_no_residue() {
     assert!(
         !home.tmp_dir().join("add").exists(),
         ".tmp/add 应整目录删除"
+    );
+    assert!(
+        !home.plugins_dir().exists(),
+        "被拒的 add 不该留下空 plugins/ 目录"
     );
 }
 
@@ -683,6 +691,10 @@ fn remove_version_requires_force_for_active_and_falls_back_to_previous() {
     let last = support::run_cli(&home, &["plugin", "remove", "hello@0.1.0", "--force"]);
     assert_eq!(last.code, 0, "stderr: {}", last.stderr);
     assert!(!home.version_dir("hello", "0.1.0").exists());
+    assert!(
+        !home.plugins_dir().join("hello").exists(),
+        "删完版本目录后空的 plugins/<name>/ 也要一并删掉（三处 residue = 0 含空父目录）"
+    );
     let lock = Lock::load(&home.lock_file()).unwrap();
     assert!(
         lock.plugin("hello").is_none(),
