@@ -25,6 +25,8 @@
 | `docs/roadmap.md` | 路线图 v0.12：M0–M5（目标 = cordis-v4；M1 / M2 / M3 已完成；**M4 已完成（2026-12-23）**：**K-2 首轮复核已签（2026-12-23）：可接受（未触发）**，实现与三条退出条件已具备（2026-12-23，T10 收尾；T12 补齐 `max_instances` 上限判定与 `auto_tick` ticker 线程）、T11 资源实测与 K-2 复核材料已交并已签（见 §6 / §11）；**M5 未开始**：插件分发与市场链路 2026-12-23 由可选 B 升为目标，D19；CLI = `rscordis`，落本仓库） |
 | `docs/parity-schema.md` | schema 语义对照账本（M2，v0.2）：S1–S34 的 dsh 行为 → Rust 落法；施工时就地加行 |
 | `docs/tech/m2-config-loader-design-v1.0.md` | M2 技术方案 v1.0：配置系统（schema / 两段式 / volatile）+ `cordis-loader`（§1.3 两处 CTO 约定、§6.1 schema、§7.1 契约面、附录 A 账本 / B 文档同步） |
+| `docs/tech/m5-plugin-distribution-requirements-v1.6.md` | M5 需求文档 v1.6：范围、场景、18 条验收（本期 17 条，验收 5 挂起）、指标与依赖 |
+| `docs/tech/m5-plugin-distribution-design-v1.2.md` | M5 技术方案 v1.2：插件分发与市场链路（`rscordis` 宿主 home / 包格式与载荷摘要 / 命令面与退出码 / 探针 / 索引 / 离线；验收本期 17 条） |
 | `wiki/` | 知识层：改哪儿 / 别碰哪儿 / 为什么。入口 `wiki/index.md`；锚点 `路径#符号`，`make lint-wiki` 校验 |
 | `scripts/lint-wiki.sh` | wiki 自检脚本 |
 | `scripts/check-parity-items.sh` | 行为项差集门（方案 §9.1 / U1 口径）：从 `docs/parity.md` §9（M3 行为项节）各组的 `K13-B<n>` / `O1-B<n>` / `T1-B<n>` / `T2-B<n>` / `H1-B<n>` / `H2-B<n>` / `H3-B<n>` / `L13-B<n>` 行抽出全部编号，与 `crates/` 里的 `#[test]` 用例名做差集（映射「组小写 + `_b<n>_` 前缀」，一个编号两条用例算命中）；差集非空即红（exit 非 0）。豁免规则按行内容判：处置「不适用」且用例列为 `—` 的行（O1-B5 / O1-B6）没有用例，不算缺项。本期 40 条编号 / 38 条有具名用例 / 2 条豁免 / 缺项 0；已接进 CI 的 `lint` job |
