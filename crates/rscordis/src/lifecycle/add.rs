@@ -58,7 +58,7 @@ use crate::lifecycle::{
     source_label, with_warnings, FailureClear, Printer, TmpOp,
 };
 use crate::probe::{probe, ProbeOutcome, SilentSink, PROBE_TIMEOUT};
-use crate::resolve::{HostSettings, ResolvedSource};
+use crate::resolve::{vendor_file_name, HostSettings, ResolvedSource};
 use crate::tools::{
     translate_pull_error, translate_tool_error, ToolLocator, ToolOperation, Transport, WkgTransport,
 };
@@ -470,7 +470,8 @@ fn verify_vendored(home: &Home, resolved: &ResolvedSource) -> Result<VerifiedVen
             ),
         )
     })?;
-    let expected = format!("{name}-{version}.wasm");
+    // 期望的文件名与 §7.1 第 3 行的取件路径**同一份命名**（`resolve::vendor_file_name`，不在这里再拼一遍）。
+    let expected = vendor_file_name(&name, &version);
     if package.file != expected {
         return Err(CliError::new(
             error::VENDOR_MISMATCH,

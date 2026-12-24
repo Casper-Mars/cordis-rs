@@ -7,7 +7,7 @@ use std::fs;
 use cordis_plugin_store::codes;
 use cordis_plugin_store::{
     load_vendor_lock, parse_vendor_lock, sha256_digest, verify_vendor_package, VendorLock,
-    VendorPackage, VENDOR_VERSION,
+    VendorPackage, MAX_COMPONENT_BYTES, VENDOR_VERSION,
 };
 use support::TempDir;
 
@@ -250,4 +250,45 @@ fn load_vendor_lock_reads_the_file_and_reports_a_missing_one() {
     fs::write(&path, valid_lock()).expect("write vendor.lock");
     let lock = VendorLock::load(&path).expect("load vendor.lock");
     assert_eq!(lock.packages.len(), 1);
+}
+
+/// 超大组件先按 `metadata().len()` 挡掉（评审 4）：不把整份文件读进内存，码是
+/// `plugin.package_invalid`（退出 4，与 `add` 后面那道「组件太大」同一码）。
+/// 用 `set_len` 造稀疏文件，所以这条用例不真的写 128 MiB。
+#[test]
+fn verify_vendor_package_rejects_an_oversized_component_before_reading_it() {
+    let temp = TempDir::new("vendor-oversize");
+    let vendor_dir = temp.join("vendor");
+    fs::create_dir_all(&vendor_dir).expect("create vendor dir");
+    let path = vendor_dir.join("hello-0.1.0.wasm");
+    let file = fs::File::create(&path).expect("create component");
+    file.set_len(MAX_COMPONENT_BYTES as u64 + 1)
+        .expect("sparse oversized component");
+    drop(file);
+
+    // 摘要故意写一个「就算读进来也对不上」的值：报错必须是大小那一条，不是摘要那一条。
+    let package = VendorPackage {
+        name: "hello".to_owned(),
+        version: "0.1.0".to_owned(),
+        file: "hello-0.1.0.wasm".to_owned(),
+        digest: DIGEST_A.to_owned(),
+    };
+    let error = verify_vendor_package(&package, &vendor_dir).expect_err("oversized component");
+    assert_eq!(error.code(), codes::PACKAGE_INVALID, "{}", error.message());
+    let message = error.message();
+    assert!(message.contains("hello@0.1.0"), "{message}");
+    assert!(
+        message.contains(&format!(
+            "over the {MAX_COMPONENT_BYTES}-byte component limit"
+        )),
+        "{message}"
+    );
+    assert!(
+        message.contains(&(MAX_COMPONENT_BYTES as u64 + 1).to_string()),
+        "消息要带实际字节数：{message}"
+    );
+    assert!(
+        !message.contains("digest mismatch"),
+        "不该走到摘要比对：{message}"
+    );
 }

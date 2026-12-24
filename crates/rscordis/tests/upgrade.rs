@@ -1048,6 +1048,26 @@ fn upgrade_rejects_mismatched_targets_and_non_local_sources_as_usage_errors() {
     );
     assert!(registry.stderr.contains("registry"), "{}", registry.stderr);
 
+    // vendored 来源的 upgrade 也不属本卡（T9 的来源入口在 `add` 上）→ plugin.usage（退出 2）：
+    // `--vendor` 传进 `resolve_plugin_source`（allow_non_local = false），落到 vendor 来源被拒；
+    // 消息要指向 `add <name>@<version> --vendor`（评审 8 条 minor 里的那条：这条分支之前没钉）。
+    let vendored = support::run_cli(
+        &home,
+        &["plugin", "upgrade", "hello@0.1.0", "--vendor", "--yes"],
+    );
+    assert_eq!(vendored.code, 2, "stderr: {}", vendored.stderr);
+    assert!(
+        vendored.stderr.contains("plugin.usage"),
+        "{}",
+        vendored.stderr
+    );
+    assert!(vendored.stderr.contains("vendor"), "{}", vendored.stderr);
+    assert!(
+        vendored.stderr.contains("add <name>@<version> --vendor"),
+        "消息要给出 vendored 的入口：{}",
+        vendored.stderr
+    );
+
     assert_eq!(support::snapshot_store(&home), before, "用法错不改任何东西");
 }
 

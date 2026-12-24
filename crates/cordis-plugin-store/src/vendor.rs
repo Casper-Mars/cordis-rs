@@ -29,9 +29,9 @@ use cordis_loader::value::{ConfigObject, ConfigValue};
 use cordis_loader::yaml::parse_entry_yaml;
 use semver::Version;
 
-use crate::error::{StoreError, INTERNAL, VENDOR_MISMATCH};
+use crate::error::{StoreError, INTERNAL, PACKAGE_INVALID, VENDOR_MISMATCH};
 use crate::lock::{is_sha256_digest, valid_plugin_name};
-use crate::package::sha256_digest;
+use crate::package::{sha256_digest, MAX_COMPONENT_BYTES};
 
 /// 支持的 `vendor.lock` 格式版本（§6.5：`vendor_version: 1`）。
 pub const VENDOR_VERSION: i64 = 1;
@@ -229,7 +229,14 @@ fn parse_package(
             format!("packages[{index}] (`{name}`): `version` must be semver, got `{version}`"),
         ));
     }
-    validate_vendor_file(path, index, &name, &file)?;
+    if !is_bare_vendor_file(&file) {
+        return Err(vendor_error(
+            path,
+            format!(
+                "packages[{index}] (`{name}`): `file` must be a bare file name inside <home>/vendor/ (no path separators, not `.` / `..`), got `{file}`"
+            ),
+        ));
+    }
     if !is_sha256_digest(&digest) {
         return Err(vendor_error(
             path,
@@ -273,31 +280,18 @@ fn required_string(
     }
 }
 
-/// `file` 的越界校验：必须是 `<home>/vendor/` 下的**裸文件名**。
+/// `file` 是不是 `<home>/vendor/` 下的**裸文件名**（**唯一的判据**：解析 `parse_package` 与
+/// [`verify_vendor_package`] 都用它，各自拼各自的报错消息，不互相借错误）。
 ///
 /// 拒绝：空 / `.` / `..` / 含 `/` 或 `\\` / 含 NUL —— 分发者给的是第三方内容，
 /// 不许它指到 `vendor/` 之外（`add --vendor` 会按它读文件）。
-fn validate_vendor_file(
-    path: &str,
-    index: usize,
-    name: &str,
-    file: &str,
-) -> Result<(), StoreError> {
-    let bare = !file.is_empty()
+fn is_bare_vendor_file(file: &str) -> bool {
+    !file.is_empty()
         && file != "."
         && file != ".."
         && !file.contains('/')
         && !file.contains('\\')
-        && !file.contains('\0');
-    if bare {
-        return Ok(());
-    }
-    Err(vendor_error(
-        path,
-        format!(
-            "packages[{index}] (`{name}`): `file` must be a bare file name inside <home>/vendor/ (no path separators, not `.` / `..`), got `{file}`"
-        ),
-    ))
+        && !file.contains('\0')
 }
 
 /// 从文件读 `vendor.lock`：缺文件 / 读不了 / 解析不了 → `plugin.vendor_mismatch`。
@@ -318,28 +312,61 @@ pub fn load_vendor_lock(path: &Path) -> Result<VendorLock, StoreError> {
 
 /// 按 `vendor.lock` 校验一条包记录的**整文件** sha256（§8.1 步 3 的 vendored 分支）。
 ///
-/// - `file` 再查一次越界（[`VendorPackage`] 也可能是手搭的）；路径 = `vendor_dir.join(file)`；
+/// - `file` 再查一次越界（[`VendorPackage`] 也可能是手搭的，判据与解析共用 [`is_bare_vendor_file`]）；
+///   路径 = `vendor_dir.join(file)`；
+/// - **先看大小再读**：`metadata().len()` 超过 [`MAX_COMPONENT_BYTES`] 直接 `plugin.package_invalid`
+///   （退出 4，与 `add` 后面那道「组件太大」同一码），不把整份文件读进内存；
 /// - 缺文件 → `plugin.vendor_mismatch`（名字 + 路径：`vendor.lock` 列了它，目录里没有）；
 /// - 读文件失败（非「缺文件」）→ `plugin.internal`；
 /// - 整文件 sha256 ≠ `digest` → `plugin.vendor_mismatch`（**名字 + 期望值 + 实际值 + 路径**，§7.3）；
-/// - 通过时返回那个文件的路径 —— 调用方拿它接着读包，读的就是刚校验过的那一份字节。
+/// - 通过时返回那个文件的路径。**注意口径**：本函数只校验、不保留字节，调用方（`add --vendor`）
+///   拿返回的路径**重新读**这份文件（`read_single_file_package`）——`<home>/vendor/` 是本机文件、
+///   两步之间没有别的写者，重读与留字节等价；要合成就得改 `add` 的读包签名，本卡不引这笔改动。
 pub fn verify_vendor_package(
     package: &VendorPackage,
     vendor_dir: &Path,
 ) -> Result<PathBuf, StoreError> {
     let label = package.label();
-    validate_vendor_file(&vendor_dir.display().to_string(), 0, &package.name, &package.file)
-        .map_err(|_| {
-            StoreError::new(
-                VENDOR_MISMATCH,
-                format!(
-                    "`{label}`: vendor.lock `file` must be a bare file name inside <home>/vendor/ (no path separators, not `.` / `..`), got `{}`",
-                    package.file
-                ),
-            )
-        })?;
+    if !is_bare_vendor_file(&package.file) {
+        return Err(StoreError::new(
+            VENDOR_MISMATCH,
+            format!(
+                "`{label}`: vendor.lock `file` must be a bare file name inside <home>/vendor/ (no path separators, not `.` / `..`), got `{}`",
+                package.file
+            ),
+        ));
+    }
     let path = vendor_dir.join(&package.file);
     let shown = format!("vendor/{}", package.file);
+    // 先按 metadata 的字节数挡超限：超大文件不进内存，也不去算 sha256。
+    match std::fs::metadata(&path) {
+        Ok(metadata) if metadata.len() > MAX_COMPONENT_BYTES as u64 => {
+            return Err(StoreError::new(
+                PACKAGE_INVALID,
+                format!(
+                    "`{label}`: {shown} ({}) is {} bytes, over the {MAX_COMPONENT_BYTES}-byte component limit",
+                    path.display(),
+                    metadata.len()
+                ),
+            ));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(StoreError::new(
+                VENDOR_MISMATCH,
+                format!(
+                    "`{label}`: {shown} is listed in vendor.lock but the component is missing ({}); a vendored install needs the file next to vendor.lock",
+                    path.display()
+                ),
+            ));
+        }
+        Err(error) => {
+            return Err(StoreError::new(
+                INTERNAL,
+                format!("cannot stat {}: {error}", path.display()),
+            ));
+        }
+    }
     let bytes = match std::fs::read(&path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {

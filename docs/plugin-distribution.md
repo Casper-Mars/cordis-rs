@@ -300,7 +300,7 @@ helloworld  0.1.0   0.1.0, 0.2.0   enabled  unverified  enabled (v0.2.0 failed: 
 
 `ok` = 退出码为 0；机器面只走 stdout，日志与确认提示走 stderr。`data`：`add` → `name / version / state(enabled|inactive) / source{kind,ref,path,vendor} / digest / api / capabilities[] / entry{id,enabled} / probe(ok|skipped|failed)`（失败时也带 `state / probe / last_failure`）；`remove` → `name / removed_versions[] / entry_removed`；`list` → `home / plugins[]{name, active, installed[], entry{id,enabled}, source, signature, state, last_failure}`；`enable` / `disable` → `name / enabled(bool) / probe`。`errors` 一条 `{code,message}`（§7.3 的码表）。
 
-**退出码**（固定，§7.3）：0 成功（含幂等 `already installed` / 已停用再 `disable`）；1 用户拒绝确认（`cancelled`）/ 内部错误；2 用法错（参数、`version_required`、`source_unresolved`、非交互缺 `--yes`）；3 未安装（`plugin.not_installed` / `plugin.version_not_installed`）；4 校验不通过（`plugin.digest_mismatch` / `plugin.package_invalid` / `plugin.name_reserved` / `wasm.*`）；5 来源不可达或工具不可用；6 已落盘但启用失败（`plugin.activation_failed` / `plugin.probe_timeout`）；7 状态冲突（锁被占 / `plugin.digest_conflict` / 文件解析不了）；8 `doctor` 发现不一致。
+**退出码**（固定，§7.3）：0 成功（含幂等 `already installed` / 已停用再 `disable`）；1 用户拒绝确认（`cancelled`）/ 内部错误；2 用法错（参数、`version_required`、`source_unresolved`、非交互缺 `--yes`）；3 未安装（`plugin.not_installed` / `plugin.version_not_installed`）；4 校验不通过（`plugin.digest_mismatch` / `plugin.package_invalid` / `plugin.name_reserved` / `wasm.*`）；5 来源不可达或工具不可用；6 已落盘但启用失败（`plugin.activation_failed` / `plugin.probe_timeout`）；7 状态冲突（锁被占 / `plugin.digest_conflict` / 文件解析不了）；8 `doctor` 发现不一致 / `add --vendor` 的 `plugin.vendor_mismatch`（缺 `vendor.lock`、整文件摘要不符、`vendor.lock` 与 `vendor/` 对不上，见 5.12）。
 
 **store 里存什么**：`<home>/plugins/<name>/<version>/` 两个文件 —— `manifest.yaml`（目录来源原样拷入 / 单文件来源 = 抽出来的 `cordis.manifest` 段）与清单 `entry:` 指定的组件（原始字节；单文件来源保留清单段）。`cordis.lock` 记 `installed[]`（`version / source / digest（载荷摘要）/ manifest_sha256 / api / capabilities / installed_at`）、`active` / `previous`、`last_failure`；`plugins.yaml` 一行 `{ id: <name>, name: <name>, disabled: <bool> }`（写回只改 `disabled`，其余键原样保留）。
 
@@ -747,7 +747,7 @@ packages:
 | 8 | 幂等 / 确认 / 提交 / 探针 / 启用——与本地来源**同一套**（§8.1 的 8–12 步） | `plugin.digest_conflict`（7）/ 退出 6 |
 
 - **两侧摘要都要过**：`vendor.lock` 的 `digest` 是**整文件**（`.wasm` 全部字节，含清单段），锁里 `installed[].digest` 与清单声明的是**载荷**（剥掉清单段）——两个口径不混用；改一个字节就整文件摘要不符，改清单里的 `digest` 就载荷不符；
-- **退出码口径（记给评审 / CTO 判）**：§7.3 的码表把 `plugin.vendor_mismatch` 标成「8（`doctor`）」。`add --vendor` 的缺文件 / 整文件摘要不符**沿用同一码与同一退出码 8**——一个码只对应一个退出码，不为 `add` 另开一档；T6 的 `doctor` 用同一条校验、同一个码；
+- **退出码口径（结构评审已确认：review-m5-t9，PR #76）**：§7.3 的码表把 `plugin.vendor_mismatch` 标成「8（`doctor`）」。`add --vendor` 的缺文件 / 整文件摘要不符**沿用同一码与同一退出码 8**——一个码只对应一个退出码，不为 `add` 另开一档；T6 的 `doctor` 用同一条校验、同一个码；5.3 的退出码总表已把这一档补全；
 - 1→7 步之间**不写** store / 锁 / 条目（唯一被写的是 `<home>/.tmp/add/`，被拒即删）；被拒的 vendored 安装三处零写入（`crates/rscordis/tests/offline.rs` 断言）；
 - **不出网**：这一支一次 `wkg` 不调、一次索引不抓（`--offline` 与否都一样）。
 
