@@ -76,6 +76,14 @@ jobs:
       - name: cargo build --workspace
         run: cargo build --workspace
 
+      # M5（附录 A）：新加的两个 crate 单独点名跑一遍 —— 数据层 `cordis-plugin-store`（home / 锁 / 条目 /
+      # 包段与载荷摘要 / 结构检查 / 索引）与 CLI + 宿主 `rscordis`。它们都是 workspace 成员，
+      # `cargo test --workspace` 也会跑到（见下一步）；这里点名是为了在 CI 上能一眼看出 M5 那一层是否绿、
+      # 失败时不必翻 workspace 的汇总输出。**`#[ignore]` 的真 GHCR 端到端不在 CI 跑**
+      # （`e2e_ghcr` 要 `CORDIS_E2E_GHCR=1` + wkg 0.16.x + ghcr.io 凭据；见 docs/plugin-distribution.md §5.10）。
+      - name: cargo test -p cordis-plugin-store -p rscordis（M5 数据层 + CLI / 宿主）
+        run: cargo test -p cordis-plugin-store -p rscordis
+
       - name: cargo test --workspace
         run: cargo test --workspace
 

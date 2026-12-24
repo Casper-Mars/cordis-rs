@@ -1,0 +1,45 @@
+[package]
+name = "rscordis"
+description = "Cordis V4 插件分发与市场链路（M5）的宿主与插件管理 CLI：命令面骨架与分发表、wkg 适配器、来源解析顺序、§7.3 的码表、宿主接线（§5.5 十步）"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "rscordis"
+path = "src/main.rs"
+
+[lib]
+name = "rscordis"
+path = "src/lib.rs"
+
+[dependencies]
+# 数据层（home 布局 / 锁 / 包段 / 结构检查）由 cordis-plugin-store 定形，本 crate 只消费
+# （拆解计划 §4 第 2 条：要新增读写回 store 的模块，不在这里另开一份）。
+cordis-plugin-store = { path = "../cordis-plugin-store" }
+# host.yaml / index-sources.yaml 复用装载层的同一份 YAML 解析（parse_entry_yaml），不另开一个解析器；
+# 宿主接线（§5.5）还要它的 LoaderPlugin / EntryTree / PluginResolver 接缝。
+cordis-loader = { path = "../cordis-loader" }
+# 宿主接线（§5.5 第 2 步 / 关停摘要）：Context / Fiber / LogSink 这些内核类型自己用得到
+# （原先只经 loader 间接使用，现在要直接写 sink 与等 fiber 落定）。
+cordis-core = { path = "../cordis-core" }
+# 宿主接线（§5.5 第 2 / 4 / 5 步）：Runtime + 日志 sink、TokioTimerDriver、StdFileStore。
+# 只开 std-fs 与 wasm 两个 feature：std-watch（notify / hmr）不在宿主接线里，关掉不引它。
+cordis-runtime = { path = "../cordis-runtime", default-features = false, features = ["std-fs", "wasm"] }
+# 宿主接线（§5.5 第 3 / 5 / 6 步）：WasmHost / WasmResolver / Contract / TimerServicePort。
+cordis-wasm = { path = "../cordis-wasm" }
+# 宿主接线（§5.5 第 4 步）：timer 原生插件（宿主自己的 TimerService 与契约的 TimerPort 都从它来）。
+cordis-plugin-timer = { path = "../cordis-plugin-timer" }
+# 宿主接线（§5.5 第 10 步）：SIGINT / SIGTERM（signal feature；与 cordis-runtime 的 tokio 同版本，
+# 只用 rt / sync / signal：不开 time / io-util，也不引入第二个运行时）。
+tokio = { version = "1", default-features = false, features = ["rt", "sync", "signal"] }
+# 命令面（M5 方案 §9.1：clap 4.5.x，derive）。
+clap = { version = "~4.5", features = ["derive"] }
+# `--json` 外壳（§7.2 的 schema 1）与本地索引缓存的读取。
+serde_json = "1"
+# 版本字符串的校验与比较（与 store 同线）。
+semver = "1"
+# 索引抓取（M5 方案 §9.1 / §9.2 第 4 条：ureq（rustls）2.x，**只进 rscordis**；store 依赖树里没有它）。
+# 超时 10 s / 重试 1 由 crate::index_fetch 控制；只走 https（http 需显式 --insecure-http）。
+ureq = { version = "2", default-features = false, features = ["tls"] }

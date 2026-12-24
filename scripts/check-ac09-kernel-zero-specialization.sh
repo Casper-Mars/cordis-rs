@@ -9,6 +9,9 @@
 #      wasm feature 与它的 cordis-wasm 可选依赖边去掉 —— 即「关掉动态后端」的最彻底形态，
 #      9.4 的「整个方向」那一层），cargo test -p cordis-core -p cordis-loader 仍然通过：
 #      内核与装载层的构建与既有测试**不依赖任何 cordis-wasm 成员参与**；
+#      M5 / T3 起临时副本**同时移掉宿主 rscordis**（连同它的 workspace 成员行）：rscordis 是宿主、
+#      path 依赖 cordis-wasm，只删 wasm 会让临时副本的 workspace 解析失败（cargo 读不到
+#      crates/cordis-wasm/Cargo.toml）—— 判据 2 只看 core / loader，宿主随后端一起移出不影响判据；
 #   3. 脚本可复跑（幂等：临时副本放 mktemp -d，退出时清掉；不写仓库、不改 Cargo.lock）。
 #      副本的 Cargo.lock 由**一条显式的不带 --locked 的 cargo tree** 刷新；之后副本里的 tree / test
 #      全部带 --locked（不依赖隐式顺序）。
@@ -51,16 +54,21 @@ trap cleanup EXIT
 
 mkdir -p "$work/crates"
 cp Cargo.toml Cargo.lock rust-toolchain.toml "$work/"
+# 移出临时副本的成员：cordis-wasm（后端本体）与 rscordis（宿主 —— M5 / T3 起它 path 依赖 cordis-wasm，
+# 只删 wasm 会让临时 workspace 解析失败；判据 2 只看 core / loader 能不能在无 wasm 后端时编译与测试）。
 for dir in crates/*; do
   name=$(basename "$dir")
-  [ "$name" = "cordis-wasm" ] && continue
+  case "$name" in
+    cordis-wasm|rscordis) continue ;;
+  esac
   mkdir -p "$work/crates/$name"
   cp -R "$dir/." "$work/crates/$name/"
   rm -rf "$work/crates/$name/target"
 done
 
-# 根 workspace：去掉 cordis-wasm 成员。
+# 根 workspace：去掉 cordis-wasm 与 rscordis 两个成员。
 sed -i '/"crates\/cordis-wasm",/d' "$work/Cargo.toml"
+sed -i '/"crates\/rscordis",/d' "$work/Cargo.toml"
 # cordis-runtime：去掉 wasm feature、cordis-wasm 可选依赖边与 wasm_host 示例的 required-features 声明
 #（示例源码与 wasm_smoke 测试一并删掉 —— 移掉后端之后本来就不该有「wasm 示例」这个构建面）。
 sed -i '/^wasm = \["dep:cordis-wasm"\]/d' "$work/crates/cordis-runtime/Cargo.toml"
@@ -70,12 +78,13 @@ sed -i '/^\[\[example\]\]$/,/^required-features = \["wasm", "std-fs"\]$/d' "$wor
 rm -f "$work/crates/cordis-runtime/examples/wasm_host.rs"
 rm -f "$work/crates/cordis-runtime/tests/wasm_smoke.rs"
 
-if [ -d "$work/crates/cordis-wasm" ]; then
-  ng "临时副本里 cordis-wasm 还在（没有真的移除，判据 2 不算数）"
-elif grep -q 'cordis-wasm' "$work/Cargo.toml" "$work/crates/cordis-runtime/Cargo.toml"; then
-  ng "临时副本里还留着 cordis-wasm 的成员 / 依赖声明（移除不彻底，判据 2 不算数）"
+if [ -d "$work/crates/cordis-wasm" ] || [ -d "$work/crates/rscordis" ]; then
+  ng "临时副本里 cordis-wasm / rscordis 还在（没有真的移除，判据 2 不算数）"
+elif grep -q 'cordis-wasm' "$work/Cargo.toml" "$work/crates/cordis-runtime/Cargo.toml" \
+  || grep -q 'rscordis' "$work/Cargo.toml"; then
+  ng "临时副本里还留着 cordis-wasm / rscordis 的成员或依赖声明（移除不彻底，判据 2 不算数）"
 else
-  ok "临时副本已移掉 cordis-wasm（成员目录 + runtime 的 wasm feature / 可选依赖 / 示例面）"
+  ok "临时副本已移掉 cordis-wasm（成员目录 + runtime 的 wasm feature / 可选依赖 / 示例面）与宿主 rscordis（path 依赖 cordis-wasm，随后端一起移出）"
 fi
 
 # 临时副本用**独立的 target 目录**（缺省 $work/target；可用 CARGO_AC09_TARGET_DIR 覆盖）：
