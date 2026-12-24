@@ -262,7 +262,7 @@ plugins:
 | `rscordis plugin enable <name>` | 插件已装；**先探针**（没有 `--no-probe`），通过 → 写 `active`（需要时；没有 `active` 取 `installed` 里最新）与行 `disabled: false`；失败 → 退出 6、`last_failure` 入锁、行保持停用 |
 | `rscordis plugin disable <name>` | 把行 `disabled` 置 `true`（没有行补一行）；不改锁、不动 `active`；已停用再调退出 0 |
 
-命令名 `rscordis` 是负责人 2026-12-23 定的；命令面以 M5 技术方案 §7.1 / §7.2 为准（升级 / doctor / 索引 / 发布侧归 M5 后续卡）。
+命令名 `rscordis` 是负责人 2026-12-23 定的；命令面以 M5 技术方案 §7.1 / §7.2 为准（doctor / 索引 / 发布侧归 M5 后续卡）。
 
 **确认环节**（`add`；验收 3）：在静态校验通过之后、落盘之前，向 **stderr** 打印下面这段并读一行 stdin：
 
@@ -304,9 +304,59 @@ helloworld  0.1.0   0.1.0, 0.2.0   enabled  unverified  enabled (v0.2.0 failed: 
 
 ### 5.4 升级与回滚
 
-- 新版本安装到独立目录（`pricing/0.2.0/`），旧版本保留。
-- 校验通过后切换 lockfile 指针 / 热换实例；失败则指回旧版本即回滚。
-- 预编译缓存随 wasmtime 版本失效自动重建。
+`rscordis plugin upgrade <name>[@<version>] [--source <ref|path>] [--yes] [--no-probe]` 与
+`rscordis plugin upgrade <name> --rollback` 的现行口径（M5 / T5，方案 §8.2 / §6.6）。本构建只做**本地来源**的
+upgrade（目录 / 单个 `.wasm`）；解析落到 registry / vendored 来源时给 `plugin.usage`（退出 2，T7 / T9 收）。
+
+**`upgrade <name>[@<version>]`**：
+
+1. **装目标版本**：按 5.1 的 1–8 步走（解析本地来源 → 取 `.lock` 排他锁与暂存 → 读包 / 摘要 / 静态校验 →
+   同 `name@version` 已装时的幂等判断 → 确认 → 提交）；**旧版本目录一律不动**，也不重写它的锁记录。
+   位置参数写 `<name>[@<version>]` 时名字与版本必须与来源清单一致（不一致 → `plugin.usage`，退出 2）；
+   位置参数写成本地路径（目录 / `.wasm` / `file:<path>`）时名字与版本从清单读。
+2. **版本并存**：新版本落盘到 `<home>/plugins/<name>/<version>/`（与 5.1 第 8 步同一个提交点，写
+   `cordis.lock` 的 `installed`）；`plugins/<name>/` 下可以同时有多份版本目录，`active` 只有一个。
+   **不做自动清理**（上一版是回滚凭据；只有 `remove <name>` 才全清）。
+3. **确认**：与 5.1 第 7 步同一段提示、同一口径（`y/N`、`--yes` 跳过、非 TTY 无 `--yes` → 退出 2）；
+   `--no-probe` 跳过探针（仍做静态校验，输出标 `probe: skipped`）。
+4. **探针新版本**：对**落盘后**的目录起一次最小宿主（与 5.1 第 9 步同一份探针 / 契约 / 限额）。
+5. **成功** → `active = 新版本`、`previous = 旧 active`、`last_failure` **清掉**、entry 行写回
+   `disabled: false`（原本停用的行会被重新启用；§6.6 的 `enabled` 进入条件含 `upgrade`）；退出 0。
+6. **失败**（探针失败 / 30 s 未收敛）→ `active` **不动**（仍旧版）、`previous` **不动**、
+   `last_failure = 新版本`（`version` / `code` / `message` / `at`）、entry 行保持原状态；退出 6，消息含
+   `cause`（`wasm.*` 等根因码）与「旧版仍在服务」。
+
+**同 `name@version` 已装**（5.1 第 6 步的口径延伸）：摘要不同 → `plugin.digest_conflict`（退出 7）；摘要相同
+且目标版本已经是 `active`、entry 行启用 → **幂等**（退出 0、不写任何文件、`already installed`）；摘要相同但
+目标版本不是 `active`（换到已装的另一版、允许降级）→ 不重装、走同一个探针 + 切指针。
+
+**`upgrade <name> --rollback`**：
+
+1. 读 `previous`；没有 → `plugin.state_conflict`（退出 7，消息写「没有可回滚的版本」）；插件没装 →
+   `plugin.not_installed`（退出 3）。`--rollback` 不收 `<name>@<version>`，也不收 `--source` / `--registry` /
+   `--vendor`（给了 → `plugin.usage`，退出 2）。
+2. **探针对 `previous` 的目录**（防止「上一版本身也坏了」）；`--no-probe` 跳过探针（仍做静态校验）。
+3. **成功** → **交换** `active` 与 `previous`（`previous` 记回刚才那一版，所以还能再切回去）、entry 行
+   写回 `disabled: false`（原本停用的行会被重新启用）、退出 0。
+4. **失败** → **不动**（不写锁、不写条目，也不记 `last_failure`），退出 6。
+
+回滚**不加确认环节**（只切指针、不落盘；`--yes` 接受但无副作用）。
+
+**不加 `rollback` 子命令**：「换成上一版」是 `upgrade` 的一种目标版本选择；加子命令会把命令面从 7 条变成
+8 条（§7.1 的七条必需子命令不变）。
+
+**`--json` 的 `data`**（`add` / `upgrade` 共用形状 + 两个指针）：`name` / `version`（这次切到的版本）/
+`state`（`enabled` / `disabled` / `inactive`）/ `source{kind,ref,path,vendor}` / `digest` / `api` /
+`capabilities[]` / `entry{id,enabled}` / `probe`（`ok` / `skipped` / `failed`）/ `active` / `previous`；
+回滚带 `"rollback": true`、换到已装的另一版带 `"already_installed": true`；升级探针失败时再带
+`last_failure{version,code,message,at}`。
+
+**退出码**：成功 / 幂等 0；用户拒绝确认 1；用法错（名字 / 版本与来源不符、`--rollback` 收版本或来源开关、
+非交互缺 `--yes`、registry 来源）2；目标插件没装 3；校验不通过（`wasm.*` / `plugin.digest_mismatch`）4；
+探针失败 / 超时 6；`plugin.digest_conflict` / 没有可回滚的版本 / 锁被占 / 锁与条目解析不了 7。
+
+**生效时机**：指针切换在**下一次宿主启动**生效；正在跑的宿主不会因为这个命令换版本（`--rollback` 也一样）。
+`list` 的 `active` / `installed[]` / `last_failure` 随 `upgrade` / `--rollback` 更新（`list` 仍只读）。
 
 ### 5.5 权限模型
 

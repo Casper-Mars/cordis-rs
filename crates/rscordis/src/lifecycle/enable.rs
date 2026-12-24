@@ -3,8 +3,9 @@
 //! - 前置：插件已装（没装 → `plugin.not_installed`，退出 3）；
 //! - 选版本：有 `active` 用 `active`；没有就取 `installed` 里最新（semver 最大值）；
 //! - 探针（§5.6）：用**落盘后的目录** + 托管 entry 行的 `config`（没有就按 loader 缺省 = `null`）；
-//!   **通过** → 写 `active`（如需要）与 `plugins.yaml` 行 `disabled: false`；**失败** → 退出 6，
-//!   `last_failure` 入锁，行保持停用（不写 / 不改 `plugins.yaml`）；
+//!   **通过** → `activate_version`（写 `active`（如需要）与 `plugins.yaml` 行 `disabled: false`，只清同版本
+//!   的 `last_failure`）；**失败** → 退出 6，`record_last_failure`（`last_failure` 入锁），行保持停用
+//!   （不写 / 不改 `plugins.yaml`）；两处正文都在 `lifecycle`（与 `add` / `upgrade` 共用同一份）；
 //! - **没有 `--no-probe`**：§7.2 的 `--no-probe` 只属 `add` / `upgrade`（`EnableArgs` 没有这个开关）；
 //! - 已启用再 `enable` → 退出 0 + 探针（§7.6 的幂等边界）；
 //! - `--json` 的 `data`：`name / enabled(bool) / probe`（§7.2）。
@@ -16,8 +17,8 @@ use crate::cli::{EnableArgs, GlobalFlags};
 use crate::commands::CommandId;
 use crate::error::{self, CliError};
 use crate::lifecycle::{
-    acquire_lock, ensure_installed, entry_config, now_rfc3339, parse_name_version, read_lock,
-    read_state, sort_versions, Printer,
+    acquire_lock, activate_version, ensure_installed, entry_config, parse_name_version, read_lock,
+    read_state, record_last_failure, sort_versions, FailureClear, Printer,
 };
 use crate::probe::{probe, ProbeOutcome, PROBE_TIMEOUT};
 
@@ -61,30 +62,14 @@ pub fn run(global: &GlobalFlags, args: &EnableArgs) -> Result<u8, CliError> {
 
     match probe(&home, &dir, config.as_ref())? {
         ProbeOutcome::Ok => {
-            let plugin = lock.plugin_mut(&name).ok_or_else(|| {
-                error::internal(format!("plugin `{name}` disappeared from cordis.lock"))
-            })?;
-            let old_active = plugin.active.clone();
-            if old_active.as_deref() != Some(chosen.as_str()) {
-                if let Some(old) = old_active {
-                    plugin.previous = Some(old);
-                }
-                plugin.active = Some(chosen.clone());
-            }
-            if plugin
-                .last_failure
-                .as_ref()
-                .is_some_and(|failure| failure.version == chosen)
-            {
-                plugin.last_failure = None;
-            }
-            lock.write(&home.lock_file())?;
-
-            let was = entries.disabled(&name);
-            let added = entries.ensure_row(&name, &name, false);
-            if added || was != Some(false) {
-                entries.write(&home.plugins_yaml())?;
-            }
+            activate_version(
+                &home,
+                &mut lock,
+                &mut entries,
+                &name,
+                &chosen,
+                FailureClear::SameVersion,
+            )?;
             printer.success(
                 json!({ "name": name, "enabled": true, "probe": "ok" }),
                 &[
@@ -95,7 +80,7 @@ pub fn run(global: &GlobalFlags, args: &EnableArgs) -> Result<u8, CliError> {
             Ok(0)
         }
         ProbeOutcome::Failed { code, message } => {
-            fail_probe(&home, &mut lock, &name, &chosen, &code, &message)?;
+            record_last_failure(&home, &mut lock, &name, &chosen, &code, &message)?;
             let error = error::activation_failed(
                 &chosen,
                 &code,
@@ -110,7 +95,7 @@ pub fn run(global: &GlobalFlags, args: &EnableArgs) -> Result<u8, CliError> {
                 "the probe entry did not settle within {}",
                 error::format_duration(PROBE_TIMEOUT)
             );
-            fail_probe(
+            record_last_failure(
                 &home,
                 &mut lock,
                 &name,
@@ -129,27 +114,8 @@ pub fn run(global: &GlobalFlags, args: &EnableArgs) -> Result<u8, CliError> {
     }
 }
 
-/// 探针失败：`last_failure` 入锁（`version / code / message / at`），不动 `active`、不动 entry 行。
-fn fail_probe(
-    home: &Home,
-    lock: &mut cordis_plugin_store::Lock,
-    name: &str,
-    version: &str,
-    code: &str,
-    message: &str,
-) -> Result<(), CliError> {
-    let plugin = lock
-        .plugin_mut(name)
-        .ok_or_else(|| error::internal(format!("plugin `{name}` disappeared from cordis.lock")))?;
-    plugin.last_failure = Some(cordis_plugin_store::LastFailure {
-        version: version.to_owned(),
-        code: code.to_owned(),
-        message: message.to_owned(),
-        at: now_rfc3339(),
-    });
-    lock.write(&home.lock_file())?;
-    Ok(())
-}
+// 探针失败 / 超时的记账走 lifecycle::record_last_failure（与 add / upgrade 共用同一份）：
+// `last_failure` 入锁（`version / code / message / at`），不动 `active`、不动 entry 行。
 
 /// 探针失败时的 `--json` `data`：`name / enabled(false) / probe(failed)`。
 fn failure_data(name: &str) -> serde_json::Value {

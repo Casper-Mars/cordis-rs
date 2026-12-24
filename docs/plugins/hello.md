@@ -452,9 +452,9 @@ let host = WasmHost::new(WasmConfig {
 
 - **不授 WASI**：`wasi:*` import 放行但一个都不绑，调用即 `wasm.trap`（§8.2）。日志走宿主 `logs` 接口，不写 stdout。
 - **宿主不带事件表 / 服务绑定**：`rscordis` 起宿主时事件表是空的、没有任何宿主自定义服务（D-M5-17）：插件声明事件或 `import` 服务接口一律 `wasm.interface_missing`（§5 的契约面）；只有四个宿主能力（`log` / `timer` / `effect` / `event`）恒在。
-- **本地安装命令与探针已有，分发 / 管理面没收全**：`rscordis plugin add <目录|.wasm> --yes` 与启用前的探针已经落地（§5），`remove` / `enable` / `disable` / `list` 也有了。**真的没有**的是：registry / vendored 来源（`add name@ver` 走 `wkg` 拉包、`--vendor`）、`upgrade` / `--rollback`、`doctor`、`search` / `info` / `index`、`pack` / `publish`、签名 / `grants.json` / profile / `.cwasm`、Web 外壳（方案 §7 明确不做）；这些子命令目前回 `plugin.usage`（退出 2）。手工装法（放目录 + 配一行，§5）仍然有效。
+- **本地安装命令与探针已有，分发 / 管理面没收全**：`rscordis plugin add <目录|.wasm> --yes` 与启用前的探针已经落地（§5），`remove` / `enable` / `disable` / `list` / `upgrade`（本地来源，含 `--rollback`，见 `docs/plugin-distribution.md` §5.4）也有了。**真的没有**的是：registry / vendored 来源（`add name@ver` 走 `wkg` 拉包、`--vendor`）、`upgrade` 的注册来源、`doctor`、`search` / `info` / `index`、`pack` / `publish`、签名 / `grants.json` / profile / `.cwasm`、Web 外壳（方案 §7 明确不做）；这些子命令目前回 `plugin.usage`（退出 2）。手工装法（放目录 + 配一行，§5）仍然有效。
 - **不兼容 JS 插件**：Cordis 的 JS 插件不能直接装进来（不逐行复刻 JS 实现）；Tier 1 原生插件是进程内 Rust crate，Tier 2 是 Wasm Component，没有 JS 这条路。
-- **CLI 的命令面只接上了宿主与本地生命周期**：`rscordis` 不带子命令起宿主（§5 的契约面 / 两条 include 根 / 按名解析）；`rscordis plugin add` / `remove` / `enable` / `disable` / `list` 已可用（§5）；`plugin upgrade` / `doctor` / `search` / `info` / `index` / `pack` / `publish` 仍是骨架，回 `plugin.usage`（退出 2）；示例宿主也仍是一个 example。接进自己的宿主照 §5 的九步写。
+- **CLI 的命令面只接上了宿主与本地生命周期**：`rscordis` 不带子命令起宿主（§5 的契约面 / 两条 include 根 / 按名解析）；`rscordis plugin add` / `remove` / `enable` / `disable` / `list` 已可用（§5），`upgrade`（本地来源）/ `--rollback` 也已可用（`docs/plugin-distribution.md` §5.4）；`plugin doctor` / `search` / `info` / `index` / `pack` / `publish` 仍是骨架，回 `plugin.usage`（退出 2）；示例宿主也仍是一个 example。接进自己的宿主照 §5 的九步写。
 - **清单不能设限额**：限额只从宿主 `WasmConfig.limits` 来（第三方清单能调上限就等于没有上限）。
 - **订阅是静态的**：事件订阅靠清单 `subscribe` + 激活时挂 hook；运行期动态订阅不支持（要加就改清单再重新激活）。
 - **插件目录要带清单**：宿主按 `<目录>/manifest.yaml` 读，再按 `entry:` 读一个组件文件；一个目录两个文件是本期的最小形态。
