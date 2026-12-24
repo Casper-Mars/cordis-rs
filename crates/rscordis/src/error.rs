@@ -253,7 +253,7 @@ pub fn not_installed_or_indexed(name: &str, version: Option<&str>) -> CliError {
     CliError::new(
         NOT_INSTALLED,
         format!(
-            "plugin `{target}` is neither installed nor listed in any index source;              `rscordis plugin list` shows what is installed and `rscordis plugin index list` shows the index sources"
+            "plugin `{target}` is neither installed nor listed in any index source; `rscordis plugin list` shows what is installed and `rscordis plugin index list` shows the index sources"
         ),
     )
 }

@@ -49,7 +49,7 @@ use crate::host::build_wasm_stack;
 use crate::lifecycle::{
     acquire_lock, activate_version, check_reserved_name, commit_version, entry_config,
     package_invalid, read_state, record_last_failure, resolve_plugin_source, source_json,
-    source_label, FailureClear, Printer, TmpOp,
+    source_label, with_warnings, FailureClear, Printer, TmpOp,
 };
 use crate::probe::{probe, ProbeOutcome, SilentSink, PROBE_TIMEOUT};
 use crate::resolve::HostSettings;
@@ -658,17 +658,6 @@ fn failure_data(package: &LocalPackage, source: &Source, code: &str, message: &s
             "message": message,
         },
     })
-}
-
-/// 有索引容错 warning 时往 `--json` 的 `data` 里加一个 `warnings[]`（§7.2 的字段只增不删）；
-/// 没有 warning 就不动形状（既有用例的 data 形状不变）。
-fn with_warnings(mut data: Value, warnings: &[String]) -> Value {
-    if !warnings.is_empty() {
-        if let Some(object) = data.as_object_mut() {
-            object.insert("warnings".to_owned(), json!(warnings));
-        }
-    }
-    data
 }
 
 /// 成功时的人读行（stderr；`--no-probe` 时 `probe: skipped`）。

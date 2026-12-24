@@ -68,19 +68,30 @@ impl LocalIndex {
         }
     }
 
-    /// 读本地缓存：`index-sources.yaml` 缺失 = 空索引；某个源缺缓存 = 跳过；
+    /// 读本地缓存（**不抓取**）：就是 [`load_indexes`] 在 `offline = true` 下的快照（**同一份读取管线**，
+    /// 不另写一遍）—— `index-sources.yaml` 缺失 = 空索引；某个源缺缓存 = 跳过；
     /// 配置解析不了 / 缓存内容解析不了 → 把 store 的 [`IndexError`]（路径 + 原因）原样带回。
+    ///
+    /// 生产读取走 [`load_indexes`]（`search` / `info` / 依赖索引的 `add`）；这里保留给 `resolve` 的纯解析用例
+    /// （`tests/resolve.rs`）与「只看本地缓存」的 [`IndexLookup`] 消费面。
     pub fn load(home: &Home) -> Result<Self, IndexError> {
-        let mut plugins = Vec::new();
-        for source in index::load_index_sources(home)? {
-            let Some(parsed) = index::load_cached_index(home, &source.id)? else {
-                continue;
-            };
-            plugins.extend(parsed.index.plugins);
+        let options = IndexOptions {
+            offline: true,
+            insecure_http: false,
+        };
+        match load_snapshot(home, options) {
+            Ok(snapshot) => Ok(Self {
+                index: Index::from_plugins(
+                    snapshot
+                        .entries()
+                        .iter()
+                        .map(|entry| entry.plugin.clone())
+                        .collect(),
+                ),
+            }),
+            Err(LoadError::Index(error)) => Err(error),
+            Err(LoadError::Cli(error)) => Err(IndexError::new("index", error.message().to_owned())),
         }
-        Ok(Self {
-            index: Index::from_plugins(plugins),
-        })
     }
 }
 
@@ -203,6 +214,26 @@ enum ReadOutcome {
     Unavailable(UnavailableSource),
 }
 
+/// 读取管线的内部错误：索引数据面自己的 [`IndexError`]（[`load_indexes`] 转 `plugin.index_invalid`，
+/// [`LocalIndex::load`] 原样带回）vs 其余 [`CliError`]（写缓存失败的 `plugin.internal`、取不到 cwd）。
+#[derive(Debug)]
+enum LoadError {
+    /// 索引数据面的错误（带路径 / url + 原因）。
+    Index(IndexError),
+    /// 其余 CLI 错误（不是索引数据的问题）。
+    Cli(CliError),
+}
+
+impl LoadError {
+    /// 转成 CLI 错误：索引数据面的一律 `plugin.index_invalid`（退出 5，带路径 / url + 原因）。
+    fn into_cli(self) -> CliError {
+        match self {
+            Self::Index(error) => error::index_error(&error),
+            Self::Cli(error) => error,
+        }
+    }
+}
+
 /// 读所有索引源（§8.7 / §6.4）：抓取（或读缓存）→ 合并条目 → 各源状态 + warning。
 ///
 /// 只有**硬错误**返回 `Err`：坏 `index-sources.yaml`、坏缓存、抓到的整份解析不了 / 超限 →
@@ -210,9 +241,16 @@ enum ReadOutcome {
 /// [`IndexSnapshot::unavailable`]：`search` / `info` 据此报 `plugin.index_unreachable`，
 /// `add` 的解析把它当「这个源没有贡献」。
 pub fn load_indexes(home: &Home, options: IndexOptions) -> Result<IndexSnapshot, CliError> {
-    let sources = load_index_sources(home).map_err(|error| error::index_error(&error))?;
+    load_snapshot(home, options).map_err(LoadError::into_cli)
+}
+
+/// [`load_indexes`] 的正文（错误保留 [`IndexError`] 原样，供 [`LocalIndex::load`] 复用同一份管线）。
+fn load_snapshot(home: &Home, options: IndexOptions) -> Result<IndexSnapshot, LoadError> {
+    let sources = load_index_sources(home).map_err(LoadError::Index)?;
     let cwd = std::env::current_dir().map_err(|error| {
-        error::internal(format!("cannot determine the current directory: {error}"))
+        LoadError::Cli(error::internal(format!(
+            "cannot determine the current directory: {error}"
+        )))
     })?;
     let mut snapshot = IndexSnapshot::default();
     let mut plugins: Vec<IndexPlugin> = Vec::new();
@@ -246,21 +284,21 @@ fn read_source(
     source: &IndexSource,
     cwd: &std::path::Path,
     options: IndexOptions,
-) -> Result<ReadOutcome, CliError> {
+) -> Result<ReadOutcome, LoadError> {
     let cache_path = cached_index_path(home, &source.id);
-    let age_before =
-        cached_index_age_seconds(home, &source.id).map_err(|error| error::index_error(&error))?;
+    let age_before = cached_index_age_seconds(home, &source.id).map_err(LoadError::Index)?;
     let mut fetch_failure: Option<String> = None;
     if !options.offline {
         match index_fetch::classify(&source.url, cwd) {
             Err(url_error) => fetch_failure = Some(url_error.message().to_owned()),
             Ok(target) => match index_fetch::fetch_index(&target, options.insecure_http) {
                 Ok(text) => {
-                    let parsed = index::parse_index(&text, &source.url)
-                        .map_err(|error| error::index_error(&error))?;
-                    write_cached_index(home, &source.id, &text)?;
+                    let parsed =
+                        index::parse_index(&text, &source.url).map_err(LoadError::Index)?;
+                    write_cached_index(home, &source.id, &text)
+                        .map_err(|error| LoadError::Cli(CliError::from(error)))?;
                     let age_seconds = cached_index_age_seconds(home, &source.id)
-                        .map_err(|error| error::index_error(&error))?
+                        .map_err(LoadError::Index)?
                         .unwrap_or(0);
                     let warnings: Vec<String> = parsed
                         .warnings
@@ -285,14 +323,17 @@ fn read_source(
                 }
                 // 内容不合法（超 8 MiB / 非 UTF-8）是索引自己的问题，不当「不可达」、也不退缓存。
                 Err(error) if error.is_invalid_content() => {
-                    return Err(error::index_invalid(&source.url, error.reason()));
+                    return Err(LoadError::Index(IndexError::new(
+                        &source.url,
+                        error.reason(),
+                    )));
                 }
                 Err(error) => fetch_failure = Some(error.reason()),
             },
         }
     }
     // 抓取失败 / `--offline`：用缓存（标 stale）。
-    match load_cached_index(home, &source.id).map_err(|error| error::index_error(&error))? {
+    match load_cached_index(home, &source.id).map_err(LoadError::Index)? {
         Some(parsed) => {
             let stale_by_age =
                 age_before.is_some_and(|seconds| seconds > CACHE_STALE_AFTER_SECONDS);

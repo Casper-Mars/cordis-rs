@@ -384,6 +384,12 @@ fn plain_http_index_needs_the_insecure_http_flag() {
     let stale = support::run_cli(&home, &["plugin", "search", "hello"]);
     assert_eq!(stale.code, 0, "stderr: {}", stale.stderr);
     assert!(stale.stderr.contains("stale"), "{}", stale.stderr);
+    // 用户可见消息里不该夹着续行排版残留的长串空格。
+    assert!(
+        !stale.stderr.contains("  index sources"),
+        "消息里夹了排版残留空格：{}",
+        stale.stderr
+    );
     assert!(stale.stderr.contains("helloworld"), "{}", stale.stderr);
     assert_eq!(
         server.hits(),
@@ -856,6 +862,12 @@ fn info_of_an_unknown_name_is_not_installed_exit_3() {
         run.stderr
     );
     assert!(run.stderr.contains("ghost"), "{}", run.stderr);
+    // 用户可见消息里不该夹着续行排版残留的长串空格。
+    assert!(
+        !run.stderr.contains(";  "),
+        "消息里夹了排版残留空格：{}",
+        run.stderr
+    );
 
     // 不合法名字（带非 semver 版本）→ plugin.usage（退出 2），带用法一行。
     let bad = support::run_cli(&home, &["plugin", "info", "ghost@not-semver"]);

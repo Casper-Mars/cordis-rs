@@ -341,9 +341,10 @@ pub(crate) fn resolve_plugin_source(
         registry,
         offline: global.offline,
     };
-    // 索引只在「合法的 <name>[@<version>]」形态下才读（本地路径 / `file:` / `--vendor` / `--source` /
-    // OCI ref 形态不碰索引文件；连 <spec> 都不合法的直接让 resolve 报 plugin.usage，不为坏参数去抓索引）。
-    let needs_index = needs_index_for_spec(&request, &cwd);
+    // 索引只在「合法的 <name>[@<version>]」形态下才读 —— 判据与 `resolve_source` 的前五行同一份
+    // （`resolve::index_needed`：`route` + `parse_spec`）；本地路径 / `file:` / `--vendor` / `--source` /
+    // OCI ref 形态不碰索引文件，连 <spec> 都不合法的直接让 resolve 报 plugin.usage，不为坏参数去抓索引。
+    let needs_index = crate::resolve::index_needed(spec, source, vendor, &cwd);
     let empty = LocalIndex::empty();
     let snapshot = if needs_index {
         Some(crate::index::load_indexes(
@@ -407,38 +408,6 @@ pub(crate) fn resolve_plugin_source(
         }
     };
     Ok((resolved, index_warnings))
-}
-
-/// 这次解析要不要读索引：`<spec>` 是一个**合法的 `<name>[@<version>]`**，且不落在本地路径 / `file:` /
-/// `--vendor` / `--source` / OCI ref 这几类不依赖索引的形态上（与 [`crate::resolve`] 的判据同一份）。
-fn needs_index_for_spec(request: &ResolveRequest<'_>, cwd: &std::path::Path) -> bool {
-    if request.source.is_some()
-        || request.vendor
-        || request.spec.starts_with("file:")
-        || crate::resolve::looks_like_oci_ref(request.spec)
-        || local_spec_exists(request.spec, cwd)
-    {
-        return false;
-    }
-    match request.spec.rsplit_once('@') {
-        Some((name, version)) => {
-            !name.is_empty()
-                && !version.is_empty()
-                && valid_plugin_name(name)
-                && Version::parse(version).is_ok()
-        }
-        None => valid_plugin_name(request.spec),
-    }
-}
-
-/// `<spec>` 是不是「按当前目录解析后存在」的本地路径（与 [`crate::resolve`] 第 1 行的判据同一份）。
-fn local_spec_exists(spec: &str, cwd: &std::path::Path) -> bool {
-    let path = std::path::Path::new(spec);
-    if path.is_absolute() {
-        path.exists()
-    } else {
-        cwd.join(path).exists()
-    }
 }
 
 /// 插件在不在（`enable` / `disable` 的 `plugin.not_installed`，退出 3）：锁里有记录或 store 里有目录
@@ -596,6 +565,17 @@ fn push_installed(lock: &mut Lock, name: &str, installed: InstalledVersion) {
             lock.plugins.push(plugin);
         }
     }
+}
+
+/// 有索引容错 warning 时往 `--json` 的 `data` 里加一个 `warnings[]`（§7.2 的字段只增不删）；
+/// 没有 warning 就不动形状（既有用例的 data 形状不变）。`add` 与 `upgrade` 共用这一份。
+pub(crate) fn with_warnings(mut data: Value, warnings: &[String]) -> Value {
+    if !warnings.is_empty() {
+        if let Some(object) = data.as_object_mut() {
+            object.insert("warnings".to_owned(), json!(warnings));
+        }
+    }
+    data
 }
 
 /// 探针失败 / 超时的记账（§6.1 / §8.2 第 5 步）：`last_failure{version, code, message, at}` 入锁并写回。

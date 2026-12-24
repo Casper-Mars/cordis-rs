@@ -50,7 +50,7 @@ use crate::lifecycle::add::{confirm, read_local_package, static_check, LocalPack
 use crate::lifecycle::{
     acquire_lock, activate_version, check_reserved_name, commit_version, ensure_installed,
     entry_config, parse_name_version, read_lock, read_state, record_last_failure,
-    resolve_plugin_source, source_json, source_label, FailureClear, Printer, TmpOp,
+    resolve_plugin_source, source_json, source_label, with_warnings, FailureClear, Printer, TmpOp,
 };
 use crate::probe::{probe, ProbeOutcome, PROBE_TIMEOUT};
 use crate::resolve::HostSettings;
@@ -162,7 +162,10 @@ fn install(
 
     // 第 1 步：解析来源（§7.1 的 1–10 行，与 add 共用同一份；upgrade 目前只收本地来源，
     // registry 来源仍给 plugin.usage，vendored 归 T9）。
-    let (resolved, _index_warnings) = resolve_plugin_source(
+    //
+    // 裸名 / `<name>@<ver>` 形态会经索引解析（§7.1 的 6 / 8 行），带出的容错 warning 与 `add` 同形：
+    // 人读写 stderr（不影响退出码）、`--json` 进 `data.warnings`。
+    let (resolved, index_warnings) = resolve_plugin_source(
         global,
         home,
         &settings,
@@ -173,6 +176,12 @@ fn install(
         upgrade_usage(),
         false,
     )?;
+    let warnings = index_warnings;
+    if !printer.is_json() {
+        for warning in &warnings {
+            eprintln!("warning: {warning}");
+        }
+    }
     let source_path = resolved
         .path
         .clone()
@@ -256,11 +265,14 @@ fn install(
                 previous_now.as_deref(),
             ));
             printer.success(
-                outcome_json(
-                    &outcome,
-                    &entries,
-                    active_now.as_deref(),
-                    previous_now.as_deref(),
+                with_warnings(
+                    outcome_json(
+                        &outcome,
+                        &entries,
+                        active_now.as_deref(),
+                        previous_now.as_deref(),
+                    ),
+                    &warnings,
                 ),
                 &lines,
             );
@@ -316,15 +328,18 @@ fn install(
                     already_installed: existing.is_some(),
                     rollback: false,
                 };
-                let data = with_last_failure(
-                    outcome_json(
-                        &outcome,
-                        &entries,
-                        old_active.as_deref(),
-                        old_previous.as_deref(),
+                let data = with_warnings(
+                    with_last_failure(
+                        outcome_json(
+                            &outcome,
+                            &entries,
+                            old_active.as_deref(),
+                            old_previous.as_deref(),
+                        ),
+                        &lock,
+                        &name,
                     ),
-                    &lock,
-                    &name,
+                    &warnings,
                 );
                 return Err(error::activation_failed(
                     &version,
@@ -358,15 +373,18 @@ fn install(
                     already_installed: existing.is_some(),
                     rollback: false,
                 };
-                let data = with_last_failure(
-                    outcome_json(
-                        &outcome,
-                        &entries,
-                        old_active.as_deref(),
-                        old_previous.as_deref(),
+                let data = with_warnings(
+                    with_last_failure(
+                        outcome_json(
+                            &outcome,
+                            &entries,
+                            old_active.as_deref(),
+                            old_previous.as_deref(),
+                        ),
+                        &lock,
+                        &name,
                     ),
-                    &lock,
-                    &name,
+                    &warnings,
                 );
                 return Err(error::probe_timeout(
                     &version,
@@ -410,11 +428,14 @@ fn install(
         previous_now.as_deref(),
     ));
     printer.success(
-        outcome_json(
-            &outcome,
-            &entries,
-            active.as_deref(),
-            previous_now.as_deref(),
+        with_warnings(
+            outcome_json(
+                &outcome,
+                &entries,
+                active.as_deref(),
+                previous_now.as_deref(),
+            ),
+            &warnings,
         ),
         &lines,
     );

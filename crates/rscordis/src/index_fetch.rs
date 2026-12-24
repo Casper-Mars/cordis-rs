@@ -76,19 +76,13 @@ pub fn classify(url: &str, cwd: &Path) -> Result<IndexTarget, UrlError> {
         } else {
             rest.to_owned()
         };
-        return Ok(IndexTarget::File(resolve_path(&path, cwd)));
+        return Ok(IndexTarget::File(crate::resolve::resolve_local_path(
+            &path, cwd,
+        )));
     }
-    Ok(IndexTarget::File(resolve_path(raw, cwd)))
-}
-
-/// 本地路径：绝对路径原样，相对路径接在当前目录上。
-fn resolve_path(raw: &str, cwd: &Path) -> PathBuf {
-    let path = Path::new(raw);
-    if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        cwd.join(path)
-    }
+    Ok(IndexTarget::File(crate::resolve::resolve_local_path(
+        raw, cwd,
+    )))
 }
 
 /// 抓取失败的原因。
@@ -96,6 +90,8 @@ fn resolve_path(raw: &str, cwd: &Path) -> PathBuf {
 pub enum FetchError {
     /// `http://` 但没给 `--insecure-http`（没发请求）→ `plugin.index_unreachable`。
     InsecureHttp,
+    /// HTTP 4xx / 5xx（**不重试**：同一个 URL 再打一次还是这个状态）→ `plugin.index_unreachable`。
+    Status(String),
     /// 传输 / 读盘失败（重试 1 次之后仍是这个原因）→ `plugin.index_unreachable`。
     Transport(String),
     /// 内容超过 8 MiB 上限 → `plugin.index_invalid`（内容问题，不当作「不可达」）。
@@ -112,9 +108,10 @@ impl FetchError {
     pub fn reason(&self) -> String {
         match self {
             Self::InsecureHttp => {
-                "`http://` is refused by default; pass `--insecure-http` to allow plain HTTP                  index sources on an internal network"
+                "`http://` is refused by default; pass `--insecure-http` to allow plain HTTP index sources on an internal network"
                     .to_owned()
             }
+            Self::Status(reason) => reason.clone(),
             Self::Transport(reason) => reason.clone(),
             Self::TooLarge { bytes } => {
                 format!("index is {bytes} bytes, over the {MAX_INDEX_BYTES}-byte limit")
@@ -127,13 +124,20 @@ impl FetchError {
     pub fn is_invalid_content(&self) -> bool {
         matches!(self, Self::TooLarge { .. } | Self::NotUtf8)
     }
+
+    /// 值不值得重试一次（[`FETCH_RETRIES`]）：只有**传输 / 读盘失败**重试；HTTP 4xx / 5xx（同一个
+    /// URL 再打一次还是这个状态）与内容问题都不重试。
+    pub fn is_retryable(&self) -> bool {
+        matches!(self, Self::Transport(_))
+    }
 }
 
 /// 抓一个索引：按 [`IndexTarget`] 取字节，校验大小与 UTF-8，返回原文。
 ///
 /// - `http://` 没给 `insecure_http` → [`FetchError::InsecureHttp`]（不发请求）；
-/// - 传输 / 读盘失败最多试 [`FETCH_RETRIES`] + 1 次（每次超时 [`FETCH_TIMEOUT`]）；
-/// - 内容超 8 MiB 或非 UTF-8 → 直接返回对应的内容错误（不重试）。
+/// - 传输 / 读盘失败（[`FetchError::is_retryable`]）最多试 [`FETCH_RETRIES`] + 1 次，每次**整体**超时
+///   [`FETCH_TIMEOUT`]（连接 + 读响应都算在这 10 s 里）；
+/// - HTTP 4xx / 5xx 不重试；内容超 8 MiB 或非 UTF-8 → 直接返回对应的内容错误（也不重试）。
 pub fn fetch_index(target: &IndexTarget, insecure_http: bool) -> Result<String, FetchError> {
     if matches!(target, IndexTarget::Http(_)) && !insecure_http {
         return Err(FetchError::InsecureHttp);
@@ -148,6 +152,7 @@ pub fn fetch_index(target: &IndexTarget, insecure_http: bool) -> Result<String, 
                 return String::from_utf8(bytes).map_err(|_| FetchError::NotUtf8);
             }
             Err(error) if error.is_invalid_content() => return Err(error),
+            Err(error) if !error.is_retryable() => return Err(error),
             Err(error) => last = error,
         }
     }
@@ -164,17 +169,14 @@ fn fetch_once(target: &IndexTarget) -> Result<Vec<u8>, FetchError> {
     }
 }
 
-/// `ureq`（rustls）抓一个 URL：单次尝试超时 [`FETCH_TIMEOUT`]，响应按 8 MiB + 1 截断读。
+/// `ureq`（rustls）抓一个 URL：**一次尝试整体**超时 [`FETCH_TIMEOUT`]（`.timeout()` 盖住连接 + 读响应，
+/// 不是三个 10 s 相加），响应按 8 MiB + 1 截断读。
 fn fetch_remote(url: &str) -> Result<Vec<u8>, FetchError> {
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(FETCH_TIMEOUT)
-        .timeout_read(FETCH_TIMEOUT)
-        .timeout_write(FETCH_TIMEOUT)
-        .build();
+    let agent = ureq::AgentBuilder::new().timeout(FETCH_TIMEOUT).build();
     let response = agent
         .get(url)
         .call()
-        .map_err(|error| FetchError::Transport(describe_ureq_error(&error)))?;
+        .map_err(|error| map_ureq_error(&error))?;
     let mut reader = response
         .into_reader()
         .take((MAX_INDEX_BYTES as u64).saturating_add(1));
@@ -185,13 +187,14 @@ fn fetch_remote(url: &str) -> Result<Vec<u8>, FetchError> {
     Ok(bytes)
 }
 
-/// `ureq` 的错误 → 一行原因（`--verbose` 之外的机器面消息里用）。
-fn describe_ureq_error(error: &ureq::Error) -> String {
+/// `ureq` 的错误 → [`FetchError`]：HTTP 状态码（4xx / 5xx）归 [`FetchError::Status`]（不重试），其余
+/// 传输失败归 [`FetchError::Transport`]（重试 1 次）；消息是一行原因（`--verbose` 之外的机器面用）。
+fn map_ureq_error(error: &ureq::Error) -> FetchError {
     match error {
         ureq::Error::Status(code, response) => {
-            format!("HTTP {code} {}", response.status_text())
+            FetchError::Status(format!("HTTP {code} {}", response.status_text()))
         }
-        ureq::Error::Transport(transport) => transport.to_string(),
+        ureq::Error::Transport(transport) => FetchError::Transport(transport.to_string()),
     }
 }
 
@@ -345,6 +348,45 @@ mod tests {
             IndexTarget::File(PathBuf::from("/abs/i.json"))
         );
         assert!(classify("   ", cwd).is_err());
+    }
+
+    #[test]
+    fn http_status_errors_are_not_retried() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use std::thread;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_thread = Arc::clone(&hits);
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut buffer = [0u8; 2048];
+                let _ = stream.read(&mut buffer);
+                hits_thread.fetch_add(1, Ordering::SeqCst);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+                let _ = stream.flush();
+            }
+        });
+        let target = IndexTarget::Http(format!("http://{addr}/missing.json"));
+        let error = fetch_index(&target, true).expect_err("404 is an error");
+        assert_eq!(error, FetchError::Status("HTTP 404 Not Found".to_owned()));
+        assert!(!error.is_retryable(), "HTTP 4xx / 5xx 不重试");
+        assert!(
+            !error.is_invalid_content(),
+            "404 不是内容不合法（按 unreachable 归口）"
+        );
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            1,
+            "404 只该打一次请求（不重试）"
+        );
     }
 
     #[test]
