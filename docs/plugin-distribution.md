@@ -262,7 +262,7 @@ plugins:
 | `rscordis plugin enable <name>` | 插件已装；**先探针**（没有 `--no-probe`），通过 → 写 `active`（需要时；没有 `active` 取 `installed` 里最新）与行 `disabled: false`；失败 → 退出 6、`last_failure` 入锁、行保持停用 |
 | `rscordis plugin disable <name>` | 把行 `disabled` 置 `true`（没有行补一行）；不改锁、不动 `active`；已停用再调退出 0 |
 
-命令名 `rscordis` 是负责人 2026-12-23 定的；命令面以 M5 技术方案 §7.1 / §7.2 为准（升级 / doctor / 索引 / 发布侧归 M5 后续卡）。
+命令名 `rscordis` 是负责人 2026-12-23 定的；命令面以 M5 技术方案 §7.1 / §7.2 为准（doctor / 索引 / 发布侧归 M5 后续卡）。
 
 **确认环节**（`add`；验收 3）：在静态校验通过之后、落盘之前，向 **stderr** 打印下面这段并读一行 stdin：
 
@@ -320,7 +320,8 @@ upgrade（目录 / 单个 `.wasm`）；解析落到 registry / vendored 来源�
 3. **确认**：与 5.1 第 7 步同一段提示、同一口径（`y/N`、`--yes` 跳过、非 TTY 无 `--yes` → 退出 2）；
    `--no-probe` 跳过探针（仍做静态校验，输出标 `probe: skipped`）。
 4. **探针新版本**：对**落盘后**的目录起一次最小宿主（与 5.1 第 9 步同一份探针 / 契约 / 限额）。
-5. **成功** → `active = 新版本`、`previous = 旧 active`、`last_failure` **清掉**、entry 行保持启用；退出 0。
+5. **成功** → `active = 新版本`、`previous = 旧 active`、`last_failure` **清掉**、entry 行写回
+   `disabled: false`（原本停用的行会被重新启用；§6.6 的 `enabled` 进入条件含 `upgrade`）；退出 0。
 6. **失败**（探针失败 / 30 s 未收敛）→ `active` **不动**（仍旧版）、`previous` **不动**、
    `last_failure = 新版本`（`version` / `code` / `message` / `at`）、entry 行保持原状态；退出 6，消息含
    `cause`（`wasm.*` 等根因码）与「旧版仍在服务」。
@@ -336,8 +337,10 @@ upgrade（目录 / 单个 `.wasm`）；解析落到 registry / vendored 来源�
    `--vendor`（给了 → `plugin.usage`，退出 2）。
 2. **探针对 `previous` 的目录**（防止「上一版本身也坏了」）；`--no-probe` 跳过探针（仍做静态校验）。
 3. **成功** → **交换** `active` 与 `previous`（`previous` 记回刚才那一版，所以还能再切回去）、entry 行
-   保持启用、退出 0。
+   写回 `disabled: false`（原本停用的行会被重新启用）、退出 0。
 4. **失败** → **不动**（不写锁、不写条目，也不记 `last_failure`），退出 6。
+
+回滚**不加确认环节**（只切指针、不落盘；`--yes` 接受但无副作用）。
 
 **不加 `rollback` 子命令**：「换成上一版」是 `upgrade` 的一种目标版本选择；加子命令会把命令面从 7 条变成
 8 条（§7.1 的七条必需子命令不变）。

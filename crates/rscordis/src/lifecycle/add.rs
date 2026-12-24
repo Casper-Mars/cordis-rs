@@ -34,9 +34,7 @@ use std::rc::Rc;
 
 use cordis_loader::fs::FileStore;
 use cordis_plugin_store::package::{Package, MAX_COMPONENT_BYTES, MAX_MANIFEST_BYTES};
-use cordis_plugin_store::{
-    sha256_digest, Entries, Home, InstalledVersion, LastFailure, Lock, LockedPlugin, Source,
-};
+use cordis_plugin_store::{sha256_digest, Entries, Home, Lock, Source};
 use cordis_runtime::StdFileStore;
 use cordis_wasm::{Manifest, MANIFEST_FILE};
 use serde_json::{json, Value};
@@ -46,8 +44,9 @@ use crate::commands::CommandId;
 use crate::error::{self, CliError};
 use crate::host::build_wasm_stack;
 use crate::lifecycle::{
-    acquire_lock, check_reserved_name, entry_config, now_rfc3339, package_invalid, read_state,
-    resolve_local_source, source_json, source_label, Printer, TmpOp,
+    acquire_lock, activate_version, check_reserved_name, commit_version, entry_config,
+    package_invalid, read_state, record_last_failure, resolve_local_source, source_json,
+    source_label, FailureClear, Printer, TmpOp,
 };
 use crate::probe::{probe, ProbeOutcome, SilentSink, PROBE_TIMEOUT};
 use crate::resolve::HostSettings;
@@ -126,45 +125,24 @@ pub fn run(global: &GlobalFlags, args: &AddArgs) -> Result<u8, CliError> {
     }
 
     // 第 10 步：提交——暂存目录 rename 到 plugins/<name>/<version>/；写锁的 installed（提交点 1）。
+    // 提交点 1 的正文在 lifecycle::commit_version（add / upgrade 共用同一份）。
     let name = package.manifest.name.clone();
     let version = package.version.clone();
-    let target = home.version_dir(&name, &version);
-    if target.exists() {
-        return Err(error::state_conflict(format!(
-            "{} already exists but is not recorded in cordis.lock; run `rscordis plugin list` / doctor or remove that directory first",
-            target.display()
-        )));
-    }
-    if let Some(parent) = target.parent() {
-        fs::create_dir_all(parent).map_err(|error| {
-            error::internal(format!("cannot create {}: {error}", parent.display()))
-        })?;
-    }
-    fs::rename(tmp.path(), &target).map_err(|error| {
-        error::internal(format!(
-            "cannot move {} to {}: {error}",
-            tmp.path().display(),
-            target.display()
-        ))
-    })?;
-    // rename 走了：Drop 不再删（目标现在归 store）。
-    tmp.disarm();
-
-    let installed = InstalledVersion {
-        version: version.clone(),
-        source: source.clone(),
-        digest: package.digest.clone(),
-        manifest_sha256: package.manifest_sha256.clone(),
-        api: package.manifest.api_range.clone(),
-        capabilities: package.capability_words(),
-        installed_at: now_rfc3339(),
-    };
-    push_installed(&mut lock, &name, installed);
-    lock.write(&home.lock_file())?;
+    commit_version(
+        &home, &mut lock, &mut tmp, &name, &version, &source, &package,
+    )?;
 
     // 第 11 步：探针（用落盘后的目录；--no-probe 跳过）。
+    let target = home.version_dir(&name, &version);
     if args.no_probe {
-        activate(&home, &mut lock, &mut entries, &package)?;
+        activate_version(
+            &home,
+            &mut lock,
+            &mut entries,
+            &name,
+            &version,
+            FailureClear::SameVersion,
+        )?;
         printer.success(
             success_data(&package, &source, "enabled", "skipped"),
             &success_lines(&package, &source, "skipped"),
@@ -174,7 +152,14 @@ pub fn run(global: &GlobalFlags, args: &AddArgs) -> Result<u8, CliError> {
     let outcome = probe(&home, &target, config.as_ref())?;
     match outcome {
         ProbeOutcome::Ok => {
-            activate(&home, &mut lock, &mut entries, &package)?;
+            activate_version(
+                &home,
+                &mut lock,
+                &mut entries,
+                &name,
+                &version,
+                FailureClear::SameVersion,
+            )?;
             printer.success(
                 success_data(&package, &source, "enabled", "ok"),
                 &success_lines(&package, &source, "ok"),
@@ -182,7 +167,14 @@ pub fn run(global: &GlobalFlags, args: &AddArgs) -> Result<u8, CliError> {
             Ok(0)
         }
         ProbeOutcome::Failed { code, message } => {
-            fail_probe(&home, &mut lock, &package, &code, &message)?;
+            record_last_failure(
+                &home,
+                &mut lock,
+                &package.manifest.name,
+                &package.version,
+                &code,
+                &message,
+            )?;
             let error = error::activation_failed(
                 &version,
                 &code,
@@ -197,7 +189,14 @@ pub fn run(global: &GlobalFlags, args: &AddArgs) -> Result<u8, CliError> {
                 "the probe entry did not settle within {}",
                 error::format_duration(PROBE_TIMEOUT)
             );
-            fail_probe(&home, &mut lock, &package, error::PROBE_TIMEOUT, &message)?;
+            record_last_failure(
+                &home,
+                &mut lock,
+                &package.manifest.name,
+                &package.version,
+                error::PROBE_TIMEOUT,
+                &message,
+            )?;
             let error = error::probe_timeout(
                 &version,
                 PROBE_TIMEOUT,
@@ -511,64 +510,9 @@ pub(crate) fn confirm(package: &LocalPackage, usage: &str) -> Result<bool, CliEr
     Ok(answer == "y" || answer == "yes")
 }
 
-/// 第 12 步（成功）：写 `active`（如需要）与 `plugins.yaml` 行 `disabled: false`。
-fn activate(
-    home: &Home,
-    lock: &mut Lock,
-    entries: &mut Entries,
-    package: &LocalPackage,
-) -> Result<(), CliError> {
-    let name = &package.manifest.name;
-    let plugin = lock
-        .plugin_mut(name)
-        .ok_or_else(|| error::internal(format!("plugin `{name}` disappeared from cordis.lock")))?;
-    let previous_active = plugin.active.clone();
-    if previous_active.as_deref() != Some(package.version.as_str()) {
-        if let Some(old) = previous_active {
-            plugin.previous = Some(old);
-        }
-        plugin.active = Some(package.version.clone());
-    }
-    // 这次激活成功：同一版本的旧失败记录不再成立（别的版本的失败保留给 `list` 看）。
-    if plugin
-        .last_failure
-        .as_ref()
-        .is_some_and(|failure| failure.version == package.version)
-    {
-        plugin.last_failure = None;
-    }
-    lock.write(&home.lock_file())?;
-
-    let was = entries.disabled(name);
-    let added = entries.ensure_row(name, name, false);
-    if added || was != Some(false) {
-        entries.write(&home.plugins_yaml())?;
-    }
-    Ok(())
-}
-
-/// 第 12 步（探针失败 / 超时）：`last_failure` 入锁（`version` / `code` / `message` / `at`），
-/// 不写 `active`、不写 entry 行。
-fn fail_probe(
-    home: &Home,
-    lock: &mut Lock,
-    package: &LocalPackage,
-    code: &str,
-    message: &str,
-) -> Result<(), CliError> {
-    let name = &package.manifest.name;
-    let plugin = lock
-        .plugin_mut(name)
-        .ok_or_else(|| error::internal(format!("plugin `{name}` disappeared from cordis.lock")))?;
-    plugin.last_failure = Some(LastFailure {
-        version: package.version.clone(),
-        code: code.to_owned(),
-        message: message.to_owned(),
-        at: now_rfc3339(),
-    });
-    lock.write(&home.lock_file())?;
-    Ok(())
-}
+// 第 12 步的正文在 lifecycle：成功 → `activate_version`（`FailureClear::SameVersion`：只清同版本的
+// 失败记录、行写回 `disabled: false`）；失败 / 超时 → `record_last_failure`（`last_failure` 入锁，
+// 不写 `active`、不写 entry 行）。`add` / `enable` / `upgrade` 共用同一份。
 
 /// 成功时的 `--json` `data`（§7.2 的 `add` 行：`name / version / state / source / digest / api /
 /// capabilities[] / entry{id,enabled} / probe`）。
@@ -639,16 +583,4 @@ fn normalize_entry(entry: &str) -> PathBuf {
         }
     }
     normalized
-}
-
-/// 往锁里记一个已装版本（没有这个插件的记录就先建一条）。`add` 与 `upgrade` 共用（提交点 1）。
-pub(crate) fn push_installed(lock: &mut Lock, name: &str, installed: InstalledVersion) {
-    match lock.plugin_mut(name) {
-        Some(plugin) => plugin.installed.push(installed),
-        None => {
-            let mut plugin = LockedPlugin::new(name);
-            plugin.installed.push(installed);
-            lock.plugins.push(plugin);
-        }
-    }
 }

@@ -5,11 +5,11 @@
 //! | 步 | 做什么 | 在这里 |
 //! | --- | --- | --- |
 //! | 1 | 目标插件没装 → `plugin.not_installed`（退出 3）、不改任何东西 | `install` 开头 + 读包之后 |
-//! | 1–10 | 按 §8.1 的 1–10 步装目标版本（**复用 `add` 的读包 / 静态校验 / 确认 / 提交**；旧版本目录一律不动） | `resolve_local_source` + `add::*` |
+//! | 1–10 | 按 §8.1 的 1–10 步装目标版本（**复用 `add` 的读包 / 静态校验 / 确认，提交点 1 用 `lifecycle::commit_version`（与 `add` 同一份）**；旧版本目录一律不动） | `resolve_local_source` + `add::*` + `commit_version` |
 //! | 2 | 旧 `active` 记在内存里（**不先写** `previous`：失败时它要「不动」） | `old_active` |
 //! | 11 | 探针新版本（落盘后的目录；复用 `crate::probe`） | `probe` |
-//! | 12 | 成功 → `active = 新版本`、`previous = 旧 active`、`last_failure` 清掉、entry 行启用；退出 0 | `activate_success` |
-//! | 12 | 失败 → `active` / `previous` 不动、`last_failure = 新版本`（version / code / message / at）、entry 行不动；退出 6，消息含 `cause` | `fail_probe` |
+//! | 12 | 成功 → `active = 新版本`、`previous = 旧 active`、`last_failure` 清掉、entry 行写回 `disabled: false`；退出 0 | `activate_version(…, FailureClear::All)` |
+//! | 12 | 失败 → `active` / `previous` 不动、`last_failure = 新版本`（version / code / message / at）、entry 行不动；退出 6，消息含 `cause` | `record_last_failure` |
 //!
 //! - **同 `name@version` 已装**（§8.1 步 8 的口径）：摘要不同 → `plugin.digest_conflict`（退出 7）；
 //!   摘要相同且目标版本已经是 `active`、entry 行启用 → 幂等（退出 0、不写任何文件、`already installed`）；
@@ -18,6 +18,10 @@
 //! - **确认环节**（§7.2）：静态校验之后、落盘之前；`y/N`、`--yes` 跳过、非 TTY 无 `--yes` → `plugin.usage`
 //!   （退出 2）；幂等命中不确认（没有要落盘的东西）。`--no-probe` 跳过探针（仍做静态校验），输出
 //!   `probe: skipped`。
+//! - **校验顺序与 `add` 对齐**（§8.1 的 1–10 步同一顺序）：读包 + 保留名 → **静态校验（`wasm.*`，退出 4）**
+//!   → 读 `cordis.lock` / `plugins.yaml`（坏了退出 7）→ 同版本已装判断 → 确认 → 提交。唯一的提前量是
+//!   名字形态的「没装就不改任何东西」：它在拿锁 / 读包之前只用 `read_lock` 判一次（坏锁在那里先报 7，
+//!   这是刻意的，见 `install` 里的注释）。
 //! - **版本并存**（§6.6 / §8.2）：`plugins/<name>/` 下多份版本目录；`active` 只有一个；**不自动清理**
 //!   （上一版是回滚凭据），只有 `remove <name>` 才全清。
 //! - 本卡只做**本地来源**的 upgrade（目录 / 单文件）；registry / vendored 来源给 `plugin.usage`（退出 2，
@@ -35,29 +39,27 @@
 //! 回滚不改 `last_failure`（最近的失败记录仍是之前那一版的事实，不因一次成功回滚而抹掉）；不加
 //! `rollback` 子命令（`upgrade --rollback` 够，§7.1 的七条必需子命令不变）。
 
-use std::fs;
-
 use cordis_plugin_store::lock::valid_plugin_name;
-use cordis_plugin_store::{Entries, Home, InstalledVersion, LastFailure, Lock, Source};
+use cordis_plugin_store::{Entries, Home, Lock, Source};
 use serde_json::{json, Value};
 
 use crate::cli::{GlobalFlags, UpgradeArgs};
 use crate::commands::CommandId;
 use crate::error::{self, CliError};
-use crate::lifecycle::add::{
-    confirm, push_installed, read_local_package, static_check, LocalPackage,
-};
+use crate::lifecycle::add::{confirm, read_local_package, static_check, LocalPackage};
 use crate::lifecycle::{
-    acquire_lock, check_reserved_name, ensure_installed, entry_config, now_rfc3339,
-    parse_name_version, read_lock, read_state, resolve_local_source, source_json, source_label,
-    Printer, TmpOp,
+    acquire_lock, activate_version, check_reserved_name, commit_version, ensure_installed,
+    entry_config, parse_name_version, read_lock, read_state, record_last_failure,
+    resolve_local_source, source_json, source_label, FailureClear, Printer, TmpOp,
 };
 use crate::probe::{probe, ProbeOutcome, PROBE_TIMEOUT};
 use crate::resolve::HostSettings;
 
-/// `upgrade` 的正确用法一行（`plugin.usage` 的消息里带它）。
-pub const UPGRADE_USAGE: &str =
-    "rscordis plugin upgrade <name>[@<version>] [--rollback] [--source <ref|path>] [--registry <host>] [--vendor] [--yes] [--no-probe]";
+/// `upgrade` 的正确用法一行：**直接取命令表里的那一行**（§7.1 的命令表只有 `COMMAND_TABLE` 一张，
+/// 不在命令实现里手抄第二份 —— 改用法行只改表）。
+fn upgrade_usage() -> &'static str {
+    crate::commands::entry_of(CommandId::PluginUpgrade).usage
+}
 
 /// 位置参数的形态（§7.1）：`<name>[@<version>]` 或本地路径 / `file:<path>`。
 struct Target {
@@ -103,7 +105,7 @@ fn parse_target(raw: &str, args: &UpgradeArgs) -> Result<Target, CliError> {
     if !name_form {
         if args.rollback {
             return Err(error::usage_error(
-                UPGRADE_USAGE,
+                upgrade_usage(),
                 format!("`--rollback` takes a plugin name, got `{raw}`"),
             ));
         }
@@ -113,11 +115,11 @@ fn parse_target(raw: &str, args: &UpgradeArgs) -> Result<Target, CliError> {
             raw: raw.to_owned(),
         });
     }
-    let (name, version) = parse_name_version(raw, true, UPGRADE_USAGE)?;
+    let (name, version) = parse_name_version(raw, true, upgrade_usage())?;
     if args.rollback {
         if version.is_some() {
             return Err(error::usage_error(
-                UPGRADE_USAGE,
+                upgrade_usage(),
                 format!(
                     "`--rollback` takes a plugin name only, got `{raw}` (rollback always targets the `previous` version)"
                 ),
@@ -125,7 +127,7 @@ fn parse_target(raw: &str, args: &UpgradeArgs) -> Result<Target, CliError> {
         }
         if args.source.is_some() || args.vendor || args.registry.is_some() {
             return Err(error::usage_error(
-                UPGRADE_USAGE,
+                upgrade_usage(),
                 "`--rollback` cannot be combined with `--source` / `--registry` / `--vendor`: it switches to the `previous` version already in the store",
             ));
         }
@@ -147,7 +149,12 @@ fn install(
 ) -> Result<u8, CliError> {
     let settings = HostSettings::load(home)?;
 
-    // 「目标插件没装 → plugin.not_installed（退出 3）、不改任何东西」：名字形态在拿锁 / 建目录之前判。
+    // 「目标插件没装 → plugin.not_installed（退出 3）、不改任何东西」：名字形态在拿锁 / 建目录 / 读包之前
+    // 判（路径形态要到读完清单才知道名字，在下面第 8 步的 read_state 之后判）。
+    //
+    // **顺序说明（评审 minor 8）**：这里先读一次锁只是为了「没装就别开始干活」的门（坏锁在这里先报 7，
+    // 比静态校验早）；它不是第 8 步的 idempotency 读 —— 第 8 步那次 read_state 与 add 一样排在静态校验
+    // 之后（坏锁 / 坏条目在两条命令上都是「静态校验过不了先报 4」，同一份输入同一优先级）。
     if let Some(name) = &target.name {
         let lock = read_lock(home)?;
         ensure_installed(home, &lock, name)?;
@@ -162,7 +169,7 @@ fn install(
         args.source.as_deref(),
         args.vendor,
         args.registry.as_deref(),
-        UPGRADE_USAGE,
+        upgrade_usage(),
     )?;
     let source_path = resolved
         .path
@@ -186,15 +193,19 @@ fn install(
     let version = package.version.clone();
     check_requested(target, &package)?;
 
-    // 装没装：路径形态到这里才知道名字（名字形态上面已经判过）；没装 → 退出 3，清掉暂存、不改三处。
+    // 第 7 步：静态校验（暂存目录）：编译 + api / 事件表 / 接口 / 能力，失败原样透出 wasm.*（退出 4）。
+    // 与 add 同一顺序：静态校验先于读锁 / 条目（同一份坏输入在两条命令上给同一个错误优先级）。
+    static_check(home, &settings, tmp.path())?;
+
+    // 第 8 步：读 cordis.lock + plugins.yaml（坏文件在这里退 7，与 add 的位置一致）。
     let (mut lock, mut entries) = read_state(home)?;
+
+    // 装没装：路径形态到这里才知道名字（名字形态上面已经判过，这里再判一次以防中途被 remove 掉）；
+    // 没装 → 退出 3，清掉暂存、不改三处。
     if lock.plugin(&name).is_none() && !home.plugins_dir().join(&name).exists() {
         tmp.cleanup();
         return Err(error::not_installed(&name));
     }
-
-    // 静态校验（暂存目录）：编译 + api / 事件表 / 接口 / 能力，失败原样透出 wasm.*（退出 4）。
-    static_check(home, &settings, tmp.path())?;
 
     // 第 8 步：同 `name@version` 已装 → 摘要不同 = 冲突（退出 7）；摘要相同 = 用已落盘那份，不重写。
     let existing = lock
@@ -257,7 +268,7 @@ fn install(
 
     // 第 9 步：确认（静态校验之后、落盘之前；`--yes` 跳过）。
     let config = entry_config(&entries, &name);
-    if !args.yes && !confirm(&package, UPGRADE_USAGE)? {
+    if !args.yes && !confirm(&package, upgrade_usage())? {
         tmp.cleanup();
         printer.cancelled(
             json!({ "name": name, "version": version, "cancelled": true }),
@@ -266,40 +277,12 @@ fn install(
         return Ok(1);
     }
 
-    // 第 10 步：提交——只有新版本才 rename 落盘 / 记 installed（提交点 1）；已装那份不重写。
+    // 第 10 步：提交——只有新版本才 rename 落盘 / 记 installed（提交点 1，正文在
+    // lifecycle::commit_version，与 add 共用同一份）；已装那份不重写（清掉暂存、走同一个探针 + 切指针）。
     if existing.is_none() {
-        let target_dir = home.version_dir(&name, &version);
-        if target_dir.exists() {
-            tmp.cleanup();
-            return Err(error::state_conflict(format!(
-                "{} already exists but is not recorded in cordis.lock; run `rscordis plugin list` / doctor or remove that directory first",
-                target_dir.display()
-            )));
-        }
-        if let Some(parent) = target_dir.parent() {
-            fs::create_dir_all(parent).map_err(|error| {
-                error::internal(format!("cannot create {}: {error}", parent.display()))
-            })?;
-        }
-        fs::rename(tmp.path(), &target_dir).map_err(|error| {
-            error::internal(format!(
-                "cannot move {} to {}: {error}",
-                tmp.path().display(),
-                target_dir.display()
-            ))
-        })?;
-        tmp.disarm();
-        let installed = InstalledVersion {
-            version: version.clone(),
-            source: source.clone(),
-            digest: package.digest.clone(),
-            manifest_sha256: package.manifest_sha256.clone(),
-            api: package.manifest.api_range.clone(),
-            capabilities: package.capability_words(),
-            installed_at: now_rfc3339(),
-        };
-        push_installed(&mut lock, &name, installed);
-        lock.write(&home.lock_file())?;
+        commit_version(
+            home, &mut lock, &mut tmp, &name, &version, &source, &package,
+        )?;
     } else {
         tmp.cleanup();
     }
@@ -319,7 +302,7 @@ fn install(
         match probe(home, &target_dir, config.as_ref())? {
             ProbeOutcome::Ok => "ok",
             ProbeOutcome::Failed { code, message } => {
-                fail_probe(home, &mut lock, &name, &version, &code, &message)?;
+                record_last_failure(home, &mut lock, &name, &version, &code, &message)?;
                 let outcome = Outcome {
                     name: &name,
                     version: &version,
@@ -354,7 +337,7 @@ fn install(
                     "the probe entry did not settle within {}",
                     error::format_duration(PROBE_TIMEOUT)
                 );
-                fail_probe(
+                record_last_failure(
                     home,
                     &mut lock,
                     &name,
@@ -393,8 +376,16 @@ fn install(
         }
     };
 
-    // 成功（§8.2 第 4 步）：`active = 新版本`、`previous = 旧 active`、`last_failure` 清掉、entry 行启用。
-    let (active, previous_now) = activate_success(home, &mut lock, &mut entries, &name, &version)?;
+    // 成功（§8.2 第 4 步）：`active = 新版本`、`previous = 旧 active`、`last_failure` 清掉、entry 行写回
+    // disabled: false（激活正文在 lifecycle::activate_version，与 add / enable 共用；这里传 FailureClear::All）。
+    let (active, previous_now) = activate_version(
+        home,
+        &mut lock,
+        &mut entries,
+        &name,
+        &version,
+        FailureClear::All,
+    )?;
     let outcome = Outcome {
         name: &name,
         version: &version,
@@ -434,7 +425,7 @@ fn check_requested(target: &Target, package: &LocalPackage) -> Result<(), CliErr
     if let Some(name) = &target.name {
         if name != &package.manifest.name {
             return Err(error::usage_error(
-                UPGRADE_USAGE,
+                upgrade_usage(),
                 format!(
                     "`upgrade {name}` but the source is plugin `{}` ({}); pass the name from that manifest",
                     package.manifest.name, package.source_text
@@ -445,7 +436,7 @@ fn check_requested(target: &Target, package: &LocalPackage) -> Result<(), CliErr
     if let Some(version) = &target.version {
         if version != &package.version {
             return Err(error::usage_error(
-                UPGRADE_USAGE,
+                upgrade_usage(),
                 format!(
                     "`upgrade ...@{version}` but the source is version `{}` ({}); a local source carries exactly the version in its manifest",
                     package.version, package.source_text
@@ -601,59 +592,9 @@ fn rollback(
     Ok(0)
 }
 
-/// 升级成功（§8.2 第 4 步）：`active = 新版本`、`previous = 旧 active`、`last_failure` 清掉、entry 行
-/// 保持启用（§6.6：探针通过是 `enabled` 的进入条件）。返回新的 `(active, previous)`。
-fn activate_success(
-    home: &Home,
-    lock: &mut Lock,
-    entries: &mut Entries,
-    name: &str,
-    version: &str,
-) -> Result<(Option<String>, Option<String>), CliError> {
-    let plugin = lock
-        .plugin_mut(name)
-        .ok_or_else(|| error::internal(format!("plugin `{name}` disappeared from cordis.lock")))?;
-    let old_active = plugin.active.clone();
-    if old_active.as_deref() != Some(version) {
-        if let Some(old) = old_active {
-            plugin.previous = Some(old);
-        }
-        plugin.active = Some(version.to_owned());
-    }
-    plugin.last_failure = None;
-    let active = plugin.active.clone();
-    let previous = plugin.previous.clone();
-    lock.write(&home.lock_file())?;
-    let was = entries.disabled(name);
-    let added = entries.ensure_row(name, name, false);
-    if added || was != Some(false) {
-        entries.write(&home.plugins_yaml())?;
-    }
-    Ok((active, previous))
-}
-
-/// 探针失败 / 超时：`last_failure` 入锁（`version / code / message / at`），不动 `active` / `previous` /
-/// entry 行（§8.2 第 5 步）。
-fn fail_probe(
-    home: &Home,
-    lock: &mut Lock,
-    name: &str,
-    version: &str,
-    code: &str,
-    message: &str,
-) -> Result<(), CliError> {
-    let plugin = lock
-        .plugin_mut(name)
-        .ok_or_else(|| error::internal(format!("plugin `{name}` disappeared from cordis.lock")))?;
-    plugin.last_failure = Some(LastFailure {
-        version: version.to_owned(),
-        code: code.to_owned(),
-        message: message.to_owned(),
-        at: now_rfc3339(),
-    });
-    lock.write(&home.lock_file())?;
-    Ok(())
-}
+// 第 12 步的正文在 lifecycle：成功 → `activate_version(…, FailureClear::All)`（切指针 + 清
+// `last_failure` + 行写回 `disabled: false`）；失败 / 超时 → `record_last_failure`（`last_failure` 入锁，
+// 不动 `active` / `previous` / entry 行，§8.2 第 5 步）。与 `add` / `enable` 共用同一份，这里不另写。
 
 /// 升级失败时那句后果说明（§7.3：`plugin.activation_failed` 的消息要写清「旧版仍在服务」）。
 fn stay_consequence(name: &str, old_active: Option<&str>) -> String {

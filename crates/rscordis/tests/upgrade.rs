@@ -1050,3 +1050,95 @@ fn upgrade_rejects_mismatched_targets_and_non_local_sources_as_usage_errors() {
 
     assert_eq!(support::snapshot_store(&home), before, "用法错不改任何东西");
 }
+
+/// entry 行 `disabled` 的口径（§6.6：探针通过是 `enabled` 的进入条件）：升级**失败** → 行保持原状态
+/// （停用的还是停用）；升级 / 回滚**成功** → 行写回 `disabled: false`（原本停用的行被重新启用）。
+#[test]
+fn upgrade_keeps_a_disabled_row_on_failure_and_reenables_it_on_success() {
+    let (temp, home) = fresh_home("upgrade-disabled-row");
+    assert_eq!(add_dir(&home, &hello_dir()).code, 0);
+    let disabled = support::run_cli(&home, &["plugin", "disable", "hello"]);
+    assert_eq!(disabled.code, 0, "stderr: {}", disabled.stderr);
+    let entries = Entries::load(&home.plugins_yaml()).expect("plugins.yaml parses");
+    assert_eq!(entries.disabled("hello"), Some(true), "先把行停用");
+
+    // 失败（start 里 trap 的 0.2.0）：退出 6，entry 行保持原状态（仍 disabled）、active 仍是 0.1.0。
+    let trap = trap_variant(&temp.join("hello-0.2.0-trap"));
+    let failed = support::run_cli(
+        &home,
+        &[
+            "plugin",
+            "upgrade",
+            "hello",
+            "--source",
+            trap.to_str().unwrap(),
+            "--yes",
+        ],
+    );
+    assert_eq!(failed.code, 6, "stderr: {}", failed.stderr);
+    let entries = Entries::load(&home.plugins_yaml()).expect("plugins.yaml parses");
+    assert_eq!(entries.disabled("hello"), Some(true), "失败不动 entry 行");
+    let lock = Lock::load(&home.lock_file()).expect("lock parses");
+    let plugin = lock.plugin("hello").expect("lock has hello");
+    assert_eq!(plugin.active.as_deref(), Some("0.1.0"));
+    assert!(plugin.previous.is_none());
+
+    // 成功（正常的 0.3.0）：行写回 disabled: false（原本停用的行被重新启用）、active / previous 切对。
+    let v3 = variant(&hello_dir(), &temp.join("hello-0.3.0"), "0.3.0");
+    let ok = support::run_cli(
+        &home,
+        &[
+            "plugin",
+            "upgrade",
+            "hello",
+            "--source",
+            v3.to_str().unwrap(),
+            "--yes",
+        ],
+    );
+    assert_eq!(ok.code, 0, "stderr: {}", ok.stderr);
+    assert!(
+        ok.stderr.contains("entry:        id=hello enabled=true"),
+        "{}",
+        ok.stderr
+    );
+    let entries = Entries::load(&home.plugins_yaml()).expect("plugins.yaml parses");
+    assert_eq!(
+        entries.disabled("hello"),
+        Some(false),
+        "升级成功 → 行写回 disabled: false"
+    );
+    let lock = Lock::load(&home.lock_file()).expect("lock parses");
+    let plugin = lock.plugin("hello").expect("lock has hello");
+    assert_eq!(plugin.active.as_deref(), Some("0.3.0"));
+    assert_eq!(plugin.previous.as_deref(), Some("0.1.0"));
+    assert!(plugin.last_failure.is_none());
+    let list = support::run_cli(&home, &["--json", "plugin", "list"]);
+    assert_eq!(list.code, 0, "stderr: {}", list.stderr);
+    let value = list.json();
+    let row = &value["data"]["plugins"][0];
+    assert_eq!(row["state"], "enabled");
+    assert_eq!(row["entry"]["enabled"], true);
+
+    // 回滚成功同样把行写回 disabled: false（再停用一次、然后回滚到 0.1.0 → 行被启用）。
+    let disable_again = support::run_cli(&home, &["plugin", "disable", "hello"]);
+    assert_eq!(disable_again.code, 0, "stderr: {}", disable_again.stderr);
+    let entries = Entries::load(&home.plugins_yaml()).expect("plugins.yaml parses");
+    assert_eq!(entries.disabled("hello"), Some(true));
+    let back = support::run_cli(&home, &["plugin", "upgrade", "hello", "--rollback"]);
+    assert_eq!(back.code, 0, "stderr: {}", back.stderr);
+    let entries = Entries::load(&home.plugins_yaml()).expect("plugins.yaml parses");
+    assert_eq!(
+        entries.disabled("hello"),
+        Some(false),
+        "回滚成功 → 行写回 disabled: false"
+    );
+    let lock = Lock::load(&home.lock_file()).expect("lock parses");
+    assert_eq!(
+        lock.plugin("hello")
+            .expect("lock has hello")
+            .active
+            .as_deref(),
+        Some("0.1.0")
+    );
+}
