@@ -208,10 +208,10 @@ fn embed_rejects_non_components_and_already_embedded_components() {
 #[test]
 fn bad_digest_fixture_uses_the_same_rule_and_disagrees_with_its_declared_digest() {
     let dir = fixture_dir("bad-digest");
-    let component = fs::read(dir.join("component.wasm")).expect("fixture component");
+    // 夹具目录只留清单 + 包；组件用 `cordis-wasm` 的 hello 夹具那一份（显式依赖，见 support/mod.rs）。
+    let component = hello_component();
     let manifest = fs::read(dir.join("manifest.yaml")).expect("fixture manifest");
     let packaged = fs::read(dir.join("hello.wasm")).expect("fixture package");
-    assert_eq!(component, hello_component(), "夹具的组件就是 hello 夹具");
 
     let package = Package::read(
         packaged.clone(),

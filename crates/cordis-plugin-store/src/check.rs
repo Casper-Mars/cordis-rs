@@ -13,7 +13,28 @@
 //! | D10 | `plugins/` 下有锁里没有的版本目录 | `plugin.store_orphan` | 警告 |
 //!
 //! **不改任何文件**（`doctor` 全程只读）：本函数只 `read` / `read_dir`，不建目录、不写文件。
+//!
+//! ## 输出顺序（T6 的 `doctor` 把它当输出顺序约定）
+//!
+//! 与 [`check_structure`] 的 push 序一致，**按这条走**：
+//!
+//! 1. 锁级 finding（D1 / D7 的 `plugin.lock_broken`，最多一条）；
+//! 2. 逐插件（按 `name` 升序）× 逐已装版本（按 semver 升序）的版本级 finding：每个版本内按
+//!    目录缺 → 清单缺 → D4 清单摘要 → `entry` 越界 / 组件缺 → D3 载荷摘要 的顺序（同一条能 continue
+//!    就落一条、不重复报）；`plugin.digest_mismatch` 两种来源见下；
+//! 3. 条目级 finding（D8：`entries_broken` / `entry_broken`，按 `plugins.yaml` 行序）；
+//! 4. 孤立目录 finding（D10 `store_orphan`，按插件名 / 版本字典序）。
+//!
+//! ## D3 的两种来源（固定前缀，按码分桶时靠它区分）
+//!
+//! `plugin.digest_mismatch` 有两个来源，`message` 用固定前缀区分（不另造码，见 API-57）：
+//!
+//! - [`DIGEST_MISMATCH_PREFIX`]（`payload digest mismatch:`）：组件合法、实算的载荷摘要与锁里的
+//!   `digest` 真不符；
+//! - [`COMPONENT_INVALID_PREFIX`]（`component invalid:`）：组件字节不合法 / 多段 / 读不出载荷摘要
+//!   （`Package::open` 失败），按「`sha256(载荷) == lock.digest` 不成立」落同一个码。
 
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 use cordis_loader::entry::EntryOptions;
@@ -26,20 +47,36 @@ use crate::error::{
     STORE_ORPHAN,
 };
 use crate::home::Home;
-use crate::lock::Lock;
+use crate::lock::{version_key, Lock};
 use crate::package::{sha256_digest, Package};
 
 /// `cordis.lock` 里的清单文件名（§5.2 / M4 §5.7 同口径）。
 const MANIFEST_FILE: &str = "manifest.yaml";
 
+/// D3 的固定来源前缀（一）：组件合法、实算载荷摘要与锁里的 `digest` 真不符。
+///
+/// `plugin.digest_mismatch` 的 `message` 固定以它开头（插件名 / 版本前缀之后紧接），T6 按码分桶时
+/// 靠它区分「摘要真不符」与「组件不合法」（[`COMPONENT_INVALID_PREFIX`]）。
+pub const DIGEST_MISMATCH_PREFIX: &str = "payload digest mismatch:";
+
+/// D3 的固定来源前缀（二）：组件字节不合法 / 多段 / 算不出载荷摘要（`Package::open` 失败）。
+///
+/// 与 [`DIGEST_MISMATCH_PREFIX`] 共用 `plugin.digest_mismatch` 码（不另造码，API-57 的取舍）。
+pub const COMPONENT_INVALID_PREFIX: &str = "component invalid:";
+
 /// finding 的级别（与 `doctor --json` 的 `severity` 同口径）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+///
+/// **排序口径：最重的是 `Error`** —— 手写 [`Ord`] 让 `Error > Warning > Info`（不是枚举声明序），
+/// 所以 `findings.iter().map(|f| f.severity).max()` 拿到的就是最重的级别：
+/// `== Some(Severity::Error)` 即「有错误级 finding（`doctor` 退出码 8）」，`Warning` 次之，
+/// `Info` 最轻。别用派生序（派生会让 `Error` 变成最小）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Severity {
-    /// 错误：`doctor` 退出码 8。
+    /// 错误：`doctor` 退出码 8（最重）。
     Error,
     /// 警告：只报，不影响退出码。
     Warning,
-    /// 信息项（本卡不产出；留给后续卡）。
+    /// 信息项（本卡不产出；留给后续卡；最轻）。
     Info,
 }
 
@@ -51,6 +88,29 @@ impl Severity {
             Self::Warning => "warning",
             Self::Info => "info",
         }
+    }
+
+    /// 严重度权重（越大越重：`Error` = 2 > `Warning` = 1 > `Info` = 0）。
+    ///
+    /// [`Ord`] 就是按这个权重比的；要「最重」直接 `max()`，要判有没有错误看 `== Error`。
+    pub fn weight(self) -> u8 {
+        match self {
+            Self::Error => 2,
+            Self::Warning => 1,
+            Self::Info => 0,
+        }
+    }
+}
+
+impl Ord for Severity {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.weight().cmp(&other.weight())
+    }
+}
+
+impl PartialOrd for Severity {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
     }
 }
 
@@ -98,7 +158,10 @@ impl Finding {
     }
 }
 
-/// 做一遍结构性检查（D1–D4 / D7 / D8 / D10），返回 finding 列表（顺序稳定：锁 → 条目 → 各版本 → 条目引用 → 孤立目录）。
+/// 做一遍结构性检查（D1–D4 / D7 / D8 / D10），返回 finding 列表。
+///
+/// **顺序稳定**（模块文档的「输出顺序」那四条：锁级 → 逐插件（`name` 升序）× 逐版本（semver 升序，
+/// 与锁写回同一条 `version_key`）的版本级 finding → 条目级 → 孤立目录），T6 的 `doctor` 拿它当输出顺序。
 ///
 /// **只读**：不改任何文件、不建目录。没有 finding = 这一层对得上。
 pub fn check_structure(home: &Home) -> Vec<Finding> {
@@ -125,7 +188,10 @@ pub fn check_structure(home: &Home) -> Vec<Finding> {
         for plugin in plugins {
             let mut installed: Vec<&crate::lock::InstalledVersion> =
                 plugin.installed.iter().collect();
-            installed.sort_by(|left, right| left.version.cmp(&right.version));
+            // 版本排序与锁写回同一条规则（semver 序，`lock::version_key`）：字典序会把 0.10.0 排在 0.9.0 前。
+            installed.sort_by(|left, right| {
+                version_key(&left.version).cmp(&version_key(&right.version))
+            });
             for item in installed {
                 let name = plugin.name.as_str();
                 let version = item.version.as_str();
@@ -224,7 +290,7 @@ pub fn check_structure(home: &Home) -> Vec<Finding> {
                                 Finding::error(
                                     DIGEST_MISMATCH,
                                     format!(
-                                        "plugin `{name}` version `{version}`: payload digest mismatch: expected {}, got {}",
+                                        "plugin `{name}` version `{version}`: {DIGEST_MISMATCH_PREFIX} expected {}, got {}",
                                         item.digest,
                                         package.digest()
                                     ),
@@ -239,7 +305,7 @@ pub fn check_structure(home: &Home) -> Vec<Finding> {
                             Finding::error(
                                 DIGEST_MISMATCH,
                                 format!(
-                                    "plugin `{name}` version `{version}`: payload digest cannot be computed: {}; expected {}",
+                                    "plugin `{name}` version `{version}`: {COMPONENT_INVALID_PREFIX} payload digest cannot be computed: {}; expected {}",
                                     error.message(),
                                     item.digest
                                 ),

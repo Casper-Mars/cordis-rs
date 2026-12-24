@@ -812,12 +812,25 @@ fn is_sha256_digest(text: &str) -> bool {
             .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
 }
 
-/// 插件名规则（与清单 `name` 同口径）：非空、≤ 64 字符、`[A-Za-z0-9._-]`。
+/// 插件名规则（与清单 `name` 同口径）：非空、≤ 64 字符、`[A-Za-z0-9._-]`，且不是 `.` / `..`。
+///
+/// **唯一一份插件名校验**（store 侧导出 [`valid_plugin_name`]，T4 / T6 复用它，别在 `rscordis`
+/// 里再写第三份）：`cordis-wasm` 的清单侧 `validate_name` 是它自己那份（那层在 store 之下，
+/// 不能反向依赖 store）。`.` / `..` 两个全点名额外挡掉：目录布局拿插件名当路径段
+/// （[`crate::Home::version_dir`]），`plugins/./0.1.0` 与 `plugins/../0.1.0` 会逃出 `plugins/`。
 fn validate_plugin_name(path: &str, name: &str) -> Result<(), StoreError> {
     if name.is_empty() {
         return Err(lock_error(
             path,
             "plugin `name` must not be empty (expected 1..=64 chars of [A-Za-z0-9._-])",
+        ));
+    }
+    if name == "." || name == ".." {
+        return Err(lock_error(
+            path,
+            format!(
+                "plugin `name` must not be `{name}` (a plugin name is a directory segment under plugins/)"
+            ),
         ));
     }
     if name.chars().count() > 64 {
@@ -839,6 +852,15 @@ fn validate_plugin_name(path: &str, name: &str) -> Result<(), StoreError> {
         ));
     }
     Ok(())
+}
+
+/// 插件名是否合法（插件名校验的布尔面，规则与同文件的 `validate_plugin_name` 同一条：非空、≤ 64 字符、
+/// `[A-Za-z0-9._-]`、不是 `.` / `..`）。
+///
+/// **这一份规则是唯一的**：T4（`add` 的名字校验）与 T6（`doctor`）调它，不在 `rscordis` 里另写
+/// 第三份；保留名（`plugin.name_reserved`）是另一条规则，由 T4 在 store 模块里按同一处追加。
+pub fn valid_plugin_name(name: &str) -> bool {
+    validate_plugin_name("plugin name", name).is_ok()
 }
 
 /// 取一个必填字符串字段（缺 / 类型不对都归 `plugin.lock_broken`）。
@@ -897,8 +919,11 @@ fn value_kind(value: &ConfigValue) -> &'static str {
     }
 }
 
-/// 版本排序键（先校验过，解析失败按 0.0.0 兜底，不 panic）。
-fn version_key(version: &str) -> Version {
+/// 版本排序键（semver 序；先校验过，解析失败按 0.0.0 兜底，不 panic）。
+///
+/// **唯一一份版本排序规则**：锁写回（`Lock::to_yaml` 的 `installed` 升序）与结构检查的版本遍历
+/// （[`crate::check`]）都用它 —— 别在别处再写一遍字典序。
+pub(crate) fn version_key(version: &str) -> Version {
     Version::parse(version).unwrap_or_else(|_| Version::new(0, 0, 0))
 }
 

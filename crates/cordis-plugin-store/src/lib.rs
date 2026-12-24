@@ -39,13 +39,15 @@ pub mod lock;
 pub mod package;
 pub mod storage;
 
-pub use check::{check_structure, Finding, Severity};
+pub use check::{
+    check_structure, Finding, Severity, COMPONENT_INVALID_PREFIX, DIGEST_MISMATCH_PREFIX,
+};
 pub use entries::{Entries, MANAGED_ENTRIES_FILE};
 pub use error::StoreError;
 pub use home::Home;
 pub use lock::{
-    InstalledVersion, LastFailure, Lock, LockedPlugin, Source, SourceKind, DIGEST_PREFIX,
-    LOCK_VERSION,
+    valid_plugin_name, InstalledVersion, LastFailure, Lock, LockedPlugin, Source, SourceKind,
+    DIGEST_PREFIX, LOCK_VERSION,
 };
 pub use package::{
     embed_manifest, sha256_digest, Package, MAX_COMPONENT_BYTES, MAX_MANIFEST_BYTES, SECTION_NAME,

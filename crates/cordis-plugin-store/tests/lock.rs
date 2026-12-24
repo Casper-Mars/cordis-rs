@@ -3,7 +3,9 @@
 mod support;
 
 use cordis_plugin_store::codes;
-use cordis_plugin_store::{InstalledVersion, LastFailure, Lock, LockedPlugin, Source};
+use cordis_plugin_store::{
+    valid_plugin_name, InstalledVersion, LastFailure, Lock, LockedPlugin, Source,
+};
 use support::TempDir;
 
 const DIGEST_A: &str = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -349,6 +351,44 @@ fn duplicate_names_and_versions_are_broken() {
     let error = lock.to_yaml().expect_err("非法版本要拒");
     assert_eq!(error.code(), codes::LOCK_BROKEN);
     assert!(error.message().contains("semver"));
+}
+
+/// 插件名规则（store 导出 `valid_plugin_name`，唯一一份）：`.` / `..` 两个全点名被挡掉
+/// （插件名是 `plugins/<name>/` 的路径段，`plugins/../0.1.0` 会逃出 `plugins/`），锁侧也拒。
+#[test]
+fn dot_names_are_rejected_by_the_plugin_name_rule() {
+    for name in [".", ".."] {
+        assert!(!valid_plugin_name(name), "`{name}` 不是合法插件名");
+        let mut lock = Lock::empty();
+        let mut plugin = LockedPlugin::new(name);
+        plugin.installed.push(installed("0.1.0", DIGEST_A));
+        lock.plugins.push(plugin);
+        let error = lock.to_yaml().expect_err("全点名的锁条目要拒");
+        assert_eq!(error.code(), codes::LOCK_BROKEN, "name={name}");
+        assert!(
+            error.message().contains("must not be"),
+            "消息要说明全点名被拒：{}",
+            error.message()
+        );
+
+        // 从 YAML 读进来同样拒。
+        let source = format!(
+            "lock_version: 1\nplugins:\n  - name: \"{name}\"\n    installed:\n      - version: 0.1.0\n        source:\n          kind: local\n          path: /tmp/hello\n        digest: \"{DIGEST_A}\"\n        manifest_sha256: \"{DIGEST_B}\"\n        api: \">=0.1.0 <0.2.0\"\n        capabilities: [log]\n        installed_at: \"2026-12-23T12:00:00Z\"\n"
+        );
+        let error = Lock::parse(&source, "/home/cordis.lock").expect_err("全点名解析要拒");
+        assert_eq!(error.code(), codes::LOCK_BROKEN, "name={name}");
+    }
+
+    // 正常名字与带点的普通名字仍合法；空 / 带空格 / 超长 / 含斜杠仍拒。
+    for good in ["hello", "hello.world", "a-b_c", "x"] {
+        assert!(valid_plugin_name(good), "`{good}` 应该合法");
+    }
+    for bad in ["", "bad name", "bad/slash", "../escape", "a\\b"] {
+        assert!(!valid_plugin_name(bad), "`{bad}` 应该被拒");
+    }
+    let long = "a".repeat(65);
+    assert!(!valid_plugin_name(&long));
+    assert!(valid_plugin_name(&"a".repeat(64)));
 }
 
 /// `source`：kind 是闭集，按 kind 恰好带一个定位键；不对的组合都拒；摘要形状也校验。

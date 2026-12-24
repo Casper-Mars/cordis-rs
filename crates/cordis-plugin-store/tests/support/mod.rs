@@ -63,6 +63,11 @@ pub fn workspace_root() -> PathBuf {
 }
 
 /// 已有的 hello 组件夹具（`crates/cordis-wasm/tests/fixtures/hello/hello.wasm`）：一个合法组件（无清单段）。
+///
+/// **对 `cordis-wasm` 夹具的显式依赖**（跨 crate 读它那一份 `tests/fixtures/`）：本 crate 不再拷一份
+/// 同内容的组件二进制 —— `tests/fixtures/bad-digest/` 只留 `manifest.yaml` + `hello.wasm`（包），
+/// 里面的组件就用这里这一份；`cordis-wasm` 换了 hello 夹具时，`bad_digest_fixture_…` 与
+/// `package.rs` 的逐字节断言会立刻红（提醒重造坏包夹具，见夹具 README）。
 pub fn hello_component() -> Vec<u8> {
     fs::read(workspace_root().join("crates/cordis-wasm/tests/fixtures/hello/hello.wasm"))
         .expect("read hello fixture")

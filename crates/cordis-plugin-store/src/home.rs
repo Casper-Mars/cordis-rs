@@ -107,6 +107,9 @@ impl Home {
     }
 
     /// 某个已装版本的目录 `<home>/plugins/<name>/<version>/`。
+    ///
+    /// `name` 必须是 [`crate::valid_plugin_name`] 认可的插件名（`.` / `..` 与非法字符被拒），
+    /// `version` 是锁里校验过的 semver 字符串：两个都当路径段直接拼，调用方别传没校验过的值。
     pub fn version_dir(&self, name: &str, version: &str) -> PathBuf {
         self.plugins_dir().join(name).join(version)
     }

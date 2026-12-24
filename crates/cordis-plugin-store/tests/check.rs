@@ -8,6 +8,7 @@ use std::path::Path;
 use cordis_plugin_store::codes;
 use cordis_plugin_store::{
     check_structure, sha256_digest, Home, InstalledVersion, Lock, LockedPlugin, Severity, Source,
+    COMPONENT_INVALID_PREFIX, DIGEST_MISMATCH_PREFIX,
 };
 use support::{append_raw_section, hello_component, manifest_text, TempDir};
 
@@ -481,6 +482,117 @@ fn check_structure_never_modifies_any_file() {
     assert!(!findings.is_empty(), "要真的查出 finding");
     let after = snapshot(home.root());
     assert_eq!(before, after, "check_structure 必须只读");
+}
+
+/// 版本遍历的排序是 semver 序（与锁写回同一条 `version_key`）：`0.9.0` 在 `0.10.0` 前，不是字典序。
+#[test]
+fn installed_versions_are_checked_in_semver_order() {
+    let temp = TempDir::new("semver-order");
+    let home = Home::resolve(Some(temp.path()), None, None, Path::new("/work")).expect("home");
+    home.ensure_dirs().expect("ensure dirs");
+    for version in ["0.10.0", "0.9.0"] {
+        let manifest = manifest_text("hello", version, "hello.wasm");
+        let dir = home.version_dir("hello", version);
+        fs::create_dir_all(&dir).expect("version dir");
+        fs::write(dir.join("manifest.yaml"), &manifest).expect("write manifest");
+        fs::write(dir.join("hello.wasm"), hello_component()).expect("write component");
+    }
+    // 锁里两个版本都记一个错的载荷摘要：每个版本各落一条 digest_mismatch，顺序看 semver 序。
+    let mut lock = Lock::empty();
+    let mut plugin = LockedPlugin::new("hello");
+    plugin.active = Some("0.10.0".to_owned());
+    for version in ["0.10.0", "0.9.0"] {
+        let manifest = manifest_text("hello", version, "hello.wasm");
+        plugin.installed.push(InstalledVersion {
+            version: version.to_owned(),
+            source: Source::local("/tmp/hello"),
+            digest: sha256_digest(b"not the payload"),
+            manifest_sha256: sha256_digest(manifest.as_bytes()),
+            api: ">=0.1.0 <0.2.0".to_owned(),
+            capabilities: vec!["log".to_owned()],
+            installed_at: "2026-12-23T12:00:00Z".to_owned(),
+        });
+    }
+    lock.plugins.push(plugin);
+    lock.write(&home.lock_file()).expect("write lock");
+
+    let findings = check_structure(&home);
+    let versions: Vec<&str> = findings
+        .iter()
+        .filter(|finding| finding.code == codes::DIGEST_MISMATCH)
+        .map(|finding| finding.version.as_deref().unwrap_or_default())
+        .collect();
+    assert_eq!(
+        versions,
+        vec!["0.9.0", "0.10.0"],
+        "版本遍历按 semver 序（0.9.0 < 0.10.0）"
+    );
+}
+
+/// D3 的两种来源用固定消息前缀区分（同码 `plugin.digest_mismatch`，按码分桶时能分得开）。
+#[test]
+fn digest_mismatch_messages_carry_the_fixed_source_prefix() {
+    // 来源一：组件合法、实算摘要与锁不符。
+    let (_temp, home) = setup("prefix-mismatch");
+    let manifest = manifest_text("hello", "0.1.0", "hello.wasm");
+    let wrong = sha256_digest(b"not the payload");
+    build_lock(
+        &home,
+        &wrong,
+        &sha256_digest(manifest.as_bytes()),
+        Some("0.1.0"),
+    );
+    let findings = check_structure(&home);
+    let finding = findings
+        .iter()
+        .find(|finding| finding.code == codes::DIGEST_MISMATCH)
+        .expect("digest_mismatch finding");
+    assert!(
+        finding.message.contains(&format!(
+            ": {DIGEST_MISMATCH_PREFIX} expected {wrong}, got "
+        )),
+        "来源一要用固定前缀：{}",
+        finding.message
+    );
+    assert!(!finding.message.contains(COMPONENT_INVALID_PREFIX));
+
+    // 来源二：组件字节不合法（算不出载荷摘要）。
+    let (_temp, home) = setup("prefix-invalid");
+    fs::write(
+        home.version_dir("hello", "0.1.0").join("hello.wasm"),
+        b"not wasm",
+    )
+    .expect("write garbage component");
+    let findings = check_structure(&home);
+    let finding = findings
+        .iter()
+        .find(|finding| finding.code == codes::DIGEST_MISMATCH)
+        .expect("digest_mismatch finding for an invalid component");
+    assert!(
+        finding.message.contains(&format!(
+            ": {COMPONENT_INVALID_PREFIX} payload digest cannot be computed:"
+        )),
+        "来源二要用固定前缀：{}",
+        finding.message
+    );
+    assert!(!finding.message.contains(DIGEST_MISMATCH_PREFIX));
+}
+
+/// `Severity` 的排序口径：`Error` 最重（`max()` 拿到的就是最重的级别）。
+#[test]
+fn severity_orders_error_as_the_heaviest() {
+    assert!(Severity::Error > Severity::Warning);
+    assert!(Severity::Warning > Severity::Info);
+    assert_eq!(Severity::Info.weight(), 0);
+    assert_eq!(Severity::Error.weight(), 2);
+    let most_severe = [Severity::Info, Severity::Error, Severity::Warning]
+        .into_iter()
+        .max();
+    assert_eq!(
+        most_severe,
+        Some(Severity::Error),
+        "max() 必须拿到最重的 Error"
+    );
 }
 
 /// 目录树快照：相对路径 → 文件内容（目录记 `None`），按路径排序。
