@@ -6,6 +6,9 @@
 #                     timeout-orphan | zero-files | two-files
 #   FAKE_WKG_VERSION  `wkg --version` 打印的版本（缺省 1.2.3）
 #   FAKE_WKG_LINES    pull-fail / push-fail 往 stderr 写几行（缺省 5：够断言「只带前 3 行」）
+#   FAKE_WKG_SOURCE   设了就让 pull 把这一个文件拷到 -o 路径（缺省只写一段假字节；T7 用它模拟
+#                     「拉回一份合法的组件」，T10 也能复用）
+#   FAKE_WKG_TRACE    设了就把每次调用的 argv 追加进这个文件（用来断言 --offline 没调 wkg）
 #
 # 只认真工具的三条 argv（argv 形态见 M5 方案 §7.4）：
 #   wkg --version
@@ -15,6 +18,10 @@ mode="${FAKE_WKG_MODE:-ok}"
 version="${FAKE_WKG_VERSION:-1.2.3}"
 lines="${FAKE_WKG_LINES:-5}"
 digest="sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+if [ -n "${FAKE_WKG_TRACE:-}" ]; then
+  printf '%s\n' "$*" >> "$FAKE_WKG_TRACE"
+fi
 
 fail_lines() {
   i=1
@@ -69,7 +76,11 @@ if [ "$1" = "oci" ] && [ "$2" = "pull" ]; then
       ;;
     *)
       if [ -n "$out" ]; then
-        printf 'fake-component-bytes' > "$out"
+        if [ -n "${FAKE_WKG_SOURCE:-}" ]; then
+          cp "$FAKE_WKG_SOURCE" "$out"
+        else
+          printf 'fake-component-bytes' > "$out"
+        fi
       fi
       echo "pulled $ref"
       exit 0

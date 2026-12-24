@@ -17,8 +17,9 @@
 //! - 数据层（锁 / 条目 / 包段 / 摘要 / home 布局）只有一份实现，在 `cordis-plugin-store`；本模块只消费，
 //!   新增的读写（`Entries::ensure_row` / `Entries::remove_row`）也回在 store 的模块里，不在这里另开一份。
 //! - 探针在 `crate::probe`（§5.6），复用宿主接线 `crate::host` 的同一份契约 / 限额 / `WasmResolver`。
-//! - 本卡**不做** registry / vendored 来源（T7 / T9）、升级 / 回滚（T5）、doctor（T6）、索引（T8）、
-//!   pack / publish（T10）；不出网。
+//! - 本模块**不做** vendored 来源（T9）、升级 / 回滚（T5）、doctor（T6）、索引抓取（T8）、
+//!   pack / publish（T10）；registry 来源的 `add` 经 `wkg oci pull`（T7，[crate::tools]），本模块不实现
+//!   网络协议、不读凭据。
 
 pub mod add;
 pub mod disable;

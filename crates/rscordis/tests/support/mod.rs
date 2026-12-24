@@ -297,14 +297,32 @@ impl CliRun {
 }
 
 /// 以 `--home <home>` 跑一次 `rscordis`（stdin = null，非 TTY；不读环境变量里的 home）。
+///
+/// 子进程里先去掉继承来的 `CORDIS_WKG`（测试不依赖跑测试的 shell 环境），需要时用
+/// [`run_cli_env`] 显式给。
 pub fn run_cli(home: &Home, args: &[&str]) -> CliRun {
-    let output = Command::new(env!("CARGO_BIN_EXE_rscordis"))
+    run_cli_env(home, args, &[] as &[(&str, &str)])
+}
+
+/// 同 [`run_cli`]，再给子进程加几组环境变量（如 `CORDIS_WKG` / `FAKE_WKG_SOURCE` / `PATH`）。
+///
+/// `envs` 两种写法都收：字面量数组 `[(&str, &str); N]` 与 `Vec<(String, String)>`。
+pub fn run_cli_env<K: AsRef<str>, V: AsRef<str>>(
+    home: &Home,
+    args: &[&str],
+    envs: &[(K, V)],
+) -> CliRun {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_rscordis"));
+    command
         .arg("--home")
         .arg(home.root())
         .args(args)
         .stdin(Stdio::null())
-        .output()
-        .expect("spawn rscordis");
+        .env_remove("CORDIS_WKG");
+    for (key, value) in envs {
+        command.env(key.as_ref(), value.as_ref());
+    }
+    let output = command.output().expect("spawn rscordis");
     CliRun {
         code: output.status.code().unwrap_or(-1),
         stdout: String::from_utf8_lossy(&output.stdout).into_owned(),

@@ -223,11 +223,13 @@ pub fn source_unresolved(name: &str, version: &str) -> CliError {
 }
 
 /// `plugin.source_unreachable`（退出 5）：`--offline` 下需要网络时的形态（§5.7）。
+///
+/// 消息带「已开启 `--offline`」提示与离线入口（本地文件 / vendored），并点明那条来源的 ref。
 pub fn source_blocked_by_offline(reference: &str) -> CliError {
     CliError::new(
         SOURCE_UNREACHABLE,
         format!(
-            "source `{reference}` needs the network but `--offline` is on; \
+            "source `{reference}` needs the network but `--offline` is on (已开启 --offline); \
              offline options: a local file (`--source <path>` or a path spec) or a vendored component (`--vendor`)"
         ),
     )
