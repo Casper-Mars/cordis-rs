@@ -12,19 +12,27 @@
 //!   （`id` 必填、唯一、可作缓存文件名；`url` 必填）；
 //! - **缓存读取** [`cached_index_path`] / [`load_cached_index`]：`<home>/cache/indexes/<id>.json`。
 //!
-//! 不做：抓取（T8）、写 `index-sources.yaml` 与缓存（T8 的 `index add/remove` 走 [`crate::write_atomic`]）、
+//! - **写入**（T8）：[`render_index_sources`] / [`write_index_sources`]（走 loader 的同一个 YAML
+//!   emitter）、[`write_cached_index`]（`index add` 与抓取成功时的缓存落盘）、[`cached_index_age_seconds`]
+//!   （`cache.age_seconds` / 陈旧判定）；
+//!
+//! 不做：**抓取**（网络动作归 `rscordis` 的 `index_fetch`；本 crate 不引 HTTP 客户端、不碰任何网络模块）、
 //! **选 CLI 码**（`plugin.index_invalid` / `plugin.index_unreachable` 的定码与上报归 CLI 层 T8；这里只给
 //! 具体原因）。索引**不参与安全判定**（§5.7）：`source` 只用来定位，`digest` 只做预检，权威是包内清单。
 
 use std::fmt;
 use std::path::PathBuf;
+use std::time::SystemTime;
 
-use cordis_loader::value::ConfigValue;
+use cordis_loader::emit::{stringify, AliasPolicy, StringifyOptions};
+use cordis_loader::value::{ConfigObject, ConfigValue};
 use cordis_loader::yaml::parse_entry_yaml;
 use semver::Version;
 
+use crate::error::{StoreError, INTERNAL};
 use crate::home::Home;
 use crate::lock::valid_plugin_name;
+use crate::storage::write_atomic;
 
 /// 支持的索引格式版本（§6.4：`index_version: 1`）。
 pub const INDEX_VERSION: i64 = 1;
@@ -32,6 +40,8 @@ pub const INDEX_VERSION: i64 = 1;
 pub const MAX_INDEX_BYTES: usize = 8 * 1024 * 1024;
 /// 单份索引的插件条目数上限（§6.4：10 000）。
 pub const MAX_INDEX_PLUGINS: usize = 10_000;
+/// 索引缓存超过这个秒数算陈旧（§6.4 / §8.6 D12：7 天）。
+pub const CACHE_STALE_AFTER_SECONDS: u64 = 7 * 24 * 60 * 60;
 
 /// 索引里的一个版本条目（§6.4：`version` semver 唯一 + `source` OCI ref 或 `file:` 路径；其余可选）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -593,6 +603,83 @@ pub fn load_cached_index(home: &Home, id: &str) -> Result<Option<ParsedIndex>, I
             format!("cannot read cached index: {error}"),
         )),
     }
+}
+
+/// 把索引源清单序列化成 `index-sources.yaml` 的文本（走 loader 的同一个 YAML emitter，不另开一份）。
+///
+/// 形状见 §6.4：顶层 `sources[]`，每条 `id` / `url` / `added_at`（`None` 不写这个键）；空表写
+/// `sources: []`。写出去的东西能被 [`parse_index_sources`] 原样读回来（同一份 schema）。
+pub fn render_index_sources(sources: &[IndexSource]) -> String {
+    let items = sources
+        .iter()
+        .map(|source| {
+            let mut entry = ConfigObject::new();
+            entry.insert("id", ConfigValue::str(source.id.as_str()));
+            entry.insert("url", ConfigValue::str(source.url.as_str()));
+            if let Some(added_at) = &source.added_at {
+                entry.insert("added_at", ConfigValue::str(added_at.as_str()));
+            }
+            ConfigValue::object(entry)
+        })
+        .collect();
+    let mut root = ConfigObject::new();
+    root.insert("sources", ConfigValue::array(items));
+    stringify(
+        &ConfigValue::object(root),
+        &StringifyOptions::default(),
+        AliasPolicy::Expand,
+    )
+}
+
+/// 原子写 `<home>/index-sources.yaml`（`index add` / `index remove` 的落盘；同目录临时文件 + fsync +
+/// rename，走 [`write_atomic`]）。写失败是 `plugin.internal`（带路径 + io 原因），不是索引数据坏了。
+pub fn write_index_sources(home: &Home, sources: &[IndexSource]) -> Result<(), StoreError> {
+    let path = home.index_sources_yaml();
+    write_atomic(&path, render_index_sources(sources).as_bytes())
+}
+
+/// 原子写某个索引源的缓存 `<home>/cache/indexes/<id>.json`（抓取成功 / `index add` 顺手填缓存）。
+///
+/// `id` 必须是 [`valid_source_id`] 认可的值（缓存文件名的一个路径段；不合法 → `plugin.internal`，
+/// 不写文件）。
+pub fn write_cached_index(home: &Home, id: &str, contents: &str) -> Result<(), StoreError> {
+    if !valid_source_id(id) {
+        return Err(StoreError::new(
+            INTERNAL,
+            format!("refusing to write a cache file for invalid index source id `{id}`"),
+        ));
+    }
+    let path = cached_index_path(home, id);
+    write_atomic(&path, contents.as_bytes())
+}
+
+/// 某个索引源缓存文件的年龄（秒，按文件 mtime 算）：**缺文件 = `Ok(None)`**（这个源还没缓存）；
+/// 读不了元数据 / mtime → `Err(IndexError)`（带路径与原因）。
+///
+/// mtime 在未来（时钟回拨）按 0 秒算。陈旧判定用 [`CACHE_STALE_AFTER_SECONDS`]（这里是纯数据面，
+/// 不替 CLI 判「要不要报 stale」）。
+pub fn cached_index_age_seconds(home: &Home, id: &str) -> Result<Option<u64>, IndexError> {
+    let path = cached_index_path(home, id);
+    let label = path.display().to_string();
+    let metadata = match std::fs::metadata(&path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(IndexError::new(
+                &label,
+                format!("cannot stat cached index: {error}"),
+            ))
+        }
+    };
+    let modified = metadata.modified().map_err(|error| {
+        IndexError::new(&label, format!("cannot read cached index mtime: {error}"))
+    })?;
+    let now = SystemTime::now();
+    let age = now
+        .duration_since(modified)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0);
+    Ok(Some(age))
 }
 
 /// 索引源 id 的合法字符（缓存文件名的一个路径段）：`[A-Za-z0-9._-]`、非空、不是 `.` / `..`。

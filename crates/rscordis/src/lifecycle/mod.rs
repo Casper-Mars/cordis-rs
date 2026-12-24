@@ -47,7 +47,7 @@ use serde_json::{json, Value};
 
 use crate::cli::GlobalFlags;
 use crate::error::{self, CliError};
-use crate::index::LocalIndex;
+use crate::index::{IndexLookup, IndexOptions, LocalIndex};
 use crate::resolve::{
     resolve_source, HostSettings, ResolveContext, ResolveRequest, ResolvedSource,
 };
@@ -312,6 +312,13 @@ pub(crate) fn check_reserved_name(name: &str) -> Result<(), CliError> {
 ///
 /// `--offline` 下需要网络的 registry 行已在 [`resolve_source`] 里给 `plugin.source_unreachable`（退出 5）。
 /// `usage` 是调用方那条命令的用法行（消息里带它）。
+///
+/// **索引（T8）**：只有「`<name>[@<version>]`」形态才用得到索引（§7.1 的 6 / 8 两行）——本地路径 /
+/// `file:` / `--vendor` / `--source` / OCI ref 形态都不读 `index-sources.yaml` 与缓存，所以坏缓存 / 坏
+/// 配置**不挡住本地来源**。索引形态下走 [`crate::index::load_indexes`]：没 `--offline` 时先抓（超时 10 s、
+/// 重试 1 次，抓成功写缓存），抓失败退缓存标 `stale`；坏 `index-sources.yaml` / 坏缓存 / 抓到的坏内容 →
+/// `plugin.index_invalid`（退出 5，不再静默当空索引）；**索引里没命中且有源没读到** → `plugin.index_unreachable`
+/// 而不是「来源未解析」（§7.3）。返回索引容错 warning（`add` 照打；不影响退出码）。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn resolve_plugin_source(
     global: &GlobalFlags,
@@ -323,12 +330,10 @@ pub(crate) fn resolve_plugin_source(
     registry: Option<&str>,
     usage: &str,
     allow_registry: bool,
-) -> Result<ResolvedSource, CliError> {
+) -> Result<(ResolvedSource, Vec<String>), CliError> {
     let cwd = std::env::current_dir().map_err(|error| {
         error::internal(format!("cannot determine the current directory: {error}"))
     })?;
-    // 索引读取（T8 的入口）只用于解析顺序的 6 / 8 两行；坏缓存不挡住本地来源。
-    let index = LocalIndex::load(home).unwrap_or_else(|_| LocalIndex::empty());
     let request = ResolveRequest {
         spec,
         source,
@@ -336,27 +341,103 @@ pub(crate) fn resolve_plugin_source(
         registry,
         offline: global.offline,
     };
+    // 索引只在「合法的 <name>[@<version>]」形态下才读（本地路径 / `file:` / `--vendor` / `--source` /
+    // OCI ref 形态不碰索引文件；连 <spec> 都不合法的直接让 resolve 报 plugin.usage，不为坏参数去抓索引）。
+    let needs_index = needs_index_for_spec(&request, &cwd);
+    let empty = LocalIndex::empty();
+    let snapshot = if needs_index {
+        Some(crate::index::load_indexes(
+            home,
+            IndexOptions {
+                offline: global.offline,
+                insecure_http: global.insecure_http,
+            },
+        )?)
+    } else {
+        None
+    };
+    let index_warnings = snapshot
+        .as_ref()
+        .map(|snapshot| snapshot.warnings().to_vec())
+        .unwrap_or_default();
+    let index: &dyn IndexLookup = match &snapshot {
+        Some(snapshot) => snapshot,
+        None => &empty,
+    };
     let context = ResolveContext {
         home,
         cwd: &cwd,
-        index: &index,
+        index,
         host: settings,
     };
-    let resolved = resolve_source(&request, &context)?;
-    match resolved.kind {
-        SourceKind::Local => Ok(resolved),
-        SourceKind::Registry if allow_registry => Ok(resolved),
-        SourceKind::Registry => Err(error::usage_error(
-            usage,
-            "source kind `registry` is not available for this command yet (use a local path, or `add` with `--registry` / `--source <ref>`)",
-        )),
-        SourceKind::Vendor => Err(error::usage_error(
-            usage,
-            format!(
-                "source kind `{}` is not available in this build yet (vendored sources land in T9; use a local path or `add` with `--registry` / `--source <ref>`)",
-                resolved.kind.as_str()
-            ),
-        )),
+    let resolved = match resolve_source(&request, &context) {
+        Ok(resolved) => resolved,
+        Err(error) => {
+            // 依赖索引的路径：索引里没命中、而且这次有源没读到（抓取失败无缓存 / --offline 无缓存）
+            // → 报 plugin.index_unreachable（带 url + 原因 + 仍可用的源），不报「来源未解析」。
+            if let Some(snapshot) = &snapshot {
+                if matches!(
+                    error.code(),
+                    error::SOURCE_UNRESOLVED | error::VERSION_REQUIRED
+                ) && !snapshot.unavailable().is_empty()
+                {
+                    return Err(snapshot.unreachable_error());
+                }
+            }
+            return Err(error);
+        }
+    };
+    let resolved = match resolved.kind {
+        SourceKind::Local => resolved,
+        SourceKind::Registry if allow_registry => resolved,
+        SourceKind::Registry => {
+            return Err(error::usage_error(
+                usage,
+                "source kind `registry` is not available for this command yet (use a local path, or `add` with `--registry` / `--source <ref>`)",
+            ))
+        }
+        SourceKind::Vendor => {
+            return Err(error::usage_error(
+                usage,
+                format!(
+                    "source kind `{}` is not available in this build yet (vendored sources land in T9; use a local path or `add` with `--registry` / `--source <ref>`)",
+                    resolved.kind.as_str()
+                ),
+            ))
+        }
+    };
+    Ok((resolved, index_warnings))
+}
+
+/// 这次解析要不要读索引：`<spec>` 是一个**合法的 `<name>[@<version>]`**，且不落在本地路径 / `file:` /
+/// `--vendor` / `--source` / OCI ref 这几类不依赖索引的形态上（与 [`crate::resolve`] 的判据同一份）。
+fn needs_index_for_spec(request: &ResolveRequest<'_>, cwd: &std::path::Path) -> bool {
+    if request.source.is_some()
+        || request.vendor
+        || request.spec.starts_with("file:")
+        || crate::resolve::looks_like_oci_ref(request.spec)
+        || local_spec_exists(request.spec, cwd)
+    {
+        return false;
+    }
+    match request.spec.rsplit_once('@') {
+        Some((name, version)) => {
+            !name.is_empty()
+                && !version.is_empty()
+                && valid_plugin_name(name)
+                && Version::parse(version).is_ok()
+        }
+        None => valid_plugin_name(request.spec),
+    }
+}
+
+/// `<spec>` 是不是「按当前目录解析后存在」的本地路径（与 [`crate::resolve`] 第 1 行的判据同一份）。
+fn local_spec_exists(spec: &str, cwd: &std::path::Path) -> bool {
+    let path = std::path::Path::new(spec);
+    if path.is_absolute() {
+        path.exists()
+    } else {
+        cwd.join(path).exists()
     }
 }
 

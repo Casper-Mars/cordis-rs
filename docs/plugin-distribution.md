@@ -252,7 +252,7 @@ plugins:
 
 ### 5.3 CLI 命令面（`rscordis`）
 
-全局开关（写在 `plugin` 之前或任意位置都认）：`--home <dir>`、`--json`、`--offline`、`--verbose`、`--version`。
+全局开关（写在 `plugin` 之前或任意位置都认）：`--home <dir>`、`--json`、`--offline`、`--verbose`、`--version`、`--insecure-http`（T8：放行 `http://` 索引源，内网用，见 5.9）。
 
 | 命令 | 现行口径（M5 / T4 本地来源） |
 | --- | --- |
@@ -262,7 +262,7 @@ plugins:
 | `rscordis plugin enable <name>` | 插件已装；**先探针**（没有 `--no-probe`），通过 → 写 `active`（需要时；没有 `active` 取 `installed` 里最新）与行 `disabled: false`；失败 → 退出 6、`last_failure` 入锁、行保持停用 |
 | `rscordis plugin disable <name>` | 把行 `disabled` 置 `true`（没有行补一行）；不改锁、不动 `active`；已停用再调退出 0 |
 
-命令名 `rscordis` 是负责人 2026-12-23 定的；命令面以 M5 技术方案 §7.1 / §7.2 为准（doctor / 索引 / 发布侧归 M5 后续卡）。
+命令名 `rscordis` 是负责人 2026-12-23 定的；命令面以 M5 技术方案 §7.1 / §7.2 为准（doctor / 发布侧归 M5 后续卡；索引与检索见 5.9）。
 
 **确认环节**（`add`；验收 3）：在静态校验通过之后、落盘之前，向 **stderr** 打印下面这段并读一行 stdin：
 
@@ -447,7 +447,7 @@ upgrade（目录 / 单个 `.wasm`）；解析落到 registry / vendored 来源�
 | 10 | `<name>@<ver>` 但没索引也没 `--registry` / `--source` | — | `plugin.source_unresolved`（退出 2，三条来源入口各一行） |
 
 - **ref 拼法**：`host.yaml` 的 `registry.ref_template`（缺省 `{registry}/{name}:{version}`），三个占位符 `{registry}` / `{name}` / `{version}`；`--registry <host>` 覆盖 `registry.default`。`host.yaml` 的 `registry` 段解析不了 / 类型不对 → `plugin.usage`（退出 2）。
-- **索引**：`add` 只读本地已有的 `index-sources.yaml` + `<home>/cache/indexes/<id>.json`（数据面在 `cordis-plugin-store::index`，T2 收口；`rscordis` 不另开一份）。抓索引与 `plugin.index_invalid` / `plugin.index_unreachable` 的定码归 T8，本卡不新增码。坏缓存 / 坏 `index-sources.yaml` 会被当作空索引：依赖索引解析的 `add name@ver` 表现为 `plugin.source_unresolved`（退出 2），真实原因不展示——T8 接上 `plugin.index_invalid` / `index_unreachable` 后改报码；缺缓存不挡住安装。
+- **索引**（T8 收口，详见 5.9）：`add` 的 6 / 8 两行经同一条索引读取管线（`rscordis` 的 `load_indexes`；数据面在 `cordis-plugin-store::index`，不另开一份）—— 没 `--offline` 时先抓（https / file / 本地路径，超时 10 s、重试 1 次，抓成功写缓存），抓失败退缓存标 `stale`（超过 7 天报 warning）；**坏 `index-sources.yaml` / 坏缓存 / 抓到的整份内容不合法 → `plugin.index_invalid`（退出 5）**，索引里没命中**且有源没读到** → `plugin.index_unreachable`（退出 5，带 url + 原因 + 仍可用的源），不再静默当空索引、也不再一律报 `plugin.source_unresolved`。索引条目的 `digest` **只做预检**：拉回包后与包内清单不一致 → `plugin.digest_mismatch`（退出 4，消息写明「索引声明 X，包内清单 Y」），权威是包内清单。**缺缓存不挡住安装**，坏索引也不挡住本地来源（本地路径 / `file:` / `--source` / `--vendor` / OCI ref 形态不读索引）。
 
 **拉包与校验（§8.1 步 3 / 4 / 5 的 registry 分支）**：
 
@@ -470,7 +470,82 @@ upgrade（目录 / 单个 `.wasm`）；解析落到 registry / vendored 来源�
 
 **私有 registry 与凭据**：`--registry <host>`、`--source <ref>` 或 `host.yaml` 的默认 registry 都可以指向私有 registry；凭据由 `wkg` 自己读它的配置（`wkg config` / docker config），**`rscordis` 不读、不存、不打印**任何凭据。锁里记 `source.kind: registry` + `source.ref: <ref>`（原样，`--registry` 走 `ref_template` 拼出来的 ref 也原样记），供验收 15 / `doctor` / `list` 用。
 
-**不在本节**：vendored 来源与 `vendor.lock` 归 T9；真实 `wkg` / GHCR 端到端归 T10；索引抓取归 T8。
+**不在本节**：vendored 来源与 `vendor.lock` 归 T9；真实 `wkg` / GHCR 端到端归 T10；索引抓取与 `search` / `info` / `index` 见 5.9。
+
+### 5.9 索引与检索（`search` / `info` / `index add|remove|list`；M5：T8）
+
+索引是**静态 JSON v1**（M5 方案 §6.4），是第三方内容：只做格式校验，**任何字段都不参与安全判定**（5.7）。读取入口只有命令面（没有 Web 外壳）。
+
+**`index.json` v1**（§6.4）：
+
+```json
+{
+  "index_version": 1,
+  "name": "casper-mars",
+  "plugins": [
+    {
+      "name": "helloworld",
+      "description": "示例插件：启动时打一行 helloworld",
+      "versions": [
+        {
+          "version": "0.1.0",
+          "source": "ghcr.io/casper-mars/helloworld:0.1.0",
+          "digest": "sha256:<64 hex>",
+          "api": ">=0.1.0 <0.2.0",
+          "capabilities": ["log", "effect"],
+          "published_at": "2026-12-23T00:00:00Z"
+        }
+      ]
+    }
+  ]
+}
+```
+
+- **必填**：`index_version`（`1`）、`plugins[].name`（合法插件名）、`versions[].version`（semver、同插件内唯一）、`versions[].source`（OCI ref 或 `file:` 路径）；其余可选。
+- **容错**（数据面只有一份实现，在 `cordis-plugin-store::index`：`parse_index` / `parse_index_sources` / `load_cached_index` / `render_index_sources` / `write_index_sources` / `write_cached_index` / `cached_index_age_seconds`；`rscordis` 只消费）：未知字段忽略并记 warning（向前兼容）；单条插件或版本不合法 → 跳过该条并记 warning（不整份失败）；同插件里重复的版本只留第一条。
+- **整份拒**（`plugin.index_invalid`，退出 5）：整份解析不了 / 顶层不是对象 / 缺 `index_version` 或 `plugins` / `index_version` 不支持 / 大小超过 **8 MiB** / 插件条目超过 **10 000**。消息带文件（或索引 url）+ 原因。
+- **`digest` 的含义**：与清单同口径（载荷摘要，5.6）；**只做预检**，权威是包内清单。
+
+**`index-sources.yaml`**（§6.4）：
+
+```yaml
+sources:
+  - id: casper-mars
+    url: https://example.com/cordis/index.json
+    added_at: 2026-12-23T00:00:00Z
+```
+
+- **`id`**：`--name <id>` 或从 URL 派生（host + 路径 slug：小写、末段去扩展名、截到 64，例 `https://example.com/cordis/index.json` → `example.com-cordis-index`、`file:///tmp/x/index.json` → `tmp-x-index`）；必须表内唯一、只含 `[A-Za-z0-9._-]`（缓存文件名的路径段）。
+- **缓存**：`<home>/cache/indexes/<id>.json`（抓到的原文；`index add` 写、每次抓取成功也刷新）。
+- **读写只有一份实现**在 `cordis-plugin-store::index`：落盘走 store 的原子写（临时文件 + fsync + rename）；写出的 YAML 走 loader 的同一个 emitter，能原样读回（空表写 `sources: []`）。
+- 坏 `index-sources.yaml` / 坏缓存 → `plugin.index_invalid`（退出 5，带路径 + 原因），**不再静默当空索引**。
+
+**抓取**（`rscordis` 的 `index_fetch`；`ureq` + rustls 只进 `rscordis`，依赖门见 §9.2 第 4 条）：支持 `https://`、`file://` 与本地路径；**`http://` 默认拒绝**，要全局开关 `--insecure-http`（内网用）——拒绝发生在发请求之前。单次抓取超时 **10 s**、失败**重试 1 次**（最多抓两次；只有传输失败才重试，超 8 MiB / 非 UTF-8 是内容问题不重试）。抓到的整份内容不合法 → `plugin.index_invalid`（带 url + 原因），**不退缓存**；抓不到（传输 / 读盘失败）才退缓存。
+
+**缓存与陈旧**：读不到源（或 `--offline`）时用 `<home>/cache/indexes/<id>.json`，标 `stale`（抓取失败退回缓存 / 缓存超过 7 天）；超过 7 天另报一条 warning（不影响退出码）。缓存也没有 = 这个源这次**没法用**。
+
+**命令**（§8.7；人读走 stderr、`--json` 走 stdout 的 schema 1 外壳，§7.2）：
+
+| 命令 | 做什么 |
+| --- | --- |
+| `index add <url> [--name <id>]` | 写 `index-sources.yaml`（id 已存在 / id 不合法 → `plugin.usage` 退出 2；`http://` 没带 `--insecure-http` → `plugin.usage` 退出 2，不写配置、不发请求）。不在 `--offline` 时**顺手抓一次填缓存**：抓取失败**只告警**（人读写 stderr、`--json` 进 `data.warnings`），命令仍退出 0；`--offline` 下只登记不抓取。`--json` 的 `data`：`sources[]{id,url,added_at,cache{path,age_seconds,stale}}` / `warnings[]`。 |
+| `index remove <id>` | 删条目与 `cache/indexes/<id>.json`；id 不存在 → `plugin.usage`（退出 2，带用法一行）。`--json` 的 `data` 同上（删后的剩余源）。 |
+| `index list` | 只读（不持锁、不抓取、不解析缓存内容）：列源与缓存年龄。`--json` 的 `data.sources[]{id,url,added_at,cache{path,age_seconds,stale}}`（没缓存时 `age_seconds` 是 `null`、`stale` 是 `false`；`stale` 只看年龄是否超过 7 天）。 |
+| `search <query>` | 抓取（或读缓存）所有索引源，按 `name` 与 `description` 做**大小写不敏感子串匹配**，输出结果与每条的版本列表（同名插件跨源合并成一条，版本按源顺序、`index` 标来源）。`--json` 的 `data`：`query` / `results[]{name, description, versions[]{version, source, digest, api, capabilities, published_at, index}}` / `indexes[]`（每源这次读取的状态）/ `warnings[]`。**抓取失败**：有缓存 → 用缓存标 `stale`、退出 0；**有源没法用**（抓取失败且无缓存，或 `--offline` 下无缓存）→ 退出 5 `plugin.index_unreachable`，消息带 url + 原因并列出**仍可用的源**（`data.results` 给仍可用源的部分结果、`data.unavailable[]` 给没法用的源）。 |
+| `info <name>[@<ver>]` | **先看已装**（`cordis.lock` + `plugins.yaml`），再看索引：输出已装版本、`active`、entry 状态、索引里的版本列表 / 来源 / 兼容范围 / 能力 / 描述。`--json` 的 `data`：`name` / `installed`（bool）/ `active` / `index_versions[]`（同 `search` 的版本条目）/ `source{kind,ref,path,vendor}` / `api` / `capabilities` / `description`，另有 `installed_versions[]` / `entry{id,enabled}` / `indexes[]` / `warnings[]`。`source` / `api` / `capabilities`：已装从锁里取（权威），没装取索引里指定版本或最新稳定版；`description` 只来自索引。**坏的索引内容不拒已装插件**（索引错误降级成 warning），没装的才把索引错误报出去；名字既没装也不在任何索引源里 → `plugin.not_installed`（退出 3）。 |
+
+**`--offline`（全局开关）**：索引**一律不抓**，只读 `<home>/cache/indexes/` —— `search` / `info` / 依赖索引的 `add`（`<name>[@<ver>]` 的 6 / 8 两行）都只用缓存；`index add` 只登记不抓取。`--offline` 下需要网络的来源解析仍给 `plugin.source_unreachable`（见 5.8）。
+
+**索引字段不参与安全判定**（§5.7）：
+
+- `source` 只用于定位（`file:` 前缀按本地，其余按 registry ref）；
+- 索引条目的 `digest` **只做预检**：`add` 拉回包后，包内清单的 `digest` 与索引不一致 → 直接拒，码仍是 `plugin.digest_mismatch`（退出 4），消息写明「索引声明 X，包内清单 Y」，权威是包内清单；索引条目没写 `digest` 就不预检；索引与包一致时照常走 4 / 7 的流程；
+- 索引里没有签名（本期不做签名 / 验签，验收 5 挂起）；索引不提供信任根；
+- 坏索引不挡住本地来源：本地路径 / `file:` / `--source` / `--vendor` / OCI ref 形态的解析**不读** `index-sources.yaml` 与缓存。
+
+**报码**（§7.3）：`plugin.index_invalid`（退出 5：整份解析不了 / 版本不支持 / 超限 / 坏 `index-sources.yaml` / 坏缓存）、`plugin.index_unreachable`（退出 5：抓取失败且无缓存 / `--offline` 下无缓存）、`plugin.digest_mismatch`（退出 4：索引预检不符）、`plugin.usage`（退出 2：`index add` / `index remove` 的参数问题）、`plugin.not_installed`（退出 3：`info` 既没装也不在索引里）。
+
+**不在本节**：`pack` / `publish` 归 T10；vendored 来源与 `vendor.lock` 归 T9；`doctor` 的索引检查（D12）归 T6；签名 / 验签本期不做；索引没有 Web 外壳，也没有评分 / 评论 / 推荐。
 
 ## 6. 设计边界与未决问题
 

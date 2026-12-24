@@ -69,7 +69,8 @@ pub fn run(global: &GlobalFlags, args: &AddArgs) -> Result<u8, CliError> {
 
     // 第 1 步：解析 <spec>（§7.1 的 1–10 行）。本地路径走第 1 / 2 / 4 行；registry 走索引 /
     // --registry / --source / host.yaml 默认 registry（T7）；vendor 来源归 T9。
-    let resolved = resolve_plugin_source(
+    // 索引读取（T8）带出容错 warning：人读写 stderr（不影响退出码）、--json 进 data.warnings。
+    let (resolved, index_warnings) = resolve_plugin_source(
         global,
         &home,
         &settings,
@@ -80,6 +81,12 @@ pub fn run(global: &GlobalFlags, args: &AddArgs) -> Result<u8, CliError> {
         ADD_USAGE,
         true,
     )?;
+    let warnings = index_warnings;
+    if !printer.is_json() {
+        for warning in &warnings {
+            eprintln!("warning: {warning}");
+        }
+    }
     let source = resolved.to_store_source().ok_or_else(|| {
         error::internal(format!(
             "cannot build a store source for {} (rule {})",
@@ -134,13 +141,26 @@ pub fn run(global: &GlobalFlags, args: &AddArgs) -> Result<u8, CliError> {
     // 第 1 步的后半：保留名校验（名字来自清单，读完清单才能判）。
     check_reserved_name(&package.manifest.name)?;
 
+    // 索引 `digest` 预检（§6.4 / §5.7：**索引字段不参与安全判定**——`digest` 只做预检，权威是包内清单）：
+    // 拉回包之后清单 `digest` 与索引条目的 `digest` 不一致 → 直接拒，码仍是 `plugin.digest_mismatch`（4），
+    // 消息写明「索引声明 X，包内清单 Y」。索引条目没写 `digest`（或不是索引来源）就不预检。
+    if let Some(index_digest) = resolved.index_digest.as_deref() {
+        if index_digest != package.digest {
+            return Err(error::index_digest_mismatch(
+                index_digest,
+                &package.digest,
+                &source_label(&source),
+            ));
+        }
+    }
+
     // 第 7 步：静态校验（暂存目录）。
     static_check(&home, &settings, tmp.path())?;
 
     // 第 8 步：幂等（读锁与条目；坏文件在这里就退 7，不等到提交）。
     let (mut lock, mut entries) = read_state(&home)?;
     if let Some(existing) = idempotency(&lock, &package)? {
-        let data = existing_data(&existing, &package, &entries);
+        let data = with_warnings(existing_data(&existing, &package, &entries), &warnings);
         printer.success(
             data,
             &[format!(
@@ -186,7 +206,10 @@ pub fn run(global: &GlobalFlags, args: &AddArgs) -> Result<u8, CliError> {
             FailureClear::SameVersion,
         )?;
         printer.success(
-            success_data(&package, &source, "enabled", "skipped"),
+            with_warnings(
+                success_data(&package, &source, "enabled", "skipped"),
+                &warnings,
+            ),
             &success_lines(&package, &source, "skipped"),
         );
         return Ok(0);
@@ -203,7 +226,7 @@ pub fn run(global: &GlobalFlags, args: &AddArgs) -> Result<u8, CliError> {
                 FailureClear::SameVersion,
             )?;
             printer.success(
-                success_data(&package, &source, "enabled", "ok"),
+                with_warnings(success_data(&package, &source, "enabled", "ok"), &warnings),
                 &success_lines(&package, &source, "ok"),
             );
             Ok(0)
@@ -223,7 +246,10 @@ pub fn run(global: &GlobalFlags, args: &AddArgs) -> Result<u8, CliError> {
                 &message,
                 "installed but not enabled (the version is in cordis.lock, `active` was not set, no plugins.yaml entry was written)",
             )
-            .with_data(failure_data(&package, &source, &code, &message));
+            .with_data(with_warnings(
+                failure_data(&package, &source, &code, &message),
+                &warnings,
+            ));
             Err(error)
         }
         ProbeOutcome::Timeout => {
@@ -244,7 +270,10 @@ pub fn run(global: &GlobalFlags, args: &AddArgs) -> Result<u8, CliError> {
                 PROBE_TIMEOUT,
                 "installed but not enabled (the version is in cordis.lock, `active` was not set, no plugins.yaml entry was written)",
             )
-            .with_data(failure_data(&package, &source, error::PROBE_TIMEOUT, &message));
+            .with_data(with_warnings(
+                failure_data(&package, &source, error::PROBE_TIMEOUT, &message),
+                &warnings,
+            ));
             Err(error)
         }
     }
@@ -629,6 +658,17 @@ fn failure_data(package: &LocalPackage, source: &Source, code: &str, message: &s
             "message": message,
         },
     })
+}
+
+/// 有索引容错 warning 时往 `--json` 的 `data` 里加一个 `warnings[]`（§7.2 的字段只增不删）；
+/// 没有 warning 就不动形状（既有用例的 data 形状不变）。
+fn with_warnings(mut data: Value, warnings: &[String]) -> Value {
+    if !warnings.is_empty() {
+        if let Some(object) = data.as_object_mut() {
+            object.insert("warnings".to_owned(), json!(warnings));
+        }
+    }
+    data
 }
 
 /// 成功时的人读行（stderr；`--no-probe` 时 `probe: skipped`）。

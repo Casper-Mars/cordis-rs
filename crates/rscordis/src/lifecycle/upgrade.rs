@@ -162,7 +162,7 @@ fn install(
 
     // 第 1 步：解析来源（§7.1 的 1–10 行，与 add 共用同一份；upgrade 目前只收本地来源，
     // registry 来源仍给 plugin.usage，vendored 归 T9）。
-    let resolved = resolve_plugin_source(
+    let (resolved, _index_warnings) = resolve_plugin_source(
         global,
         home,
         &settings,

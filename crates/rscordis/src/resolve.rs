@@ -417,6 +417,9 @@ pub struct ResolvedSource {
     pub reference: Option<String>,
     /// `--offline` 标记位（`true` = 这次解析没有碰网络路径）。
     pub offline: bool,
+    /// 索引条目的 `digest`（**只做预检**，§6.4：`add` 拉回包后与包内清单比；不一致 → 拒；
+    /// 权威是包内清单）。非索引来源 / 索引条目没写 `digest` 时为 `None`。
+    pub index_digest: Option<String>,
 }
 
 impl ResolvedSource {
@@ -472,6 +475,7 @@ pub fn resolve_source(
             path: Some(path),
             reference: None,
             offline,
+            index_digest: None,
         });
     }
 
@@ -489,6 +493,7 @@ pub fn resolve_source(
                 name,
                 version,
                 offline,
+                None,
             );
         }
         let path = resolve_local_path(source, context.cwd);
@@ -504,6 +509,7 @@ pub fn resolve_source(
             name,
             version,
             offline,
+            None,
         );
     }
 
@@ -511,7 +517,7 @@ pub fn resolve_source(
     let parsed = parse_spec(request.spec)?;
     match parsed.version {
         Some(version) => {
-            // 第 6 行：索引命中（用条目的 source）。
+            // 第 6 行：索引命中（用条目的 source；条目的 digest 带出去做预检，不参与信任）。
             if let Some(hit) = context
                 .index
                 .lookup(&parsed.name)
@@ -519,6 +525,7 @@ pub fn resolve_source(
             {
                 return from_index_source(
                     &hit.source,
+                    hit.digest.as_deref(),
                     &parsed.name,
                     &version,
                     ResolutionRule::IndexExact,
@@ -537,6 +544,7 @@ pub fn resolve_source(
                     Some(parsed.name),
                     Some(version),
                     offline,
+                    None,
                 );
             }
             // 第 10 行：有名字和版本，但没索引也没 --registry / --source。
@@ -551,6 +559,7 @@ pub fn resolve_source(
             {
                 return from_index_source(
                     &latest.source,
+                    latest.digest.as_deref(),
                     &parsed.name,
                     &latest.version,
                     ResolutionRule::IndexLatest,
@@ -631,6 +640,7 @@ fn local_source(path: PathBuf, rule: ResolutionRule, offline: bool) -> ResolvedS
         path: Some(path),
         reference: None,
         offline,
+        index_digest: None,
     }
 }
 
@@ -641,6 +651,7 @@ fn registry_source(
     name: Option<String>,
     version: Option<String>,
     offline: bool,
+    index_digest: Option<String>,
 ) -> Result<ResolvedSource, CliError> {
     if offline {
         return Err(error::source_blocked_by_offline(&reference));
@@ -653,17 +664,20 @@ fn registry_source(
         path: None,
         reference: Some(reference),
         offline: false,
+        index_digest,
     })
 }
 
 /// 索引条目的 `source` → 解析结果：`file:` 路径按本地，其余按注册来源 ref。
 fn from_index_source(
     source: &str,
+    digest: Option<&str>,
     name: &str,
     version: &str,
     rule: ResolutionRule,
     offline: bool,
 ) -> Result<ResolvedSource, CliError> {
+    let index_digest = digest.map(str::to_owned);
     if let Some(rest) = source.strip_prefix("file:") {
         return Ok(ResolvedSource {
             kind: SourceKind::Local,
@@ -673,6 +687,7 @@ fn from_index_source(
             path: Some(PathBuf::from(rest)),
             reference: None,
             offline,
+            index_digest,
         });
     }
     registry_source(
@@ -681,6 +696,7 @@ fn from_index_source(
         Some(name.to_owned()),
         Some(version.to_owned()),
         offline,
+        index_digest,
     )
 }
 
