@@ -364,9 +364,9 @@ upgrade（目录 / 单个 `.wasm`）；解析落到 registry / vendored 来源�
 
 ### 5.5 权限模型
 
-- manifest 的 `capabilities` 是**请求**；宿主 `grants.json` 是**授权**。
-- 实例化时只注入已授权的服务与 WASI 权限；未授权功能不可调用。
-- 升级若新增权限，需要重新授权。
+- **不做能力授权**（需求方 2026-12-23 决定）：清单 `capabilities` 声明即授权，缺声明在装载前拒（M4 的 `wasm.capability_denied`）；没有 `grants.json`，也没有授权 / 拒绝 / 撤销这类命令。
+- 升级不重新确认权限：新版本按自己的清单声明重跑同一套装载前校验；能力词只有四个：`log` / `timer` / `effect` / `event`。
+- **WASI 一个能力都不授**：按 `wasm32-wasip2` 编出来的 `wasi:*` import 放行但不绑定，真调用即 `wasm.trap`（M4 / D-M4-11）。
 
 ### 5.6 包格式与载荷摘要（M5）
 
