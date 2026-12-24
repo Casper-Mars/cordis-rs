@@ -4,7 +4,7 @@
 # 行为由环境变量控制（`tests/support/bin/wkg-<mode>` 这些包壳脚本会替你设 FAKE_WKG_MODE）：
 #   FAKE_WKG_MODE     ok（缺省）| version-mismatch | version-fail | pull-fail | push-fail | timeout |
 #                     timeout-orphan | zero-files | two-files
-#   FAKE_WKG_VERSION  `wkg --version` 打印的版本（缺省 1.2.3）
+#   FAKE_WKG_VERSION  `wkg --version` 打印的版本（缺省 0.16.3；支持的版本线是 0.16.x）
 #   FAKE_WKG_LINES    pull-fail / push-fail 往 stderr 写几行（缺省 5：够断言「只带前 3 行」）
 #   FAKE_WKG_SOURCE   设了就让 pull 把这一个文件拷到 -o 路径（缺省只写一段假字节；T7 用它模拟
 #                     「拉回一份合法的组件」，T10 也能复用）
@@ -15,7 +15,7 @@
 #   wkg oci pull <ref> -o <file>
 #   wkg oci push <ref> <file>
 mode="${FAKE_WKG_MODE:-ok}"
-version="${FAKE_WKG_VERSION:-1.2.3}"
+version="${FAKE_WKG_VERSION:-0.16.3}"
 lines="${FAKE_WKG_LINES:-5}"
 digest="sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
@@ -33,7 +33,7 @@ fail_lines() {
 
 if [ "$1" = "--version" ]; then
   case "$mode" in
-    version-mismatch) echo "wkg 0.10.0"; exit 0 ;;
+    version-mismatch) echo "wkg 1.2.3"; exit 0 ;;
     version-fail) echo "wkg: cannot report version" >&2; exit 3 ;;
     *) echo "wkg $version"; exit 0 ;;
   esac

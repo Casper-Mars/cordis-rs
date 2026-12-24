@@ -5,6 +5,7 @@
 mod support;
 
 use rscordis::tools::wkg::{ToolLocator, WkgTransport, CORDIS_WKG};
+use rscordis::tools::ToolErrorKind;
 
 #[test]
 fn tool_locator_reads_cordis_wkg_and_path_from_the_environment() {
@@ -27,11 +28,24 @@ fn tool_locator_reads_cordis_wkg_and_path_from_the_environment() {
         locator.locate().expect("located on PATH"),
         support::fake_wkg_dir().join("wkg")
     );
-    // 找到的是能跑的工具（假 wkg 的 ok 变体报 1.2.3）。
+    // 找到的是能跑的工具（假 wkg 的 ok 变体报 0.16.3，在支持的 0.16.x 线上）。
     let transport = WkgTransport::discover(&locator).expect("discover");
-    assert_eq!(transport.version().expect("version").version.major, 1);
+    let version = transport.version().expect("version");
+    assert_eq!((version.version.major, version.version.minor), (0, 16));
 
-    // 3. 空 PATH 又没有 CORDIS_WKG → 找不到（转译成 plugin.tool_missing / 退出 5）。
+    // 3. 版本线定在次版本上（`0.16.x`）：0.17.x 不在线上 → VersionUnsupported。
+    std::env::set_var("FAKE_WKG_VERSION", "0.17.0");
+    std::env::set_var("PATH", support::fake_wkg_dir());
+    let locator = ToolLocator::from_env();
+    let transport = WkgTransport::discover(&locator).expect("discover");
+    let error = transport
+        .version()
+        .expect_err("0.17.0 is off the 0.16.x line");
+    assert_eq!(error.kind, ToolErrorKind::VersionUnsupported);
+    assert!(error.stderr.contains("0.17.0"), "{}", error.stderr);
+    std::env::remove_var("FAKE_WKG_VERSION");
+
+    // 4. 空 PATH 又没有 CORDIS_WKG → 找不到（转译成 plugin.tool_missing / 退出 5）。
     let empty = support::TempDir::new("env-empty-path");
     std::env::set_var("PATH", empty.path());
     let locator = ToolLocator::from_env();

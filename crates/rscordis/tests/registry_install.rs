@@ -472,7 +472,7 @@ fn wkg_pull_failure_is_source_unreachable_with_ref_stderr_head_and_offline_hint(
 }
 
 /// 验收 15 ②：`wkg` 不在（`CORDIS_WKG` 指空 / `PATH` 里没有）→ 退出 5、`plugin.tool_missing`，
-/// 消息含工具名 + 需要的版本线（`1.x`）+ `CORDIS_WKG` + 离线入口。
+/// 消息含工具名 + 需要的版本线（`0.16.x`）+ `CORDIS_WKG` + 离线入口。
 #[test]
 fn missing_wkg_is_tool_missing_with_version_line_and_offline_entry() {
     let (temp, home) = fresh_home("registry-tool-missing");
@@ -498,7 +498,11 @@ fn missing_wkg_is_tool_missing_with_version_line_and_offline_entry() {
         assert_eq!(run.code, 5, "stderr: {}", run.stderr);
         assert!(run.stderr.contains("plugin.tool_missing"), "{}", run.stderr);
         assert!(run.stderr.contains("wkg"), "{}", run.stderr);
-        assert!(run.stderr.contains("1.x"), "{}", run.stderr);
+        assert!(
+            run.stderr.contains(rscordis::tools::SUPPORTED_VERSION_LINE),
+            "{}",
+            run.stderr
+        );
         assert!(run.stderr.contains("CORDIS_WKG"), "{}", run.stderr);
         assert!(run.stderr.contains("offline"), "{}", run.stderr);
     }
@@ -530,8 +534,12 @@ fn unsupported_wkg_version_is_tool_version_exit_5() {
     );
     assert_eq!(run.code, 5, "stderr: {}", run.stderr);
     assert!(run.stderr.contains("plugin.tool_version"), "{}", run.stderr);
-    assert!(run.stderr.contains("0.10.0"), "{}", run.stderr);
-    assert!(run.stderr.contains("1.x"), "{}", run.stderr);
+    assert!(run.stderr.contains("1.2.3"), "{}", run.stderr);
+    assert!(
+        run.stderr.contains(rscordis::tools::SUPPORTED_VERSION_LINE),
+        "{}",
+        run.stderr
+    );
     let calls = trace_lines(&trace);
     assert_eq!(calls, vec!["--version".to_owned()], "{calls:?}");
 }

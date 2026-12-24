@@ -8,7 +8,7 @@
 //! - [`cli`]：命令面骨架（全局开关 `--home` / `--json` / `--offline` / `--verbose` / `--version`，
 //!   `plugin` 子命令组的参数表按 §7.1 / §7.2 一次列全）；
 //! - [`commands`]：**唯一一张命令分发表**（[`commands::COMMAND_TABLE`] + [`commands::dispatch`]）——
-//!   拆解计划 §4 第 1 条：T3–T10 只往表里追加分支、不重排；未接实现的分支给 `plugin.usage`（退出 2）；
+//!   拆解计划 §4 第 1 条：T3–T10 只往表里追加分支、不重排；十五行在 T10 合入后全部接上了实现；
 //! - [`host`]：**宿主接线**（T3 / §5.5 的启动十步）——`rscordis` 无子命令起宿主：两条 `cordis:include`
 //!   根（`user` → `cordis.yaml`、`managed` → `plugins.yaml`）、`StoreResolver` 按名解析（§5.4）、
 //!   契约面（D-M5-17：空事件表、无服务绑定表、`dynamic_services = false`、`auto_tick = Some(5ms)`、
@@ -28,14 +28,17 @@
 //! - [`doctor`]：`doctor` 自查（T6 / §8.6 / §10.3）—— D1–D16 全量、只报不改、不启动插件；`--fast` 跳 D6
 //!   的逐个编译；`--json` 的 `data` 按 §7.2（`home / findings[] / tools{wkg} / lock_version`）；`ok` =
 //!   退出码 0；有错误级 finding → 退出码 8；空数据报「无可检查项」退出 0；
-//! - [`output`]：`--json` 外壳（schema 1）的失败形态与 `doctor` 的 `findings` 外壳。
+//! - [`output`]：`--json` 外壳（schema 1）的失败形态与 `doctor` 的 `findings` 外壳；
+//! - [`publish`]：发布侧（T10 / §8.8）——`pack`（读目录 → 载荷摘要 → 静态校验 → 末尾纯追加
+//!   `cordis.manifest` 段 → 单个 `.wasm`）与 `publish`（`wkg oci push` + 打印可直接贴进索引的
+//!   `index_entry`；**索引登记是发布者的事**，本命令不上传索引、没有 `--sign`）。
 //!
 //! ## 边界（T3 不做的事）
 //!
 //! - 安装事务 / 写 entries / 探针在 T4（[crate::lifecycle]）；registry 来源的拉包在 T7 的 `add` 里经
 //!   `wkg oci pull`（[crate::tools]）完成；索引抓取在 T8（[crate::index_fetch] / [crate::index]）；
-//!   自查在 T6（[crate::doctor]：D1–D16 只报不改、不自动修复、不启动插件）；**不做 vendored 来源**（T9）、
-//!   **不做 pack / publish**（T10）；
+//!   自查在 T6（[crate::doctor]：D1–D16 只报不改、不自动修复、不启动插件）；发布侧在 T10（[crate::publish]）；
+//!   **不做 vendored 来源**（T9）；
 //!   本 crate 不实现 OCI 协议、不读凭据；`--offline` 下不碰任何需要网络的路径（也不抓索引）。
 //! - **不加事件表 / 服务绑定**：本期 `rscordis` 不提供任何宿主事件与宿主自定义服务（D-M5-17）。
 //! - 数据层（home 布局 / 锁 / 条目 / 包段 / 摘要 / 结构检查）只有一份实现，在 `cordis-plugin-store`；
@@ -63,6 +66,7 @@ pub mod index_fetch;
 pub mod lifecycle;
 pub mod output;
 pub mod probe;
+pub mod publish;
 pub mod resolve;
 pub mod tools;
 
@@ -73,7 +77,7 @@ use cli::GlobalFlags;
 /// 跑一次 CLI：返回进程退出码（§7.3 的固定表）。
 ///
 /// - `--help` / `--version`：文本写 stdout，退出 0；
-/// - 命令还没实现 / 用法错：`plugin.usage`，退出 2（`--json` 时 stdout 给 schema 1 的外壳）；
+/// - 用法错（未知子命令 / 缺必填参数）：`plugin.usage`，退出 2（`--json` 时 stdout 给 schema 1 的外壳）；
 /// - 其余错误：按码查表（[`error::exit_code_for`]）。
 pub fn run_cli<I, T>(args: I) -> u8
 where
