@@ -278,8 +278,9 @@ fn packaged_file_with_wrong_digest_is_digest_mismatch_exit_4() {
     assert!(support::snapshot_store(&home).is_empty());
 }
 
-/// §7.3 的用法 / 来源码：`version_required`（2）、`source_unresolved`（2）；vendored 来源归 T9（本卡）
-/// → `plugin.usage`（2），不静默成功。registry 来源的用例在 `tests/registry_install.rs`（T7）。
+/// §7.3 的用法 / 来源码：`version_required`（2）、`source_unresolved`（2）、`source_unreachable`（5，
+/// `--offline` 需要网络时）。vendored 来源的用例在 `tests/offline.rs`（T9：`--vendor` + `vendor.lock`），
+/// registry 来源的在 `tests/registry_install.rs`（T7）。
 #[test]
 fn missing_versions_and_sources_use_the_section_7_3_codes() {
     let (_temp, home) = fresh_home("verify-sources");
@@ -312,20 +313,30 @@ fn missing_versions_and_sources_use_the_section_7_3_codes() {
         );
     }
 
-    // vendored 来源（T9）本卡不做：给明确的 plugin.usage（退出 2），不假装装上。
-    // `--vendor` 需要 <home>/vendor/<name>-<ver>.wasm；解析落到 vendor 来源。
-    let vendor = support::run_cli(
-        &home,
-        &["plugin", "add", "helloworld@0.1.0", "--vendor", "--yes"],
-    );
-    assert_eq!(vendor.code, 2, "stderr: {}", vendor.stderr);
-    assert!(vendor.stderr.contains("plugin.usage"), "{}", vendor.stderr);
-    assert!(vendor.stderr.contains("vendor"), "{}", vendor.stderr);
-
     assert!(
         !home.root().exists(),
         "这些失败都发生在拿锁 / 建目录之前，home 不该被建出来"
     );
+
+    // `--vendor` 是 T9 的来源入口（`<home>/vendor/<name>-<ver>.wasm` + `vendor.lock`）：解析得到
+    // vendor 来源，缺 `vendor.lock` → `plugin.vendor_mismatch`（退出 8，§7.3 的码表），不假装装上。
+    // 这一条会拿锁 / 建暂存目录，所以放在「home 不该被建出来」的断言之后。
+    let vendor = support::run_cli(
+        &home,
+        &["plugin", "add", "helloworld@0.1.0", "--vendor", "--yes"],
+    );
+    assert_eq!(vendor.code, 8, "stderr: {}", vendor.stderr);
+    assert!(
+        vendor.stderr.contains("plugin.vendor_mismatch"),
+        "{}",
+        vendor.stderr
+    );
+    assert!(
+        vendor.stderr.contains("vendor.lock not found"),
+        "{}",
+        vendor.stderr
+    );
+    assert!(support::snapshot_store(&home).is_empty(), "不该写任何东西");
 }
 
 /// `remove <name> --force`（不带版本）：`--force` 只属带版本的 remove → `plugin.usage`（退出 2），

@@ -25,7 +25,7 @@
 //! - **版本并存**（§6.6 / §8.2）：`plugins/<name>/` 下多份版本目录；`active` 只有一个；**不自动清理**
 //!   （上一版是回滚凭据），只有 `remove <name>` 才全清。
 //! - 本卡只做**本地来源**的 upgrade（目录 / 单文件）；registry / vendored 来源给 `plugin.usage`（退出 2，
-//!   T7 / T9）。
+//!   T7 / T9 两条来源入口都在 `add` 上）。
 //!
 //! ## 回滚（`upgrade <name> --rollback`）
 //!
@@ -161,7 +161,7 @@ fn install(
     }
 
     // 第 1 步：解析来源（§7.1 的 1–10 行，与 add 共用同一份；upgrade 目前只收本地来源，
-    // registry 来源仍给 plugin.usage，vendored 归 T9）。
+    // registry / vendored 来源都给 plugin.usage —— 要 `--vendor` 升级请走 `add`）。
     //
     // 裸名 / `<name>@<ver>` 形态会经索引解析（§7.1 的 6 / 8 行），带出的容错 warning 与 `add` 同形：
     // 人读写 stderr（不影响退出码）、`--json` 进 `data.warnings`。

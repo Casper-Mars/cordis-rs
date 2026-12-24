@@ -22,6 +22,8 @@ pub const MANIFEST_MISMATCH: &str = "plugin.manifest_mismatch";
 pub const STORE_MISSING: &str = "plugin.store_missing";
 /// 目录里有版本但锁里没有（`doctor` D10 警告，§7.3）。
 pub const STORE_ORPHAN: &str = "plugin.store_orphan";
+/// `vendor.lock` 与 `vendor/` 不一致（§7.3：`doctor` 与 `add --vendor` 的整文件校验共用这一码）。
+pub const VENDOR_MISMATCH: &str = "plugin.vendor_mismatch";
 /// 用法错（home 解析不出来等，由 CLI 层兜底；§7.3）。
 pub const USAGE: &str = "plugin.usage";
 /// 数据层内部错误（文件读写失败等，§7.3 的兜底码）。

@@ -56,7 +56,7 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::{Component, Path};
+use std::path::Path;
 use std::rc::Rc;
 
 use cordis_loader::entry::EntryOptions;
@@ -68,9 +68,10 @@ use cordis_plugin_store::index::{
     CACHE_STALE_AFTER_SECONDS,
 };
 use cordis_plugin_store::locate_version;
+use cordis_plugin_store::vendor::{load_vendor_lock, verify_vendor_package};
 use cordis_plugin_store::{
-    check_structure, sha256_digest, Entries, Finding, Home, InstalledVersion, Lock, LockedPlugin,
-    Severity, LOCK_VERSION,
+    check_structure, Entries, Finding, Home, InstalledVersion, Lock, LockedPlugin, Severity,
+    LOCK_VERSION,
 };
 use cordis_runtime::StdFileStore;
 use cordis_wasm::Manifest;
@@ -720,153 +721,43 @@ fn check_indexes(home: &Home, findings: &mut Vec<Finding>) -> bool {
 
 /// D13：`vendor.lock` 与 `vendor/` 一致（缺文件 / 摘要不符 / 锁本身不合法 → `plugin.vendor_mismatch` 警告）。
 ///
-/// 只读：缺 `vendor.lock` 就没有要检查的；**不做** vendored 安装（T9），只检查。
+/// 只读：缺 `vendor.lock` 就没有要检查的（= 没有 vendored 包，不报）。**解析与整文件 sha256 校验走
+/// `cordis_plugin_store::vendor`** —— 与 `add --vendor`（§5.12）同一份实现（T6 评审登记的那条收口：
+/// 本模块不再自带第二份 `vendor.lock` 解析，空文件 = 空表的口径也与 `cordis.lock` 对齐）。
 fn check_vendor(home: &Home, findings: &mut Vec<Finding>) -> bool {
     let lock_path = home.vendor_lock();
     if !lock_path.is_file() {
         return false;
     }
     let label = lock_path.display().to_string();
-    let text = match fs::read_to_string(&lock_path) {
-        Ok(text) => text,
+    let lock = match load_vendor_lock(&lock_path) {
+        Ok(lock) => lock,
         Err(error) => {
-            findings.push(finding(
-                Severity::Warning,
-                VENDOR_MISMATCH,
-                None,
-                None,
-                Some(label.clone()),
-                format!("{label}: cannot read vendor.lock: {error}"),
-            ));
-            return true;
-        }
-    };
-    let packages = match parse_vendor_lock(&label, &text) {
-        Ok(packages) => packages,
-        Err(reason) => {
             findings.push(finding(
                 Severity::Warning,
                 VENDOR_MISMATCH,
                 None,
                 None,
                 Some(label),
-                format!("vendor.lock is invalid: {reason}"),
+                error.message().to_owned(),
             ));
             return true;
         }
     };
-    for package in &packages {
-        let path = home.vendor_dir().join(&package.file);
-        let path_label = path.display().to_string();
-        let bytes = match fs::read(&path) {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                findings.push(finding(
-                    Severity::Warning,
-                    VENDOR_MISMATCH,
-                    Some(&package.name),
-                    Some(&package.version),
-                    Some(path_label),
-                    format!(
-                        "vendor file `{}` for `{}@{}` is missing or unreadable ({error})",
-                        package.file, package.name, package.version
-                    ),
-                ));
-                continue;
-            }
-        };
-        let actual = sha256_digest(&bytes);
-        if !actual.eq_ignore_ascii_case(&package.digest) {
+    for package in &lock.packages {
+        // 校验结果（缺文件 / 整文件摘要不符）的消息里已带名字 + 期望值 + 实际值 + 路径，原样进 finding。
+        if let Err(error) = verify_vendor_package(package, &home.vendor_dir()) {
             findings.push(finding(
                 Severity::Warning,
                 VENDOR_MISMATCH,
                 Some(&package.name),
                 Some(&package.version),
-                Some(path_label),
-                format!(
-                    "vendor file `{}` for `{}@{}`: digest mismatch: vendor.lock declares {}, sha256(file) is {actual}",
-                    package.file, package.name, package.version, package.digest
-                ),
+                Some(home.vendor_dir().join(&package.file).display().to_string()),
+                error.message().to_owned(),
             ));
         }
     }
     true
-}
-
-/// `vendor.lock` 的一个包（§6.5：`name` / `version` / `file` / `digest`）。
-#[derive(Debug)]
-struct VendorPackage {
-    name: String,
-    version: String,
-    file: String,
-    digest: String,
-}
-
-/// 解析 `vendor.lock`（`vendor_version: 1` + `packages[]`）：不合法回原因（进 `plugin.vendor_mismatch` 的
-/// 消息）。不写文件。
-fn parse_vendor_lock(label: &str, text: &str) -> Result<Vec<VendorPackage>, String> {
-    let document = match parse_entry_yaml(label, text) {
-        Ok(Some(document)) => document,
-        Ok(None) => return Err("file is empty".to_owned()),
-        Err(error) => {
-            return Err(format!(
-                "invalid yaml: {} (at {})",
-                error.message(),
-                error.location()
-            ))
-        }
-    };
-    let ConfigValue::Object(root) = document.value() else {
-        return Err("vendor.lock must be a top-level mapping".to_owned());
-    };
-    match root.get("vendor_version") {
-        Some(ConfigValue::Int(1)) => {}
-        Some(other) => {
-            return Err(format!(
-                "`vendor_version` must be 1, got {}",
-                value_kind(other)
-            ))
-        }
-        None => return Err("missing required field `vendor_version`".to_owned()),
-    }
-    let Some(ConfigValue::Array(items)) = root.get("packages") else {
-        return Err("missing required array `packages`".to_owned());
-    };
-    let mut packages = Vec::with_capacity(items.len());
-    for (index, item) in items.iter().enumerate() {
-        let ConfigValue::Object(object) = item else {
-            return Err(format!(
-                "packages[{index}]: expected a mapping, got {}",
-                value_kind(item)
-            ));
-        };
-        let field = |key: &str| -> Result<String, String> {
-            match object.get(key) {
-                Some(ConfigValue::Str(text)) if !text.trim().is_empty() => Ok(text.to_string()),
-                Some(other) => Err(format!(
-                    "packages[{index}].{key}: expected a non-empty string, got {}",
-                    value_kind(other)
-                )),
-                None => Err(format!("packages[{index}]: missing required field `{key}`")),
-            }
-        };
-        let name = field("name")?;
-        let version = field("version")?;
-        let file = field("file")?;
-        let digest = field("digest")?;
-        if !is_safe_relative(&file) {
-            return Err(format!(
-                "packages[{index}].file: `{file}` must be a relative path inside vendor/"
-            ));
-        }
-        packages.push(VendorPackage {
-            name,
-            version,
-            file,
-            digest,
-        });
-    }
-    Ok(packages)
 }
 
 /// D14：`wkg` 的存在性与版本线（本地形态不需要工具 → 警告级，不改退出码；`--offline` 不影响它，因为
@@ -1024,19 +915,6 @@ fn sorted_words(words: &[String]) -> Vec<String> {
     sorted
 }
 
-/// `entry` 只能是相对路径、不跳出目录（`vendor.lock` 的 `file` 用）。
-fn is_safe_relative(file: &str) -> bool {
-    if file.is_empty() {
-        return false;
-    }
-    let path = Path::new(file);
-    if path.is_absolute() {
-        return false;
-    }
-    path.components()
-        .all(|component| matches!(component, Component::Normal(_)))
-}
-
 /// `plugins/` 下有没有版本目录（`plugins/<name>/<version>/`）：给「无可检查项」判有没有东西可查。
 fn store_has_versions(home: &Home) -> bool {
     let mut names = BTreeSet::new();
@@ -1057,17 +935,4 @@ fn store_has_versions(home: &Home) -> bool {
         }
     }
     false
-}
-
-/// 值的类型名（`vendor.lock` 的错误消息里用）。
-fn value_kind(value: &ConfigValue) -> &'static str {
-    match value {
-        ConfigValue::Null => "null",
-        ConfigValue::Bool(_) => "bool",
-        ConfigValue::Int(_) => "integer",
-        ConfigValue::Float(_) => "float",
-        ConfigValue::Str(_) => "string",
-        ConfigValue::Array(_) => "array",
-        ConfigValue::Object(_) => "mapping",
-    }
 }

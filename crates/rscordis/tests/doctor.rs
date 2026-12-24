@@ -936,7 +936,8 @@ fn vendor_lock_matches_the_vendor_directory_or_warns() {
         "消息要带两个摘要：{message}"
     );
 
-    // 缺文件 → 警告。
+    // 缺文件 → 警告。消息由 `cordis_plugin_store::vendor` 给（T9 上移：与 `add --vendor` 同一份实现，
+    // 不再是 doctor 自己的措辞），断言按那份消息的判据走。
     fs::remove_file(home.vendor_dir().join("hello-0.1.0.wasm")).expect("remove vendor file");
     let run = doctor_json(&home, &[]);
     assert_eq!(run.code, 0, "stderr: {}", run.stderr);
@@ -947,7 +948,7 @@ fn vendor_lock_matches_the_vendor_directory_or_warns() {
                 && finding["message"]
                     .as_str()
                     .expect("message")
-                    .contains("missing or unreadable")
+                    .contains("is listed in vendor.lock")
         }),
         "{value}"
     );
@@ -977,6 +978,114 @@ fn vendor_lock_matches_the_vendor_directory_or_warns() {
             .iter()
             .any(|code| code == "plugin.vendor_mismatch"),
         "{value}"
+    );
+}
+
+/// D13 的边角口径（T9 的上移之后钉住）：`vendor.lock` 的解析与整文件校验走
+/// `cordis_plugin_store::vendor`，与 `add --vendor` **同一份规则** —— 所以下面这些「旧 doctor 私有解析
+/// 时的判法」都变了，各钉一条：
+///
+/// - **空表口径**：空文件 / 缺 `packages` / `packages: []` → 一条 vendor finding 都没有
+///   （旧 doctor 把空文件报成「vendor.lock is invalid: file is empty」）；
+/// - **`file` 带子目录**（`sub/hello-0.1.0.wasm`）→ 警告（旧的 `is_safe_relative` 曾放行相对子路径）；
+/// - **未知键**（`note: x`）→ 警告（旧解析忽略未知键）；
+/// - **摘要不是 `sha256:<64 小写 hex>`**（大写 hex / 别的算法前缀）→ 警告
+///   （旧 doctor 用 `eq_ignore_ascii_case` 比摘要，大写 hex 曾放过）。
+#[test]
+fn d13_uses_the_shared_vendor_lock_rules() {
+    let (_temp, home) = fresh_home("doctor-d13-rules");
+    fs::create_dir_all(home.vendor_dir()).expect("vendor dir");
+    let bytes =
+        fs::read(support::hello_plugin_dir().join("hello.wasm")).expect("fixture component");
+    fs::write(home.vendor_dir().join("hello-0.1.0.wasm"), &bytes).expect("vendor file");
+    let digest = sha256_digest(&bytes);
+    let head = "vendor_version: 1\npackages:\n  - name: hello\n    version: 0.1.0\n";
+
+    // 这个 home 上所有 `plugin.vendor_mismatch` finding 的消息（顺便断言退出 0：D13 只是警告级）。
+    let vendor_messages = |home: &Home| -> Vec<String> {
+        let run = doctor_json(home, &[]);
+        assert_eq!(run.code, 0, "stderr: {}", run.stderr);
+        let value = run.json();
+        findings(&value)
+            .iter()
+            .filter(|finding| finding["code"] == "plugin.vendor_mismatch")
+            .map(|finding| {
+                assert_eq!(finding["severity"], "warning", "{finding}");
+                finding["message"].as_str().unwrap_or_default().to_owned()
+            })
+            .collect()
+    };
+
+    // ① 空表口径：空文件 / 缺 `packages` / `packages: []` 都不报。
+    for (label, text) in [
+        ("空文件", String::new()),
+        ("缺 packages", "vendor_version: 1\n".to_owned()),
+        (
+            "packages: []",
+            "vendor_version: 1\npackages: []\n".to_owned(),
+        ),
+    ] {
+        fs::write(home.vendor_lock(), &text).expect("vendor.lock");
+        let messages = vendor_messages(&home);
+        assert!(messages.is_empty(), "{label} 不该报 D13：{messages:?}");
+    }
+
+    // ② `file` 带子目录 → 警告（不是裸文件名）。
+    fs::write(
+        home.vendor_lock(),
+        format!("{head}    file: sub/hello-0.1.0.wasm\n    digest: \"{digest}\"\n"),
+    )
+    .expect("vendor.lock");
+    let messages = vendor_messages(&home);
+    assert!(
+        messages
+            .iter()
+            .any(|message| message.contains("bare file name")),
+        "子目录 file 要报：{messages:?}"
+    );
+
+    // ③ 未知键 → 警告（严格解析，不向前兼容）。
+    fs::write(
+        home.vendor_lock(),
+        format!("{head}    file: hello-0.1.0.wasm\n    digest: \"{digest}\"\n    note: x\n"),
+    )
+    .expect("vendor.lock");
+    let messages = vendor_messages(&home);
+    assert!(
+        messages
+            .iter()
+            .any(|message| message.contains("unknown key `note`")),
+        "未知键要报：{messages:?}"
+    );
+
+    // ④ 摘要形状：大写 hex 与别的算法前缀都报（缓存一份大小写不敏感的旧判法已不再放行）。
+    for (label, wrong) in [
+        ("大写 hex", digest.to_uppercase()),
+        ("别的前缀", digest.replace("sha256:", "sha512:")),
+    ] {
+        fs::write(
+            home.vendor_lock(),
+            format!("{head}    file: hello-0.1.0.wasm\n    digest: \"{wrong}\"\n"),
+        )
+        .expect("vendor.lock");
+        let messages = vendor_messages(&home);
+        assert!(
+            messages
+                .iter()
+                .any(|message| message.contains("must be `sha256:`")),
+            "{label} 的摘要要报：{messages:?}"
+        );
+    }
+
+    // ⑤ 回到正确形态：不报（对照组，证明上面几条不是「怎么都报」）。
+    fs::write(
+        home.vendor_lock(),
+        format!("{head}    file: hello-0.1.0.wasm\n    digest: \"{digest}\"\n"),
+    )
+    .expect("vendor.lock");
+    assert!(
+        vendor_messages(&home).is_empty(),
+        "对得上的 vendor.lock 不该报"
     );
 }
 

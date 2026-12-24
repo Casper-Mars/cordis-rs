@@ -18,9 +18,12 @@
 //!
 //! **`--offline`**：解析结果带 `offline` 标记位；解析落到需要网络的那几行（4 / 5 / 6 / 7 / 8 的
 //! registry 结果）时**不尝试网络路径**，直接 `plugin.source_unreachable`（退出 5，提示已开启
-//! `--offline`，§5.7）。真拉包是 T7（registry，`wkg oci pull`）/ T9（vendored）。
+//! `--offline`，§5.7）。真取包是 T7（registry，`wkg oci pull`）/ T9（vendored，`<home>/vendor` +
+//! `vendor.lock`）。`vendor` 一行只定位 `\<home>/vendor/<name>-<ver>.wasm\` 这个路径（有没有文件、
+//! `vendor.lock` 对不对、整文件与载荷两侧摘要都归 `lifecycle::add` 的 vendored 分支）。
 //!
-//! 本模块**不做**：索引抓取（T8）、包内容校验 / 安装事务（T4）、`vendor.lock` 与摘要校验（T9）。
+//! 本模块**不做**：索引抓取（T8）、包内容校验 / 安装事务（T4）、`vendor.lock` 与摘要校验（T9，在
+//! `lifecycle::add` + `cordis_plugin_store::vendor`）。
 //! 索引解析只有一份实现，在 `cordis_plugin_store::index`（这里只消费 [`IndexLookup`]）。
 
 use std::path::{Path, PathBuf};
@@ -480,7 +483,8 @@ fn route(spec: &str, source: Option<&str>, vendor: bool, cwd: &Path) -> Option<R
     if let Some(rest) = spec.strip_prefix("file:") {
         return Some(Route::FileScheme(resolve_local_path(rest, cwd)));
     }
-    // 第 3 行：--vendor（<home>/vendor/<name>-<ver>.wasm；有没有文件 / vendor.lock 归 T9）。
+    // 第 3 行：--vendor（只定位 <home>/vendor/<name>-<ver>.wasm；有没有文件、vendor.lock 对不对
+    // 归 lifecycle::add 的 vendored 分支）。
     if vendor {
         return Some(Route::Vendor);
     }
@@ -540,7 +544,7 @@ pub fn resolve_source(
             let version = parsed
                 .version
                 .ok_or_else(|| error::version_required(&parsed.name))?;
-            let file = format!("{}-{}.wasm", parsed.name, version);
+            let file = vendor_file_name(&parsed.name, &version);
             let path = context.home.vendor_dir().join(file);
             return Ok(ResolvedSource {
                 kind: SourceKind::Vendor,
@@ -688,6 +692,18 @@ fn invalid_spec(spec: &str) -> CliError {
             "invalid spec `{spec}`: expected <name>[@<version>], a local path, file:<path> or an OCI ref"
         ),
     )
+}
+
+/// `--vendor` 的取件文件名：`<name>-<ver>.wasm`（§7.1 第 3 行的路径在**这里**命名，只此一处）。
+///
+/// 两个消费方共用：第 3 行的解析（[`resolve_source`] 拿它接 `<home>/vendor/`）与 `add --vendor` 校验
+/// `vendor.lock` 的 `file` 字段（`lifecycle::add::verify_vendored` 拿它比「锁里写的是不是同一个文件」——
+/// 两处各写一遍 `format!` 的话，改命名规则会漏一处）。
+///
+/// **不做**存在性检查：有没有这个文件、`vendor.lock` 对不对、摘要符不符都归 `lifecycle::add` 的
+/// vendored 分支（`resolve` 只定位）。
+pub(crate) fn vendor_file_name(name: &str, version: &str) -> String {
+    format!("{name}-{version}.wasm")
 }
 
 /// 本地路径：绝对路径原样，相对路径接在当前目录上（§7.1 的判据、起抓与读文件的路径解析**共用这一份**）。

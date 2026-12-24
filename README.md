@@ -77,7 +77,7 @@ Context 树（isolate / intercept）· 依赖注入与收敛 · Fiber 生命周�
 | M2 | 配置 + Loader：schema、惰性、volatile、entry 树 / group / include / patch / 热重读（已完成） |
 | M3 | 核心插件 + HMR：group / include / timer / logger-console / hmr（已完成） |
 | M4 | Wasm Component 动态插件运行时（依赖 M3；2026-12-22 升为目标，D18；**已完成（2026-12-23）**：**K-2 首轮复核已签（2026-12-23）：可接受（未触发）**；实现与三条退出条件已具备（2026-12-23，T10 收尾；T12 补齐 `max_instances` 上限判定与 `auto_tick` ticker 线程）；T11 资源实测与 K-2 复核材料已交并已签（`docs/tech/m4-resource-measurement.md` §7）**：`cordis-wasm` + guest SDK + 17 行语义对拍缺项 0 + AC-09 零特化判据；退出条件与判据见 roadmap §6 / §11） |
-| M5 | 插件分发与市场链路（依赖 M4（已完成）；2026-12-23 由「可选 B」升为目标，D19；CLI = `rscordis`，落本仓库；**进行中（未完成）**：已合入 `feature/cordis-rs-4` 的卡 = T1 store 数据层 / T2 命令面与 `wkg` 适配器 / T3 宿主接线 / T4 本地生命周期 / T5 升级回滚 / T7 registry 来源 / T8 索引与检索 / T10 发布侧（`pack` / `publish` + 真实 GHCR 端到端，本卡）；T6 `doctor` 已交（PR #75，待合入）；**未合入** = T9 vendored 来源——所以 M5 尚未完成；退出条件见 roadmap §7；验收含真实 GHCR 推送） |
+| M5 | 插件分发与市场链路（依赖 M4（已完成）；2026-12-23 由「可选 B」升为目标，D19；CLI = `rscordis`，落本仓库；**进行中（未完成）**：已合入 `feature/cordis-rs-4` 的卡 = T1 store 数据层 / T2 命令面与 `wkg` 适配器 / T3 宿主接线 / T4 本地生命周期 / T5 升级回滚 / T7 registry 来源 / T8 索引与检索 / T10 发布侧（`pack` / `publish` + 真实 GHCR 端到端，本卡）；T6 `doctor` 已合入 `feature/cordis-rs-4`（PR #75）；T9 vendored 来源已交（PR #76，待合入）——所以 M5 尚未完成；退出条件见 roadmap §7；验收含真实 GHCR 推送） |
 
 ## 文档
 
