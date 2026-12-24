@@ -135,11 +135,13 @@ impl StoreResolver {
             Err(_) => return self.load_with_wasm(&dir),
         };
         match files.component() {
-            // 组件在：走 `WasmResolver::load`（清单字段 / api / 接口 / 能力的错误都归它的错误面）。
+            // 组件在 → 交给 `WasmResolver::load`（清单字段 / api / 接口 / 能力的错误都归它的错误面）。
             Ok(Some(_)) => self.load_with_wasm(&dir),
-            // 清单读不出 `entry`（解析不了 / 字段非法）或 `entry` 越界：同样交给 `WasmResolver::load`。
+            // 清单里读不出 `entry`（YAML 解析不了 / 没有字符串 `entry`）或 `entry` 越界 → `wasm.manifest`。
             Ok(None) | Err(VersionDefect::EscapingEntry { .. }) => self.load_with_wasm(&dir),
-            // 组件缺 / 读不了也算 store 缺件（§5.4：目录缺 / 组件缺 → `plugin.store_missing`）。
+            // 组件缺 / 读不了 → `plugin.store_missing`（§5.4：目录缺 / 组件缺）。**缺件优先于清单字段校验**：
+            // 只要清单里读得出 `entry`、组件又不在，就报缺件；清单其余字段合不合法留给 `WasmResolver::load`
+            // 在组件判完之后的错误面（所以「清单字段非法 + 组件缺」报的是 `plugin.store_missing`，不是 `wasm.manifest`）。
             Err(VersionDefect::ComponentUnreadable { path, .. }) => Err(store_missing(format!(
                 "{}: component is missing",
                 path.display()

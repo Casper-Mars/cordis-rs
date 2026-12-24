@@ -89,6 +89,19 @@ impl Printer {
         }
     }
 
+    /// `doctor` 的结果：`--json` → stdout 的 `findings` 外壳（`output::json_findings`；`ok` = 退出码为 0、
+    /// `findings` 是 `data.findings` 的同一份）；否则把人读行写 stderr。[`Printer::success`] 恒 `ok: true`，
+    /// `doctor` 有错误级 finding 时 `ok` 要 `false`，所以走这一档。
+    pub(crate) fn findings(&self, ok: bool, data: Value, human: &[String]) {
+        if self.json {
+            println!("{}", crate::output::json_findings(self.command, ok, data));
+        } else {
+            for line in human {
+                eprintln!("{line}");
+            }
+        }
+    }
+
     /// 用户取消确认（退出 1，没有 `plugin.*` 码）：`--json` → 外壳（`ok: false`、`errors` 空）；
     /// 否则打印 `cancelled`。
     pub(crate) fn cancelled(&self, data: Value, human: &[String]) {

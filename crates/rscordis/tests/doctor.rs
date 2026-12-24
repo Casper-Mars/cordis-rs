@@ -1162,7 +1162,42 @@ fn broken_host_yaml_is_plugin_usage_error_exit_8() {
             !codes(&value).iter().any(|code| code.starts_with("wasm.")),
             "D16 不过就不跑 D6：{value}"
         );
+        assert!(
+            !value["data"]
+                .as_object()
+                .expect("data object")
+                .contains_key("message"),
+            "有 error finding 时 data 不带「无可检查项」的 message：{value}"
+        );
+        let human = doctor(&home, &args);
+        assert_eq!(
+            human.code, EXIT_INCONSISTENT as i32,
+            "{args:?} → stderr: {}",
+            human.stderr
+        );
+        assert!(
+            !human.stderr.contains("无可检查项"),
+            "有 error finding 时别同时打「无可检查项」：{}",
+            human.stderr
+        );
     }
+
+    // D16 的消息与宿主启动报的 wasm config 错误**逐字相同**（都走 host::wasm_config_error）：
+    // doctor 与宿主同源（WasmConfig 同一份 host::wasm_config、消息同一份格式化）。
+    let host_error = rscordis::host::Host::start(&home)
+        .expect_err("host start must fail on the same wasm config");
+    assert_eq!(host_error.code(), "plugin.usage");
+    let run = doctor_json(&home, &[]);
+    let value = run.json();
+    let finding = findings(&value)
+        .iter()
+        .find(|finding| finding["code"] == "plugin.usage")
+        .unwrap_or_else(|| panic!("plugin.usage finding: {value}"));
+    assert_eq!(
+        host_error.message(),
+        finding["message"].as_str().expect("message"),
+        "doctor 的 D16 消息应与宿主启动的 wasm config 错误是同一份"
+    );
 
     // 好的 host.yaml（含合法的 wasm 段）→ 没有 finding、退出 0。
     fs::write(
@@ -1237,4 +1272,62 @@ fn broken_lock_and_dangling_pointers_are_plugin_lock_broken_exit_8() {
         message.contains("active") && message.contains("0.9.9"),
         "{message}"
     );
+}
+
+/// 有 finding 就不打「无可检查项」（免得与 error / warning 行自相矛盾）：空 home + 坏 `host.yaml`（error，
+/// 退出 8）与空 home + 缺 `wkg`（warning，退出 0）两种都不带那句 / 那个 `data.message`。
+#[test]
+fn findings_suppress_the_nothing_to_check_line() {
+    let (_temp, home) = fresh_home("doctor-nothing-to-check-host");
+    fs::create_dir_all(home.root()).expect("create home dir");
+    fs::write(
+        home.host_yaml(),
+        "host_version: 1\nwasm:\n  auto_tick_ms: nope\n",
+    )
+    .expect("write bad host.yaml");
+    let human = doctor(&home, &[]);
+    assert_eq!(
+        human.code, EXIT_INCONSISTENT as i32,
+        "stderr: {}",
+        human.stderr
+    );
+    assert!(
+        human.stderr.contains("error plugin.usage"),
+        "{}",
+        human.stderr
+    );
+    assert!(
+        !human.stderr.contains("无可检查项"),
+        "有 error finding 时别同时打「无可检查项」：{}",
+        human.stderr
+    );
+    let run = doctor_json(&home, &[]);
+    let value = run.json();
+    assert_eq!(value["ok"], false);
+    assert!(
+        !value["data"]
+            .as_object()
+            .expect("data object")
+            .contains_key("message"),
+        "有 error finding 时 data 不带 message：{value}"
+    );
+
+    // 空 home + 缺 wkg（只有 warning）：也不打「无可检查项」，但退出码仍是 0、不建 home。
+    let (_temp, home) = fresh_home("doctor-nothing-to-check-wkg");
+    let missing = format!("{}/no-such-wkg", home.root().display());
+    let run = doctor_json_with_envs(&home, &[], &envs(&[("CORDIS_WKG", missing.as_str())]));
+    assert_eq!(run.code, 0, "stderr: {}", run.stderr);
+    let value = run.json();
+    assert!(
+        has_finding(&value, "plugin.tool_missing", "warning"),
+        "{value}"
+    );
+    assert!(
+        !value["data"]
+            .as_object()
+            .expect("data object")
+            .contains_key("message"),
+        "有 warning finding 时 data 不带 message：{value}"
+    );
+    assert!(!home.root().exists(), "doctor 只读：不该建 home");
 }

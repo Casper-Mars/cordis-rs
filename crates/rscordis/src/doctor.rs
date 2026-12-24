@@ -5,11 +5,11 @@
 //! | # | 检查 | 码 | 级别 | 落在哪 |
 //! | --- | --- | --- | --- | --- |
 //! | D1 | `cordis.lock` 能解析、`lock_version` 支持、数组写法合法 | `plugin.lock_broken` | 错误 | `cordis-plugin-store::check_structure` |
-//! | D2 | 每个 `installed` 版本都有目录、清单与 `entry` 组件 | `plugin.store_missing` | 错误 | 同上 |
+//! | D2 | 每个 `installed` 版本都有目录、清单与 `entry` 组件 | `plugin.store_missing` | 错误 | `check_structure`（判据唯一实现 `locate_version` + `VersionFiles::component`，宿主解析期同源） |
 //! | D3 | `sha256(载荷) == lock.digest` | `plugin.digest_mismatch` | 错误 | 同上 |
 //! | D4 | `sha256(manifest.yaml) == lock.manifest_sha256` | `plugin.manifest_mismatch` | 错误 | 同上 |
 //! | D5 | 清单可解析，`name` / `version` / `api` / `capabilities` 与锁一致 | `plugin.manifest_mismatch` | 错误 | 本模块 |
-//! | D6 | `WasmResolver::load(dir)` 通过（编译 + api + 接口 + 能力，按当前宿主） | `wasm.*` | 错误 | 本模块（`--fast` 跳过） |
+//! | D6 | `WasmResolver::load(dir)` 通过（编译 + api + 接口 + 能力，按当前宿主） | `wasm.*` | 错误 | 本模块（宿主同一个 `host::build_wasm_stack` / `host::wasm_config`；`--fast` 跳过） |
 //! | D7 | `active` / `previous` 指向 `installed` 内 | `plugin.lock_broken` | 错误 | `check_structure` |
 //! | D8 | `plugins.yaml` 能解析、每行 `name` 是已装插件、同名不重复、`id` 不冲突 | `plugin.entries_broken` / `plugin.entry_broken` | 错误 | `check_structure` |
 //! | D9 | 已装版本没有 entry 行（`inactive`） | [`CODE_ENTRY_INACTIVE`] | 信息 | 本模块 |
@@ -19,7 +19,11 @@
 //! | D13 | `vendor.lock` 与 `vendor/` 一致 | `plugin.vendor_mismatch` | 警告 | 本模块 |
 //! | D14 | `wkg` 存在性 + 版本线 | `plugin.tool_missing` / `plugin.tool_version` | 警告 | 本模块（T2 的 `ToolLocator` / `WkgTransport`） |
 //! | D15 | `.tmp/` 有残留 | [`CODE_TMP_RESIDUE`] | 信息 | 本模块 |
-//! | D16 | `host.yaml` 能解析（含 wasm 配置过得了宿主限额校验） | `plugin.usage` | 错误 | 本模块 |
+//! | D16 | `host.yaml` 能解析（含 wasm 配置过得了宿主限额校验） | `plugin.usage` | 错误 | 本模块（宿主同一份 `host::wasm_config` / `host::wasm_config_error`） |
+//!
+//! **与宿主同一份配置 / 接线**：`WasmConfig` 只有一份正文——`host::wasm_config(&HostSettings)`（宿主 /
+//! 探针的 `build_wasm_stack` 与 D16 的 `WasmConfig::validate` 都调它）；D16 的错误消息复用
+//! `host::wasm_config_error` 的格式化；D6 走宿主同一个 `host::build_wasm_stack`。不在这里另造一份字段或消息。
 //!
 //! **信息 / 警告项的自有 code**（本模块的 `CODE_*` 常量）：D9 / D11 / D12 / D15 在 §8.6 的码列写
 //! 「—」（D11 写 `entry.unmanaged`）——它们**不是** §7.3 的 `plugin.*` 码、不进 `ALL_CODES`、不影响退出码
@@ -44,13 +48,16 @@
 //! ## 退出码（§8.6 / §7.3）
 //!
 //! 有**错误**级 finding → 8；只有警告 / 信息 → 0；空数据（没有任何可检查项）→ 人读报「无可检查项」、退出 0。
-//! `--json` 的 `ok` = 退出码为 0（有错误级 finding 时 `ok: false`）。
+//! **退出码只看 finding 的 `severity`**（错误 → 8，警告 / 信息 → 0），**不走 §7.3 的「码 → 退出码」映射**
+//! （`error::exit_code_for`）：同一个码在别的命令上可能是另一个退出码（如 `plugin.usage` 在 `add` 是 2、
+//! 在 doctor 的 D16 是 8）。`--json` 的 `ok` = 退出码为 0（有错误级 finding 时 `ok: false`）。
+//! 「无可检查项」只在**没有可查内容、且 findings 为空**时打（空 home 但有坏 `host.yaml` / 缺 `wkg` 这类
+//! 带 finding 的情况不再打，免得与 error / warning 行自相矛盾）。
 
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Component, Path};
 use std::rc::Rc;
-use std::time::Duration;
 
 use cordis_loader::entry::EntryOptions;
 use cordis_loader::fs::FileStore;
@@ -60,25 +67,23 @@ use cordis_plugin_store::index::{
     cached_index_age_seconds, cached_index_path, load_cached_index, load_index_sources,
     CACHE_STALE_AFTER_SECONDS,
 };
+use cordis_plugin_store::locate_version;
 use cordis_plugin_store::{
     check_structure, sha256_digest, Entries, Finding, Home, InstalledVersion, Lock, LockedPlugin,
     Severity, LOCK_VERSION,
 };
 use cordis_runtime::StdFileStore;
-use cordis_wasm::{Manifest, WasmConfig, MANIFEST_FILE};
+use cordis_wasm::Manifest;
 use serde_json::{json, Value};
 
 use crate::cli::{DoctorArgs, GlobalFlags};
 use crate::commands::CommandId;
 use crate::error::{self, CliError, USAGE, VENDOR_MISMATCH};
-use crate::host::build_wasm_stack;
-use crate::lifecycle::{sort_versions, RESERVED_NAMES};
+use crate::host::{build_wasm_stack, wasm_config, wasm_config_error};
+use crate::lifecycle::{sort_versions, Printer, RESERVED_NAMES};
 use crate::probe::SilentSink;
 use crate::resolve::HostSettings;
 use crate::tools::{ToolErrorKind, ToolLocator, WkgTransport, SUPPORTED_VERSION_LINE, TOOL_NAME};
-
-/// `--json` 外壳的 `command` / 命令表里那一行的命令名（§7.2）。
-pub const COMMAND_NAME: &str = "doctor";
 
 /// 有错误级 finding 时的退出码（§7.3 的固定表：8 = `doctor` 发现不一致）。
 pub const EXIT_INCONSISTENT: u8 = 8;
@@ -208,21 +213,14 @@ impl Report {
 }
 
 /// 跑 `plugin doctor [--fast]`：只报不改；有错误级 finding → 退出码 8，否则 0。
+///
+/// 出口走共用的 [`Printer`]：`--json` 写 stdout 的 `findings` 外壳（`ok` = 退出码为 0），人读写 stderr。
 pub fn run(global: &GlobalFlags, args: &DoctorArgs) -> Result<u8, CliError> {
+    let printer = Printer::new(global, CommandId::PluginDoctor);
     let home = Home::discover(global.home.as_deref()).map_err(CliError::from)?;
     let report = check(&home, args.fast);
     let ok = !report.has_errors();
-    if global.json {
-        let command = crate::commands::entry_of(CommandId::PluginDoctor).command;
-        println!(
-            "{}",
-            crate::output::json_findings(command, ok, report.data(&home))
-        );
-    } else {
-        for line in report.human_lines() {
-            eprintln!("{line}");
-        }
-    }
+    printer.findings(ok, report.data(&home), &report.human_lines());
     Ok(if ok { 0 } else { EXIT_INCONSISTENT })
 }
 
@@ -254,16 +252,18 @@ fn check(home: &Home, fast: bool) -> Report {
     }
 
     // host.yaml（D16）先读出来：D6 要用同一份宿主设置；解析失败 / wasm 配置不合法的 finding 按固定顺序放最后。
+    // `WasmConfig` 走宿主那一份 `crate::host::wasm_config`（不另造一份）：D16 的 `validate()` 判的就是宿主
+    // 建栈用的配置，D6 的宿主栈也用同一份。
     let host_settings = HostSettings::load(home);
-    let wasm_config = host_settings.as_ref().ok().map(build_wasm_config);
-    let wasm_config_error = wasm_config
+    let host_wasm_config = host_settings.as_ref().ok().map(wasm_config);
+    let host_wasm_config_error = host_wasm_config
         .as_ref()
         .and_then(|config| config.validate().err());
     // 只有「解析得了、wasm 配置也过得了限额校验」的 host.yaml 才能拿来跑 D6（不拿默认设置假装能校验）。
     let host_usable = host_settings
         .as_ref()
         .ok()
-        .filter(|_| wasm_config_error.is_none());
+        .filter(|_| host_wasm_config_error.is_none());
 
     // 2. D5 / D6：逐插件（name 升序）× 逐已装版本（semver 升序）。
     let mut d5 = Vec::new();
@@ -324,39 +324,27 @@ fn check(home: &Home, fast: bool) -> Report {
             error.message().to_owned(),
         ));
     }
-    if let Some(error) = &wasm_config_error {
+    if let Some(error) = &host_wasm_config_error {
+        // 消息口径与宿主启动同一份（`host::wasm_config_error` 的格式化）：文件 + `wasm config:` + 码 + 原因。
         findings.push(finding(
             Severity::Error,
             USAGE,
             None,
             None,
-            Some(host_yaml.clone()),
-            format!(
-                "{host_yaml}: wasm config: {}: {}",
-                error.code.as_str(),
-                error.message
-            ),
+            Some(host_yaml),
+            wasm_config_error(home, error).message().to_owned(),
         ));
     }
     findings.extend(host_config_errors);
 
+    // 「无可检查项」只在「真没有东西可查」**且**没有报出任何 finding 时给：空 home + 坏 `host.yaml` /
+    // 缺 `wkg` 这类会有 finding 的情况不再同时打「无可检查项」（免得跟 error / warning 行自相矛盾）。
+    let nothing_to_check = !anything && findings.is_empty();
     Report {
         findings,
         lock_version: lock.as_ref().map(|_| LOCK_VERSION),
         wkg,
-        nothing_to_check: !anything,
-    }
-}
-
-/// 宿主 `host.yaml` 的 wasm 配置（与 `crate::host` 同一份：D-M5-17 的空事件表 / 无服务绑定 /
-/// `dynamic_services = false` / `label = "wasm"`；限额与 `auto_tick_ms` 取 `host.yaml`）。D16 的限额校验与 D6 的
-/// 宿主栈都用它，不另写一套字段。
-fn build_wasm_config(settings: &HostSettings) -> WasmConfig {
-    WasmConfig {
-        limits: settings.wasm.limits,
-        auto_tick: Some(Duration::from_millis(settings.wasm.auto_tick_ms)),
-        label: crate::host::WASM_LABEL.to_owned(),
-        dynamic_services: false,
+        nothing_to_check,
     }
 }
 
@@ -400,7 +388,11 @@ fn check_manifests(
         // host.yaml 解析不了 / wasm 配置不合法：D16 会报，D6 按当前宿主「起不来」跳过。
         return;
     };
-    // 与宿主 / 探针同一份接线（D-M5-17：空事件表、无服务绑定、dynamic_services = false、限额取 host.yaml）。
+    // 与宿主 / 探针同一份接线（D-M5-17：空事件表、无服务绑定、dynamic_services = false、限额取 host.yaml）：
+    // `build_wasm_stack` 内部调的也是 `host::wasm_config`（与 D16 校验的那一份配置同源）。
+    //
+    // 注意：`host.yaml` 的 `auto_tick ` 是 `Some(..)` 时，建栈会起一个推进 epoch 的 ticker 线程（只碰
+    // `Engine`，不碰 home / 文件）；D6 只做静态编译，这个线程仅在 doctor 期间短暂存在、随栈 drop 结束，无害。
     let stack = match build_wasm_stack(home, settings, Rc::new(SilentSink)) {
         Ok(stack) => stack,
         Err(error) => {
@@ -449,16 +441,15 @@ fn check_one_manifest(
 ) {
     let name = plugin.name.as_str();
     let version = item.version.as_str();
-    let dir = home.version_dir(name, version);
-    if !dir.is_dir() {
-        return;
-    }
-    let manifest_path = dir.join(MANIFEST_FILE);
-    let manifest_label = manifest_path.display().to_string();
-    let Ok(text) = fs::read_to_string(&manifest_path) else {
+    // 目录 + 清单走 store 的 `locate_version`（D2 判据的唯一实现；缺件已由 D2 报，这里只跳过）。
+    let Ok(files) = locate_version(home, name, version) else {
         return;
     };
-    let manifest = match Manifest::parse(&text, &manifest_label) {
+    let manifest_label = files.manifest_path.display().to_string();
+    let Ok(text) = std::str::from_utf8(&files.manifest_bytes) else {
+        return;
+    };
+    let manifest = match Manifest::parse(text, &manifest_label) {
         Ok(manifest) => manifest,
         Err(error) => {
             d5.push(finding(
@@ -526,13 +517,13 @@ fn check_one_manifest(
         return;
     }
 
-    // D6 候选：清单解析通过、`entry` 组件在（组件缺 / 清单缺由 D2 报，不重复）。
-    let component = dir.join(entry_relative(&manifest.entry));
-    if component.is_file() {
+    // D6 候选：清单解析通过、`entry` 组件在。组件判据直接调 store 的 `VersionFiles::component`（与 D2
+    // 同一份实现：`entry` 路径归一 + 存在性只在那里写一次）；组件缺 / `entry` 越界已由 D2 报，这里不进候选。
+    if matches!(files.component(), Ok(Some(_))) {
         candidates.push((
             name.to_owned(),
             version.to_owned(),
-            dir.display().to_string(),
+            files.dir.display().to_string(),
         ));
     }
 }
@@ -1031,17 +1022,6 @@ fn sorted_words(words: &[String]) -> Vec<String> {
     let mut sorted = words.to_vec();
     sorted.sort();
     sorted
-}
-
-/// 清单 `entry` 的词法归一（去掉 `./` 这类 CurDir 段；`Manifest::parse` 已拒绝绝对路径与 `..`）。
-fn entry_relative(entry: &str) -> std::path::PathBuf {
-    let mut normalized = std::path::PathBuf::new();
-    for component in Path::new(entry).components() {
-        if let Component::Normal(part) = component {
-            normalized.push(part);
-        }
-    }
-    normalized
 }
 
 /// `entry` 只能是相对路径、不跳出目录（`vendor.lock` 的 `file` 用）。

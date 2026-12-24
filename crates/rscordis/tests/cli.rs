@@ -222,9 +222,10 @@ fn json_error_envelope_carries_schema_command_and_code() {
     assert_eq!(value["errors"][0]["code"], "plugin.usage");
 }
 
-// 「未实现的子命令给明确的 plugin.usage 而不是 panic」那条用例随 T10 合入一起撤了：§7.1 的命令面
-// 全部接了实现（`commands::not_yet` 已删），没有「未实现」的分支可验；用法错与未知子命令的
-// plugin.usage 仍在 `unknown_subcommands_and_missing_args_are_plugin_usage_exit_2` 与
+// 「未实现的子命令给明确的 plugin.usage 而不是 panic」那条用例是本卡接上 `doctor` 之后撤的：§7.1 的
+// 命令面在 T10 合入时只剩 doctor 未实现，本卡把它接上后没有「未实现」的分支可验（`commands::not_yet` 随
+// 本卡删掉）。用法错与未知子命令的 plugin.usage 仍在
+// `unknown_subcommands_and_missing_args_are_plugin_usage_exit_2` 与
 // `parse_failures_pick_the_recognised_command_usage_line` 里。
 
 #[test]
