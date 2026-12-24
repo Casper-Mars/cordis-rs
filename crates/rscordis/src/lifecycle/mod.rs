@@ -17,14 +17,19 @@
 //! - 数据层（锁 / 条目 / 包段 / 摘要 / home 布局）只有一份实现，在 `cordis-plugin-store`；本模块只消费，
 //!   新增的读写（`Entries::ensure_row` / `Entries::remove_row`）也回在 store 的模块里，不在这里另开一份。
 //! - 探针在 `crate::probe`（§5.6），复用宿主接线 `crate::host` 的同一份契约 / 限额 / `WasmResolver`。
-//! - 本卡**不做** registry / vendored 来源（T7 / T9）、升级 / 回滚（T5）、doctor（T6）、索引（T8）、
-//!   pack / publish（T10）；不出网。
+//! - 升级 / 回滚在 [upgrade] 里（T5，§8.2）：它复用 `add` 的 1–10 步（`add` 的 `read_local_package` /
+//!   `static_check` / `confirm`，同一个 crate 可见性 `pub(crate)`），只做本地来源；旧版本目录一律不动。
+//! - **共用正文只留一份**：提交点 1（`commit_version`）、`last_failure` 入锁（`record_last_failure`）、
+//!   激活（`activate_version`：切 `active` / `previous` + 写 entry 行）在 `add` / `enable` / `upgrade` 之间
+//!   共用；改口径时只改这里的函数，不在各命令里各写一份。
+//! - 本层**不做** registry / vendored 来源（T7 / T9）、doctor（T6）、索引（T8）、pack / publish（T10）；不出网。
 
 pub mod add;
 pub mod disable;
 pub mod enable;
 pub mod list;
 pub mod remove;
+pub mod upgrade;
 
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -33,12 +38,18 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use cordis_loader::value::ConfigValue;
 use cordis_plugin_store::lock::valid_plugin_name;
-use cordis_plugin_store::{Entries, Home, Lock, Source};
+use cordis_plugin_store::{
+    Entries, Home, InstalledVersion, LastFailure, Lock, LockedPlugin, Source, SourceKind,
+};
 use semver::Version;
 use serde_json::{json, Value};
 
 use crate::cli::GlobalFlags;
 use crate::error::{self, CliError};
+use crate::index::LocalIndex;
+use crate::resolve::{
+    resolve_source, HostSettings, ResolveContext, ResolveRequest, ResolvedSource,
+};
 
 /// 保留名（§5.4 / D-M5-22）：这些名字与任何 `cordis:` 前缀都不得作为插件名（`plugin.name_reserved`，退出 4）。
 pub const RESERVED_NAMES: &[&str] = &["group", "include", "timer", "logger-console", "hmr"];
@@ -291,6 +302,54 @@ pub(crate) fn check_reserved_name(name: &str) -> Result<(), CliError> {
     Ok(())
 }
 
+/// 第 1 步（§7.1 的解析顺序）的**本地来源**解析：`add` 与 `upgrade` 共用同一份（不写第二套）。
+///
+/// 本地路径 / `file:` / `--source <path>` 走 T2 的 [`resolve_source`]；registry / vendor 来源本卡不做
+/// （T7 / T9），给 `plugin.usage`（退出 2）提示只支持本地来源（`usage` 用调用方那条命令的用法行）。
+///
+/// 参数就是两条命令各自的位置参数 + 来源开关 + 自己的用法行（一一对应，不另造请求结构）。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn resolve_local_source(
+    global: &GlobalFlags,
+    home: &Home,
+    settings: &HostSettings,
+    spec: &str,
+    source: Option<&str>,
+    vendor: bool,
+    registry: Option<&str>,
+    usage: &str,
+) -> Result<ResolvedSource, CliError> {
+    let cwd = std::env::current_dir().map_err(|error| {
+        error::internal(format!("cannot determine the current directory: {error}"))
+    })?;
+    // 索引读取（T8 的入口）只用于解析顺序的 6 / 8 两行；坏缓存不挡住本地来源。
+    let index = LocalIndex::load(home).unwrap_or_else(|_| LocalIndex::empty());
+    let request = ResolveRequest {
+        spec,
+        source,
+        vendor,
+        registry,
+        offline: global.offline,
+    };
+    let context = ResolveContext {
+        home,
+        cwd: &cwd,
+        index: &index,
+        host: settings,
+    };
+    let resolved = resolve_source(&request, &context)?;
+    match resolved.kind {
+        SourceKind::Local => Ok(resolved),
+        SourceKind::Registry | SourceKind::Vendor => Err(error::usage_error(
+            usage,
+            format!(
+                "source kind `{}` is not available in this build (only local directories and .wasm files are supported here; registry / vendored sources land in T7 / T9)",
+                resolved.kind.as_str()
+            ),
+        )),
+    }
+}
+
 /// 插件在不在（`enable` / `disable` 的 `plugin.not_installed`，退出 3）：锁里有记录或 store 里有目录
 /// （崩溃残留的孤儿目录也算「已装」）。
 ///
@@ -382,4 +441,151 @@ pub(crate) fn pad(text: &str, width: usize) -> String {
     } else {
         format!("{text}{}", " ".repeat(width - length))
     }
+}
+
+/// 提交点 1（§8.1 第 10 步 / §7.6）：把暂存目录 rename 到 `plugins/<name>/<version>/`，再往 `cordis.lock`
+/// 记这个版本的 `installed` 并写回。**`add` 与 `upgrade` 共用这一份**（T7 / T9 改提交口径时只改这里）。
+///
+/// - 目标目录已经存在却没在锁里（orphan 目录残留）→ `plugin.state_conflict`（退出 7），不动它；
+/// - rename 走了之后 `tmp` 不再归 `TmpOp` 管（`disarm`）：目标目录现在归 store；失败路径由调用方清暂存；
+/// - 返回写进锁的那条 `InstalledVersion`。
+#[allow(clippy::too_many_arguments)] // 参数就是提交要的几件事实（home / 锁 / 暂存 / 名字 / 版本 / 来源 / 包），一一对应，不另造打包结构
+pub(crate) fn commit_version(
+    home: &Home,
+    lock: &mut Lock,
+    tmp: &mut TmpOp,
+    name: &str,
+    version: &str,
+    source: &Source,
+    package: &add::LocalPackage,
+) -> Result<InstalledVersion, CliError> {
+    let target = home.version_dir(name, version);
+    if target.exists() {
+        return Err(error::state_conflict(format!(
+            "{} already exists but is not recorded in cordis.lock; run `rscordis plugin list` / doctor or remove that directory first",
+            target.display()
+        )));
+    }
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent).map_err(|error| {
+            error::internal(format!("cannot create {}: {error}", parent.display()))
+        })?;
+    }
+    fs::rename(tmp.path(), &target).map_err(|error| {
+        error::internal(format!(
+            "cannot move {} to {}: {error}",
+            tmp.path().display(),
+            target.display()
+        ))
+    })?;
+    // rename 走了：Drop 不再删（目标现在归 store）。
+    tmp.disarm();
+
+    let installed = InstalledVersion {
+        version: version.to_owned(),
+        source: source.clone(),
+        digest: package.digest.clone(),
+        manifest_sha256: package.manifest_sha256.clone(),
+        api: package.manifest.api_range.clone(),
+        capabilities: package.capability_words(),
+        installed_at: now_rfc3339(),
+    };
+    push_installed(lock, name, installed.clone());
+    lock.write(&home.lock_file())?;
+    Ok(installed)
+}
+
+/// 往锁里记一个已装版本（没有这个插件的记录就先建一条）；只由 [commit_version] 调。
+fn push_installed(lock: &mut Lock, name: &str, installed: InstalledVersion) {
+    match lock.plugin_mut(name) {
+        Some(plugin) => plugin.installed.push(installed),
+        None => {
+            let mut plugin = LockedPlugin::new(name);
+            plugin.installed.push(installed);
+            lock.plugins.push(plugin);
+        }
+    }
+}
+
+/// 探针失败 / 超时的记账（§6.1 / §8.2 第 5 步）：`last_failure{version, code, message, at}` 入锁并写回。
+///
+/// **`add` / `enable` / `upgrade` 共用这一份**（同一个字段的装配与写回只有一处）；不动 `active` /
+/// `previous` / `plugins.yaml` 行。`version` 是失败的那个版本（`add` / `upgrade` 是新版本，`enable` 是
+/// 选中的版本）。
+pub(crate) fn record_last_failure(
+    home: &Home,
+    lock: &mut Lock,
+    name: &str,
+    version: &str,
+    code: &str,
+    message: &str,
+) -> Result<(), CliError> {
+    let plugin = lock
+        .plugin_mut(name)
+        .ok_or_else(|| error::internal(format!("plugin `{name}` disappeared from cordis.lock")))?;
+    plugin.last_failure = Some(LastFailure {
+        version: version.to_owned(),
+        code: code.to_owned(),
+        message: message.to_owned(),
+        at: now_rfc3339(),
+    });
+    lock.write(&home.lock_file())?;
+    Ok(())
+}
+
+/// 激活成功时 `last_failure` 的清法（`add` / `enable` 与 `upgrade` 行为不同，做成显式参数）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FailureClear {
+    /// 只清**同一个版本**的失败记录（`add` / `enable`：别的版本的失败保留给 `list` 看）。
+    SameVersion,
+    /// 全清（`upgrade`：§8.2 第 4 步「`last_failure` 清掉」）。
+    All,
+}
+
+/// 激活成功（§8.1 第 12 步 / §8.2 第 4 步 / §8.4）：切 `active` / `previous`、按 [FailureClear] 清
+/// `last_failure`、写回 `cordis.lock`，并把 `plugins.yaml` 那一行写回 `disabled: false`（原本停用的行会被
+/// **重新启用**——§6.6：探针通过是 `enabled` 的进入条件）。返回新的 `(active, previous)`。
+///
+/// **`add` / `enable` / `upgrade`（及 `--rollback` 的交换不在这里）共用这一份**；`previous` 只在
+/// `active` 真的换了时才记旧值（原来 active 为 `None` 时不碰 `previous`）。
+pub(crate) fn activate_version(
+    home: &Home,
+    lock: &mut Lock,
+    entries: &mut Entries,
+    name: &str,
+    version: &str,
+    clear: FailureClear,
+) -> Result<(Option<String>, Option<String>), CliError> {
+    let plugin = lock
+        .plugin_mut(name)
+        .ok_or_else(|| error::internal(format!("plugin `{name}` disappeared from cordis.lock")))?;
+    let old_active = plugin.active.clone();
+    if old_active.as_deref() != Some(version) {
+        if let Some(old) = old_active {
+            plugin.previous = Some(old);
+        }
+        plugin.active = Some(version.to_owned());
+    }
+    match clear {
+        FailureClear::All => plugin.last_failure = None,
+        FailureClear::SameVersion => {
+            if plugin
+                .last_failure
+                .as_ref()
+                .is_some_and(|failure| failure.version == version)
+            {
+                plugin.last_failure = None;
+            }
+        }
+    }
+    let active = plugin.active.clone();
+    let previous = plugin.previous.clone();
+    lock.write(&home.lock_file())?;
+
+    let was = entries.disabled(name);
+    let added = entries.ensure_row(name, name, false);
+    if added || was != Some(false) {
+        entries.write(&home.plugins_yaml())?;
+    }
+    Ok((active, previous))
 }

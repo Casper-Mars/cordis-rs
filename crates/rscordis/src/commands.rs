@@ -252,7 +252,8 @@ fn command_id_of(cli: &Cli) -> CommandId {
 /// 还没接实现的分支返回 `plugin.usage`（退出 2，消息带正确用法一行并说明还没实现）——
 /// 不静默成功、不 panic。后续卡只把自己的那一支换成实现（读 `cli` 的参数、拿 `cli.global` 的开关），
 /// **不重排、不改别人的分支**。`Host` 那一支（T3）已接上 [crate::host::run]；
-/// T4 接上 `add` / `remove` / `enable` / `disable` / `list`（[crate::lifecycle]）。
+/// T4 接上 `add` / `remove` / `enable` / `disable` / `list`（[crate::lifecycle]）；
+/// T5 接上 `upgrade` / `upgrade --rollback`（[crate::lifecycle::upgrade]）。
 pub fn dispatch(cli: &Cli) -> Result<u8, CliError> {
     match &cli.command {
         None => {
@@ -266,9 +267,10 @@ pub fn dispatch(cli: &Cli) -> Result<u8, CliError> {
             PluginCommand::List => crate::lifecycle::list::run(&cli.global),
             PluginCommand::Enable(args) => crate::lifecycle::enable::run(&cli.global, args),
             PluginCommand::Disable(args) => crate::lifecycle::disable::run(&cli.global, args),
-            // 还没接实现的分支（T5 / T6 / T8 / T10）。
-            PluginCommand::Upgrade(_)
-            | PluginCommand::Doctor(_)
+            // T5：升级与回滚（§8.2 / §6.6）。
+            PluginCommand::Upgrade(args) => crate::lifecycle::upgrade::run(&cli.global, args),
+            // 还没接实现的分支（T6 / T8 / T10）。
+            PluginCommand::Doctor(_)
             | PluginCommand::Search(_)
             | PluginCommand::Info(_)
             | PluginCommand::Index(_)
