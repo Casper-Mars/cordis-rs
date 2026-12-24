@@ -34,7 +34,7 @@
 //!
 //! - 安装事务 / 写 entries / 探针在 T4（[crate::lifecycle]）；registry 来源的拉包在 T7 的 `add` 里经
 //!   `wkg oci pull`（[crate::tools]）完成；索引抓取在 T8（[crate::index_fetch] / [crate::index]）；
-//!   **不做 vendored 来源**（T9）、**不做 doctor**（T6）；
+//!   **做 vendored 来源**（T9：`--vendor` + `<home>/vendor/vendor.lock`）、**不做 doctor**（T6）；
 //!   本 crate 不实现 OCI 协议、不读凭据；`--offline` 下不碰任何需要网络的路径（也不抓索引）。
 //! - **不加事件表 / 服务绑定**：本期 `rscordis` 不提供任何宿主事件与宿主自定义服务（D-M5-17）。
 //! - 数据层（home 布局 / 锁 / 条目 / 包段 / 摘要 / 结构检查）只有一份实现，在 `cordis-plugin-store`；

@@ -605,6 +605,75 @@ sources:
 
 **不在本节**：签名 / 验签（后期，5.7）；索引抓取与 `search` / `info` / `index`（5.9）；vendored（T9）；`doctor`（T6）。
 
+### 5.11 离线三形态（本地文件 / vendored / `--offline` 全链路；M5：T9）
+
+方案 §5.7 的三条离线形态，逐条落地：
+
+| 形态 | 入口（§7.1 的判定顺序） | 走什么 | 锁里 `source.kind` |
+| --- | --- | --- | --- |
+| **本地文件 / 目录** | 第 1 行 `add <路径>`（按当前目录解析后存在）、第 2 行 `add file:<路径>` | 本仓库读文件 / 目录 + 本地算**载荷**摘要；不出网 | `local`（`source.path` 记原路径） |
+| **vendored** | 第 3 行 `add <name>@<ver> --vendor` | 读 `<home>/vendor/<name>-<ver>.wasm` + `<home>/vendor/vendor.lock`：**先校整文件 sha256、再校包内清单的载荷摘要**；不出网 | `vendor`（`source.vendor` 记文件名） |
+| **registry** | 第 4 / 5 / 6 / 7 / 8 行（`--source <ref>` / OCI ref / 索引命中 / `--registry`） | `wkg oci pull`（5.8）；**需要网络** | `registry`（`source.ref`） |
+
+前两条（1 / 2 / 3 行）**不读** `index-sources.yaml` 与 `cache/indexes/`——坏索引 / 坏缓存不挡本地与 vendored 来源（判据只有一份：`rscordis::resolve` 的 `route` + `index_needed`，5.9 末尾那条）。
+
+**`vendor.lock`**（§6.5，分发者给、CLI 只读）：
+
+```yaml
+vendor_version: 1
+packages:
+  - name: helloworld
+    version: 0.1.0
+    file: helloworld-0.1.0.wasm
+    digest: sha256:<整个 .wasm 文件的摘要>
+```
+
+- **解析只有一份实现**在 `cordis-plugin-store::vendor`：`parse_vendor_lock` / `load_vendor_lock` / `verify_vendor_package`（`add --vendor` 与 `doctor` 共用；`rscordis` 只消费，不另写一份）；
+- **四个字段都必填**：`name`（合法插件名）、`version`（semver）、`file`、`digest`；
+- **`file` 越界校验**：必须是 `<home>/vendor/` 下的**裸文件名**（不含 `/` / `\`、不是 `.` / `..`）——分发者给的是第三方内容，不许它指到 `vendor/` 之外；
+- **严格、不向前兼容**：未知顶层键（只认 `vendor_version` / `packages`）、未知条目键（只认 `name` / `version` / `file` / `digest`）、`vendor_version` 不是 `1`、同 `name@version` 重复列两条 → 一律 `plugin.vendor_mismatch`；
+- 空文件 / 缺 `packages` = 空表（与 `cordis.lock` 同一口径）；**不写** `vendor.lock`（分发者的文件）。
+
+**`add <name>@<ver> --vendor`**（§8.1 的 3 / 4 / 5 步在这一支上的形态）：
+
+| 步 | 做什么 | 失败 → 码（退出码） |
+| --- | --- | --- |
+| 1 | 第 1 步解析：`--vendor` 命中 §7.1 第 3 行，取件路径 = `<home>/vendor/<name>-<ver>.wasm`（`<name>@<ver>` 必须带版本，没版本 → `plugin.version_required`） | `plugin.version_required`（2） |
+| 2 | 读 `<home>/vendor/vendor.lock`（缺文件 / 解析不了 / `file` 越界） | `plugin.vendor_mismatch`（8） |
+| 3 | 按 `name@version` 找那条记录，且它的 `file` 必须就是 `<name>-<ver>.wasm` | `plugin.vendor_mismatch`（8） |
+| 4 | **整文件**校验：按 `digest` 重算 `sha256(vendor/<file> 整份字节)`（缺文件 / 摘要不符） | `plugin.vendor_mismatch`（8） |
+| 5 | 读包：找**恰好一个** `cordis.manifest` 段、抽清单；清单的 `name` / `version` 必须就是第 1 步那个 `name@version` | `plugin.package_invalid`（4）/ `plugin.vendor_mismatch`（8） |
+| 6 | **载荷**校验：剥掉清单段后算 sha256 与清单 `digest` 比（§8.1 步 5，与单文件 / registry 来源同一份实现） | `plugin.digest_mismatch`（4） |
+| 7 | 静态校验（`WasmResolver::load`：编译 + api / 事件表 / 接口 / 能力） | `wasm.*`（4） |
+| 8 | 幂等 / 确认 / 提交 / 探针 / 启用——与本地来源**同一套**（§8.1 的 8–12 步） | `plugin.digest_conflict`（7）/ 退出 6 |
+
+- **两侧摘要都要过**：`vendor.lock` 的 `digest` 是**整文件**（`.wasm` 全部字节，含清单段），锁里 `installed[].digest` 与清单声明的是**载荷**（剥掉清单段）——两个口径不混用；改一个字节就整文件摘要不符，改清单里的 `digest` 就载荷不符；
+- **退出码口径（记给评审 / CTO 判）**：§7.3 的码表把 `plugin.vendor_mismatch` 标成「8（`doctor`）」。`add --vendor` 的缺文件 / 整文件摘要不符**沿用同一码与同一退出码 8**——一个码只对应一个退出码，不为 `add` 另开一档；T6 的 `doctor` 用同一条校验、同一个码；
+- 1→7 步之间**不写** store / 锁 / 条目（唯一被写的是 `<home>/.tmp/add/`，被拒即删）；被拒的 vendored 安装三处零写入（`crates/rscordis/tests/offline.rs` 断言）；
+- **不出网**：这一支一次 `wkg` 不调、一次索引不抓（`--offline` 与否都一样）。
+
+**`--offline`（全局开关，§5.7 末段）的禁止面**：
+
+| 动作 | `--offline` 下 |
+| --- | --- |
+| `wkg oci pull`（`add` / `upgrade` 的 registry 来源）、`wkg oci push`（`publish`） | **不调**；解析落到需要网络的来源直接 `plugin.source_unreachable`（退出 5），消息含「已开启 `--offline`」+ 离线入口（本地单文件 / vendored） |
+| 抓索引（`search` / `info` / 依赖索引的 `add` / `index add` 的顺手抓取） | **不抓**；只读 `<home>/cache/indexes/`。有缓存 → 照常出结果并标 `used_cache`；**无缓存** → `plugin.index_unreachable`（退出 5）；`index add` 只登记不抓取 |
+| 本地文件 / 目录、vendored 来源（§7.1 的 1 / 2 / 3 行） | **照常装成功**（这三行本来就不碰网络） |
+
+**三条离线形态的端到端用例**（`crates/rscordis/tests/offline.rs`，9 条；夹具 = 仓库里已有的 `crates/cordis-wasm/tests/fixtures/hello`）：
+
+| 场景 | 用例 | 断言要点 |
+| --- | --- | --- |
+| ① 本地单文件 / 目录（验收 14） | `offline_directory_install_succeeds_and_host_logs_helloworld`、`offline_single_file_install_succeeds_and_host_logs_helloworld` | `--offline add <路径> --yes` → 退出 0、`list` 启用、起宿主日志出现 `helloworld`、锁里 `source.kind=local` |
+| ② vendored 装成功且不出网（验收 16） | `vendored_install_lands_in_lock_with_vendor_source_and_never_touches_the_network`、`vendored_install_without_offline_flag_still_makes_no_network_call` | 退出 0、锁里 `source.kind=vendor` + `source.vendor=hello-0.1.0.wasm`、`list` 启用、起宿主日志出现 `helloworld`、**载荷**摘要 ≠ `vendor.lock` 的整文件摘要 |
+| ③ 改一个字节的 vendored 包被拒（验收 16 负向） | `a_single_changed_byte_in_a_vendored_component_is_vendor_mismatch_exit_8`、`a_vendored_package_with_a_wrong_payload_digest_is_digest_mismatch_exit_4`、`vendored_install_requires_a_vendor_lock_that_matches_the_vendor_directory` | 整文件摘要不符 → `plugin.vendor_mismatch`（退出 8，消息带名字 + 期望 + 实际）；载荷摘要不符 → `plugin.digest_mismatch`（退出 4）；store / 锁 / 条目**零写入**、`.tmp/add` 清干净；缺 `vendor.lock` / 没列该 `name@version` / `file` 对不上 / 文件缺 → 同一码 |
+| ④ 索引读缓存 + registry 被挡 | `offline_index_forms_read_only_the_cache_and_never_fetch`、`offline_blocks_registry_sources_without_invoking_wkg` | `--offline` 下 `search` / `info` / 依赖索引的 `add` 只读缓存；无缓存 → `plugin.index_unreachable`（5）；`--registry` / OCI ref / `--source <ref>` → `plugin.source_unreachable`（5）+「已开启 `--offline`」，**不调 `wkg`** |
+
+**「不出网」怎么证**（用例里的两条独立证据）：自起的 127.0.0.1 索引 server **请求计数 0**；假 `wkg`（`CORDIS_WKG` 指到 `tests/support/bin/wkg`）的 **trace 文件为空**（一次调用都没发生）。registry 的对照组（去掉 `--offline`）会真的抓到索引 / 真的调 `wkg oci pull`——证明「计数 0」不是被别的原因挡住的。
+
+**数据层用例**（`crates/cordis-plugin-store/tests/vendor.rs`，8 条，M5-U15）：`vendor.lock` 四字段解析、空表口径、整份 / 条目形态错、`file` 越界（`../` / 绝对路径 / 子目录 / 反斜杠）、整文件摘要校验（对 / 改一个字节 / 缺文件）、`load_vendor_lock` 缺文件。
+
+**不在本节**：`doctor` 对 `vendor.lock` 与 `vendor/` 的一致性检查（`plugin.vendor_mismatch` 的 `doctor` 面，T6）；`pack` / `publish`（5.10）；registry 与 `wkg` 适配器（5.7 / 5.8）；索引与 `search` / `info` / `index`（5.9）；签名 / 验签本期不做；`--offline` 不做网络代理、不做包缓存（方案 §7 明确不做）。
 ## 6. 设计边界与未决问题
 
 1. **标准缺口**：Wasm 生态只有分发标准（OCI artifact），没有标准安装语义（lockfile/权限/升级策略）；`rscordis plugin add` 需要自建 npm-like 层。

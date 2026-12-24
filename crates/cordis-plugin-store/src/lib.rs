@@ -17,6 +17,9 @@
 //!   [`load_cached_index`] / [`render_index_sources`] / [`write_index_sources`] / [`write_cached_index`] /
 //!   [`cached_index_age_seconds`]：索引数据面（§6.4 的 `index.json` v1 容错解析、`index-sources.yaml`
 //!   读写与缓存读写 / 年龄；**不抓取**、不选 CLI 码——判起来失败的 `plugin.index_invalid` 等由 CLI 层报）；
+//! - [`VendorLock`] / [`VendorPackage`] / [`parse_vendor_lock`] / [`load_vendor_lock`] /
+//!   [`verify_vendor_package`]：`vendor.lock`（§6.5）的**唯一一份**解析与整文件 sha256 校验
+//!   （`add --vendor` 与 `doctor` 共用；`file` 越界校验在内）；
 //! - [`StoreError`] 与 [`codes`]：`plugin.*` 错误码（不进 `cordis_core::ErrorCode`，D-M5-20）。
 //!
 //! ## 边界
@@ -43,6 +46,7 @@ pub mod index;
 pub mod lock;
 pub mod package;
 pub mod storage;
+pub mod vendor;
 
 pub use check::{
     check_structure, Finding, Severity, COMPONENT_INVALID_PREFIX, DIGEST_MISMATCH_PREFIX,
@@ -64,6 +68,10 @@ pub use package::{
     embed_manifest, sha256_digest, Package, MAX_COMPONENT_BYTES, MAX_MANIFEST_BYTES, SECTION_NAME,
 };
 pub use storage::write_atomic;
+pub use vendor::{
+    load_vendor_lock, parse_vendor_lock, verify_vendor_package, VendorLock, VendorPackage,
+    VENDOR_VERSION,
+};
 
 /// `plugin.*` 错误码常量（§7.3 的码表；数据层产出的那几个）。
 ///
@@ -71,6 +79,6 @@ pub use storage::write_atomic;
 pub mod codes {
     pub use crate::error::{
         DIGEST_MISMATCH, ENTRIES_BROKEN, ENTRY_BROKEN, INTERNAL, LOCK_BROKEN, MANIFEST_MISMATCH,
-        PACKAGE_INVALID, STORE_MISSING, STORE_ORPHAN, USAGE,
+        PACKAGE_INVALID, STORE_MISSING, STORE_ORPHAN, USAGE, VENDOR_MISMATCH,
     };
 }

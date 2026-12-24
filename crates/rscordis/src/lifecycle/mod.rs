@@ -23,7 +23,8 @@
 //!   激活（`activate_version`：切 `active` / `previous` + 写 entry 行）在 `add` / `enable` / `upgrade` 之间
 //!   共用；改口径时只改这里的函数，不在各命令里各写一份。
 //! - registry 来源的 `add` 经 `wkg oci pull`（T7，[crate::tools]）：本模块不实现网络协议、不读凭据；
-//!   本层**不做** vendored 来源（T9）、doctor（T6）、索引抓取（T8）、pack / publish（T10）；不出网。
+//!   vendored 来源（T9）的整文件摘要校验走 `cordis_plugin_store::vendor`（`vendor.lock` 的唯一一份解析），
+//!   本层只消费；**不做** doctor（T6）、索引抓取（T8）、pack / publish（T10）；不出网。
 
 pub mod add;
 pub mod disable;
@@ -305,10 +306,11 @@ pub(crate) fn check_reserved_name(name: &str) -> Result<(), CliError> {
 
 /// 第 1 步（§7.1 的解析顺序）：`add` 与 `upgrade` 共用同一份（不写第二套）。
 ///
-/// 解析本身走 T2 的 [`resolve_source`]（§7.1 的 1–10 行；索引消费在 [crate::index]）。`allow_registry`
-/// 决定 registry 结果要不要收：`add` 收（T7：索引 / `--registry` / `--source <ref>` / `host.yaml` 默认
-/// registry 解析到 ref，随后 `wkg oci pull`）；`upgrade` 目前只做本地来源，registry 仍给
-/// `plugin.usage`（退出 2）。vendored 来源（T9）两条命令都给 `plugin.usage`。
+/// 解析本身走 T2 的 [`resolve_source`]（§7.1 的 1–10 行；索引消费在 [crate::index]）。`allow_non_local`
+/// 决定**非本地**（单文件打包形态的）来源要不要收：`add` 收（registry = T7：索引 / `--registry` /
+/// `--source <ref>` / `host.yaml` 默认 registry 解析到 ref 后 `wkg oci pull`；vendored = T9：
+/// `--vendor` 读 `<home>/vendor/<name>-<ver>.wasm` + `vendor.lock` 的整文件摘要校验）；`upgrade` 目前
+/// 只做本地来源，registry / vendor 都给 `plugin.usage`（退出 2）。
 ///
 /// `--offline` 下需要网络的 registry 行已在 [`resolve_source`] 里给 `plugin.source_unreachable`（退出 5）。
 /// `usage` 是调用方那条命令的用法行（消息里带它）。
@@ -329,7 +331,7 @@ pub(crate) fn resolve_plugin_source(
     vendor: bool,
     registry: Option<&str>,
     usage: &str,
-    allow_registry: bool,
+    allow_non_local: bool,
 ) -> Result<(ResolvedSource, Vec<String>), CliError> {
     let cwd = std::env::current_dir().map_err(|error| {
         error::internal(format!("cannot determine the current directory: {error}"))
@@ -390,7 +392,7 @@ pub(crate) fn resolve_plugin_source(
     };
     let resolved = match resolved.kind {
         SourceKind::Local => resolved,
-        SourceKind::Registry if allow_registry => resolved,
+        SourceKind::Registry | SourceKind::Vendor if allow_non_local => resolved,
         SourceKind::Registry => {
             return Err(error::usage_error(
                 usage,
@@ -400,10 +402,7 @@ pub(crate) fn resolve_plugin_source(
         SourceKind::Vendor => {
             return Err(error::usage_error(
                 usage,
-                format!(
-                    "source kind `{}` is not available in this build yet (vendored sources land in T9; use a local path or `add` with `--registry` / `--source <ref>`)",
-                    resolved.kind.as_str()
-                ),
+                "source kind `vendor` is not available for this command yet (use a local path, or `add <name>@<version> --vendor`)",
             ))
         }
     };

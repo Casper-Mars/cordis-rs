@@ -1,5 +1,6 @@
-//! `rscordis plugin add <spec>`（M5 方案 §8.1 的十二步；来源支持**本地目录 / 单文件**（T4）与
-//! **registry**（T7）。vendored 来源归 T9）。
+//! `rscordis plugin add <spec>`（M5 方案 §8.1 的十二步；来源支持**本地目录 / 单文件**（T4）、
+//! **registry**（T7）与 **vendored**（T9：`--vendor` 读 `<home>/vendor/<name>-<ver>.wasm` +
+//! `vendor.lock`））。
 //!
 //! ## 十二步的落点
 //!
@@ -7,7 +8,7 @@
 //! | --- | --- | --- |
 //! | 1 | 解析 `<spec>`（§7.1 的 1–10 行，T2 的实现）+ 保留名校验（§5.4 / D-M5-22） | `resolve_plugin_source` + `check_reserved_name` |
 //! | 2 | 取 `<home>/.lock` 排他锁、清掉 `<home>/.tmp/add`、建暂存目录 | `acquire_lock` + `TmpOp::fresh` |
-//! | 3–4 | 取包：本地目录读 `manifest.yaml` + `entry` 组件；单文件读 `.wasm` 并抽 `cordis.manifest` 段；registry 走 `wkg oci pull <ref> -o <暂存目录>/<name>.wasm`（T2 的 `Transport` / `WkgTransport`，§7.4）再按单文件读包 | `read_local_package` + `pull_registry` |
+//! | 3–4 | 取包：本地目录读 `manifest.yaml` + `entry` 组件；单文件读 `.wasm` 并抽 `cordis.manifest` 段；registry 走 `wkg oci pull <ref> -o <暂存目录>/<name>.wasm`（T2 的 `Transport` / `WkgTransport`，§7.4）再按单文件读包；vendored 先按 `vendor.lock` 校**整文件** sha256（§6.5）再按单文件读包 | `read_local_package` + `pull_registry` + `verify_vendored` |
 //! | 5 | 载荷摘要：剥掉清单段后 sha256 与清单 `digest` 比（目录可缺，缺则算并记） | `compute_digest` |
 //! | 6 | 尺寸与字段校验（`Package` + M4 的 `Manifest::parse`） | `read_local_package` |
 //! | 7 | **静态校验**：`WasmResolver::load(<暂存目录>)`（编译 + api / 事件表 / 接口 / 能力） | `static_check` |
@@ -28,7 +29,11 @@
 //! - **registry 来源**（T7，§8.1 步 3 / 4 / 5）：解析到 ref 后调 `wkg oci pull`，工具失败按 §7.3 转译；
 //!   `--offline` 下解析层直接给 `plugin.source_unreachable`（不调 `wkg`）；锁里记 `source.kind: registry`
 //!   + `source.ref`（原样，§6.1）；凭据由 `wkg` 自己读，本仓库不读、不存、不打印；
-//! - 本卡**不做** vendored 来源（T9）：解析落到 `vendor` 时给 `plugin.usage` 的提示（不静默成功）。
+//! - **vendored 来源**（T9，§5.7 / §8.1 步 3 / §6.5）：`--vendor` 按 `vendor.lock` 校**整文件** sha256
+//!   （缺文件 / 摘要不符 → `plugin.vendor_mismatch`，退出 8，§7.3 的码表），再按包内清单校**载荷**摘要
+//!   （`plugin.digest_mismatch`，退出 4），然后照旧走静态校验 / 确认 / 提交 / 探针 / 启用；锁里记
+//!   `source.kind: vendor` + `source.vendor: <name>-<ver>.wasm`（§6.1）；**不出网**（不调 `wkg`、不抓索引），
+//!   `--offline` 下同样装得上。`vendor.lock` 的解析与整文件校验只有一份实现（`cordis_plugin_store::vendor`）。
 
 use std::fs;
 use std::io::{BufRead, IsTerminal, Write};
@@ -37,6 +42,7 @@ use std::rc::Rc;
 
 use cordis_loader::fs::FileStore;
 use cordis_plugin_store::package::{Package, MAX_COMPONENT_BYTES, MAX_MANIFEST_BYTES};
+use cordis_plugin_store::vendor::{load_vendor_lock, verify_vendor_package};
 use cordis_plugin_store::{sha256_digest, Entries, Home, Lock, Source, SourceKind};
 use cordis_runtime::StdFileStore;
 use cordis_wasm::{Manifest, MANIFEST_FILE};
@@ -52,7 +58,7 @@ use crate::lifecycle::{
     source_label, with_warnings, FailureClear, Printer, TmpOp,
 };
 use crate::probe::{probe, ProbeOutcome, SilentSink, PROBE_TIMEOUT};
-use crate::resolve::HostSettings;
+use crate::resolve::{HostSettings, ResolvedSource};
 use crate::tools::{
     translate_pull_error, translate_tool_error, ToolLocator, ToolOperation, Transport, WkgTransport,
 };
@@ -68,7 +74,7 @@ pub fn run(global: &GlobalFlags, args: &AddArgs) -> Result<u8, CliError> {
     let settings = HostSettings::load(&home)?;
 
     // 第 1 步：解析 <spec>（§7.1 的 1–10 行）。本地路径走第 1 / 2 / 4 行；registry 走索引 /
-    // --registry / --source / host.yaml 默认 registry（T7）；vendor 来源归 T9。
+    // --registry / --source / host.yaml 默认 registry（T7）；`--vendor` 走第 3 行（T9：`<home>/vendor` + `vendor.lock`）。
     // 索引读取（T8）带出容错 warning：人读写 stderr（不影响退出码）、--json 进 data.warnings。
     let (resolved, index_warnings) = resolve_plugin_source(
         global,
@@ -127,6 +133,30 @@ pub fn run(global: &GlobalFlags, args: &AddArgs) -> Result<u8, CliError> {
                         tmp.path().display()
                     ))
                 })?;
+            }
+            package
+        }
+        // vendored（T9）：先按 vendor.lock 校**整文件** sha256（§6.5 / §8.1 步 3），再按单文件读包
+        // （载荷摘要那一侧在 read_single_file_package 里校，§8.1 步 5）。不出网。
+        SourceKind::Vendor => {
+            let vendored = verify_vendored(&home, &resolved)?;
+            let package =
+                read_single_file_package(&vendored.path, tmp.path(), &source_label(&source))?;
+            // vendor.lock 里那条 `hello@0.1.0` 指到的组件，包内清单必须就是 `hello@0.1.0`：
+            // 整文件摘要对得上不等于它就是这一个插件，两处一致才落盘。
+            if package.manifest.name != vendored.name || package.version != vendored.version {
+                return Err(CliError::new(
+                    error::VENDOR_MISMATCH,
+                    format!(
+                        "vendor.lock entry `{}@{}` points at {} ({}) but the component declares `{}@{}`; the vendored file must be the package listed for that name and version",
+                        vendored.name,
+                        vendored.version,
+                        vendored.file,
+                        vendored.path.display(),
+                        package.manifest.name,
+                        package.version
+                    ),
+                ));
             }
             package
         }
@@ -395,6 +425,70 @@ fn read_single_file_package(
         digest,
         source_text.to_owned(),
     )
+}
+
+/// vendored 分支要读的那份组件：整文件摘要已按 `vendor.lock` 校验过（§6.5）。
+pub(crate) struct VerifiedVendor {
+    /// 组件文件路径（`<home>/vendor/<file>`）——就是刚校验过整文件摘要的那一份。
+    pub(crate) path: PathBuf,
+    /// `vendor.lock` 里那条记录的名字。
+    pub(crate) name: String,
+    /// `vendor.lock` 里那条记录的版本。
+    pub(crate) version: String,
+    /// 文件名（`<name>-<ver>.wasm`；错误消息用）。
+    pub(crate) file: String,
+}
+
+/// 第 3 步（vendored 分支，§5.7 / §8.1 步 3 / §6.5）：读 `<home>/vendor/vendor.lock`，找到 `name@version`
+/// 那条记录，按它的**整文件** sha256 校验 `<home>/vendor/<file>`。**不出网**（不调 `wkg`、不抓索引）。
+///
+/// 错误一律 `plugin.vendor_mismatch`（退出 8，§7.3 的码表；与 `doctor` 同码，不为 `add` 另开一档）：
+///
+/// - 缺 `vendor.lock` / 解析不了 / 未知字段 / `vendor_version` 不支持 / `file` 越界 → `cordis_plugin_store::vendor`
+///   的同一份实现报（`load_vendor_lock` → 本函数用 `?` 转成 `CliError`，码与消息不变）；
+/// - `vendor.lock` 里没列这个 `name@version` → 本函数报（消息带文件 + 名字 + 该往哪写）；
+/// - 列的 `file` 与 `--vendor` 的取件路径 `<name>-<ver>.wasm` 不一致 → 本函数报（两个名字都给）；
+/// - 文件缺 / 整文件 sha256 不符 → `verify_vendor_package` 报（名字 + 期望值 + 实际值 + 路径）；
+/// - 摘要对得上但包内清单的名字 / 版本不是请求那个 → 调用方（`run`）报，仍是这一码。
+fn verify_vendored(home: &Home, resolved: &ResolvedSource) -> Result<VerifiedVendor, CliError> {
+    let name = resolved
+        .name
+        .clone()
+        .ok_or_else(|| error::internal("vendored source resolved without a name"))?;
+    let version = resolved
+        .version
+        .clone()
+        .ok_or_else(|| error::internal("vendored source resolved without a version"))?;
+    let lock_path = home.vendor_lock();
+    let lock = load_vendor_lock(&lock_path)?;
+    let package = lock.package(&name, &version).ok_or_else(|| {
+        CliError::new(
+            error::VENDOR_MISMATCH,
+            format!(
+                "vendor.lock ({}): no `packages[]` entry for `{name}@{version}`; a vendored install needs a record with name / version / file / digest",
+                lock_path.display()
+            ),
+        )
+    })?;
+    let expected = format!("{name}-{version}.wasm");
+    if package.file != expected {
+        return Err(CliError::new(
+            error::VENDOR_MISMATCH,
+            format!(
+                "vendor.lock ({}): `{name}@{version}` lists file `{}`, but `--vendor` reads `vendor/{expected}` (<home>/vendor/<name>-<version>.wasm)",
+                lock_path.display(),
+                package.file
+            ),
+        ));
+    }
+    // 整文件 sha256：缺文件 / 摘要不符 → plugin.vendor_mismatch（退出 8）。
+    let path = verify_vendor_package(package, &home.vendor_dir())?;
+    Ok(VerifiedVendor {
+        path,
+        name,
+        version,
+        file: package.file.clone(),
+    })
 }
 
 /// 第 3 步（registry 分支）：`wkg oci pull <ref> -o <暂存目录>/<name>.wasm`（§7.4 / §8.1 步 3）。

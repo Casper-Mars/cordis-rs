@@ -801,8 +801,8 @@ fn validate_digest(path: &str, plugin: &str, field: &str, digest: &str) -> Resul
     Ok(())
 }
 
-/// 字符串是不是 `sha256:<64 小写 hex>`。
-fn is_sha256_digest(text: &str) -> bool {
+/// 字符串是不是 `sha256:<64 小写 hex>`（[`crate::vendor`] 共用同一份判据）。
+pub(crate) fn is_sha256_digest(text: &str) -> bool {
     let Some(hex) = text.strip_prefix(DIGEST_PREFIX) else {
         return false;
     };
