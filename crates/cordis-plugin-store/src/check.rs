@@ -14,6 +14,9 @@
 //!
 //! **不改任何文件**（`doctor` 全程只读）：本函数只 `read` / `read_dir`，不建目录、不写文件。
 //!
+//! D2 的判据（版本目录 / 清单 / `entry` 组件在不在）有**唯一实现**：[`locate_version`] +
+//! [`VersionFiles::component`]；本模块的 `check_structure` 与宿主解析期的 `StoreResolver` 都调它。
+//!
 //! ## 输出顺序（T6 的 `doctor` 把它当输出顺序约定）
 //!
 //! 与 [`check_structure`] 的 push 序一致，**按这条走**：
@@ -36,6 +39,7 @@
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use cordis_loader::entry::EntryOptions;
 use cordis_loader::value::ConfigValue;
@@ -158,6 +162,179 @@ impl Finding {
     }
 }
 
+/// 一个已装版本目录里读到的「目录 + 清单」（D2 判据的前半：版本目录与 `manifest.yaml` 都在）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VersionFiles {
+    /// `<home>/plugins/<name>/<version>/`。
+    pub dir: PathBuf,
+    /// `<dir>/manifest.yaml`。
+    pub manifest_path: PathBuf,
+    /// 落盘清单的字节（原样）。
+    pub manifest_bytes: Vec<u8>,
+}
+
+/// D2 的缺件类别（「目录 / 清单 / `entry` 组件在不在」的哪一种不成立；消息由调用方按各自口径渲染）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VersionDefect {
+    /// 版本目录缺。
+    MissingDirectory {
+        /// 期望的版本目录。
+        dir: PathBuf,
+    },
+    /// 清单文件缺（`NotFound`）。
+    MissingManifest {
+        /// 期望的清单路径。
+        path: PathBuf,
+    },
+    /// 清单读不了（权限 / 不是文件…）。
+    UnreadableManifest {
+        /// 清单路径。
+        path: PathBuf,
+        /// io 原因。
+        reason: String,
+    },
+    /// 清单的 `entry` 跳出版本目录。
+    EscapingEntry {
+        /// 清单 `entry` 原文。
+        entry: String,
+        /// 清单路径。
+        manifest_path: PathBuf,
+    },
+    /// 清单 `entry:` 组件缺 / 读不了。
+    ComponentUnreadable {
+        /// 清单 `entry` 原文。
+        entry: String,
+        /// 期望的组件路径。
+        path: PathBuf,
+        /// io 原因。
+        reason: String,
+    },
+}
+
+/// 一个已装版本目录里读到的 `entry` 组件（D2 判据的后半）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VersionComponent {
+    /// 清单里的 `entry` 原文。
+    pub entry: String,
+    /// `<dir>/<entry>`。
+    pub path: PathBuf,
+    /// 组件字节（原样）。
+    pub bytes: Vec<u8>,
+}
+
+/// D2 的前半（「版本目录 + 清单都在」）的**唯一实现**：`check_structure`（`doctor` 的 D2）与宿主解析期的
+/// `StoreResolver` 都调它，不各写一份。
+///
+/// 只读；缺什么回 [`VersionDefect`]，消息由调用方按各自口径渲染（两处措辞不同、判据同源）。
+pub fn locate_version(
+    home: &Home,
+    name: &str,
+    version: &str,
+) -> Result<VersionFiles, VersionDefect> {
+    let dir = home.version_dir(name, version);
+    if !dir.is_dir() {
+        return Err(VersionDefect::MissingDirectory { dir });
+    }
+    let manifest_path = dir.join(MANIFEST_FILE);
+    let manifest_bytes = match std::fs::read(&manifest_path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(VersionDefect::MissingManifest {
+                path: manifest_path,
+            });
+        }
+        Err(error) => {
+            return Err(VersionDefect::UnreadableManifest {
+                path: manifest_path,
+                reason: error.to_string(),
+            });
+        }
+    };
+    Ok(VersionFiles {
+        dir,
+        manifest_path,
+        manifest_bytes,
+    })
+}
+
+impl VersionFiles {
+    /// D2 的后半（「清单 `entry:` 的组件在」）的**唯一实现**。
+    ///
+    /// - `Ok(Some(component))`：组件在（字节也读出来了）；
+    /// - `Ok(None)`：清单里读不出 `entry`（YAML 解析不了 / 没有字符串 `entry`）——这一条归清单校验那一层
+    ///   （D5 / `wasm.manifest`），D2 不报；
+    /// - `Err(VersionDefect::EscapingEntry)`：`entry` 越界；
+    /// - `Err(VersionDefect::ComponentUnreadable)`：组件缺 / 读不了。
+    pub fn component(&self) -> Result<Option<VersionComponent>, VersionDefect> {
+        let manifest_label = self.manifest_path.display().to_string();
+        let Some(entry) = manifest_entry(&manifest_label, &self.manifest_bytes) else {
+            return Ok(None);
+        };
+        if !is_safe_entry(&entry) {
+            return Err(VersionDefect::EscapingEntry {
+                entry,
+                manifest_path: self.manifest_path.clone(),
+            });
+        }
+        let path = self.dir.join(&entry);
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                return Err(VersionDefect::ComponentUnreadable {
+                    entry,
+                    path,
+                    reason: error.to_string(),
+                });
+            }
+        };
+        Ok(Some(VersionComponent { entry, path, bytes }))
+    }
+}
+
+/// 把 [`VersionDefect`] 渲染成 D2 的 `plugin.store_missing` finding（`check_structure` 的口径）。
+fn store_missing_finding(name: &str, version: &str, defect: &VersionDefect) -> Finding {
+    let (message, path) = match defect {
+        VersionDefect::MissingDirectory { dir } => (
+            format!("plugin `{name}` version `{version}`: version directory is missing"),
+            dir.display().to_string(),
+        ),
+        VersionDefect::MissingManifest { path } => (
+            format!(
+                "plugin `{name}` version `{version}`: {MANIFEST_FILE} is missing or unreadable (file not found)"
+            ),
+            path.display().to_string(),
+        ),
+        VersionDefect::UnreadableManifest { path, reason } => (
+            format!(
+                "plugin `{name}` version `{version}`: {MANIFEST_FILE} is missing or unreadable ({reason})"
+            ),
+            path.display().to_string(),
+        ),
+        VersionDefect::EscapingEntry {
+            entry,
+            manifest_path,
+        } => (
+            format!(
+                "plugin `{name}` version `{version}`: manifest `entry` `{entry}` escapes the version directory"
+            ),
+            manifest_path.display().to_string(),
+        ),
+        VersionDefect::ComponentUnreadable {
+            entry,
+            path,
+            reason,
+        } => (
+            format!(
+                "plugin `{name}` version `{version}`: entry component `{entry}` is missing or unreadable ({reason})"
+            ),
+            path.display().to_string(),
+        ),
+    };
+    Finding::error(STORE_MISSING, message)
+        .with_plugin(name, Some(version))
+        .with_path(path)
+}
+
 /// 做一遍结构性检查（D1–D4 / D7 / D8 / D10），返回 finding 列表。
 ///
 /// **顺序稳定**（模块文档的「输出顺序」那四条：锁级 → 逐插件（`name` 升序）× 逐版本（semver 升序，
@@ -195,43 +372,18 @@ pub fn check_structure(home: &Home) -> Vec<Finding> {
             for item in installed {
                 let name = plugin.name.as_str();
                 let version = item.version.as_str();
-                let dir = home.version_dir(name, version);
-                let dir_label = dir.display().to_string();
-                if !dir.is_dir() {
-                    findings.push(
-                        Finding::error(
-                            STORE_MISSING,
-                            format!(
-                                "plugin `{name}` version `{version}`: version directory is missing"
-                            ),
-                        )
-                        .with_plugin(name, Some(version))
-                        .with_path(dir_label),
-                    );
-                    continue;
-                }
-
-                let manifest_path = dir.join(MANIFEST_FILE);
-                let manifest_label = manifest_path.display().to_string();
-                let manifest_bytes = match std::fs::read(&manifest_path) {
-                    Ok(bytes) => bytes,
-                    Err(error) => {
-                        findings.push(
-                            Finding::error(
-                                STORE_MISSING,
-                                format!(
-                                    "plugin `{name}` version `{version}`: {MANIFEST_FILE} is missing or unreadable ({error})"
-                                ),
-                            )
-                            .with_plugin(name, Some(version))
-                            .with_path(manifest_label),
-                        );
+                // D2：目录 / 清单 / `entry` 组件在不在（判据的唯一实现是 store 的 `locate_version` +
+                // `VersionFiles::component`；宿主解析期的 `StoreResolver` 调同一份）。
+                let files = match locate_version(home, name, version) {
+                    Ok(files) => files,
+                    Err(defect) => {
+                        findings.push(store_missing_finding(name, version, &defect));
                         continue;
                     }
                 };
 
                 // D4：落盘清单的 sha256 == 锁里的 manifest_sha256。
-                let actual_manifest_digest = sha256_digest(&manifest_bytes);
+                let actual_manifest_digest = sha256_digest(&files.manifest_bytes);
                 if actual_manifest_digest != item.manifest_sha256 {
                     findings.push(
                         Finding::error(
@@ -242,48 +394,23 @@ pub fn check_structure(home: &Home) -> Vec<Finding> {
                             ),
                         )
                         .with_plugin(name, Some(version))
-                        .with_path(manifest_label.as_str()),
+                        .with_path(files.manifest_path.display().to_string()),
                     );
                 }
 
-                // 清单里的 entry 组件路径：只做轻量读字段（清单字段校验归 M4 / T6 的 D5）。
-                let Some(entry) = manifest_entry(&manifest_label, &manifest_bytes) else {
-                    continue;
-                };
-                if !is_safe_entry(&entry) {
-                    findings.push(
-                        Finding::error(
-                            STORE_MISSING,
-                            format!(
-                                "plugin `{name}` version `{version}`: manifest `entry` `{entry}` escapes the version directory"
-                            ),
-                        )
-                        .with_plugin(name, Some(version))
-                        .with_path(manifest_label),
-                    );
-                    continue;
-                }
-                let component_path = dir.join(&entry);
-                let component_label = component_path.display().to_string();
-                let component_bytes = match std::fs::read(&component_path) {
-                    Ok(bytes) => bytes,
-                    Err(error) => {
-                        findings.push(
-                            Finding::error(
-                                STORE_MISSING,
-                                format!(
-                                    "plugin `{name}` version `{version}`: entry component `{entry}` is missing or unreadable ({error})"
-                                ),
-                            )
-                            .with_plugin(name, Some(version))
-                            .with_path(component_label),
-                        );
+                // D2 的后半（`entry` 越界 / 组件缺；清单读不出 `entry` 时归清单校验那一层，这里跳过）。
+                let component = match files.component() {
+                    Ok(Some(component)) => component,
+                    Ok(None) => continue,
+                    Err(defect) => {
+                        findings.push(store_missing_finding(name, version, &defect));
                         continue;
                     }
                 };
+                let component_label = component.path.display().to_string();
 
                 // D3：sha256(载荷) == lock.digest。
-                match Package::open(component_bytes, &component_label) {
+                match Package::open(component.bytes, &component_label) {
                     Ok(package) => {
                         if package.digest() != item.digest {
                             findings.push(

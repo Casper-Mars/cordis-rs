@@ -165,8 +165,9 @@ fn every_plugin_command_in_the_table_answers_plugin_usage_exit_2() {
         }
         // T4：本地生命周期（add / remove / list / enable / disable）已接实现 —— 自己的用例在
         // tests/local_install.rs / tests/verify.rs；T5：upgrade / --rollback 已接实现 —— 自己的用例在
-        // tests/upgrade.rs；T8：search / info / index add|remove|list 已接实现 —— 自己的用例在
-        // tests/index_search.rs（这里只验还没接实现的那几条给 plugin.usage）。
+        // tests/upgrade.rs；T6：doctor 已接实现 —— 自己的用例在 tests/doctor.rs；T8：search / info /
+        // index add|remove|list 已接实现 —— 自己的用例在 tests/index_search.rs（这里只验还没接实现的那
+        // 几条给 plugin.usage：pack / publish，T10）。
         if matches!(
             entry.id,
             CommandId::PluginAdd
@@ -175,6 +176,7 @@ fn every_plugin_command_in_the_table_answers_plugin_usage_exit_2() {
                 | CommandId::PluginList
                 | CommandId::PluginEnable
                 | CommandId::PluginDisable
+                | CommandId::PluginDoctor
                 | CommandId::PluginSearch
                 | CommandId::PluginInfo
                 | CommandId::IndexAdd
@@ -249,7 +251,7 @@ fn global_switches_work_before_and_after_the_subcommand() {
     let temp = support::TempDir::new("cli-global");
     let home = temp.path().to_str().expect("utf8 temp path").to_owned();
 
-    // 用还没接实现的 `plugin doctor` 验开关位置（T4 起 `plugin list` 已实现，空 home 退出 0）。
+    // 用还没接实现的 `plugin pack` 验开关位置（T4 起 `plugin list` 已实现、T6 起 `doctor` 已实现）。
     for argv in [
         vec![
             "--home",
@@ -258,11 +260,17 @@ fn global_switches_work_before_and_after_the_subcommand() {
             "--offline",
             "--verbose",
             "plugin",
-            "doctor",
+            "pack",
+            "plugin-dir",
+            "-o",
+            "out.wasm",
         ],
         vec![
             "plugin",
-            "doctor",
+            "pack",
+            "plugin-dir",
+            "-o",
+            "out.wasm",
             "--home",
             &home,
             "--json",
@@ -281,7 +289,7 @@ fn global_switches_work_before_and_after_the_subcommand() {
         let value: serde_json::Value =
             serde_json::from_str(&result.stdout).expect("stdout is a json envelope");
         assert_eq!(value["schema"], SCHEMA_VERSION);
-        assert_eq!(value["command"], "doctor");
+        assert_eq!(value["command"], "pack");
         assert_eq!(value["ok"], false);
         assert_eq!(value["errors"][0]["code"], "plugin.usage");
         assert!(value["data"].is_object());
@@ -291,21 +299,18 @@ fn global_switches_work_before_and_after_the_subcommand() {
 
 #[test]
 fn json_error_envelope_carries_schema_command_and_code() {
-    let result = run(&["--json", "plugin", "doctor", "--fast"]);
+    let result = run(&["--json", "plugin", "pack", "plugin-dir", "-o", "out.wasm"]);
     assert_eq!(result.code, 2);
     assert!(result.stderr.is_empty(), "stderr: {}", result.stderr);
     let value: serde_json::Value = serde_json::from_str(&result.stdout).expect("json envelope");
     assert_eq!(value["schema"], SCHEMA_VERSION);
-    assert_eq!(value["command"], "doctor");
+    assert_eq!(value["command"], "pack");
     assert_eq!(value["ok"], false);
     assert_eq!(value["errors"][0]["code"], "plugin.usage");
     let message = value["errors"][0]["message"]
         .as_str()
         .expect("message string");
-    assert!(
-        message.contains("usage: rscordis plugin doctor"),
-        "{message}"
-    );
+    assert!(message.contains("usage: rscordis plugin pack"), "{message}");
 
     // 解析阶段就失败（未知子命令）也走同一张外壳，`command` 是 unknown。
     let unknown = run(&["--json", "frobnicate"]);
@@ -320,9 +325,9 @@ fn json_error_envelope_carries_schema_command_and_code() {
 
 #[test]
 fn unimplemented_command_is_a_clear_usage_error_not_a_panic() {
-    // T4 起 add 已实现、T5 起 upgrade 已实现；还没接实现的是 doctor（T6），拿它验
-    // 「明确的 plugin.usage + 提示」。
-    let result = run(&["plugin", "doctor"]);
+    // T4 起 add / list / … 已实现、T5 upgrade、T6 doctor、T8 索引；还没接实现的是 pack / publish
+    // （T10），拿它验「明确的 plugin.usage + 提示」。
+    let result = run(&["plugin", "pack", "plugin-dir", "-o", "out.wasm"]);
     assert_eq!(result.code, 2);
     assert!(result.stderr.contains("plugin.usage"), "{}", result.stderr);
     assert!(
@@ -333,7 +338,7 @@ fn unimplemented_command_is_a_clear_usage_error_not_a_panic() {
     assert!(
         result
             .stderr
-            .contains("usage: rscordis plugin doctor [--fast]"),
+            .contains("usage: rscordis plugin pack <dir> -o <file>"),
         "{}",
         result.stderr
     );

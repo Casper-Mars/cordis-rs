@@ -37,6 +37,24 @@ pub fn json_success(command: &str, data: serde_json::Value) -> String {
     .to_string()
 }
 
+/// `doctor` 的结果外壳（§7.2，schema 1）：`findings` 是 `data.findings` 的同一份（§7.2：`findings`
+/// 只在 `doctor` 用）；`ok` = 退出码为 0（有错误级 finding 时 `ok: false`），`errors` 空数组。
+pub fn json_findings(command: &str, ok: bool, data: serde_json::Value) -> String {
+    let findings = data
+        .get("findings")
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!([]));
+    serde_json::json!({
+        "schema": SCHEMA_VERSION,
+        "command": command,
+        "ok": ok,
+        "data": data,
+        "findings": findings,
+        "errors": [],
+    })
+    .to_string()
+}
+
 /// 失败但不是「错误」（用户取消：退出码 1、没有 `plugin.*` 码）时的 `--json` 外壳：
 /// `ok: false`、`data` 给取消说明、`errors` 空数组（§7.2：`ok` = 退出码为 0）。
 pub fn json_cancelled(command: &str, data: serde_json::Value) -> String {

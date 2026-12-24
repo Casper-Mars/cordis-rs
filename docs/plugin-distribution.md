@@ -547,6 +547,97 @@ sources:
 
 **不在本节**：`pack` / `publish` 归 T10；vendored 来源与 `vendor.lock` 归 T9；`doctor` 的索引检查（D12）归 T6；签名 / 验签本期不做；索引没有 Web 外壳，也没有评分 / 评论 / 推荐。
 
+### 5.10 doctor（只读自查：D1–D16；M5：T6）
+
+**`rscordis plugin doctor [--fast]`**：对照 `cordis.lock` 与宿主 home 做一遍全量自查（方案 §8.6 / §10.3；验收 13）。
+**只报不改**：不写任何文件（不建 home、不写 `.lock` / `.tmp` / 缓存 / 锁 / 条目）、不持锁、不自动修复、不抓索引
+（D12 只读缓存）、**不启动插件**（D6 只做静态编译 + 加载前校验，不是激活）。跑前跑后整个 home（`cordis.lock` /
+`plugins.yaml` / `plugins/` / `.tmp/` / `.lock`）逐字节一致。
+
+**判据（D1–D16；级别与码照 §8.6）**：
+
+| # | 检查 | 码 | 级别 |
+| --- | --- | --- | --- |
+| D1 | `cordis.lock` 能解析、`lock_version` 支持、数组写法合法 | `plugin.lock_broken` | 错误 |
+| D2 | 每个 `installed` 版本都有 `plugins/<name>/<version>/` 目录，且清单与 `entry` 组件都在 | `plugin.store_missing` | 错误 |
+| D3 | `sha256(载荷) == lock.digest` | `plugin.digest_mismatch` | 错误 |
+| D4 | `sha256(manifest.yaml) == lock.manifest_sha256` | `plugin.manifest_mismatch` | 错误 |
+| D5 | 清单可解析，`name` / `version` 与锁一致，`api` / `capabilities` 与锁一致 | `plugin.manifest_mismatch` | 错误 |
+| D6 | `WasmResolver::load(dir)` 通过（编译 + api + 接口 + 能力，按当前宿主） | `wasm.*` | 错误（`--fast` 跳过） |
+| D7 | `active` / `previous` 指向 `installed` 内 | `plugin.lock_broken` | 错误 |
+| D8 | `plugins.yaml` 能解析、每行 `name` 是已装插件、同名不重复、`id` 不冲突 | `plugin.entries_broken` / `plugin.entry_broken` | 错误 |
+| D9 | 已装版本没有 entry 行（`inactive`） | `entry.inactive` | 信息（提示 `enable`） |
+| D10 | `plugins/` 下有锁里没有的版本目录 | `plugin.store_orphan` | 警告 |
+| D11 | `cordis.yaml` 里指向路径 / 指向未装名的 entry（手工装法） | `entry.unmanaged` | 信息 |
+| D12 | 索引缓存可解析；超过 7 天标 `stale` | `index.stale`（信息）/ `index.cache_invalid`、`index.sources_invalid`（警告） | 信息 / 警告 |
+| D13 | `vendor.lock` 与 `vendor/` 一致 | `plugin.vendor_mismatch` | 警告 |
+| D14 | `wkg` 存在性 + 版本线 | `plugin.tool_missing` / `plugin.tool_version` | 警告（本地形态不需要工具） |
+| D15 | `.tmp/` 有残留 | `tmp.residue` | 信息 |
+| D16 | `host.yaml` 能解析（含 wasm 配置过得了宿主限额校验） | `plugin.usage` | 错误 |
+
+- **信息 / 警告项的 code 不是 `plugin.* 码**（不进 §7.3 的码表、不影响退出码）：`entry.inactive` / `entry.unmanaged` /
+  `entry.invalid`（D11 的坏 `cordis.yaml`）/ `index.stale` / `index.cache_invalid` / `index.sources_invalid` / `tmp.residue`。
+  `--json` 的 `findings[].code` 要稳定标识，这几个是固定的名字。
+- **判据落在哪**：D1–D4 / D7 / D8 / D10 由数据层 `cordis-plugin-store::check_structure` 出（唯一实现）；D2 的「目录 /
+  清单 / `entry` 组件在不在」与宿主解析期 `StoreResolver` 共用同一份 `locate_version` + `VersionFiles::component`。
+  D5 / D6 逐插件（`name` 升序）× 逐已装版本（semver 升序）；D6 与宿主 / 探针同一份接线（空事件表、无服务绑定、
+  `dynamic_services = false`、限额取 `host.yaml`），只调 `WasmResolver::load`。D2 缺件 / D5 不过 / `host.yaml` 不过的
+  版本**不跑 D6**（不重复报，也不拿默认设置假装能校验）；D5 比较 `api` / `capabilities` 时按值比（能力词顺序不算不一致）。
+- **D9**：`cordis.lock` 有已装版本、`plugins.yaml` 没有对应行 → 信息一行，提示 `rscordis plugin enable <name>`。
+- **D11**：`cordis.yaml` 里 `name` 是路径（含 `/` / `\` / 以 `.` 开头 / 绝对路径）或裸名不在锁里（`cordis:` 内置名与原生名
+  `group` / `include` / `timer` / `logger-console` / `hmr` 除外）→ 信息 `entry.unmanaged`；`cordis.yaml` 读不了 / 不是 entry
+  数组 / 某行没有 `name` → 警告 `entry.invalid`。
+- **D12**（消费 T8 的索引数据面：`load_index_sources` / `load_cached_index` / `cached_index_age_seconds`；不抓取）：
+  坏 `index-sources.yaml` → 警告 `index.sources_invalid`；某个源的缓存解析不了 → 警告 `index.cache_invalid`；缓存超过 7 天
+  （`CACHE_STALE_AFTER_SECONDS`）→ 信息 `index.stale`；没缓存不报。
+- **D13**：`vendor.lock`（`vendor_version: 1` + `packages[]{name, version, file, digest}`）与 `vendor/` 比：文件缺 / 整文件
+  摘要不符 / 锁本身不合法 → 警告 `plugin.vendor_mismatch`（消息带两个摘要或原因）；没有 `vendor.lock` 不报。只检查，
+  vendored 安装归 T9。
+- **D14**：工具查找走 `CORDIS_WKG`（绝对路径）否则 `PATH`（T2 的 `ToolLocator` / `WkgTransport`，版本线取现行常量）；
+  找不到 → 警告 `plugin.tool_missing`；版本不在线 / `wkg --version` 跑不起来 → 警告 `plugin.tool_version`。`wkg --version`
+  是本地子进程（不出网），`--offline` 不影响这一条；**本地形态不需要工具**，所以只是警告、不改退出码。
+- **D15**：`.tmp/` 下每一条残留一行信息（`tmp.residue`）；doctor 不删它（空 `.tmp/` 不算）。
+- **D16**：`host.yaml` 解析不了（YAML / 字段类型 / 未知键）或 wasm 配置过不了宿主限额校验 → 错误 `plugin.usage`（与
+  `add` / 宿主启动同一档；消息折成单行进人读）。
+
+**输出（人读走 stderr）**：
+
+1. 每条 finding 一行：`severity code plugin version path message`（缺的字段写 `-`；`message` 折成单行）；
+2. `lock_version: <n|->`（锁解析不了写 `-`）；
+3. `tools: wkg=<首行原文|实际版本|missing|error>`；
+4. `findings: N (error E, warning W, info I)`；
+5. 空数据（没有任何插件 / entry / store 目录 / 索引源 / `vendor.lock` / `.tmp` 残留）再加一行
+   `nothing to check (无可检查项): no plugins are installed`。
+
+输出顺序固定：`check_structure` 的 finding（D1–D4 / D7 / D8 / D10，按它的 push 序）→ D5 → D6 → D9 → D11 → D12 →
+D13 → D14 → D15 → D16。
+
+**`--json`（stdout，schema 1；§7.2）**：外壳同所有命令（`schema` / `command: "doctor"` / `ok` / `data` / `findings` /
+`errors`）；**`ok` = 退出码为 0**（有错误级 finding 时 `ok: false`）。`data`：
+
+| 字段 | 内容 |
+| --- | --- |
+| `home` | home 绝对路径 |
+| `findings[]` | 每条：`severity`（`error` / `warning` / `info`）、`code`、`plugin`、`version`、`path`、`message`（没有的写 `null`） |
+| `tools` | `{ wkg }`：`wkg --version` 的首行原文（版本在线）/ 实际版本（版本不在线）/ `null`（缺失或跑不起来） |
+| `lock_version` | 锁版本（解析得了或没有锁文件 = `1`；锁坏了 = `null`） |
+| `message` | 只有空数据时出现：「无可检查项」的说明 |
+
+外壳的 `findings[]` 与 `data.findings` 是同一份（§7.2：`findings` 只在 `doctor` 用）；`errors[]` 为空；`--json` 不写 stderr。
+
+**`--fast`**：跳过 D6（不建宿主栈、不逐个编译组件），只做结构、摘要与条目检查（D1–D5 / D7–D16 照做）；适合快速看一眼
+home 对不对得上。与 `--json` 可以同用。
+
+**退出码**（§7.3）：有**错误**级 finding → **8**；只有警告 / 信息 → **0**；空数据 → **0**（报「无可检查项」）。
+严重度与退出码精确对应：警告 / 信息（D9 / D10 / D11 / D12 / D13 / D14 / D15）一律 0，只有 D1–D8 / D16 这类错误级才 8。
+
+**验收 13 的复现**（临时 home，夹具 `crates/cordis-wasm/tests/fixtures/hello`）：先 `plugin add <hello 目录> --yes` 装一个
+健康 home，然后分别：① 删 `plugins/hello/0.1.0/；② 改 `cordis.lock` 里的 `digest`（或 `manifest_sha256`）；③ 改
+`plugins/hello/0.1.0/hello.wasm`；④ 往 `plugins.yaml` 加一条指向未装插件的行——每次 `plugin doctor` 各报一条、退出 8；
+跑 doctor 前后整个 home 文件哈希一致。
+
+**不在本节**：自动修复（doctor 只报不改）；vendored 安装（T9）；`pack` / `publish`（T10）；签名 / 验签本期不做。
+
 ## 6. 设计边界与未决问题
 
 1. **标准缺口**：Wasm 生态只有分发标准（OCI artifact），没有标准安装语义（lockfile/权限/升级策略）；`rscordis plugin add` 需要自建 npm-like 层。

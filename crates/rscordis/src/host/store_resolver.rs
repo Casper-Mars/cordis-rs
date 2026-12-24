@@ -19,27 +19,23 @@
 //! - 手工路径 entry（`cordis.yaml` 里写 `name: ./some/dir`）照旧按路径解析（M4 行为不变）：
 //!   名字不是裸名 → 委派内层 → `WasmResolver`。
 //!
-//! ## 与 store 的 D2 / D3 / D4 是同一套判据（两处口径同步，T6 抽共用判据）
+//! ## 与 store 的 D2 / D3 / D4 是同一套判据（T6 已收成一份实现）
 //!
-//! 「目录 / 清单 / 组件缺 → `plugin.store_missing`」这条判据现在有**两份正文**，改一条时另一条一起改：
+//! 「目录 / 清单 / 组件缺 → `plugin.store_missing`」这条判据只有**一份实现**，在
+//! `crates/cordis-plugin-store/src/check.rs`：`locate_version`（版本目录 + 清单都在）与
+//! `VersionFiles::component`（清单 `entry:` 组件在）；`doctor` 的 D2（`check_structure`）与宿主解析期
+//! （[`StoreResolver::load_store_plugin`]）调同一份，只各自渲染自己的消息措辞。
 //!
-//! - **store 侧**：`crates/cordis-plugin-store/src/check.rs` 的 **D2**（每个 `installed` 版本都要有
-//!   `plugins/<name>/<version>/` 目录、`manifest.yaml` 与清单 `entry:` 组件都在 → `plugin.store_missing`）；
-//!   D3（`sha256(载荷) == lock.digest`）与 D4（`sha256(manifest.yaml) == lock.manifest_sha256`）也在那里；
-//! - **本模块（解析期）**：[`StoreResolver::load_store_plugin`] 在宿主启动按 entry 解析时按 D2 的同一口径
-//!   判一遍（**不做 D3 / D4 的摘要校验**：解析期不核摘要，那是安装期 / `doctor` 的事）。
-//!
-//! 两份正文是为了「宿主启动时按 entry 逐条报」与「`doctor` 只报不改」各自能给出对得上的码与措辞；
-//! **T6 抽共用判据**（把「目录 / 清单 / 组件在不在」收到 store 的一个函数里，这里与 `doctor` 同源调用）。
-//! 本卡按约束**不动 store**，先在本模块注释里指过去（`check.rs` 那一侧不动；T6 抽共用判据时两边一起收）。
+//! D3（`sha256(载荷) == lock.digest`）与 D4（`sha256(manifest.yaml) == lock.manifest_sha256`）只在
+//! `check_structure`（`doctor`）里算：**解析期不做 D3 / D4 的摘要校验**（那是安装期 / `doctor` 的事）。
 
 use std::fmt;
-use std::path::{Component, Path, PathBuf};
+use std::path::Path;
 use std::rc::Rc;
 
 use cordis_loader::resolve::{PluginFactory, PluginResolver, ResolveError, ScopeKey};
-use cordis_plugin_store::{Home, Lock, LockedPlugin};
-use cordis_wasm::{Manifest, WasmResolver, MANIFEST_FILE};
+use cordis_plugin_store::{locate_version, Home, Lock, LockedPlugin, VersionDefect};
+use cordis_wasm::WasmResolver;
 
 use crate::error::{LOCK_BROKEN, STORE_MISSING};
 
@@ -108,9 +104,8 @@ impl StoreResolver {
     /// 裸名 + lock 里有 → 查 `active` → 目录 → `WasmResolver::load`（§5.4）；
     /// 在 lock 里但 store 不完整 → `plugin.store_missing`。
     ///
-    /// **判据与 store 的 D2 同源**（`crates/cordis-plugin-store/src/check.rs` 的 D2：版本目录、`manifest.yaml`
-    /// 与清单 `entry:` 组件都要在 → `plugin.store_missing`）：两处**口径同步**，改一条时另一条一起改；
-    /// **T6 抽共用判据**（本卡不动 store，只在两处注释里互相指）。解析期不做 D3 / D4 的摘要校验。
+    /// **判据与 `doctor` 的 D2 同源**：调 store 的 `locate_version` + `VersionFiles::component`（与
+    /// `check_structure` 同一份实现），只在这里渲染解析期的消息措辞。解析期不做 D3 / D4 的摘要校验。
     fn load_store_plugin(
         &self,
         name: &str,
@@ -122,36 +117,35 @@ impl StoreResolver {
             )));
         };
         let dir = self.home.version_dir(name, active);
-        if !dir.is_dir() {
-            return Err(store_missing(format!(
-                "{}: plugin directory is missing",
-                dir.display()
-            )));
-        }
-        let manifest_path = dir.join(MANIFEST_FILE);
-        let manifest_label = manifest_path.display().to_string();
-        let source = match std::fs::read_to_string(&manifest_path) {
-            Ok(source) => source,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+        let files = match locate_version(&self.home, name, active) {
+            Ok(files) => files,
+            Err(VersionDefect::MissingDirectory { dir }) => {
                 return Err(store_missing(format!(
-                    "{manifest_label}: manifest is missing"
+                    "{}: plugin directory is missing",
+                    dir.display()
+                )));
+            }
+            Err(VersionDefect::MissingManifest { path }) => {
+                return Err(store_missing(format!(
+                    "{}: manifest is missing",
+                    path.display()
                 )));
             }
             // 其它读失败（权限 / 不是文件…）：交给 `WasmResolver::load` 按 `wasm.manifest` 的口径报。
             Err(_) => return self.load_with_wasm(&dir),
         };
-        // 「组件缺」也算 store 缺件（§5.4：目录缺 / 组件缺 → `plugin.store_missing`）。清单本身不合法
-        // （解析不了 / 字段非法 / `entry` 越界）交给 `WasmResolver::load` 按 `wasm.manifest` 报，不另抄一份校验。
-        if let Ok(manifest) = Manifest::parse(&source, &manifest_label) {
-            let component = dir.join(normalize_entry(&manifest.entry));
-            if !component.is_file() {
-                return Err(store_missing(format!(
-                    "{}: component is missing",
-                    component.display()
-                )));
-            }
+        match files.component() {
+            // 组件在：走 `WasmResolver::load`（清单字段 / api / 接口 / 能力的错误都归它的错误面）。
+            Ok(Some(_)) => self.load_with_wasm(&dir),
+            // 清单读不出 `entry`（解析不了 / 字段非法）或 `entry` 越界：同样交给 `WasmResolver::load`。
+            Ok(None) | Err(VersionDefect::EscapingEntry { .. }) => self.load_with_wasm(&dir),
+            // 组件缺 / 读不了也算 store 缺件（§5.4：目录缺 / 组件缺 → `plugin.store_missing`）。
+            Err(VersionDefect::ComponentUnreadable { path, .. }) => Err(store_missing(format!(
+                "{}: component is missing",
+                path.display()
+            ))),
+            Err(_) => self.load_with_wasm(&dir),
         }
-        self.load_with_wasm(&dir)
     }
 
     /// 走 `WasmResolver::load` 读目录：错误统一成 `ResolveError::Other("<code>: <message>")`
@@ -211,15 +205,4 @@ impl PluginResolver for StoreResolver {
 /// `plugin.store_missing` 的解析期错误（消息以码开头，§5.4 / §7.3）。
 fn store_missing(detail: impl fmt::Display) -> ResolveError {
     ResolveError::Other(format!("{STORE_MISSING}: {detail}"))
-}
-
-/// 清单 `entry` 的词法归一（去掉 `./` 这类 CurDir 段；`Manifest::parse` 已拒绝绝对路径与 `..`）。
-fn normalize_entry(entry: &str) -> PathBuf {
-    let mut normalized = PathBuf::new();
-    for component in Path::new(entry).components() {
-        if let Component::Normal(part) = component {
-            normalized.push(part);
-        }
-    }
-    normalized
 }
