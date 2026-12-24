@@ -468,4 +468,4 @@ let host = WasmHost::new(WasmConfig {
 - 测试口径与示例宿主输出：`docs/test-baseline.md` §4.12（§4.18 是 M4 汇总）
 - 示例宿主源码：`crates/cordis-runtime/examples/wasm_host.rs`；示例插件：`guest/hello/`
 - 知识层（改哪儿 / 别碰哪儿）：`wiki/modules/wasm.md`
-- 路线图：`docs/roadmap.md` §6（M4）与 §7（M5：分发与市场，2026-12-23 升为目标，D19；未开始）
+- 路线图：`docs/roadmap.md` §6（M4）与 §7（M5：分发与市场，2026-12-23 升为目标，D19；已完成（2026-12-24）—— T1–T10 十张卡全部合入 `feature/cordis-rs-4`）

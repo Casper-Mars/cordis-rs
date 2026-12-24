@@ -2,7 +2,7 @@
 
 ## 一句话
 
-M5 的插件分发**只有两份实现**：数据层 `crates/cordis-plugin-store`（home 布局 / `cordis.lock` / `plugins.yaml` / `cordis.manifest` 段与载荷摘要 / 结构检查 / 索引数据面）与 CLI + 宿主 `crates/rscordis`（命令面、`wkg` 适配器、来源解析、生命周期、宿主接线、发布侧）。**状态：M5 进行中（未完成）** —— 已合入项目分支 `feature/cordis-rs-4` 的卡 = T1 / T2 / T3 / T4 / T5 / T7 / T8 / T10，**未合入** = T6 `doctor`、T9 vendored。
+M5 的插件分发**只有两份实现**：数据层 `crates/cordis-plugin-store`（home 布局 / `cordis.lock` / `plugins.yaml` / `cordis.manifest` 段与载荷摘要 / 结构检查 / 索引数据面）与 CLI + 宿主 `crates/rscordis`（命令面、`wkg` 适配器、来源解析、生命周期、宿主接线、发布侧）。**状态：M5 已完成（2026-12-24）** —— **T1–T10 十张卡全部合入项目分支 `feature/cordis-rs-4`**（末张 = T9 vendored 来源，PR 76，merge `1e9e344`）。
 
 ## 改哪儿
 
@@ -24,7 +24,7 @@ M5 的插件分发**只有两份实现**：数据层 `crates/cordis-plugin-store
 | 宿主接线（无子命令起宿主）与按名解析 | `crates/rscordis/src/host/mod.rs`、`crates/rscordis/src/host/store_resolver.rs`（`StoreResolver`） |
 | 索引与检索（`search` / `info` / `index add\|remove\|list`） | `crates/rscordis/src/index_cli.rs`、`index.rs`、`index_fetch.rs` |
 | 发布侧（`pack` / `publish`） | `crates/rscordis/src/publish.rs`（`run_pack` / `run_publish` / `manifest_with_digest`） |
-| 用例 | `crates/cordis-plugin-store/tests/`（home / lock / entries / package / check / index）；`crates/rscordis/tests/`（cli / error_codes / host\* / local_install / registry_install / verify / upgrade / resolve / tool\* / index_search / pack_publish / e2e_ghcr） |
+| 用例 | `crates/cordis-plugin-store/tests/`（home / lock / entries / package / check / index / vendor，7 个文件 68 条）；`crates/rscordis/tests/`（cli / error_codes / doctor / host\* / local_install / registry_install / verify / upgrade / resolve / tool\* / index_search / offline / pack_publish / e2e_ghcr，17 个文件）；计数与落点表见 `docs/test-baseline.md` §4.21 |
 | 判据 / 门禁 | `scripts/check-deps.sh`（store 的依赖树不得出现 tokio / wasmtime / HTTP / 子进程）、`bash scripts/lint-wiki.sh`；真 GHCR 端到端 = `CORDIS_E2E_GHCR=1 cargo test -p rscordis --test e2e_ghcr -- --ignored` |
 
 ## home 布局（`docs/plugin-distribution.md#5.2 宿主 home 布局与 cordis.lock`）
@@ -35,7 +35,7 @@ M5 的插件分发**只有两份实现**：数据层 `crates/cordis-plugin-store
 | `<home>/plugins.yaml` | `rscordis` | 托管 entry 树（一行一插件 `{id, name, disabled}`，`id` 用插件名） |
 | `<home>/cordis.lock` | `rscordis` | 安装记录（`lock_version: 1`）；整文件原子重写、键序固定 |
 | `<home>/plugins/<name>/<version>/` | `rscordis` | 安装目录：`manifest.yaml` + 清单 `entry:` 指的组件（**只两个文件**） |
-| `<home>/vendor/` + `vendor.lock` | 分发者 | vendored 来源（归 T9，**未合入**） |
+| `<home>/vendor/` + `vendor.lock` | 分发者 | vendored 来源（T9，**已合入**）：`add --vendor` 从这里取包，锁里记 `source.kind=vendor` |
 | `<home>/index-sources.yaml`、`cache/indexes/<id>.json` | `rscordis` | 索引源与索引缓存 |
 | `<home>/host.yaml` | 使用者 | 宿主设置（`registry.default` / `ref_template` / `wasm` 限额），可选 |
 | `<home>/.lock`、`<home>/.tmp/<op>/` | `rscordis` | 写命令的排他锁（拿不到 → `plugin.state_conflict`，退出 7）与暂存（退出即删） |
@@ -94,7 +94,7 @@ loader 的 name
 - **上限**：组件 ≤ 128 MiB、清单 ≤ 64 KiB；清单不是合法 UTF-8 也拒（都归 `plugin.package_invalid`）。
 - `pack` 的清单 `digest`：缺 → 写进**包内**清单（源目录 `manifest.yaml` 不改）；有但不等 → `plugin.digest_mismatch`（4）。`publish` 输出的 `digest` 是 **artifact digest**（`wkg oci push` 打的那行），与载荷摘要**不是一回事**（`payload_digest`）。
 
-## doctor 检查表（`cordis-plugin-store` 的那半；`doctor` 命令本身归 T6，**未合入**）
+## doctor 检查表（`cordis-plugin-store` 的那半 + `doctor` 命令（T6，已合入））
 
 数据层只做「文件与锁对不上」这一层（`check_structure`，只报不改、不改任何文件）：
 
@@ -107,7 +107,7 @@ loader 的 name
 | D8 | `plugins.yaml` 能解析、同名不重复、`id` 不冲突；每行 `name` 是已装且有 active 的插件 | `plugin.entries_broken` / `plugin.entry_broken` | 错误 |
 | D10 | `plugins/` 下有锁里没有的版本目录 | `plugin.store_orphan` | 警告 |
 
-编译 / api / 接口 / 能力那半在 M4 的加载前校验（`wasm.*`）；`doctor` 的 D5 / D6 / D9 / D11 / D12 / D16（逐个编译、索引、vendor、工具、`host.yaml`）归 T6，**还没落地**。输出顺序约定写在 `check.rs` 模块头（T6 按它走）。
+编译 / api / 接口 / 能力那半在 M4 的加载前校验（`wasm.*`）；`doctor` 的 D5 / D6 / D9 / D11 / D12 / D13 / D14 / D15 / D16（逐个编译、索引、vendor、工具、`host.yaml` 等）在 `crates/rscordis/src/doctor.rs`（T6，已合入；D13 的 vendor 规则与 `add --vendor` 共用同一份实现）。输出顺序约定写在 `check.rs` 模块头（`doctor` 按它走）。
 
 ## 别碰哪儿
 
