@@ -17,14 +17,17 @@
 //! - 数据层（锁 / 条目 / 包段 / 摘要 / home 布局）只有一份实现，在 `cordis-plugin-store`；本模块只消费，
 //!   新增的读写（`Entries::ensure_row` / `Entries::remove_row`）也回在 store 的模块里，不在这里另开一份。
 //! - 探针在 `crate::probe`（§5.6），复用宿主接线 `crate::host` 的同一份契约 / 限额 / `WasmResolver`。
-//! - 本卡**不做** registry / vendored 来源（T7 / T9）、升级 / 回滚（T5）、doctor（T6）、索引（T8）、
-//!   pack / publish（T10）；不出网。
+//! - 升级 / 回滚在 [upgrade] 里（T5，§8.2）：它复用 `add` 的 1–10 步（`add` 的 `read_local_package` /
+//!   `static_check` / `confirm` / `push_installed`，同一个 crate 可见性 `pub(crate)`），只做本地来源；
+//!   旧版本目录一律不动。
+//! - 本层**不做** registry / vendored 来源（T7 / T9）、doctor（T6）、索引（T8）、pack / publish（T10）；不出网。
 
 pub mod add;
 pub mod disable;
 pub mod enable;
 pub mod list;
 pub mod remove;
+pub mod upgrade;
 
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -33,12 +36,16 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use cordis_loader::value::ConfigValue;
 use cordis_plugin_store::lock::valid_plugin_name;
-use cordis_plugin_store::{Entries, Home, Lock, Source};
+use cordis_plugin_store::{Entries, Home, Lock, Source, SourceKind};
 use semver::Version;
 use serde_json::{json, Value};
 
 use crate::cli::GlobalFlags;
 use crate::error::{self, CliError};
+use crate::index::LocalIndex;
+use crate::resolve::{
+    resolve_source, HostSettings, ResolveContext, ResolveRequest, ResolvedSource,
+};
 
 /// 保留名（§5.4 / D-M5-22）：这些名字与任何 `cordis:` 前缀都不得作为插件名（`plugin.name_reserved`，退出 4）。
 pub const RESERVED_NAMES: &[&str] = &["group", "include", "timer", "logger-console", "hmr"];
@@ -289,6 +296,54 @@ pub(crate) fn check_reserved_name(name: &str) -> Result<(), CliError> {
         return Err(error::name_reserved(name, RESERVED_NAMES));
     }
     Ok(())
+}
+
+/// 第 1 步（§7.1 的解析顺序）的**本地来源**解析：`add` 与 `upgrade` 共用同一份（不写第二套）。
+///
+/// 本地路径 / `file:` / `--source <path>` 走 T2 的 [`resolve_source`]；registry / vendor 来源本卡不做
+/// （T7 / T9），给 `plugin.usage`（退出 2）提示只支持本地来源（`usage` 用调用方那条命令的用法行）。
+///
+/// 参数就是两条命令各自的位置参数 + 来源开关 + 自己的用法行（一一对应，不另造请求结构）。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn resolve_local_source(
+    global: &GlobalFlags,
+    home: &Home,
+    settings: &HostSettings,
+    spec: &str,
+    source: Option<&str>,
+    vendor: bool,
+    registry: Option<&str>,
+    usage: &str,
+) -> Result<ResolvedSource, CliError> {
+    let cwd = std::env::current_dir().map_err(|error| {
+        error::internal(format!("cannot determine the current directory: {error}"))
+    })?;
+    // 索引读取（T8 的入口）只用于解析顺序的 6 / 8 两行；坏缓存不挡住本地来源。
+    let index = LocalIndex::load(home).unwrap_or_else(|_| LocalIndex::empty());
+    let request = ResolveRequest {
+        spec,
+        source,
+        vendor,
+        registry,
+        offline: global.offline,
+    };
+    let context = ResolveContext {
+        home,
+        cwd: &cwd,
+        index: &index,
+        host: settings,
+    };
+    let resolved = resolve_source(&request, &context)?;
+    match resolved.kind {
+        SourceKind::Local => Ok(resolved),
+        SourceKind::Registry | SourceKind::Vendor => Err(error::usage_error(
+            usage,
+            format!(
+                "source kind `{}` is not available in this build (only local directories and .wasm files are supported here; registry / vendored sources land in T7 / T9)",
+                resolved.kind.as_str()
+            ),
+        )),
+    }
 }
 
 /// 插件在不在（`enable` / `disable` 的 `plugin.not_installed`，退出 3）：锁里有记录或 store 里有目录

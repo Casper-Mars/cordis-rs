@@ -164,11 +164,13 @@ fn every_plugin_command_in_the_table_answers_plugin_usage_exit_2() {
             continue;
         }
         // T4：本地生命周期（add / remove / list / enable / disable）已接实现 —— 自己的用例在
-        // tests/local_install.rs / tests/verify.rs（这里只验还没接实现的那几条给 plugin.usage）。
+        // tests/local_install.rs / tests/verify.rs；T5：upgrade / --rollback 已接实现 —— 自己的用例在
+        // tests/upgrade.rs（这里只验还没接实现的那几条给 plugin.usage）。
         if matches!(
             entry.id,
             CommandId::PluginAdd
                 | CommandId::PluginRemove
+                | CommandId::PluginUpgrade
                 | CommandId::PluginList
                 | CommandId::PluginEnable
                 | CommandId::PluginDisable
@@ -312,8 +314,9 @@ fn json_error_envelope_carries_schema_command_and_code() {
 
 #[test]
 fn unimplemented_command_is_a_clear_usage_error_not_a_panic() {
-    // T4 起 add 已实现；还没接实现的是 upgrade（T5），拿它验「明确的 plugin.usage + 提示」。
-    let result = run(&["plugin", "upgrade", "helloworld"]);
+    // T4 起 add 已实现、T5 起 upgrade 已实现；还没接实现的是 doctor（T6），拿它验
+    // 「明确的 plugin.usage + 提示」。
+    let result = run(&["plugin", "doctor"]);
     assert_eq!(result.code, 2);
     assert!(result.stderr.contains("plugin.usage"), "{}", result.stderr);
     assert!(
@@ -324,7 +327,7 @@ fn unimplemented_command_is_a_clear_usage_error_not_a_panic() {
     assert!(
         result
             .stderr
-            .contains("usage: rscordis plugin upgrade <name>[@<version>]"),
+            .contains("usage: rscordis plugin doctor [--fast]"),
         "{}",
         result.stderr
     );
