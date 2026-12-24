@@ -11,9 +11,10 @@
      vendor/README.md 的本地修改日志里有对应条目。
   3. **补丁 ID 双向对齐**：docs/parity.md §5 的表格首列 ID（B / U / P）与上游 vendor/README.md 的
      「**<ID> ·」条目做**双向**差集：上游有而账本 §5 没有、账本 §5 有而上游没有，两个方向都报。
-  4. **期望条数硬断言**：三个集合的条数必须等于脚本顶部常数 EXPECTED_SRC_REFS（来源引用，当前 170）/
+  4. **期望条数硬断言**：四个集合的条数必须等于脚本顶部常数 EXPECTED_SRC_REFS（来源引用，当前 170）/
+     EXPECTED_README_REFS（账本里的 vendor/README.md#<补丁 ID> 引用，当前 29）/
      EXPECTED_PARITY_PATCH_IDS（账本 §5 补丁 ID，当前 30）/ EXPECTED_UPSTREAM_PATCH_IDS（上游补丁 ID，
-     当前 30）—— 集合为空或条数偏离都判红（「FAIL 期望条数不符：…」，exit 1），不许 PASS。这三个常数是
+     当前 30）—— 集合为空或条数偏离都判红（「FAIL 期望条数不符：…」，exit 1），不许 PASS。这四个常数是
      这组数字在仓内的**唯一判据**：本 docstring / AGENTS.md / Makefile 注释里的数字以常数为准；账本增删
      引用或加减补丁时要同步改常数（与 scripts/check-wasm-parity-items.sh 的 17 行硬断言同口径）。
 
@@ -25,6 +26,11 @@
     Fiber.update / Loader.locate）。
   - **局限**：成员改名后旧词若仍在同一文件别处（别的类 / 字符串 / 导出名）出现，会漏报；只验每个段
     在文件里出现，不验 b 真挂在 a 上（a.b 不做成员关系解析）。更严的判定（AST / 类型信息）不在本门里做。
+  - 剥注释是**简化的 TS 词法**：字符串（' " 反引号）与 // /* */ 按文本识别，**不识别正则字面量**——
+    正则里的 /* 仍可能被当成块注释开头（例如 /[/*]/ 这种写法），把后面一段源码吞掉。单引号 / 双引号
+    的开引号收紧为「同一行内能找到未转义的闭合引号」才算字符串（模板反引号允许跨行），这样正则里一个
+    游离引号（如 /'/）不会把后面的代码全吞成字符串、让注释剥离失效。当前快照（pin d87fa15）的 26 个
+    被引用文件实测不受影响（170 条引用剥注释后仍 0 未解析）。
 
 上游 pin 的**唯一来源**是 docs/parity.md 头部的「上游基线：deepseek-harness <40 位 commit>」（commit 用
 反引号包住）—— 脚本不硬编码第二份 commit，也**不读** .github/dsh-upstream-state.json（每日巡检会把那份
@@ -74,6 +80,7 @@ PARITY = os.path.join(ROOT, "docs", "parity.md")
 # 账本增删引用、加减补丁时必须同步改这三项（与 scripts/check-wasm-parity-items.sh 的 17 行硬断言同口径）：
 # 条数不符 / 集合为空 → 「FAIL 期望条数不符：…」并 exit 1，不许 PASS。
 EXPECTED_SRC_REFS = 170  # docs/parity.md 的 vendor/<路径>.ts#<符号> 引用（去重）
+EXPECTED_README_REFS = 29  # docs/parity.md 的 vendor/README.md#<补丁 ID> 引用（去重）
 EXPECTED_PARITY_PATCH_IDS = 30  # docs/parity.md §5 表格首列的补丁 ID（B / U / P）
 EXPECTED_UPSTREAM_PATCH_IDS = 30  # 上游 vendor/README.md 本地修改日志的补丁 ID
 
@@ -116,11 +123,36 @@ def path_is_safe(relpath):
     return all(part not in ("", ".", "..") for part in relpath.split("/"))
 
 
+def _quote_closes_on_line(src, start, quote):
+    """单 / 双引号的开引号只有在本行内能找到未转义的闭合引号时才算字符串开头。
+
+    正则字面量里一个游离引号（如 /'/）若被当成字符串开头，会把后面整段源码吞成「字符串」、让 //
+    与 /* */ 的剥离失效（注释里的词又变成命中）。收紧到「同行闭合」后这种引号按普通字符处理；模板
+    反引号允许跨行，不走这条规则（见 strip_ts_comments）。
+    """
+    i = start + 1
+    n = len(src)
+    while i < n:
+        ch = src[i]
+        if ch == NL:
+            return False
+        if ch == BACKSLASH:
+            if i + 1 < n and src[i + 1] == NL:
+                return False
+            i += 2
+            continue
+        if ch == quote:
+            return True
+        i += 1
+    return False
+
+
 def strip_ts_comments(src):
     """剥掉 TS 源码里的 // 行注释与 /* */ 块注释（保留字符串字面量里的内容），返回剥完的文本。
 
-    注释里出现的词不算符号命中（见 docstring 的匹配口径）。字符串（' " 反引号）里的 // 与 /* 不当
-    注释；块注释保留换行、其余字符换成空格，行注释整段去掉。
+    注释里出现的词不算符号命中（见模块 docstring 的匹配口径）。字符串里的 // 与 /* 不当注释；块注释
+    保留换行、其余字符换成空格，行注释整段去掉。' 与 " 要求同行内能找到闭合引号才算字符串（模板反引号
+    可跨行）；不识别正则字面量，局限见模块 docstring。
     """
     out = []
     i = 0
@@ -139,7 +171,8 @@ def strip_ts_comments(src):
             i += 1
             continue
         if ch in ("'", '"', BT):
-            quote = ch
+            if ch == BT or _quote_closes_on_line(src, i, ch):
+                quote = ch
             out.append(ch)
             i += 1
             continue
@@ -390,13 +423,10 @@ def main():
                 missing_symbol.append((ref, miss))
 
         # 2. 上游 vendor/README.md：补丁日志条目 + 账本里的 README#id 引用。
+        # 这里不会是 None：本地快照 open() 已查过 vendor/README.md 在；远程快照 open() 先探 README，
+        # 缺了就在那儿报「pin 快照取不到」并退出。所以是 assert 而不是一条永远不触发的错误提示。
         readme = snap.read("vendor/README.md")
-        if readme is None:
-            return fail(
-                "pin 快照里缺 vendor/README.md（{} @ {}），补丁日志对不上；是文件缺失还是快照取错了？".format(
-                    UPSTREAM_REPO, pin
-                )
-            )
+        assert readme is not None, "vendor/README.md 由 open() 保证存在（缺了 open() 已报错退出）"
         upstream_ids = sorted(set(UPSTREAM_LOG_ID_RE.findall(readme)))
         bad_readme_refs = [i for i in readme_refs if i not in upstream_ids]
 
@@ -408,6 +438,7 @@ def main():
         count_mismatch = []
         for label, got, expected in (
             ("来源引用（vendor/**/*.ts#符号，去重）", len(src_refs), EXPECTED_SRC_REFS),
+            ("账本 vendor/README.md#补丁 ID 引用（去重）", len(readme_refs), EXPECTED_README_REFS),
             ("账本 §5 补丁 ID", len(parity_ids), EXPECTED_PARITY_PATCH_IDS),
             ("上游 vendor/README.md 补丁 ID", len(upstream_ids), EXPECTED_UPSTREAM_PATCH_IDS),
         ):
@@ -436,8 +467,11 @@ def main():
             )
         )
         print(
-            "期望条数（脚本顶部常数）: 来源引用={} 账本 §5 补丁 ID={} 上游补丁 ID={}".format(
-                EXPECTED_SRC_REFS, EXPECTED_PARITY_PATCH_IDS, EXPECTED_UPSTREAM_PATCH_IDS
+            "期望条数（脚本顶部常数）: 来源引用={} README 补丁 ID 引用={} 账本 §5 补丁 ID={} 上游补丁 ID={}".format(
+                EXPECTED_SRC_REFS,
+                EXPECTED_README_REFS,
+                EXPECTED_PARITY_PATCH_IDS,
+                EXPECTED_UPSTREAM_PATCH_IDS,
             )
         )
 
@@ -489,7 +523,7 @@ def main():
             )
             return 1
         print(
-            "PASS  账本上游引用核对：去重来源引用 {} 条全部可解析；补丁 ID 两边各 {} 条且无差异（期望条数 3 项全中）".format(
+            "PASS  账本上游引用核对：去重来源引用 {} 条全部可解析；补丁 ID 两边各 {} 条且无差异（期望条数 4 项全中）".format(
                 len(src_refs), len(parity_ids)
             )
         )
