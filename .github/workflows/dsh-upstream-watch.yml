@@ -1,0 +1,64 @@
+name: dsh upstream watch
+
+on:
+  schedule:
+    # 每天 09:00 Asia/Shanghai（01:00 UTC）
+    - cron: '0 1 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: dsh-upstream-watch
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check deepseek-harness vendor changes
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set +e
+          python3 scripts/check-dsh-upstream.py \
+            --state .github/dsh-upstream-state.json \
+            --update-state \
+            --report /tmp/dsh-drift.md
+          code=$?
+          set -e
+          if [ "$code" = "2" ]; then
+            echo "drift=true" >> "$GITHUB_OUTPUT"
+            sha=$(python3 -c "import json;print(json.load(open('.github/dsh-upstream-state.json'))['upstream_commit'][:7])")
+            echo "upstream_sha=$sha" >> "$GITHUB_OUTPUT"
+            {
+              echo "### ⚠️ deepseek-harness vendor 上游有更新"
+              cat /tmp/dsh-drift.md
+            } >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$code" = "0" ]; then
+            echo "drift=false" >> "$GITHUB_OUTPUT"
+            echo "deepseek-harness vendor 无变化"
+          else
+            echo "check failed with exit code $code"
+            exit "$code"
+          fi
+
+      - name: Persist watch state
+        if: steps.check.outputs.drift == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .github/dsh-upstream-state.json
+          git commit -m "chore: dsh upstream vendor 变更 (${{ steps.check.outputs.upstream_sha }})"
+          git push origin HEAD:main
+
+      - name: Notify failure
+        if: steps.check.outputs.drift == 'true'
+        run: |
+          echo "::error title=dsh upstream changed::deepseek-harness vendor 有更新（${{ steps.check.outputs.upstream_sha }}），详见 Job Summary / Actions 运行记录。"
+          exit 1

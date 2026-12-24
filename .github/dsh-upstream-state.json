@@ -1,0 +1,24 @@
+{
+  "repo": "deepseek-ai/deepseek-harness",
+  "branch": "master",
+  "upstream_commit": "e018ed8b99eca2bef24dcd5299146e4e9ab002c4",
+  "upstream_commit_date": "2026-12-23T13:11:00Z",
+  "upstream_commit_subject": "Merge pull request #11071 from deepseek-harness/worktree-release-vendor-0.4.0-alpha.1",
+  "vendor_tree": "236ccf1c5b29dd9c28864901231c623e084a59cc",
+  "packages": {
+    "cordis": "76c45f7bb7562e2cc1dac3fb50a2fd00b75e6d8d",
+    "cosmokit": "6bc9c1220bc01b21d101400d8bdf20265c78c2d4",
+    "element": "6b1970510e7c8c9e190e464e8a30c303345472f3",
+    "fetch-file": "6e32b67774e79074f931366b0682f24daf56adac",
+    "group": "5d56cc669f908903c71f27c56a91d2dafcd18c43",
+    "hmr": "be25dccebd9e6b8799402038fb58d0f6e02d4409",
+    "http": "3e8a108c1f47730f8b0571e36b5f3b15c1a36f30",
+    "im": "9c96ecbc95655e9e61c90ded33dcf6905e66054d",
+    "include": "5c211af21892d83b4609f5ee583e11c7a9103b51",
+    "loader": "6c94b2aee297470a57e256ae3e44742d1eb02c4f",
+    "logger-console": "5b140d6bd26115b8786f4eea281298392b3d53f4",
+    "schemastery": "bc58ce4dac4e25dcf8eda3a459072309b74cae39",
+    "timer": "fa78c66823eb6f78dc04e438c2b7554cbbeb51b0"
+  },
+  "checked_at": "2026-12-25T00:58:00Z"
+}
