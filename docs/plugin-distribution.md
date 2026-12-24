@@ -447,7 +447,7 @@ upgrade（目录 / 单个 `.wasm`）；解析落到 registry / vendored 来源�
 | 10 | `<name>@<ver>` 但没索引也没 `--registry` / `--source` | — | `plugin.source_unresolved`（退出 2，三条来源入口各一行） |
 
 - **ref 拼法**：`host.yaml` 的 `registry.ref_template`（缺省 `{registry}/{name}:{version}`），三个占位符 `{registry}` / `{name}` / `{version}`；`--registry <host>` 覆盖 `registry.default`。`host.yaml` 的 `registry` 段解析不了 / 类型不对 → `plugin.usage`（退出 2）。
-- **索引**：`add` 只读本地已有的 `index-sources.yaml` + `<home>/cache/indexes/<id>.json`（数据面在 `cordis-plugin-store::index`，T2 收口；`rscordis` 不另开一份）。抓索引与 `plugin.index_invalid` / `plugin.index_unreachable` 的定码归 T8，本卡不新增码；坏缓存 / 缺缓存不挡住安装。
+- **索引**：`add` 只读本地已有的 `index-sources.yaml` + `<home>/cache/indexes/<id>.json`（数据面在 `cordis-plugin-store::index`，T2 收口；`rscordis` 不另开一份）。抓索引与 `plugin.index_invalid` / `plugin.index_unreachable` 的定码归 T8，本卡不新增码。坏缓存 / 坏 `index-sources.yaml` 会被当作空索引：依赖索引解析的 `add name@ver` 表现为 `plugin.source_unresolved`（退出 2），真实原因不展示——T8 接上 `plugin.index_invalid` / `index_unreachable` 后改报码；缺缓存不挡住安装。
 
 **拉包与校验（§8.1 步 3 / 4 / 5 的 registry 分支）**：
 

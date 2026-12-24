@@ -102,12 +102,23 @@ pub fn run(global: &GlobalFlags, args: &AddArgs) -> Result<u8, CliError> {
                 .ok_or_else(|| error::internal("registry source resolved without a ref"))?;
             let pulled = pull_registry(&reference, tmp.path())?;
             let package = read_single_file_package(&pulled, tmp.path(), &source_label(&source))?;
-            // 拉下来的 `<name>.wasm` 不留在 store 里（store 只放 manifest.yaml + 清单 entry 指的组件）；
-            // 当它是同一路径（ref 末段与 entry 同名）时暂存的那份就是它（字节相同），不删。
+            // 拉下来的 `<name>.wasm` 不留在 store 里（store 只放 manifest.yaml + 清单 entry 指的组件）。
+            // `pull` 的落名是 `<staging>/<artifact_name(ref)>.wasm`（ref 末段去 tag / digest 后经字符过滤）；
+            // 暂存组件的落名是 `<staging>/<normalize_entry(entry)>`（去掉 `./` 这类 CurDir 段后的相对路径）。
+            // 两条路径**恰好相等**只会出现在：ref 末段名与清单 `entry` 命中同一份，即
+            // `artifact_name(ref)` + `.wasm` == `entry` 归一后的相对路径——例如
+            // `registry.internal/team/hello:0.1.0` → `hello` 落成 `hello.wasm`，清单 `entry: hello.wasm`
+            // （或 `./hello.wasm`）。这时 `read_single_file_package` 的 `stage_package` 已用同一份组件
+            // 字节覆盖写回原路径，不删；其余情况（ref 末段与 entry 不同名、entry 带子目录等）`pull` 那份
+            // 是多余文件，必须删掉——`commit_version` 会把整个暂存目录 rename 进 store。
             let staged_component = tmp.path().join(normalize_entry(&package.manifest.entry));
             if pulled != staged_component {
                 fs::remove_file(&pulled).map_err(|error| {
-                    error::internal(format!("cannot remove {}: {error}", pulled.display()))
+                    error::internal(format!(
+                        "cannot remove the pulled artifact {} from the staging directory {}: {error}",
+                        pulled.display(),
+                        tmp.path().display()
+                    ))
                 })?;
             }
             package
@@ -239,14 +250,15 @@ pub fn run(global: &GlobalFlags, args: &AddArgs) -> Result<u8, CliError> {
     }
 }
 
-/// 读进来的本地包（暂存目录里已经是 `manifest.yaml` + 组件两件）；`add` 与 `upgrade` 共用这一份
-/// 读包结果（upgrade 复用 1–10 步，不另读一份包）。
+/// 读进来的包（本地目录 / 单文件 / registry 拉回的组件；暂存目录里已经是 `manifest.yaml` + 组件两件）；
+/// `add` 与 `upgrade` 共用这一份读包结果（upgrade 复用 1–10 步，不另读一份包）。
 pub(crate) struct LocalPackage {
     pub(crate) manifest: Manifest,
     pub(crate) manifest_sha256: String,
     pub(crate) version: String,
     pub(crate) digest: String,
-    /// 确认提示里的 `source:` 一行（`<path> (local)`）。
+    /// 确认提示里的 `source:` 一行：本地来源是 `<path> (local)`，registry 来源是 `<ref> (registry)`
+    /// （都取自 `source_label(&source)`）。
     pub(crate) source_text: String,
 }
 
@@ -265,8 +277,12 @@ impl LocalPackage {
 ///
 /// - **目录**：读 `manifest.yaml` + 清单 `entry:` 指的组件（`Package::open`：不要求带段）；清单可缺
 ///   `digest`，缺则算并记；
-/// - **单文件**：读 `.wasm` 字节，`Package::read` 找**恰好一个** `cordis.manifest` 段（没有 / 多个 →
+/// - **单文件**（本地 `.wasm` 与 **registry 拉回来的组件**都走这一支，正文在 `read_single_file_package`）：
+///   读 `.wasm` 字节，`Package::read` 找**恰好一个** `cordis.manifest` 段（没有 / 多个 →
 ///   `plugin.package_invalid`）；清单**必须**声明 `digest`（打包形态的收包校验，§5.3）。
+///
+/// registry 来源由 `add` 先把 `wkg oci pull` 拉回的文件路径交进来（暂存目录里的单文件），与本地的单文件
+/// 来源走同一套收包校验，不另写一份读包实现。
 pub(crate) fn read_local_package(
     path: &Path,
     staging: &Path,

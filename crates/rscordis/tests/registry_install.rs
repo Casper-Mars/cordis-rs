@@ -596,13 +596,14 @@ fn pulled_component_without_manifest_or_with_bad_digest_is_exit_4() {
     .expect("copy bare component");
     let ok_program = fake("ok");
     let ok_text = ok_program.to_str().unwrap().to_owned();
+    let trace = temp.join("wkg-trace.log");
     let env = [
         ("CORDIS_WKG", ok_text.clone()),
         (
             "FAKE_WKG_SOURCE",
             bare_component.to_str().unwrap().to_owned(),
         ),
-        ("FAKE_WKG_TRACE", "/dev/null".to_owned()),
+        ("FAKE_WKG_TRACE", trace.to_str().unwrap().to_owned()),
     ];
     let run = support::run_cli_env(
         &home,
@@ -636,7 +637,7 @@ fn pulled_component_without_manifest_or_with_bad_digest_is_exit_4() {
     let env = [
         ("CORDIS_WKG", ok_text),
         ("FAKE_WKG_SOURCE", wrong_path.to_str().unwrap().to_owned()),
-        ("FAKE_WKG_TRACE", "/dev/null".to_owned()),
+        ("FAKE_WKG_TRACE", trace.to_str().unwrap().to_owned()),
     ];
     let run = support::run_cli_env(
         &home,
