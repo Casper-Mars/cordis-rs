@@ -681,7 +681,7 @@ D13 → D14 → D15 → D16。
 | 字段 | 内容 |
 | --- | --- |
 | `home` | home 绝对路径 |
-| `findings[]` | 每条：`severity`（`error` / `warning` / `info`）、`code`、`plugin`、`version`、`path`、`message`（没有的写 `null`） |
+| `findings[]` | 每条：`severity`（`error` / `warning` / `info`）、`code`、`plugin`、`version`、`path`、`message`（没有的写 `null`）；`message` **可能多行**（D16 带宿主那份 `usage:` 行；人读折成单行） |
 | `tools` | `{ wkg }`：`wkg --version` 的首行原文（版本在线）/ 实际版本（版本不在线）/ `null`（缺失或跑不起来） |
 | `lock_version` | 锁版本（解析得了或没有锁文件 = `1`；锁坏了 = `null`） |
 | `message` | 只有「无可检查项」时出现（没有可查内容**且** findings 为空）：「无可检查项」的说明 |

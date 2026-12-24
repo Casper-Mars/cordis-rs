@@ -1488,7 +1488,7 @@ M5（issue #6）的用例面按 M5 技术方案**附录 D** 的 ID 记账（验�
 
 **doctor（T6 / §8.6 / §10.3）的落点**：`crates/rscordis/src/doctor.rs`（D1–D16 全量、只报不改、不启动插件；D1–D4 / D7 / D8 / D10 走 store 的 `check_structure`，D2 判据与宿主解析期共用 `locate_version` + `VersionFiles::component`；D16 与宿主共用 `host::wasm_config` / `host::wasm_config_error`）；用例 `crates/rscordis/tests/doctor.rs`（20 条：四种不一致各退出 8 / 只读整树快照 / `--json` 字段 / `--fast` 跳 D6 / 健康与空 home / D5·D9·D10·D11·D12·D13·D14·D15·D16·D1·D7 / 「无可检查项」与 finding 互斥）；文档见 `docs/plugin-distribution.md` §5.11。
 
-**发布侧（T10 / §8.8）的落点**：`crates/rscordis/src/publish.rs`（`pack` = 读目录 → 载荷摘要 → 静态校验 → 末尾纯追加 `cordis.manifest` 段 → 单个 `.wasm`；`publish` = `wkg oci push` + 打印 `index_entry`）；用例 `crates/rscordis/tests/pack_publish.rs`（14 条：happy path / 两次一致 / 清单已有 digest 不重复 / 摘要不符 / 静态校验拦坏包 / 非目录输入与目录输出 / 人读输出 / 目录与文件两种 publish / 坏包不调工具 / 工具三类失败转译 / `--offline` / 空 ref / `index_entry` 形状）。
+**发布侧（T10 / §8.8）的落点**：`crates/rscordis/src/publish.rs`（`pack` = 读目录 → 载荷摘要 → 静态校验 → 末尾纯追加 `cordis.manifest` 段 → 单个 `.wasm`；`publish` = `wkg oci push` + 打印 `index_entry`）；用例 `crates/rscordis/tests/pack_publish.rs`（happy path / 两次一致 / 清单已有 digest 不重复 / 摘要不符 / 静态校验拦坏包 / 非目录输入与目录输出 / 人读输出 / 目录与文件两种 publish / 坏包不调工具 / 工具三类失败转译 / `--offline` / 空 ref / `index_entry` 形状；条数以上面计数行的 `pack_publish 17` 为准）。
 
 **`wkg` 版本线**：支持的线 = `0.16.x`（实测 `wkg 0.16.3`；`SUPPORTED_VERSION_LINE = "0.16.x"` / `SUPPORTED_MAJOR = 0` / `SUPPORTED_MINOR = 16`）——按 M5 方案 §9.1 的「实施时把实际版本写进 `docs/plugin-distribution.md` 与 `doctor` 的输出；版本不符在验收前对齐」对齐，`plugin.tool_version` 的负向用例（假 `wkg` 报不在线的版本）随之改到新线。
 
