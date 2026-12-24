@@ -417,6 +417,9 @@ pub struct ResolvedSource {
     pub reference: Option<String>,
     /// `--offline` 标记位（`true` = 这次解析没有碰网络路径）。
     pub offline: bool,
+    /// 索引条目的 `digest`（**只做预检**，§6.4：`add` 拉回包后与包内清单比；不一致 → 拒；
+    /// 权威是包内清单）。非索引来源 / 索引条目没写 `digest` 时为 `None`。
+    pub index_digest: Option<String>,
 }
 
 impl ResolvedSource {
@@ -437,6 +440,85 @@ impl ResolvedSource {
     }
 }
 
+/// §7.1 第 4 行 `--source <ref|path>` 的两种形态（ref 还是路径）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SourceFlagKind {
+    /// `--source file:<path>` 或本地路径（已按 cwd 接好）。
+    Path(PathBuf),
+    /// `--source <oci ref>`。
+    Reference(String),
+}
+
+/// §7.1 的 1–5 行（**不依赖索引**的来源形态）命中的那一行；五行都不命中 = `None`（剩下的 6–10 行是
+/// `<name>[@<version>]` 的解析，**只有它才可能读索引**）。判据只有一份：`[route]`。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Route {
+    /// 第 1 行：本地路径（按当前目录解析后存在；文件 = 单个 .wasm，目录 = 插件目录）。
+    LocalPath(PathBuf),
+    /// 第 2 行：`file:<path>`（判据就是前缀）。
+    FileScheme(PathBuf),
+    /// 第 3 行：`--vendor`。
+    Vendor,
+    /// 第 4 行：`--source <ref|path>`。
+    SourceFlag(SourceFlagKind),
+    /// 第 5 行：OCI ref 形态（`<spec>` 本身）。
+    OciRef,
+}
+
+/// §7.1 第 1–5 行的**唯一一份**判据（按表格顺序）：看 `<spec>` / `--vendor` / `--source` 命中哪一行；
+/// 五行都不命中返回 `None`。
+///
+/// 两个消费方共用它：`[resolve_source]` 按它落到 1–5 行的解析结果，`[index_needed]` 用它判「这次解析
+/// 要不要读 `index-sources.yaml` 与缓存」—— 不各写一遍（两份判据一漂移，本地来源就会被坏索引挡住）。
+fn route(spec: &str, source: Option<&str>, vendor: bool, cwd: &Path) -> Option<Route> {
+    // 第 1 行：本地路径（按当前目录解析后存在）。
+    let local = resolve_local_path(spec, cwd);
+    if local.exists() {
+        return Some(Route::LocalPath(local));
+    }
+    // 第 2 行：file:<path>（判据就是前缀）。
+    if let Some(rest) = spec.strip_prefix("file:") {
+        return Some(Route::FileScheme(resolve_local_path(rest, cwd)));
+    }
+    // 第 3 行：--vendor（<home>/vendor/<name>-<ver>.wasm；有没有文件 / vendor.lock 归 T9）。
+    if vendor {
+        return Some(Route::Vendor);
+    }
+    // 第 4 行：--source <ref|path>（ref 形态 → registry，其余当本地路径）。
+    if let Some(source) = source {
+        if let Some(rest) = source.strip_prefix("file:") {
+            return Some(Route::SourceFlag(SourceFlagKind::Path(resolve_local_path(
+                rest, cwd,
+            ))));
+        }
+        if looks_like_oci_ref(source) {
+            return Some(Route::SourceFlag(SourceFlagKind::Reference(
+                source.to_owned(),
+            )));
+        }
+        return Some(Route::SourceFlag(SourceFlagKind::Path(resolve_local_path(
+            source, cwd,
+        ))));
+    }
+    // 第 5 行：OCI ref 形态。
+    if looks_like_oci_ref(spec) {
+        return Some(Route::OciRef);
+    }
+    None
+}
+
+/// 这次 `<spec>` 解析要不要读索引（§7.1 的 6 / 8 两行）：1–5 行都不命中，且 `<spec>` 是合法的
+/// `<name>[@<version>]`。
+///
+/// 判据与 `[resolve_source]` 的前五行是同一份（`[route]`）；「合法 `<name>[@<version>]`」与
+/// `[resolve_source]` 里用的 `[parse_spec]` 是同一条规则。lifecycle 的 `resolve_plugin_source` 用它决定
+/// 要不要读 `index-sources.yaml` 与缓存：本地路径 / `file:` / `--vendor` / `--source` / OCI ref 形态
+/// **不读**索引（坏索引不挡本地来源）；连 `<spec>` 都不合法的也不读（让 `resolve_source` 报
+/// `plugin.usage`，不为坏参数去抓索引）。
+pub(crate) fn index_needed(spec: &str, source: Option<&str>, vendor: bool, cwd: &Path) -> bool {
+    route(spec, source, vendor, cwd).is_none() && parse_spec(spec).is_ok()
+}
+
 /// 按 §7.1 的表格顺序解析 `<spec>` 的来源（逐行见模块文档）。
 pub fn resolve_source(
     request: &ResolveRequest<'_>,
@@ -444,74 +526,68 @@ pub fn resolve_source(
 ) -> Result<ResolvedSource, CliError> {
     let offline = request.offline;
 
-    // 第 1 行：本地路径（按当前目录解析后存在；文件 = 单个 .wasm，目录 = 插件目录）。
-    let local = resolve_local_path(request.spec, context.cwd);
-    if local.exists() {
-        return Ok(local_source(local, ResolutionRule::LocalPath, offline));
-    }
-
-    // 第 2 行：file:<path>（判据就是前缀）。
-    if let Some(rest) = request.spec.strip_prefix("file:") {
-        let path = resolve_local_path(rest, context.cwd);
-        return Ok(local_source(path, ResolutionRule::FileScheme, offline));
-    }
-
-    // 第 3 行：--vendor（<home>/vendor/<name>-<ver>.wasm；有没有文件 / vendor.lock 归 T9）。
-    if request.vendor {
-        let parsed = parse_spec(request.spec)?;
-        let version = parsed
-            .version
-            .ok_or_else(|| error::version_required(&parsed.name))?;
-        let file = format!("{}-{}.wasm", parsed.name, version);
-        let path = context.home.vendor_dir().join(file);
-        return Ok(ResolvedSource {
-            kind: SourceKind::Vendor,
-            rule: ResolutionRule::Vendor,
-            name: Some(parsed.name),
-            version: Some(version),
-            path: Some(path),
-            reference: None,
-            offline,
-        });
-    }
-
-    // 第 4 行：--source <ref|path>（ref 形态 → registry，其余当本地路径）。
-    if let Some(source) = request.source {
-        if let Some(rest) = source.strip_prefix("file:") {
-            let path = resolve_local_path(rest, context.cwd);
-            return Ok(local_source(path, ResolutionRule::SourceFlag, offline));
+    // 第 1–5 行：不依赖索引的来源形态（判据只有一份：`[route]`，`[index_needed]` 也用它）。
+    match route(request.spec, request.source, request.vendor, context.cwd) {
+        Some(Route::LocalPath(path)) => {
+            return Ok(local_source(path, ResolutionRule::LocalPath, offline))
         }
-        if looks_like_oci_ref(source) {
-            let (name, version) = name_version_from_ref(source);
+        Some(Route::FileScheme(path)) => {
+            return Ok(local_source(path, ResolutionRule::FileScheme, offline))
+        }
+        // 第 3 行：--vendor。
+        Some(Route::Vendor) => {
+            let parsed = parse_spec(request.spec)?;
+            let version = parsed
+                .version
+                .ok_or_else(|| error::version_required(&parsed.name))?;
+            let file = format!("{}-{}.wasm", parsed.name, version);
+            let path = context.home.vendor_dir().join(file);
+            return Ok(ResolvedSource {
+                kind: SourceKind::Vendor,
+                rule: ResolutionRule::Vendor,
+                name: Some(parsed.name),
+                version: Some(version),
+                path: Some(path),
+                reference: None,
+                offline,
+                index_digest: None,
+            });
+        }
+        // 第 4 行：--source <ref|path>。
+        Some(Route::SourceFlag(SourceFlagKind::Path(path))) => {
+            return Ok(local_source(path, ResolutionRule::SourceFlag, offline))
+        }
+        Some(Route::SourceFlag(SourceFlagKind::Reference(reference))) => {
+            let (name, version) = name_version_from_ref(&reference);
             return registry_source(
-                source.to_owned(),
+                reference,
                 ResolutionRule::SourceFlag,
                 name,
                 version,
                 offline,
+                None,
             );
         }
-        let path = resolve_local_path(source, context.cwd);
-        return Ok(local_source(path, ResolutionRule::SourceFlag, offline));
-    }
-
-    // 第 5 行：OCI ref 形态。
-    if looks_like_oci_ref(request.spec) {
-        let (name, version) = name_version_from_ref(request.spec);
-        return registry_source(
-            request.spec.to_owned(),
-            ResolutionRule::OciRef,
-            name,
-            version,
-            offline,
-        );
+        // 第 5 行：OCI ref 形态。
+        Some(Route::OciRef) => {
+            let (name, version) = name_version_from_ref(request.spec);
+            return registry_source(
+                request.spec.to_owned(),
+                ResolutionRule::OciRef,
+                name,
+                version,
+                offline,
+                None,
+            );
+        }
+        None => {}
     }
 
     // 6–10 行：<name>[@<version>]。
     let parsed = parse_spec(request.spec)?;
     match parsed.version {
         Some(version) => {
-            // 第 6 行：索引命中（用条目的 source）。
+            // 第 6 行：索引命中（用条目的 source；条目的 digest 带出去做预检，不参与信任）。
             if let Some(hit) = context
                 .index
                 .lookup(&parsed.name)
@@ -519,6 +595,7 @@ pub fn resolve_source(
             {
                 return from_index_source(
                     &hit.source,
+                    hit.digest.as_deref(),
                     &parsed.name,
                     &version,
                     ResolutionRule::IndexExact,
@@ -537,6 +614,7 @@ pub fn resolve_source(
                     Some(parsed.name),
                     Some(version),
                     offline,
+                    None,
                 );
             }
             // 第 10 行：有名字和版本，但没索引也没 --registry / --source。
@@ -551,6 +629,7 @@ pub fn resolve_source(
             {
                 return from_index_source(
                     &latest.source,
+                    latest.digest.as_deref(),
                     &parsed.name,
                     &latest.version,
                     ResolutionRule::IndexLatest,
@@ -611,8 +690,8 @@ fn invalid_spec(spec: &str) -> CliError {
     )
 }
 
-/// 本地路径：绝对路径原样，相对路径接在当前目录上。
-fn resolve_local_path(raw: &str, cwd: &Path) -> PathBuf {
+/// 本地路径：绝对路径原样，相对路径接在当前目录上（§7.1 的判据、起抓与读文件的路径解析**共用这一份**）。
+pub(crate) fn resolve_local_path(raw: &str, cwd: &Path) -> PathBuf {
     let path = Path::new(raw);
     if path.is_absolute() {
         path.to_path_buf()
@@ -631,6 +710,7 @@ fn local_source(path: PathBuf, rule: ResolutionRule, offline: bool) -> ResolvedS
         path: Some(path),
         reference: None,
         offline,
+        index_digest: None,
     }
 }
 
@@ -641,6 +721,7 @@ fn registry_source(
     name: Option<String>,
     version: Option<String>,
     offline: bool,
+    index_digest: Option<String>,
 ) -> Result<ResolvedSource, CliError> {
     if offline {
         return Err(error::source_blocked_by_offline(&reference));
@@ -653,17 +734,20 @@ fn registry_source(
         path: None,
         reference: Some(reference),
         offline: false,
+        index_digest,
     })
 }
 
 /// 索引条目的 `source` → 解析结果：`file:` 路径按本地，其余按注册来源 ref。
 fn from_index_source(
     source: &str,
+    digest: Option<&str>,
     name: &str,
     version: &str,
     rule: ResolutionRule,
     offline: bool,
 ) -> Result<ResolvedSource, CliError> {
+    let index_digest = digest.map(str::to_owned);
     if let Some(rest) = source.strip_prefix("file:") {
         return Ok(ResolvedSource {
             kind: SourceKind::Local,
@@ -673,6 +757,7 @@ fn from_index_source(
             path: Some(PathBuf::from(rest)),
             reference: None,
             offline,
+            index_digest,
         });
     }
     registry_source(
@@ -681,6 +766,7 @@ fn from_index_source(
         Some(name.to_owned()),
         Some(version.to_owned()),
         offline,
+        index_digest,
     )
 }
 

@@ -14,8 +14,9 @@
 //!   非 UTF-8 → `plugin.package_invalid`）；
 //! - [`Finding`] / [`Severity`] / [`check_structure`]：结构检查（只读，只给 finding 不接 CLI）；
 //! - [`Index`] / [`IndexPlugin`] / [`IndexVersion`] / [`parse_index`] / [`parse_index_sources`] /
-//!   [`load_cached_index`]：索引数据面（§6.4 的 `index.json` v1 容错解析与 `index-sources.yaml` 读取；
-//!   不抓取、不写缓存、不选 CLI 码——判起来失败的 `plugin.index_invalid` 等由 CLI 层（T8）报）；
+//!   [`load_cached_index`] / [`render_index_sources`] / [`write_index_sources`] / [`write_cached_index`] /
+//!   [`cached_index_age_seconds`]：索引数据面（§6.4 的 `index.json` v1 容错解析、`index-sources.yaml`
+//!   读写与缓存读写 / 年龄；**不抓取**、不选 CLI 码——判起来失败的 `plugin.index_invalid` 等由 CLI 层报）；
 //! - [`StoreError`] 与 [`codes`]：`plugin.*` 错误码（不进 `cordis_core::ErrorCode`，D-M5-20）。
 //!
 //! ## 边界
@@ -50,9 +51,10 @@ pub use entries::{row_key, Entries, MANAGED_ENTRIES_FILE};
 pub use error::StoreError;
 pub use home::Home;
 pub use index::{
-    cached_index_path, load_cached_index, load_index_sources, parse_index, parse_index_sources,
-    valid_source_id, Index, IndexError, IndexPlugin, IndexSource, IndexVersion, ParsedIndex,
-    INDEX_VERSION, MAX_INDEX_BYTES, MAX_INDEX_PLUGINS,
+    cached_index_age_seconds, cached_index_path, load_cached_index, load_index_sources,
+    parse_index, parse_index_sources, render_index_sources, valid_source_id, write_cached_index,
+    write_index_sources, Index, IndexError, IndexPlugin, IndexSource, IndexVersion, ParsedIndex,
+    CACHE_STALE_AFTER_SECONDS, INDEX_VERSION, MAX_INDEX_BYTES, MAX_INDEX_PLUGINS,
 };
 pub use lock::{
     valid_plugin_name, InstalledVersion, LastFailure, Lock, LockedPlugin, Source, SourceKind,

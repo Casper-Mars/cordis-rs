@@ -2,7 +2,8 @@
 //!
 //! T2 **只定形骨架**：参数表按 §7.1 / §7.2 一次列全（后续卡往自己的分支里加参数与实现），
 //! 分发在 [crate::commands] 那一张表里。全局开关按 clap 的 `global` 写，放在 `plugin` 之前或任意
-//! 位置都认：`--home <dir>`、`--json`、`--offline`、`--verbose`、`--version`。
+//! 位置都认：`--home <dir>`、`--json`、`--offline`、`--verbose`、`--version`（T8 加 `--insecure-http`：
+//! 放行 `http://` 索引源，内网用，§5.7）。
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -48,6 +49,9 @@ pub struct GlobalFlags {
     /// 打印工具原始输出与文件路径细节（§10.1）。
     #[arg(long, global = true)]
     pub verbose: bool,
+    /// 放行 `http://` 索引源（内网用；默认拒，§5.7）。
+    #[arg(long, global = true)]
+    pub insecure_http: bool,
 }
 
 /// 顶层子命令。

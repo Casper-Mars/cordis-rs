@@ -47,7 +47,7 @@ use serde_json::{json, Value};
 
 use crate::cli::GlobalFlags;
 use crate::error::{self, CliError};
-use crate::index::LocalIndex;
+use crate::index::{IndexLookup, IndexOptions, LocalIndex};
 use crate::resolve::{
     resolve_source, HostSettings, ResolveContext, ResolveRequest, ResolvedSource,
 };
@@ -312,6 +312,13 @@ pub(crate) fn check_reserved_name(name: &str) -> Result<(), CliError> {
 ///
 /// `--offline` 下需要网络的 registry 行已在 [`resolve_source`] 里给 `plugin.source_unreachable`（退出 5）。
 /// `usage` 是调用方那条命令的用法行（消息里带它）。
+///
+/// **索引（T8）**：只有「`<name>[@<version>]`」形态才用得到索引（§7.1 的 6 / 8 两行）——本地路径 /
+/// `file:` / `--vendor` / `--source` / OCI ref 形态都不读 `index-sources.yaml` 与缓存，所以坏缓存 / 坏
+/// 配置**不挡住本地来源**。索引形态下走 [`crate::index::load_indexes`]：没 `--offline` 时先抓（超时 10 s、
+/// 重试 1 次，抓成功写缓存），抓失败退缓存标 `stale`；坏 `index-sources.yaml` / 坏缓存 / 抓到的坏内容 →
+/// `plugin.index_invalid`（退出 5，不再静默当空索引）；**索引里没命中且有源没读到** → `plugin.index_unreachable`
+/// 而不是「来源未解析」（§7.3）。返回索引容错 warning（`add` 照打；不影响退出码）。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn resolve_plugin_source(
     global: &GlobalFlags,
@@ -323,12 +330,10 @@ pub(crate) fn resolve_plugin_source(
     registry: Option<&str>,
     usage: &str,
     allow_registry: bool,
-) -> Result<ResolvedSource, CliError> {
+) -> Result<(ResolvedSource, Vec<String>), CliError> {
     let cwd = std::env::current_dir().map_err(|error| {
         error::internal(format!("cannot determine the current directory: {error}"))
     })?;
-    // 索引读取（T8 的入口）只用于解析顺序的 6 / 8 两行；坏缓存不挡住本地来源。
-    let index = LocalIndex::load(home).unwrap_or_else(|_| LocalIndex::empty());
     let request = ResolveRequest {
         spec,
         source,
@@ -336,28 +341,73 @@ pub(crate) fn resolve_plugin_source(
         registry,
         offline: global.offline,
     };
+    // 索引只在「合法的 <name>[@<version>]」形态下才读 —— 判据与 `resolve_source` 的前五行同一份
+    // （`resolve::index_needed`：`route` + `parse_spec`）；本地路径 / `file:` / `--vendor` / `--source` /
+    // OCI ref 形态不碰索引文件，连 <spec> 都不合法的直接让 resolve 报 plugin.usage，不为坏参数去抓索引。
+    let needs_index = crate::resolve::index_needed(spec, source, vendor, &cwd);
+    let empty = LocalIndex::empty();
+    let snapshot = if needs_index {
+        Some(crate::index::load_indexes(
+            home,
+            IndexOptions {
+                offline: global.offline,
+                insecure_http: global.insecure_http,
+            },
+        )?)
+    } else {
+        None
+    };
+    let index_warnings = snapshot
+        .as_ref()
+        .map(|snapshot| snapshot.warnings().to_vec())
+        .unwrap_or_default();
+    let index: &dyn IndexLookup = match &snapshot {
+        Some(snapshot) => snapshot,
+        None => &empty,
+    };
     let context = ResolveContext {
         home,
         cwd: &cwd,
-        index: &index,
+        index,
         host: settings,
     };
-    let resolved = resolve_source(&request, &context)?;
-    match resolved.kind {
-        SourceKind::Local => Ok(resolved),
-        SourceKind::Registry if allow_registry => Ok(resolved),
-        SourceKind::Registry => Err(error::usage_error(
-            usage,
-            "source kind `registry` is not available for this command yet (use a local path, or `add` with `--registry` / `--source <ref>`)",
-        )),
-        SourceKind::Vendor => Err(error::usage_error(
-            usage,
-            format!(
-                "source kind `{}` is not available in this build yet (vendored sources land in T9; use a local path or `add` with `--registry` / `--source <ref>`)",
-                resolved.kind.as_str()
-            ),
-        )),
-    }
+    let resolved = match resolve_source(&request, &context) {
+        Ok(resolved) => resolved,
+        Err(error) => {
+            // 依赖索引的路径：索引里没命中、而且这次有源没读到（抓取失败无缓存 / --offline 无缓存）
+            // → 报 plugin.index_unreachable（带 url + 原因 + 仍可用的源），不报「来源未解析」。
+            if let Some(snapshot) = &snapshot {
+                if matches!(
+                    error.code(),
+                    error::SOURCE_UNRESOLVED | error::VERSION_REQUIRED
+                ) && !snapshot.unavailable().is_empty()
+                {
+                    return Err(snapshot.unreachable_error());
+                }
+            }
+            return Err(error);
+        }
+    };
+    let resolved = match resolved.kind {
+        SourceKind::Local => resolved,
+        SourceKind::Registry if allow_registry => resolved,
+        SourceKind::Registry => {
+            return Err(error::usage_error(
+                usage,
+                "source kind `registry` is not available for this command yet (use a local path, or `add` with `--registry` / `--source <ref>`)",
+            ))
+        }
+        SourceKind::Vendor => {
+            return Err(error::usage_error(
+                usage,
+                format!(
+                    "source kind `{}` is not available in this build yet (vendored sources land in T9; use a local path or `add` with `--registry` / `--source <ref>`)",
+                    resolved.kind.as_str()
+                ),
+            ))
+        }
+    };
+    Ok((resolved, index_warnings))
 }
 
 /// 插件在不在（`enable` / `disable` 的 `plugin.not_installed`，退出 3）：锁里有记录或 store 里有目录
@@ -515,6 +565,17 @@ fn push_installed(lock: &mut Lock, name: &str, installed: InstalledVersion) {
             lock.plugins.push(plugin);
         }
     }
+}
+
+/// 有索引容错 warning 时往 `--json` 的 `data` 里加一个 `warnings[]`（§7.2 的字段只增不删）；
+/// 没有 warning 就不动形状（既有用例的 data 形状不变）。`add` 与 `upgrade` 共用这一份。
+pub(crate) fn with_warnings(mut data: Value, warnings: &[String]) -> Value {
+    if !warnings.is_empty() {
+        if let Some(object) = data.as_object_mut() {
+            object.insert("warnings".to_owned(), json!(warnings));
+        }
+    }
+    data
 }
 
 /// 探针失败 / 超时的记账（§6.1 / §8.2 第 5 步）：`last_failure{version, code, message, at}` 入锁并写回。

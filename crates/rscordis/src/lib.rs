@@ -20,19 +20,24 @@
 //!   `CORDIS_WKG`（绝对路径）否则 `PATH`，**不下载、不捆绑**工具；超时 120 s 默认、可注入；
 //! - [`resolve`]：`<spec>` 的来源解析顺序（§7.1 表 1–10 行，逐行实现与用例），结果带来源 kind
 //!   （`local` / `vendor` / `registry`）与 `offline` 标记位；
+//! - [`index`]：索引查询接缝（`IndexLookup` / `LocalIndex`）与读取管线 `load_indexes`（抓取 / 缓存 /
+//!   `stale` / `plugin.index_invalid` 报码；`digest` 只做预检）；
+//! - [`index_fetch`]：索引抓取（`ureq` + rustls 的 https、`file://` 与本地路径；`http://` 需
+//!   `--insecure-http`；超时 10 s、重试 1 次；URL → 源 id 派生）；
+//! - [`index_cli`]：`search` / `info` / `index add|remove|list`（§8.7；人读 + `--json`）；
 //! - [`output`]：`--json` 外壳（schema 1）的失败形态。
 //!
 //! ## 边界（T3 不做的事）
 //!
 //! - 安装事务 / 写 entries / 探针在 T4（[crate::lifecycle]）；registry 来源的拉包在 T7 的 `add` 里经
-//!   `wkg oci pull`（[crate::tools]）完成；**不做 vendored 来源**（T9）、**不做 doctor**（T6）、
-//!   **不做索引抓取**（T8）、**不做 pack / publish**（T10）；本 crate 不实现网络协议、不读凭据，
-//!   `--offline` 下不碰任何需要网络的路径。
+//!   `wkg oci pull`（[crate::tools]）完成；索引抓取在 T8（[crate::index_fetch] / [crate::index]）；
+//!   **不做 vendored 来源**（T9）、**不做 doctor**（T6）、**不做 pack / publish**（T10）；
+//!   本 crate 不实现 OCI 协议、不读凭据；`--offline` 下不碰任何需要网络的路径（也不抓索引）。
 //! - **不加事件表 / 服务绑定**：本期 `rscordis` 不提供任何宿主事件与宿主自定义服务（D-M5-17）。
 //! - 数据层（home 布局 / 锁 / 条目 / 包段 / 摘要 / 结构检查）只有一份实现，在 `cordis-plugin-store`；
 //!   本 crate 只消费，不在别处另开一份。
-//! - 索引缓存只读**本地数据面形态**（`<home>/cache/indexes/<id>.json`），不抓取、不写缓存；
-//!   完整容错解析 / `plugin.index_invalid` / 缓存陈旧标记归 T8。
+//! - 索引数据面（`index.json` v1 容错解析、`index-sources.yaml` 读写、缓存读写与年龄）只有一份实现，
+//!   在 `cordis-plugin-store::index`；本 crate 只做抓取与编排，不另开一份解析。
 //! - **凭证**：不读、不存、不打印 `wkg` 的配置（`wkg config` / docker config 归 `wkg`）。
 
 #![deny(missing_docs)]
@@ -48,6 +53,8 @@ pub mod commands;
 pub mod error;
 pub mod host;
 pub mod index;
+pub mod index_cli;
+pub mod index_fetch;
 pub mod lifecycle;
 pub mod output;
 pub mod probe;

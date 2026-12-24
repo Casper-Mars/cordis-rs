@@ -243,6 +243,21 @@ pub fn not_installed(name: &str) -> CliError {
     )
 }
 
+/// `plugin.not_installed`（退出 3）：`info <name>[@<ver>]` 的名字既没装也不在任何索引源里
+/// （§7.3 的码表里没有单独的 `not_found`；消息必须包含插件名，并指出看哪里）。
+pub fn not_installed_or_indexed(name: &str, version: Option<&str>) -> CliError {
+    let target = match version {
+        Some(version) => format!("{name}@{version}"),
+        None => name.to_owned(),
+    };
+    CliError::new(
+        NOT_INSTALLED,
+        format!(
+            "plugin `{target}` is neither installed nor listed in any index source; `rscordis plugin list` shows what is installed and `rscordis plugin index list` shows the index sources"
+        ),
+    )
+}
+
 /// `plugin.version_not_installed`（退出 3）：消息必须包含「插件名 + 已装版本列表」。
 pub fn version_not_installed(name: &str, version: &str, installed: &[String]) -> CliError {
     let installed_text = if installed.is_empty() {
@@ -275,6 +290,56 @@ pub fn digest_mismatch(expected: &str, actual: &str, source: &str) -> CliError {
         DIGEST_MISMATCH,
         format!(
             "payload digest mismatch for {source}: manifest declares {expected}, computed {actual}"
+        ),
+    )
+}
+
+/// `plugin.digest_mismatch`（退出 4）的**索引预检**形态（§6.4）：索引条目的 `digest` 与包内清单不一致 → 直接拒。
+///
+/// 消息必须包含「期望值 + 实际值 + 来源」，并写明「索引声明 X，包内清单 Y」；权威是包内清单（索引只做预检）。
+pub fn index_digest_mismatch(index_digest: &str, manifest_digest: &str, source: &str) -> CliError {
+    CliError::new(
+        DIGEST_MISMATCH,
+        format!(
+            "payload digest mismatch for {source}: 索引声明 {index_digest}，包内清单 {manifest_digest} — \
+             the manifest inside the package is authoritative (the index entry only pre-checks)"
+        ),
+    )
+}
+
+/// `plugin.index_invalid`（退出 5）：索引整份解析不了 / `index_version` 不支持 / 超限 / 坏
+/// `index-sources.yaml` / 坏缓存（§7.3：消息必须包含「url + 原因」；配置文件写文件路径 + 原因）。
+pub fn index_invalid(label: &str, reason: impl AsRef<str>) -> CliError {
+    CliError::new(
+        INDEX_INVALID,
+        format!("index `{label}` is invalid: {}", reason.as_ref().trim()),
+    )
+}
+
+/// 数据层的 [`cordis_plugin_store::IndexError`]（带路径 + 原因）原样转成 `plugin.index_invalid`。
+pub fn index_error(error: &cordis_plugin_store::IndexError) -> CliError {
+    index_invalid(error.path(), error.reason())
+}
+
+/// `plugin.index_unreachable`（退出 5）：抓索引失败且无缓存（§7.3：消息必须包含「url + 原因」；
+/// §8.7：还要列出仍可用的源）。
+///
+/// `failed` 是 `(id, url, 原因)` 的清单；`available` 是这次仍能读到的源 id（没有写 `none`）。
+pub fn index_unreachable(failed: &[(String, String, String)], available: &[String]) -> CliError {
+    let mut lines = Vec::new();
+    for (id, url, reason) in failed {
+        lines.push(format!("index source `{id}` ({url}): {reason}"));
+    }
+    let available_text = if available.is_empty() {
+        "none".to_owned()
+    } else {
+        available.join(", ")
+    };
+    CliError::new(
+        INDEX_UNREACHABLE,
+        format!(
+            "{}\nstill available index sources: {available_text}",
+            lines.join("\n")
         ),
     )
 }

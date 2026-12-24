@@ -165,7 +165,8 @@ fn every_plugin_command_in_the_table_answers_plugin_usage_exit_2() {
         }
         // T4：本地生命周期（add / remove / list / enable / disable）已接实现 —— 自己的用例在
         // tests/local_install.rs / tests/verify.rs；T5：upgrade / --rollback 已接实现 —— 自己的用例在
-        // tests/upgrade.rs（这里只验还没接实现的那几条给 plugin.usage）。
+        // tests/upgrade.rs；T8：search / info / index add|remove|list 已接实现 —— 自己的用例在
+        // tests/index_search.rs（这里只验还没接实现的那几条给 plugin.usage）。
         if matches!(
             entry.id,
             CommandId::PluginAdd
@@ -174,6 +175,11 @@ fn every_plugin_command_in_the_table_answers_plugin_usage_exit_2() {
                 | CommandId::PluginList
                 | CommandId::PluginEnable
                 | CommandId::PluginDisable
+                | CommandId::PluginSearch
+                | CommandId::PluginInfo
+                | CommandId::IndexAdd
+                | CommandId::IndexRemove
+                | CommandId::IndexList
         ) {
             continue;
         }

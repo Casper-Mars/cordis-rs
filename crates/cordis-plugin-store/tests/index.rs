@@ -6,11 +6,13 @@
 mod support;
 
 use std::fs;
+use std::time::{Duration, SystemTime};
 
 use cordis_plugin_store::index::{
-    cached_index_path, load_cached_index, load_index_sources, parse_index, parse_index_sources,
-    valid_source_id, Index, IndexPlugin, IndexVersion, INDEX_VERSION, MAX_INDEX_BYTES,
-    MAX_INDEX_PLUGINS,
+    cached_index_age_seconds, cached_index_path, load_cached_index, load_index_sources,
+    parse_index, parse_index_sources, render_index_sources, valid_source_id, write_cached_index,
+    write_index_sources, Index, IndexPlugin, IndexSource, IndexVersion, CACHE_STALE_AFTER_SECONDS,
+    INDEX_VERSION, MAX_INDEX_BYTES, MAX_INDEX_PLUGINS,
 };
 use cordis_plugin_store::Home;
 
@@ -410,5 +412,119 @@ fn loaders_read_from_the_home_and_report_concrete_reasons() {
         error.reason().contains("index_version 9 is not supported"),
         "{}",
         error.reason()
+    );
+}
+
+#[test]
+fn render_index_sources_round_trips_through_parse() {
+    let sources = vec![
+        IndexSource {
+            id: "casper-mars".to_owned(),
+            url: "https://example.com/cordis/index.json".to_owned(),
+            added_at: Some("2026-12-23T00:00:00Z".to_owned()),
+        },
+        IndexSource {
+            id: "local".to_owned(),
+            url: "file:///tmp/index.json".to_owned(),
+            added_at: None,
+        },
+        IndexSource {
+            id: "weird-url".to_owned(),
+            url: "https://example.com/a b#c: d.json".to_owned(),
+            added_at: None,
+        },
+    ];
+    let text = render_index_sources(&sources);
+    let parsed = parse_index_sources(&text, "index-sources.yaml").expect("round trip");
+    assert_eq!(parsed, sources, "text: {text}");
+
+    // 空表写 `sources: []` 且能读回空表（删最后一个源后的形态，§6.4）。
+    let empty = render_index_sources(&[]);
+    // emitter 的键也带单引号（`'sources': []`）：断形状而不是断字面量写法。
+    assert!(empty.contains("sources") && empty.contains("[]"), "{empty}");
+    assert!(parse_index_sources(&empty, "index-sources.yaml")
+        .expect("empty round trip")
+        .is_empty());
+}
+
+#[test]
+fn write_index_sources_and_write_cached_index_land_in_the_home() {
+    let temp = TempDir::new("store-index-write");
+    let home = home_in(&temp);
+    let sources = vec![IndexSource {
+        id: "casper-mars".to_owned(),
+        url: "https://example.com/cordis/index.json".to_owned(),
+        added_at: Some("2026-12-23T00:00:00Z".to_owned()),
+    }];
+    write_index_sources(&home, &sources).expect("write index-sources.yaml");
+    assert_eq!(
+        load_index_sources(&home).expect("reload"),
+        sources,
+        "写出去的东西要能原样读回来"
+    );
+
+    // 缓存写入：`cache_indexes_dir` 不存在时顺手建目录。
+    write_cached_index(&home, "casper-mars", BASIC).expect("write cache");
+    let cached = load_cached_index(&home, "casper-mars")
+        .expect("read cache")
+        .expect("cache exists");
+    assert_eq!(
+        cached
+            .index
+            .plugin("helloworld")
+            .expect("plugin")
+            .versions
+            .len(),
+        3
+    );
+    assert_eq!(
+        fs::read_to_string(cached_index_path(&home, "casper-mars")).expect("cache file"),
+        BASIC
+    );
+
+    // 不合法的 id 不写文件（缓存文件名的一个路径段）。
+    let error = write_cached_index(&home, "../escape", BASIC).expect_err("invalid id");
+    assert_eq!(error.code(), "plugin.internal");
+    assert!(
+        !home.root().join("cache").join("escape.json").exists(),
+        "不合法 id 不该写出文件"
+    );
+}
+
+#[test]
+fn cached_index_age_seconds_reports_missing_fresh_and_stale_caches() {
+    let temp = TempDir::new("store-index-age");
+    let home = home_in(&temp);
+
+    // 还没缓存：None（不是错）。
+    assert_eq!(
+        cached_index_age_seconds(&home, "casper-mars").expect("missing cache"),
+        None
+    );
+
+    write_cached_index(&home, "casper-mars", BASIC).expect("write cache");
+    let fresh = cached_index_age_seconds(&home, "casper-mars")
+        .expect("fresh cache")
+        .expect("cache exists");
+    assert!(
+        fresh < CACHE_STALE_AFTER_SECONDS,
+        "刚写的缓存不该算陈旧：{fresh}"
+    );
+
+    // 把 mtime 拨回 8 天前：年龄超过 7 天（CACHE_STALE_AFTER_SECONDS）。
+    let path = cached_index_path(&home, "casper-mars");
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .expect("open cache for mtime");
+    file.set_modified(SystemTime::now() - Duration::from_secs(CACHE_STALE_AFTER_SECONDS + 86_400))
+        .expect("set mtime");
+    drop(file);
+    let stale = cached_index_age_seconds(&home, "casper-mars")
+        .expect("stale cache")
+        .expect("cache exists");
+    assert!(
+        stale > CACHE_STALE_AFTER_SECONDS,
+        "拨回 8 天前的缓存应该超过 7 天阈值：{stale}"
     );
 }

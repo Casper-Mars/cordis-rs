@@ -138,7 +138,7 @@ pub const COMMAND_TABLE: &[CommandEntry] = &[
         id: CommandId::IndexAdd,
         name: "plugin index add",
         command: "index add",
-        usage: "rscordis plugin index add <url> [--name <id>]",
+        usage: "rscordis plugin index add <url> [--name <id>] [--insecure-http]",
         required: false,
     },
     CommandEntry {
@@ -253,7 +253,8 @@ fn command_id_of(cli: &Cli) -> CommandId {
 /// 不静默成功、不 panic。后续卡只把自己的那一支换成实现（读 `cli` 的参数、拿 `cli.global` 的开关），
 /// **不重排、不改别人的分支**。`Host` 那一支（T3）已接上 [crate::host::run]；
 /// T4 接上 `add` / `remove` / `enable` / `disable` / `list`（[crate::lifecycle]）；
-/// T5 接上 `upgrade` / `upgrade --rollback`（[crate::lifecycle::upgrade]）。
+/// T5 接上 `upgrade` / `upgrade --rollback`（[crate::lifecycle::upgrade]）；
+/// T8 接上 `search` / `info` / `index add|remove|list`（[crate::index_cli]）。
 pub fn dispatch(cli: &Cli) -> Result<u8, CliError> {
     match &cli.command {
         None => {
@@ -269,13 +270,14 @@ pub fn dispatch(cli: &Cli) -> Result<u8, CliError> {
             PluginCommand::Disable(args) => crate::lifecycle::disable::run(&cli.global, args),
             // T5：升级与回滚（§8.2 / §6.6）。
             PluginCommand::Upgrade(args) => crate::lifecycle::upgrade::run(&cli.global, args),
-            // 还没接实现的分支（T6 / T8 / T10）。
-            PluginCommand::Doctor(_)
-            | PluginCommand::Search(_)
-            | PluginCommand::Info(_)
-            | PluginCommand::Index(_)
-            | PluginCommand::Pack(_)
-            | PluginCommand::Publish(_) => not_yet(command_of(cli)),
+            // T8：索引与检索（§6.4 / §8.7）：index add/remove/list、search、info。
+            PluginCommand::Search(args) => crate::index_cli::run_search(&cli.global, args),
+            PluginCommand::Info(args) => crate::index_cli::run_info(&cli.global, args),
+            PluginCommand::Index(args) => crate::index_cli::run_index(&cli.global, args),
+            // 还没接实现的分支（T6 / T10）。
+            PluginCommand::Doctor(_) | PluginCommand::Pack(_) | PluginCommand::Publish(_) => {
+                not_yet(command_of(cli))
+            }
         },
     }
 }

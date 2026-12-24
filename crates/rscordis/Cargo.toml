@@ -40,3 +40,6 @@ clap = { version = "~4.5", features = ["derive"] }
 serde_json = "1"
 # 版本字符串的校验与比较（与 store 同线）。
 semver = "1"
+# 索引抓取（M5 方案 §9.1 / §9.2 第 4 条：ureq（rustls）2.x，**只进 rscordis**；store 依赖树里没有它）。
+# 超时 10 s / 重试 1 由 crate::index_fetch 控制；只走 https（http 需显式 --insecure-http）。
+ureq = { version = "2", default-features = false, features = ["tls"] }
