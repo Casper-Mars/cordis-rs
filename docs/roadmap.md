@@ -1,11 +1,13 @@
 # cordis-rs Roadmap
 
-> 状态：v0.11 · 2026-12-23（K-2 首轮复核已签（负责人 2026-12-23，原文「没问题啊，这点代价比 node 技术栈要好吧」）：**可接受（未触发）**；**M4 已完成（2026-12-23）**——实现与三条退出条件已具备（T10 收尾；T12 补齐 `max_instances` 上限判定与 `auto_tick` ticker 线程）、T11 资源实测与 K-2 复核材料已交并已签（`docs/tech/m4-resource-measurement.md` §7 七行签字栏，2026-12-23）；第 8 项超接受线是已知（线低于平台裸线程地板 40–60 ms，线不改、不重复触发 K-2）；§6 / §7 / §11 / §12 v0.11 补记，边界与里程碑不变）
-> 上一版：v0.10 · 2026-12-23（M4 的 T12 两个实现缺口：`max_instances` 上限判定已实现（§7.6）、`auto_tick = Some(interval)` 的 epoch ticker 线程已接线（§2.6 / §9.5 第 8 项）并重测第 8 项 —— 线程线过、CPU 60–70 ms 越 10 ms 接受线与 50 ms 触发线；K-2 首轮结论从「未触发（可接受）」改为「待负责人判是否可接受」（未签之前记「待签 / 未结案」，不按可接受结案）；§6 / §11 / §12 v0.10 补记，**M4 仍未签、仍不写「已完成」**，边界与里程碑不变）
+> 状态：v0.12 · 2026-12-23（**可选 B 升为目标 = 里程碑 M5**（D19，负责人 2026-12-23 指示）：插件分发与市场链路（issue #6）从「可选 B · 非目标」升为本项目目标、编号 M5，依赖 M4（已完成）；安装侧 CLI 落本仓库、命令名 `rscordis`；验收含真实 GHCR 推送；§0 / §1 / §7 / §8 / §9 / §11 / §12 v0.12 补记，dsh 产品层边界与内核零特化不变）
+> 上一版：v0.11 · 2026-12-23（K-2 首轮复核已签（负责人 2026-12-23，原文「没问题啊，这点代价比 node 技术栈要好吧」）：**可接受（未触发）**；**M4 已完成（2026-12-23）**——实现与三条退出条件已具备（T10 收尾；T12 补齐 `max_instances` 上限判定与 `auto_tick` ticker 线程）、T11 资源实测与 K-2 复核材料已交并已签（`docs/tech/m4-resource-measurement.md` §7 七行签字栏，2026-12-23）；第 8 项超接受线是已知（线低于平台裸线程地板 40–60 ms，线不改、不重复触发 K-2）；§6 / §7 / §11 / §12 v0.11 补记，边界与里程碑不变）
+> v0.10 · 2026-12-23（M4 的 T12 两个实现缺口：`max_instances` 上限判定已实现（§7.6）、`auto_tick = Some(interval)` 的 epoch ticker 线程已接线（§2.6 / §9.5 第 8 项）并重测第 8 项 —— 线程线过、CPU 60–70 ms 越 10 ms 接受线与 50 ms 触发线；K-2 首轮结论从「未触发（可接受）」改为「待负责人判是否可接受」（未签之前记「待签 / 未结案」，不按可接受结案）；§6 / §11 / §12 v0.10 补记，**M4 仍未签、仍不写「已完成」**，边界与里程碑不变）
 > v0.9 · 2026-12-23（M4 的 T11 交付：`docs/tech/m4-resource-measurement.md` 九项实测表 + K-2 首轮复核材料**已交、等负责人签字**；§6 / §7 / §11 的 T11 状态从「待补」改成「已交、签字未落」，§11 加一行，§12 v0.9 补记；**M4 仍不写「已完成」**，边界与里程碑不变）
 > v0.8 · 2026-12-23（M4 的 T10 收尾：§6 勾选八条工作项与三条退出条件的达成状态、§11 记一行（口径：**实现与三条退出条件已具备；T11 资源实测与 K-2 复核材料待补、签字未落**）、§12 v0.8 补记；边界与里程碑不变）
 > v0.7 · 2026-12-22（可选扩展 A 升为里程碑 M4：§0 补 M4 的目标、§1 里程碑表、§6 标题与触发条件、§9 映射、§11 当前状态、§12 补记；可选 B 与 §8 边界不变）
 > 配套文档：[technical-design.md](technical-design.md) · [parity.md](parity.md) · [parity-schema.md](parity-schema.md) · [test-baseline.md](test-baseline.md)
+> v0.12 修订：**可选 B 升为目标 = 里程碑 M5**（D19，负责人 2026-12-23 指示）：§0 补 M5 目标段、「不是目标」删掉插件市场与分发治理并收窄 CLI / 外壳；§1 里程碑表「可选 B」行改 M5 行、表下注改「触发条件已满足（2026-12-23，D19）」；§7 标题改「M5 · 插件分发与市场链路」、触发条件写「已满足」、删掉「不在本项目目标内」、补 CLI 归属；§8 的 CLI / 外壳行收窄、「插件市场与分发治理（D5）」行改 M5；§9 映射改 M5；§11 加「M5 未开始」；§12 补记；dsh 产品层其余清单与内核零特化不变。
 > v0.7 修订：**可选扩展 A 升为目标 = 里程碑 M4**（D18，负责人 2026-12-22 指示，原话见 §12 的 v0.7 补记）；§6 标题去掉旧限定、编号改 M4、触发条件写「已满足」、目标面与 dsh `vendor/` 七个包的关系改准；可选 B 仍不是里程碑，§0 的「不是目标」与 §8 的 dsh 产品层边界不变。
 > v0.6 修订：§4 工作项全部勾上（状态见 §11）、交付物补示例装配、两条退出条件各写判据落点；§10 风险表补 YAML 解析器能力与 `ScopeCell` 可变口子两行（设计附录 B8）；§11 把 M2 标为完成并指向 M3。
 > v0.5 修订：§4 工作项补 L8 / L10（静态）/ L12 三条并把组合导出单列（与 issue #3 一致）、交付物加 schema 语义对照账本（`docs/parity-schema.md`）、§5 的 group / include 改为「插件包形态」（载体在 M2）、§9 映射表相应拆行、§10 风险表与 §11 状态更新。
@@ -18,12 +20,14 @@
 
 **M4 的目标面（2026-12-22 起，D18）**：Wasm Component 动态插件运行时 —— 让宿主在不重编自身的前提下运行类型化、受限的第三方插件（见 §6）。它**不在 dsh `vendor/` 七个包内**（那七个包里没有 wasm 运行时），因此**没有 dsh 基线**、不挂 parity 条目；验收按 §6 的退出条件与新增用例判。上面那条「vendor 七个包的能力等价」的验收口径不变，两部分各自按各自的判据判。
 
+**M5 的目标面（2026-12-23 起，D19）**：插件分发与市场链路 —— 让插件能被一句命令装进来：manifest 规范、OCI 发布、安装侧 CLI（命令名 `rscordis`，落本仓库）、本地 store + lockfile、校验链、权限、升级回滚、索引、离线 / 内网；验收含真实 GHCR 推送（见 §7）。
+
 **不是目标**（dsh 产品层，不在本仓库里程碑；详见 §8）：
 
 - agent 循环与 dsh 模型：session / prompt / turn / approval / tool、preset / profile；
 - 宿主能力（Host Ports）：LLM / Storage / Workspace / ToolExecutor / ApprovalPolicy / Secrets / Telemetry / Clock；
-- 外壳协议与客户端：HTTP+WS 引擎协议 facade、事件投影（PROTO / EVT）、Web/移动/桌面外壳、dsh Web UI 协议兼容层；
-- dsh 集成与版本对比、插件市场与分发治理。
+- 外壳协议与客户端：HTTP+WS 引擎协议 facade、事件投影（PROTO / EVT）、dsh 的 CLI、Web/移动/桌面外壳、dsh Web UI 协议兼容层（cordis 自己的插件管理 CLI `rscordis` 归本仓库、属 M5，不在本清单）；
+- dsh 集成与版本对比。
 
 **三条原则**（不变的）：
 
@@ -40,9 +44,9 @@
 | M2 | 配置系统 + Loader | M1 | 配置 schema / 惰性 / volatile / entry 树 / group / include / patch / 热重读通过验收 |
 | M3 | 核心插件 + HMR | M2 | timer / logger-console / hmr 行为与 dsh 一致；组合导出可用 |
 | M4 | Wasm Component 动态插件运行时（2026-12-22 升为目标，D18） | M3（已完成） | ① 动态插件走完「加载 → 激活 → 提供/消费服务 → 事件 → 卸载清理」且不泄漏资源；② 缺接口 / 版本不兼容 / 超限 / panic 明确拦截并给可读错误；③ 内核零特化 |
-| 可选 B | 插件分发与市场链路 | M4 | 触发条件：确认需要插件市场；不是本项目的目标 |
+| M5 | 插件分发与市场链路（2026-12-23 升为目标，D19；CLI = `rscordis`，落本仓库） | M4（已完成） | ① `plugin add <name>@<ver>` 一条命令完成拉取、校验、安装、启用；② 签名错误、digest 不符、接口不兼容、缺权限都清晰失败；③ `upgrade` 后可回滚、`remove` 清理干净 |
 
-> M4 的触发条件已满足（2026-12-22，D18）。可选 B 仍**不是本项目的里程碑** —— 没有触发条件就不做。
+> M4 的触发条件已满足（2026-12-22，D18）。可选 B 的触发条件已满足（2026-12-23，D19）→ 升为里程碑 **M5**（issue #6）；原注「没有触发条件就不做」不再适用。
 > 原 M6「dsh 集成 spike」已**移出目标**（属 dsh 产品层，见 §8）。
 
 ## 2 M0 · Parity Ledger（已完成）
@@ -182,17 +186,21 @@
 
 **Kill criteria**：WIT 契约表达不了核心服务 / effect 语义，或资源开销不可接受 → 回退「仅原生插件」，或评估子进程 RPC 并记录结论（K-1 / K-2 / K-3 的判定表见 M4 方案 v1.1 §11.3；K-2 的资源实测与首轮复核材料已交（`docs/tech/m4-resource-measurement.md`，2026-12-23），**负责人已签（2026-12-23，可接受（未触发））**；K-1 / K-3 未触发）。
 
-## 7 可选 B · 插件分发与市场链路（非目标）
+## 7 M5 · 插件分发与市场链路
 
-**触发条件**：确认需要插件市场，且 M4 已可用（**M4 已完成（2026-12-23）**；T11 资源实测与 K-2 复核材料已交并已签（K-2 可接受（未触发）），见 §6）。**不在本项目目标内**；方案见 [plugin-distribution.md](plugin-distribution.md)（该文档同属后置设计）。
+**触发条件**：已满足（2026-12-23，D19）—— 原条件「确认需要插件市场，且 M4 已可用」：M4 已完成（2026-12-23），「确认需要插件市场」由负责人 2026-12-23 指示视为满足。CLI 归属：cordis 自己的插件管理 CLI 落本仓库、命令名 `rscordis`；dsh 的 CLI 归 dsh 仓库（负责人 2026-12-23 原话「dsh的cli是dsh的，cordis也可以有自己的cli啊，叫rscordis」）。方案见 [plugin-distribution.md](plugin-distribution.md)（M5 的前置设计）。
 
-**内容**：manifest 规范、OCI 发布、安装侧 CLI、lockfile、签名与权限、升级回滚、索引。
+**内容**：manifest 规范、OCI 发布、安装侧 CLI（`rscordis`）、store + lockfile、校验链、权限、升级回滚、索引、离线 / 内网。
+
+**退出条件**（issue #6 三条）：① `plugin add <name>@<ver>` 一条命令完成拉取、校验、安装、启用；② 签名错误、digest 不符、接口不兼容、缺权限都清晰失败；③ `upgrade` 后可回滚、`remove` 清理干净。
+
+**验收**：含真实 GHCR 推送（2026-12-23，D19）；GHCR 物料另开工单（见 `wiki/decisions.md` D19）。
 
 **Kill criteria**：市场 / 第三方分发不是实际需求 → 只保留本地文件安装，停止建设索引与治理层。
 
 ## 8 不在本项目范围（dsh 产品层）
 
-以下能力曾出现在 v0.2 的里程碑 / 契约里（`docs/embedding-contract.md`、`docs/embedding-compatibility.md` 的相应段落已标后置），**不属于「重写 cordis-v4」**，不在本仓库任何里程碑里承诺：
+以下能力曾出现在 v0.2 的里程碑 / 契约里（`docs/embedding-contract.md`、`docs/embedding-compatibility.md` 的相应段落已标后置），**不属于「重写 cordis-v4」**，不在本仓库任何里程碑里承诺（例外两处，均见 §7 / D19：① D5 的插件市场与分发治理一行已按 D19 于 2026-12-23 升为 M5，该行保留在此只为记录原边界与变更点；② CLI / 外壳行按 D19 收窄 —— cordis 自己的插件管理 CLI（`rscordis`）归本仓库、属 M5，dsh 的 CLI 归 dsh 仓库，Web / 移动 / 桌面外壳仍不在范围）：
 
 | 项 | 为什么不在范围 | 归属 |
 | --- | --- | --- |
@@ -200,9 +208,9 @@
 | Host Ports（LLM / Storage / Workspace / ToolExecutor / ApprovalPolicy / Secrets / Telemetry / Clock） | 宿主能力注入；cordis 内核是纯逻辑，不认这些概念 | 产品层 |
 | 引擎协议 facade（HTTP+WS、PROTO / EVT、事件投影、断线续传） | 外壳协议；cordis-v4 没有协议概念 | 产品层 |
 | preset / profile 组合、bundle patch | dsh 层（`packages/preset` / `packages/bundle`），不在 `vendor/` | 将来接 dsh 时另立项目 |
-| CLI / Web / 移动 / 桌面外壳 | 只是内核的宿主形态 | 各外壳仓库 |
+| dsh 的 CLI 归 dsh 仓库；cordis 自己的插件管理 CLI（`rscordis`）归本仓库、属 M5；Web / 移动 / 桌面外壳不在范围 | 只是内核的宿主形态（CLI 归属按 2026-12-23，D19 收窄） | dsh 仓库（dsh 的 CLI）/ 本仓库 M5（`rscordis`）/ 各外壳仓库（Web / 移动 / 桌面） |
 | dsh Web UI / dsh-go 协议兼容层（D13） | 无协议面，问题不成立 | 不做 |
-| 插件市场与分发治理（D5） | 不是 cordis-v4 的能力 | 可选 B |
+| 插件市场与分发治理（D5） | 原结论「不是 cordis-v4 的能力」按 2026-12-23 的 D19 变更 —— 已升为里程碑 M5（不再属「不在范围」） | M5 |
 
 边界原则：**内核只认 Cordis 的对象（Context / Service / Event / Fiber / Effect / Plugin / Loader / Entry），不认 dsh 的名词（agent / session / preset / tool / LLM）。**
 
@@ -222,7 +230,7 @@
 | timer / logger-console 插件 | M3 |
 | HMR | M3 |
 | Wasm Component 动态插件运行时 | M4 |
-| 插件 manifest / OCI 发布 / 安装 / lockfile / 升级回滚 | 可选 B（不在目标） |
+| 插件 manifest / OCI 发布 / 安装 / lockfile / 升级回滚 | M5 |
 | ~~preset / profile 分层~~ | **移出**（dsh 产品层） |
 
 ## 10 风险与缓解
@@ -249,6 +257,7 @@
 - [x] M3（issue #4）：五条插件包（group / include 薄壳、timer、logger-console、hmr）+ 组合导出的库级出口 + 库内 smoke（`crates/cordis-runtime/tests/m3_smoke.rs`）+ 行为项门禁 `scripts/check-parity-items.sh`（40 条行为项缺项 0，见 `docs/parity.md` §9 / `docs/test-baseline.md` §4.10）+ runtime 的默认驱动 `TokioTimerDriver` / `StdWatchDriver` 与 `notify` 依赖（T7 / API-32，PR #40 已合入 = `c883e56`，真驱动面用例见 `docs/test-baseline.md` §4.9；smoke 与门禁按手控驱动判）。
 - [x] M4（issue #5）：Wasm Component 动态插件运行时 —— **已完成（2026-12-23）：K-2 首轮复核已签（2026-12-23）：可接受（未触发）**（实现与三条退出条件已具备（2026-12-23，T10 收尾；T12 补齐 `max_instances` 上限判定与 `auto_tick` ticker 线程）；T11 资源实测与 K-2 复核材料已交并已签（`docs/tech/m4-resource-measurement.md` §7，七行签字栏 2026-12-23））：`crates/cordis-wasm`（宿主侧：契约 / 解析 / 引擎 / 适配器 / 类型化服务 / 动态服务桥 / 事件双向桥 / 四类失败与限额 / 热换回滚 / 实例账本与 `wasm` 服务）+ `guest/` 独立 workspace（`cordis-plugin-sdk` + 19 份组件夹具）+ 语义对拍账本 W-01–W-17（缺项 0，门禁 `scripts/check-wasm-parity-items.sh` 已接 CI）+ AC-09 零特化判据（`scripts/check-ac09-kernel-zero-specialization.sh` 已接 CI）+ §9.3 九步示例宿主与 `wasm_smoke`；§6 的工作项与退出条件已逐条勾选（判据落点见 §6）。测试汇总见 `docs/test-baseline.md` §4.18；**T11 资源实测 + K-2 首轮复核材料已交并已签**（`docs/tech/m4-resource-measurement.md`，2026-12-23）—— 见 §6 的「剩余项已签」与 §12 第 18 / 19 / 21 条。
 - [x] M4 资源实测（T11，issue #5）：九项实测表与 K-2 首轮复核材料**已交并已签（2026-12-23）** —— `docs/tech/m4-resource-measurement.md`（2026-12-23；可复跑程序 `scripts/measure-resources.sh`，实测用程序与 guest 在 `scripts/resource-measure/`）；**K-2 首轮复核已签：可接受（未触发）**（负责人 2026-12-23，原文「没问题啊，这点代价比 node 技术栈要好吧」）；**T12 重测第 8 项**（ticker 已接线）：`auto_tick = None` 线程 1 / CPU 0.0 ms、`Some(5ms)` 线程 2 / CPU 60–70 ms —— 线程线过、CPU 越 10 ms 接受线与 50 ms 触发线，**负责人已判可接受（不触发复核）**；第 3 项产物增量 +15.87 MiB（合入 T10 的交付态轮 4 为 +16.15 MiB）超建议接受线（≤ 8 MiB）、未越触发复核线（> 20 MiB），**处置已签：按 §2 注 2 的下一步即可（不要求先 strip）**；`max_instances` 上限判定已实现（T12）、阈值已签 = **64**；`MAX_EVENT_DRAIN` 已签 = **64**（§7 七行签字栏，2026-12-23）。第 8 项超接受线是已知（该线低于平台裸线程地板 40–60 ms，**线不改**、后续复测仍会显示超接受线，**不重复触发 K-2**）。
+- [ ] M5（issue #6）：插件分发与市场链路 —— **未开始**（2026-12-23 由「可选 B」升为目标，D19；CLI = `rscordis`，落本仓库；验收含真实 GHCR 推送；退出条件见 §7）。
 
 ## 12 本次重审记录（2026-12-17）
 
@@ -297,3 +306,8 @@
 ### v0.11 补记（2026-12-23）
 
 21. **K-2 首轮复核已签 / M4 完成**（负责人 2026-12-23 签字，原文「没问题啊，这点代价比 node 技术栈要好吧」）：`docs/tech/m4-resource-measurement.md` §7 的七行签字栏已填、签字日期 **2026-12-23**：① 接受线按 §9.5 两列建议值**采纳**；② 「建议触发复核线」**采纳**；③ 本轮 K-2 结论 = **可接受（未触发）**；④ 第 3 项超线的处置 = 按 §2 注 2 的下一步即可（不要求先 strip）；⑤ 第 8 项（`auto_tick = Some(5ms)` 的 10 s CPU 50–70 ms）**可接受（不触发）**；⑥ `max_instances` = **接受 64**；⑦ `MAX_EVENT_DRAIN` = **接受 64**。**M4 口径改为「已完成（2026-12-23）」**：§6 的「剩余一项」段改成已签、Kill criteria 段改「已签（2026-12-23，可接受）」、§7 的触发条件改准、§11 的 M4 与 T11 两行勾上；各页（`AGENTS.md` / `README.md` / `docs/parity.md` / `docs/technical-design.md` / `docs/test-baseline.md` §4.18–§4.20 / `wiki/index.md` / `wiki/concepts/kernel-runtime.md` / `wiki/ops/roadmap.md`）的「未签层」口径同步改成「已签」口径。**已知**：第 8 项超接受线（≤ 10 ms）是因为该线低于平台裸线程地板（40–60 ms）—— **线不改**，后续复测仍会显示超接受线，但**不重复触发 K-2**（`docs/tech/m4-resource-measurement.md` §7 的已知说明）。**不变**：AC、阈值、九项读数、历史结论与 v0.10 及之前的补记原文一字不动；可选 B 仍是候选；§8 的 dsh 产品层边界与里程碑不动。
+
+### v0.12 补记（2026-12-23）
+
+22. **可选 B 升为里程碑 M5**（D19）：负责人 2026-12-23 指示「现在这个是目标了，而且全量做」「dsh的cli是dsh的，cordis也可以有自己的cli啊，叫rscordis」「要真的推到GHCR验证」—— 插件分发与市场链路（issue #6）从「可选 B · 非目标」升为本项目目标、编号 **M5**，依赖 M4（已完成）、全量做。§0 补 M5 的目标段（manifest 规范 / OCI 发布 / 安装侧 CLI `rscordis` / store + lockfile / 校验链 / 权限 / 升级回滚 / 索引 / 离线 / 内网；验收含真实 GHCR 推送）；§0 的「不是目标」删掉「插件市场与分发治理」、把 dsh 的 CLI 与外壳收窄（cordis 自己的插件管理 CLI `rscordis` 归本仓库、属 M5）；§1 里程碑表的「可选 B」行改成 M5 行（依赖 M4、退出条件取 issue #6 三条），表下注改成「可选 B 的触发条件已满足（2026-12-23，D19）」并写明原注「没有触发条件就不做」不再适用；§7 标题改成「M5 · 插件分发与市场链路」、触发条件写「已满足（2026-12-23，D19）」、删掉「不在本项目目标内」、补 CLI 归属与原话；§8 的「CLI / Web / 移动 / 桌面外壳」行收窄、「插件市场与分发治理（D5）」行改 M5 并写明 D5 原结论按 D19 变更；§9 映射改 M5；§11 加「M5 未开始」。
+23. **不变的部分**：dsh 产品层其余清单（agent / session / preset / Host Ports / 引擎协议 facade / dsh Web UI 兼容层）不动；内核零特化（不变式 4）不动；D9 不做配置表达式、D1 不兼容 JS 插件、D2 单线程逻辑运行时不动；M0–M4 的已完成状态与既有 AC / 阈值 / 读数不动。第 5 条（v0.3「M4 / M5 降为可选 A / B」）、第 16 / 17 / 18 / 21 条里的「可选 B 仍是候选 / 仍不是里程碑」是历史记录，保留原文不改 —— 其中 M4 已由 v0.7 升回，M5 已由本条升回。
