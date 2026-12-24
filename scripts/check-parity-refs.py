@@ -3,36 +3,61 @@
 
 跑法：python3 scripts/check-parity-refs.py [--snapshot-dir DIR]（或 make check-parity-refs）
 
-核对三件事：
-  1. **来源引用可解析**：docs/parity.md 里的 `vendor/<路径>.ts#<符号>` 引用（去重）在 pin 住的上游
-     快照里**文件存在**、**符号能找到**。符号按 `.` 切成段（如 `Context.extend` → `Context` /
-     `extend`），**每一段**都要在文件里以单词边界出现；缺文件报「文件缺失」，缺符号报「符号找不到」，
-     输出都带那条完整引用。
-  2. **补丁日志引用可解析**：docs/parity.md 里的 `vendor/README.md#<补丁 ID>`（如 `#P8`）要在上游
-     `vendor/README.md` 的本地修改日志里有对应条目。
-  3. **补丁 ID 双向对齐**：docs/parity.md §5 的表格首列 ID（B / U / P）与上游 `vendor/README.md` 的
-     `**<ID> ·` 条目做**双向**差集：上游有而账本 §5 没有、账本 §5 有而上游没有，两个方向都报。
+核对四件事：
+  1. **来源引用可解析**：docs/parity.md 里的「vendor/<路径>.ts#<符号>」引用（去重）在 pin 住的上游
+     快照里**文件存在**、**符号能找到**。缺文件报「文件缺失」、缺符号报「符号找不到」，输出都带那条
+     完整引用。
+  2. **补丁日志引用可解析**：docs/parity.md 里的「vendor/README.md#<补丁 ID>」（如 #P8）要在上游
+     vendor/README.md 的本地修改日志里有对应条目。
+  3. **补丁 ID 双向对齐**：docs/parity.md §5 的表格首列 ID（B / U / P）与上游 vendor/README.md 的
+     「**<ID> ·」条目做**双向**差集：上游有而账本 §5 没有、账本 §5 有而上游没有，两个方向都报。
+  4. **期望条数硬断言**：三个集合的条数必须等于脚本顶部常数 EXPECTED_SRC_REFS（来源引用，当前 170）/
+     EXPECTED_PARITY_PATCH_IDS（账本 §5 补丁 ID，当前 30）/ EXPECTED_UPSTREAM_PATCH_IDS（上游补丁 ID，
+     当前 30）—— 集合为空或条数偏离都判红（「FAIL 期望条数不符：…」，exit 1），不许 PASS。这三个常数是
+     这组数字在仓内的**唯一判据**：本 docstring / AGENTS.md / Makefile 注释里的数字以常数为准；账本增删
+     引用或加减补丁时要同步改常数（与 scripts/check-wasm-parity-items.sh 的 17 行硬断言同口径）。
 
-上游 pin 的**唯一来源**是 docs/parity.md 头部的「上游基线：deepseek-harness `<40 位 commit>`」——
-脚本不硬编码第二份 commit，也**不读** .github/dsh-upstream-state.json（每日巡检会把那份 state 推到更新的
-上游 commit，拿它当 pin 会让门假红）。账本里解析不到基线声明就报错退出，不静默通过。
+符号匹配口径与局限（这是词法匹配，不是符号解析，别当类型检查用）：
+  - 符号按 `.` 切段（Context.extend → Context / extend），**段级词法匹配**：每一段都要在**剥掉
+    // 行注释与 /* */ 块注释之后**的 TS 源码里以单词边界出现 —— 注释里提到的词不算命中。
+  - **不**要求带点引用的第 2 段起是 .member 形态：TS 类里成员多是 waterfall( 这种不带点的定义，
+    硬要求 .member 会把合法引用误红（当前 170 条里有一批就是这样，如 EventsService.waterfall /
+    Fiber.update / Loader.locate）。
+  - **局限**：成员改名后旧词若仍在同一文件别处（别的类 / 字符串 / 导出名）出现，会漏报；只验每个段
+    在文件里出现，不验 b 真挂在 a 上（a.b 不做成员关系解析）。更严的判定（AST / 类型信息）不在本门里做。
+
+上游 pin 的**唯一来源**是 docs/parity.md 头部的「上游基线：deepseek-harness <40 位 commit>」（commit 用
+反引号包住）—— 脚本不硬编码第二份 commit，也**不读** .github/dsh-upstream-state.json（每日巡检会把那份
+state 推到更新的上游 commit，拿它当 pin 会让门假红）。账本里解析不到基线声明 / 不是 40 位完整 commit 就
+报错退出，不静默通过。
 
 上游快照的取法：
-  - 设了 CORDIS_DSH_SNAPSHOT_DIR（或 --snapshot-dir）→ 用那个本地快照目录**离线**跑；目录不存在 / 不像
-    快照（没有 vendor/README.md）就报错退出，不偷偷改去联网；
-  - 没设 → 按 pin 从上游取（raw.githubusercontent.com 上 pin 版本的单个文件，按引用按需取），落
-    `$TMPDIR` 的临时目录，跑完清掉。取不到（网络 / 非 404 的 HTTP 错误）→ 红并说清原因，不静默跳过。
+  - 设了 CORDIS_DSH_SNAPSHOT_DIR（或 --snapshot-dir）→ 用那个本地快照目录**离线**跑：
+    · 目录不存在 / 不像快照（没有 vendor/README.md）→ 报错退出，不偷偷改去联网；
+    · 目录是独立 git checkout（目录本身就是仓库根，git -C <dir> rev-parse --show-toplevel == 目录）→
+      HEAD 必须等于账本 pin，不一致就红并写明两个 commit；
+    · 不是独立 git checkout（不是 git 目录 / 只是别的仓库里的子目录）→ 打印一条「本地快照未校验 pin
+      （CI 以 pin 为准）」提示，不误红。
+  - 没设 → 按 pin 从上游取（raw.githubusercontent.com 上 pin 版本的单个文件，按引用按需取，落 $TMPDIR
+    的临时目录，跑完清掉）。**开跑先探 vendor/README.md（一个已知存在的文件）**：连它都 404 就报
+    「pin 快照取不到（pin 错或上游不可达）」并 exit 1，不刷一串「文件缺失」；探针过了之后再 404 的单个
+    文件才算「文件缺失」。非 404 的网络 / HTTP 错误同样红并说清原因，不静默跳过。
   凭据沿用 scripts/check-dsh-upstream.py 的约定：GH_TOKEN / GITHUB_TOKEN 有就带 Bearer，没有就匿名
   （raw 匿名可达）。
 
-运行时对仓库只读：不写仓库内任何文件，缓存只落临时目录，跑完 `git status --short` 必须干净；不依赖 cargo。
+引用路径安全：含 .. 段 / 绝对路径 / 反斜杠 / 空段的引用直接判红（「FAIL 非法引用路径…」），不读也不发
+请求；本地模式与临时缓存另外断言解析后的真实路径仍落在快照 / 缓存目录内 —— 不许越出目录。
 
-退出码：0 = 全部对上；1 = 有未解析引用 / 补丁 ID 有差异 / 账本缺基线声明 / 快照取不到。
+运行时对仓库只读：不写仓库内任何文件，缓存只落临时目录，跑完 git status --short 必须干净；不依赖 cargo。
+
+退出码：0 = 全部对上；1 = 有未解析引用 / 补丁 ID 有差异 / 期望条数不符 / 非法引用路径 / 账本缺基线声明 /
+快照取不到或与 pin 不一致。
 """
 import argparse
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -45,21 +70,33 @@ RAW_BASE = "https://raw.githubusercontent.com"
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PARITY = os.path.join(ROOT, "docs", "parity.md")
 
-# 账本头部的基线声明（唯一的 pin 来源）：上游基线：deepseek-harness `<sha>`（排掉表格 / 正文里别的反引号）。
-PIN_SHA_RE = re.compile(r"deepseek-harness\s*`([0-9a-fA-F]+)`")
+# 期望条数硬断言：这组数字在仓内的唯一判据（本 docstring / AGENTS.md / Makefile 注释都以这里为准）。
+# 账本增删引用、加减补丁时必须同步改这三项（与 scripts/check-wasm-parity-items.sh 的 17 行硬断言同口径）：
+# 条数不符 / 集合为空 → 「FAIL 期望条数不符：…」并 exit 1，不许 PASS。
+EXPECTED_SRC_REFS = 170  # docs/parity.md 的 vendor/<路径>.ts#<符号> 引用（去重）
+EXPECTED_PARITY_PATCH_IDS = 30  # docs/parity.md §5 表格首列的补丁 ID（B / U / P）
+EXPECTED_UPSTREAM_PATCH_IDS = 30  # 上游 vendor/README.md 本地修改日志的补丁 ID
+
+BT = chr(96)  # 反引号
+BACKSLASH = chr(92)
+NL = chr(10)
+
+# 账本头部的基线声明（唯一的 pin 来源）：上游基线：deepseek-harness <反引号><sha><反引号>。
+PIN_SHA_RE = re.compile(r"deepseek-harness\s*" + BT + r"([0-9a-fA-F]+)" + BT)
 
 # 来源引用：vendor/<路径>.ts#<符号>（符号可带点，如 Context.extend）。
 SRC_REF_RE = re.compile(r"vendor/[A-Za-z0-9_./-]+\.ts#[A-Za-z0-9_.]+")
 # 补丁日志引用：vendor/README.md#B1 / #U2 / #P8。
 README_REF_RE = re.compile(r"vendor/README\.md#([A-Za-z0-9_]+)")
 
-# 上游 vendor/README.md 的本地修改日志条目：`- **B1 · ...`。
+# 上游 vendor/README.md 的本地修改日志条目：- **B1 · ...
 UPSTREAM_LOG_ID_RE = re.compile(r"^\s*-\s*\*\*([BUP]\d+)\s*·", re.M)
-# 账本 §5 表格首列：`| B1 | ...`。
+# 账本 §5 表格首列：| B1 | ...
 PARITY_LOG_ID_RE = re.compile(r"^\|\s*([BUP]\d+)\s*\|", re.M)
 
 TIMEOUT_SECONDS = 30
 RETRY_DELAY_SECONDS = 2
+GIT_TIMEOUT_SECONDS = 15
 
 
 def fail(msg):
@@ -72,8 +109,59 @@ def read_text(path):
         return fh.read()
 
 
+def path_is_safe(relpath):
+    """引用路径必须相对、不含 .. 段 / 空段 / 反斜杠（不许越出快照或临时缓存目录）。"""
+    if not relpath or relpath.startswith("/") or BACKSLASH in relpath:
+        return False
+    return all(part not in ("", ".", "..") for part in relpath.split("/"))
+
+
+def strip_ts_comments(src):
+    """剥掉 TS 源码里的 // 行注释与 /* */ 块注释（保留字符串字面量里的内容），返回剥完的文本。
+
+    注释里出现的词不算符号命中（见 docstring 的匹配口径）。字符串（' " 反引号）里的 // 与 /* 不当
+    注释；块注释保留换行、其余字符换成空格，行注释整段去掉。
+    """
+    out = []
+    i = 0
+    n = len(src)
+    quote = None
+    while i < n:
+        ch = src[i]
+        if quote:
+            out.append(ch)
+            if ch == BACKSLASH and i + 1 < n:
+                out.append(src[i + 1])
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in ("'", '"', BT):
+            quote = ch
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n and src[i + 1] == "/":
+            j = src.find(NL, i)
+            if j == -1:
+                j = n
+            i = j
+            continue
+        if ch == "/" and i + 1 < n and src[i + 1] == "*":
+            j = src.find("*/", i + 2)
+            j = n if j == -1 else j + 2
+            out.append("".join(NL if c == NL else " " for c in src[i:j]))
+            i = j
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def parse_pin(parity_text):
-    """从账本头部（第一个 `## ` 之前）解析上游基线 commit；解析不到 / 不是 40 位完整 commit 就返回 None。"""
+    """从账本头部（第一个 ## 之前）解析上游基线 commit；解析不到 / 不是 40 位完整 commit 就返回 None。"""
     header = parity_text.split("\n## ", 1)[0]
     for line in header.splitlines():
         if "上游基线" not in line:
@@ -81,7 +169,7 @@ def parse_pin(parity_text):
         m = PIN_SHA_RE.search(line)
         if not m:
             return None, (
-                "docs/parity.md 头部的「上游基线」声明里找不到 deepseek-harness `<commit>`"
+                "docs/parity.md 头部的「上游基线」声明里找不到 deepseek-harness 的 commit"
                 "（当前行：{}）".format(line.strip())
             )
         sha = m.group(1)
@@ -90,11 +178,11 @@ def parse_pin(parity_text):
                 "docs/parity.md 的「上游基线」声明不是 40 位完整 commit（拿到 {!r}），无法按 pin 取上游".format(sha)
             )
         return sha.lower(), None
-    return None, "docs/parity.md 头部找不到上游基线声明（形如：上游基线：deepseek-harness `<40 位 commit>`）"
+    return None, "docs/parity.md 头部找不到上游基线声明（形如：上游基线：deepseek-harness 加反引号的 40 位 commit）"
 
 
 def extract_parity_section(parity_text, heading_prefix):
-    """取 `## <heading_prefix>` 到下一个 `## ` 之间的正文；找不到返回 None。"""
+    """取 ## <heading_prefix> 到下一个 ## 之间的正文；找不到返回 None。"""
     lines = parity_text.splitlines()
     start = None
     for idx, line in enumerate(lines):
@@ -109,6 +197,39 @@ def extract_parity_section(parity_text, heading_prefix):
             end = idx
             break
     return "\n".join(lines[start:end])
+
+
+def local_snapshot_head(local_dir):
+    """本地快照是独立 git checkout（目录本身就是仓库根）时返回 HEAD（小写 40 位 sha）。
+
+    不是 git 目录 / 只是别的仓库里的一个子目录 / 没装 git → None（不当 git checkout 校验，只打提示）。
+    """
+    try:
+        top = subprocess.run(
+            ["git", "-C", local_dir, "rev-parse", "--show-toplevel"],
+            capture_output=True,
+            text=True,
+            timeout=GIT_TIMEOUT_SECONDS,
+        )
+        if top.returncode != 0:
+            return None
+        # 只认「目录本身就是仓库根」的快照：否则会读到外层仓库的 HEAD，把正常快照误红。
+        if os.path.realpath(top.stdout.strip()) != os.path.realpath(local_dir):
+            return None
+        proc = subprocess.run(
+            ["git", "-C", local_dir, "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=GIT_TIMEOUT_SECONDS,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    sha = proc.stdout.strip()
+    if len(sha) == 40 and all(c in "0123456789abcdefABCDEF" for c in sha):
+        return sha.lower()
+    return None
 
 
 class Snapshot:
@@ -129,21 +250,55 @@ class Snapshot:
                 raise SystemExit(
                     "CORDIS_DSH_SNAPSHOT_DIR 不像 dsh 快照目录（没有 vendor/README.md）：{}".format(self.local_dir)
                 )
-            print("snapshot: 本地快照目录（离线）{}".format(self.local_dir))
+            head = local_snapshot_head(self.local_dir)
+            if head is None:
+                print("snapshot: 本地快照目录（离线）{}".format(self.local_dir))
+                print("snapshot: 本地快照未校验 pin（不是 git checkout；CI 按账本 pin 从上游取，以 pin 为准）")
+            elif head != self.pin:
+                raise SystemExit(
+                    "本地快照 HEAD（{}）与账本基线 pin（{}）不一致：离线快照不是 docs/parity.md 声明的"
+                    "那一版，判红（换一份 pin 的快照，或改账本基线后重跑）".format(head, self.pin)
+                )
+            else:
+                print("snapshot: 本地快照目录（离线）{}（git HEAD = {}，与账本 pin 一致）".format(self.local_dir, head))
             return
         # 没有本地快照：按 pin 从上游取，缓存落临时目录，退出即清。
         self.cache_dir = tempfile.mkdtemp(prefix="cordis-parity-refs-")
         print("snapshot: 无本地快照，按 pin 从 {} 取（临时目录 {}，退出即清）".format(UPSTREAM_REPO, self.cache_dir))
+        # 404 消歧：开跑先探一个已知存在的文件（vendor/README.md）。连它都 404 → pin 快照整体取不到
+        # （pin 错或上游不可达），直接报出来，不刷一串「文件缺失」；探针过了之后单文件 404 才是真缺失。
+        if self.read("vendor/README.md") is None:
+            raise RuntimeError(
+                "pin 快照取不到（pin 错或上游不可达）：{} 在 pin {} 下连 vendor/README.md 都 404".format(
+                    UPSTREAM_REPO, self.pin
+                )
+            )
 
     def cleanup(self):
         if self.cache_dir and os.path.isdir(self.cache_dir):
             shutil.rmtree(self.cache_dir, ignore_errors=True)
 
+    def _local_path(self, relpath):
+        base = os.path.realpath(self.local_dir)
+        full = os.path.realpath(os.path.join(base, relpath))
+        if not full.startswith(base + os.sep):
+            raise RuntimeError("非法引用路径（解析后越出快照目录）：{}".format(relpath))
+        return full
+
+    def _cache_path(self, relpath):
+        root = os.path.realpath(self.cache_dir)
+        dst = os.path.realpath(os.path.join(root, relpath))
+        if not dst.startswith(root + os.sep):
+            raise RuntimeError("非法引用路径（解析后越出临时缓存目录）：{}".format(relpath))
+        return dst
+
     def read(self, relpath):
-        """返回文件文本；快照里没有这个文件返回 None；取不到（非 404 错误）抛 RuntimeError。"""
+        """返回文件文本；快照里没有这个文件返回 None；路径不安全 / 取不到（非 404）抛 RuntimeError。"""
+        if not path_is_safe(relpath):
+            raise RuntimeError("非法引用路径（含 .. / 绝对路径 / 空段），拒绝读取：{}".format(relpath))
         if relpath not in self._memo:
             if self.local_dir:
-                full = os.path.join(self.local_dir, relpath)
+                full = self._local_path(relpath)
                 text = read_text(full) if os.path.isfile(full) else None
             else:
                 text = self._fetch(relpath)
@@ -151,6 +306,7 @@ class Snapshot:
         return self._memo[relpath]
 
     def _fetch(self, relpath):
+        dst = self._cache_path(relpath)
         url = "{}/{}/{}/{}".format(RAW_BASE, UPSTREAM_REPO, self.pin, relpath)
         headers = {"User-Agent": "cordis-rs-parity-refs-gate"}
         token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
@@ -163,7 +319,6 @@ class Snapshot:
                 with urllib.request.urlopen(req, timeout=TIMEOUT_SECONDS) as resp:
                     data = resp.read()
                 # 落临时缓存目录：缓存一律在临时目录，不碰仓库。
-                dst = os.path.join(self.cache_dir, relpath)
                 os.makedirs(os.path.dirname(dst), exist_ok=True)
                 with open(dst, "wb") as fh:
                     fh.write(data)
@@ -211,17 +366,26 @@ def main():
     try:
         snap.open()
 
-        # 1. 来源引用：文件存在 + 符号能找到。
+        # 0. 引用路径安全：含 .. / 绝对路径的引用直接判红（不读、不发请求）。
+        bad_paths = []
+        for ref in src_refs:
+            if not path_is_safe(ref.split("#", 1)[0]):
+                bad_paths.append(ref)
+
+        # 1. 来源引用：文件存在 + 符号能找到（剥掉注释后按段级词法匹配）。
         missing_file = []
         missing_symbol = []
         for ref in src_refs:
             path, sym = ref.split("#", 1)
+            if not path_is_safe(path):
+                continue
             text = snap.read(path)
             if text is None:
                 missing_file.append(ref)
                 continue
+            stripped = strip_ts_comments(text)
             segs = [s for s in sym.split(".") if s]
-            miss = [s for s in segs if not re.search(r"\b" + re.escape(s) + r"\b", text)]
+            miss = [s for s in segs if not re.search(r"\b" + re.escape(s) + r"\b", stripped)]
             if miss:
                 missing_symbol.append((ref, miss))
 
@@ -239,6 +403,16 @@ def main():
         # 3. 补丁 ID 双向差集。
         upstream_only = sorted(set(upstream_ids) - set(parity_ids))
         parity_only = sorted(set(parity_ids) - set(upstream_ids))
+
+        # 4. 期望条数硬断言（空集或偏离期望都不许 PASS）。
+        count_mismatch = []
+        for label, got, expected in (
+            ("来源引用（vendor/**/*.ts#符号，去重）", len(src_refs), EXPECTED_SRC_REFS),
+            ("账本 §5 补丁 ID", len(parity_ids), EXPECTED_PARITY_PATCH_IDS),
+            ("上游 vendor/README.md 补丁 ID", len(upstream_ids), EXPECTED_UPSTREAM_PATCH_IDS),
+        ):
+            if got != expected:
+                count_mismatch.append((label, got, expected))
 
         unresolved = len(missing_file) + len(missing_symbol)
         print(
@@ -261,7 +435,21 @@ def main():
                 len(parity_only),
             )
         )
+        print(
+            "期望条数（脚本顶部常数）: 来源引用={} 账本 §5 补丁 ID={} 上游补丁 ID={}".format(
+                EXPECTED_SRC_REFS, EXPECTED_PARITY_PATCH_IDS, EXPECTED_UPSTREAM_PATCH_IDS
+            )
+        )
 
+        for label, got, expected in count_mismatch:
+            print("FAIL  期望条数不符：{} = {}，期望 {}（改账本后同步改脚本顶部常数）".format(label, got, expected))
+        shown = 0
+        for ref in bad_paths:
+            if shown >= 40:
+                print("  … 还有 {} 条非法引用路径未列出".format(len(bad_paths) - shown))
+                break
+            print("FAIL  非法引用路径（含 .. / 绝对路径 / 空段，拒绝读取）: {}".format(ref))
+            shown += 1
         shown = 0
         for ref in missing_file:
             if shown >= 40:
@@ -288,20 +476,26 @@ def main():
         for i in parity_only:
             print("FAIL  补丁 ID 未对齐（docs/parity.md §5 有而上游 vendor/README.md 没有）: {}".format(i))
 
-        if unresolved or bad_readme_refs or upstream_only or parity_only:
+        if unresolved or bad_paths or bad_readme_refs or upstream_only or parity_only or count_mismatch:
             print(
-                "FAIL  账本上游引用核对未过：来源引用未解析 {} 条 / README 补丁 ID 引用未解析 {} 条 / "
-                "补丁 ID 差异 {} 条".format(unresolved, len(bad_readme_refs), len(upstream_only) + len(parity_only))
+                "FAIL  账本上游引用核对未过：来源引用未解析 {} 条 / 非法路径 {} 条 / README 补丁 ID 引用未解析 {} 条 / "
+                "补丁 ID 差异 {} 条 / 期望条数不符 {} 项".format(
+                    unresolved,
+                    len(bad_paths),
+                    len(bad_readme_refs),
+                    len(upstream_only) + len(parity_only),
+                    len(count_mismatch),
+                )
             )
             return 1
         print(
-            "PASS  账本上游引用核对：去重来源引用 {} 条全部可解析；补丁 ID 两边各 {} 条且无差异".format(
+            "PASS  账本上游引用核对：去重来源引用 {} 条全部可解析；补丁 ID 两边各 {} 条且无差异（期望条数 3 项全中）".format(
                 len(src_refs), len(parity_ids)
             )
         )
         return 0
     except (SystemExit, RuntimeError) as exc:
-        print("FAIL  {}".format(exc), file=sys.stderr)
+        print("FAIL  {}".format(exc))
         return 1
     finally:
         snap.cleanup()
