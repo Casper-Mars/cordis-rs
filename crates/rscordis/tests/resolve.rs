@@ -7,10 +7,12 @@ use std::path::PathBuf;
 
 use cordis_plugin_store::lock::SourceKind;
 use cordis_plugin_store::Home;
+use cordis_wasm::WasmLimits;
 use rscordis::error::{self, CliError};
 use rscordis::index::{IndexLookup, LocalIndex};
 use rscordis::resolve::{
     resolve_source, HostSettings, ResolutionRule, ResolveContext, ResolveRequest, ResolvedSource,
+    WasmSettings,
 };
 
 /// 一个 home（临时目录）+ 当前目录 + 索引快照 + host.yaml 设置。
@@ -603,6 +605,72 @@ fn host_yaml_problems_are_plugin_usage_exit_2() {
     fs::remove_file(fx.home.host_yaml()).expect("remove host.yaml");
     let settings = HostSettings::load(&fx.home).expect("missing host.yaml is default");
     assert_eq!(settings, HostSettings::default());
+}
+
+/// `host.yaml` 的 `wasm` 段（§6.5，T3 的宿主接线消费）：缺省值、写了按写的来、写坏 `plugin.usage`（退出 2）。
+#[test]
+fn host_yaml_wasm_section_defaults_and_problems() {
+    let fx = Fixture::new();
+    // 只有 registry 段：wasm 段整块缺省（限额默认 + auto_tick_ms = 5）。
+    fs::write(
+        fx.home.host_yaml(),
+        "registry:\n  default: ghcr.io/casper-mars\n",
+    )
+    .expect("write host.yaml");
+    let settings = HostSettings::load(&fx.home).expect("host.yaml without wasm");
+    assert_eq!(settings.wasm, WasmSettings::default());
+    assert_eq!(settings.wasm.auto_tick_ms, 5);
+    assert_eq!(settings.wasm.limits, WasmLimits::default());
+
+    // 写了字段：按写的来；没写的字段用默认。
+    fs::write(
+        fx.home.host_yaml(),
+        "wasm:\n  limits:\n    fuel: 1000\n    max_instances: 3\n  auto_tick_ms: 7\n",
+    )
+    .expect("write host.yaml");
+    let settings = HostSettings::load(&fx.home).expect("host.yaml with wasm");
+    assert_eq!(settings.wasm.limits.fuel, 1000);
+    assert_eq!(settings.wasm.limits.max_instances, 3);
+    assert_eq!(settings.wasm.limits.time_ms, WasmLimits::default().time_ms);
+    assert_eq!(settings.wasm.auto_tick_ms, 7);
+
+    // 写坏：类型不对 / 未知键 / 值是 0 → plugin.usage（退出 2）。
+    let cases: Vec<(&str, &str)> = vec![
+        ("wasm: 3\n", "wasm: expected a mapping"),
+        ("wasm:\n  unknown: 1\n", "wasm: unknown key"),
+        ("wasm:\n  limits: 3\n", "wasm.limits: expected a mapping"),
+        (
+            "wasm:\n  limits:\n    fuel: lots\n",
+            "wasm.limits.fuel: expected an integer",
+        ),
+        (
+            "wasm:\n  limits:\n    fuel: -1\n",
+            "wasm.limits.fuel: must not be negative",
+        ),
+        (
+            "wasm:\n  limits:\n    nope: 1\n",
+            "wasm.limits: unknown key",
+        ),
+        (
+            "wasm:\n  auto_tick_ms: 0\n",
+            "wasm.auto_tick_ms: must be greater than 0",
+        ),
+        (
+            "wasm:\n  auto_tick_ms: soon\n",
+            "wasm.auto_tick_ms: expected an integer",
+        ),
+    ];
+    for (yaml, needle) in cases {
+        fs::write(fx.home.host_yaml(), yaml).expect("write host.yaml");
+        let error = HostSettings::load(&fx.home).expect_err("broken host.yaml");
+        assert_eq!(error.code(), error::USAGE, "{needle}");
+        assert_eq!(error.exit_code(), 2, "{needle}");
+        assert!(
+            error.message().contains(needle),
+            "{needle} → {}",
+            error.message()
+        );
+    }
 }
 
 #[test]

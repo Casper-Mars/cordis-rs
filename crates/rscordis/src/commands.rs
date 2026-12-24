@@ -4,7 +4,8 @@
 //! **只追加、不重排、不改别人的分支**；合的顺序按 T 号。`COMMAND_TABLE` 是 §7.1 命令面的对账表
 //! （用例按它逐条走一遍），改表要连同用例一起改。
 //!
-//! T2 的分支全部返回 `plugin.usage`（退出 2）：不静默成功，也不 panic。
+//! 未接实现的分支返回 `plugin.usage`（退出 2）：不静默成功，也不 panic。T3 起 `Host` 那一支接上了
+//! 宿主接线（[crate::host::run]：无子命令起宿主，§5.5 的十步）。
 
 use std::ffi::OsString;
 
@@ -247,14 +248,14 @@ fn command_id_of(cli: &Cli) -> CommandId {
 
 /// 分发：把解析出来的 CLI 送到表里对应的分支。
 ///
-/// T2 的每一支都返回 `plugin.usage`（退出 2，消息带正确用法一行并说明还没实现）——
+/// 还没接实现的分支返回 `plugin.usage`（退出 2，消息带正确用法一行并说明还没实现）——
 /// 不静默成功、不 panic。后续卡只把自己的那一支换成实现（读 `cli` 的参数、拿 `cli.global` 的开关），
-/// **不重排、不改别人的分支**。
+/// **不重排、不改别人的分支**。`Host` 那一支（T3）已接上 [crate::host::run]。
 pub fn dispatch(cli: &Cli) -> Result<(), CliError> {
     let entry = command_of(cli);
     match entry.id {
-        // T3：宿主接线（无子命令起宿主，§5.5）。
-        CommandId::Host => not_yet(entry),
+        // T3：宿主接线（无子命令起宿主，§5.5）：按启动十步起宿主、等信号关停。
+        CommandId::Host => crate::host::run(&cli.global),
         // T4：本地生命周期（add / remove / enable / disable）。
         CommandId::PluginAdd => not_yet(entry),
         CommandId::PluginRemove => not_yet(entry),

@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
 # 依赖边界门：bash scripts/check-deps.sh
 #
-# 覆盖设计里的依赖边界断言（**脚本实际 PASS 20 条**，逐条见下面 1–15 与每次运行的 PASS 行）：
+# 覆盖设计里的依赖边界断言（**脚本实际 PASS 20 条**，逐条见下面 1–15 与每次运行的 PASS 行；
+# 第 15 条内部是 (a) / (b) / (c) 三条子断言、合成一行 PASS —— T2 的 `check_tree rscordis` 那条占的
+# 仍是第 15 条这一个 PASS）：
 # §5.2 / §9.1 的三条 tree（core / core-macros / loader）+ M3 的插件包与薄壳 tree 断言八条（logger-console /
 # timer 只到 core；group / include 薄壳只到 loader 各两条；hmr 只到 core / loader / timer / serde_json
 # 两条）+ §9.1 的代码面 grep 一条（std::fs / std::process / std::net）+ §9.1 的 notify 反向断言一条
-# （T7 / API-32：cargo tree -i notify 只列出 cordis-runtime）+ M4 §9.1 的 wasmtime 两条（反向只到
-# cordis-wasm 以及开了 wasm feature 的 cordis-runtime；core / loader 的正常依赖树里 grep 不到）：
+# （T7 / API-32：cargo tree -i notify 只列出 cordis-runtime；T3 起宿主 rscordis 也在反向树里 —— 它依赖
+# cordis-runtime，整 workspace 视角的 feature 统一会把 std-watch 打开）+ M4 §9.1 的 wasmtime 两条（反向
+# 只到 cordis-wasm、开了 wasm feature 的 cordis-runtime 与宿主 rscordis；core / loader 的正常依赖树里
+# grep 不到）+ M5 §9.1 / §9.2 的 store 与 rscordis 四条（第 11–14 条）+ rscordis 依赖面三条（第 15 条）：
 #
 #   1. §5.2 / §9.1 的 tree 断言之一：cargo tree -p cordis-core -e normal 无 tokio / 异步运行时 /
 #      HTTP / fs crate；
@@ -32,18 +36,22 @@
 #      tokio / 异步运行时 / HTTP / fs crate（notify 也不许），且三个被依赖的成员都不反向依赖 hmr
 #      （hmr 不碰文件系统：监听走注入的 WatchDriver，读配置走 Loader 已注入的 FileStore）。
 #   8. §9.1 的 notify 反向断言（M3 的 T7 / API-32：默认监听驱动 StdWatchDriver 只在 cordis-runtime）：
-#       `cargo tree -i notify -e normal,dev` 只列出 cordis-runtime 一个依赖方 —— 另外 8 个成员的**正常
+#      `cargo tree -i notify -e normal,dev` 只列出 cordis-runtime（T3 起再加宿主 rscordis —— 它依赖
+#      cordis-runtime，而整 workspace 视角的 feature 统一会让 cordis-runtime 的默认 feature std-watch
+#      打开，反向树必然把 rscordis 列出来；**notify 的直接依赖方仍然只有 cordis-runtime**，rscordis 自己
+#      的 `cargo tree -p rscordis -e normal` 里没有 notify，由第 15 条 (c) 兜住）—— 其余成员的**正常
 #      与开发**依赖树里都不得出现 notify（正向侧由上面的 FORBIDDEN 名单兜「正常依赖树」，这里补「反向只有
-#      一处」并把 `[dev-dependencies]` 也一起看：某个成员把 notify 放进测试依赖同样红）；notify 被删空
+#      这两处」并把 `[dev-dependencies]` 也一起看：某个成员把 notify 放进测试依赖同样红）；notify 被删空
 #      （反向树里连 cordis-runtime 都没有）同样判失败，不许把断言悄悄变空。
-#   9. M4 §9.1 的 wasmtime 反向断言：`cargo tree -i wasmtime -e normal,dev` 只许列出 cordis-wasm（以及
-#      开了 wasm feature 的 cordis-runtime）。**比方案 §9.1 原文更严**：方案只写「正常依赖树」，这里
-#      与 notify 那条（第 8 条）同口径把 `[dev-dependencies]` 也一起看（`-e normal,dev`）—— 否则
-#      wasmtime 进树后别的成员把它放进开发依赖就测不出来。**此刻树里还没有 wasmtime**：cargo tree -i 报
-#      「package ID specification `wasmtime` did not match any packages」，这是「尚未引入」，判绿；
-#      「引入后出现在不该出现的 crate 里」（反向树里列出 cordis-wasm / cordis-runtime 之外的包）判红；
+#   9. M4 §9.1 的 wasmtime 反向断言：`cargo tree -i wasmtime -e normal,dev` 只许列出 cordis-wasm、
+#      开了 wasm feature 的 cordis-runtime，以及宿主 rscordis（M5 §9.2 第 4 条：rscordis 是 wasmtime 与
+#      reqwest / ureq 的唯一新入口；T3 宿主接线起 rscordis 引 cordis-wasm 与 cordis-runtime）。**比方案
+#      §9.1 原文更严**：方案只写「正常依赖树」，这里与 notify 那条（第 8 条）同口径把
+#      `[dev-dependencies]` 也一起看（`-e normal,dev`）—— 否则 wasmtime 进树后别的成员把它放进开发
+#      依赖就测不出来。「出现在不该出现的 crate 里」（反向树里列出这三处之外的包）判红；
 #      「cargo tree 因别的错失败」「反向树成功却没有任何 cordis-* 依赖方（断言变空）」也判红 ——
-#      「不在树里」与「在不该在的 crate 里」分开判，不把不存在判成红，也不让断言悄悄变空；
+#      「不在树里」（did not match any packages，M4 引入前的那一档）与「在不该在的 crate 里」分开判，
+#      不把不存在判成红，也不让断言悄悄变空；
 #  10. M4 §9.1 的 wasmtime 正向缺失断言：cordis-core / cordis-loader 的依赖树里 grep 不到 wasmtime。
 #      **同第 9 条，比方案 §9.1 原文更严**：连开发依赖一起看（`-e normal,dev`，不是只 `-e normal`）。
 #      两棵树都真的拉到（tree_names 失败即红、树为空也判红）才看有没有它 —— 此刻树里没有 wasmtime
@@ -60,14 +68,32 @@
 #  14. M5 §9.2 第 1 条（rscordis 版，T2 加）：cordis-core / cordis-loader / cordis-runtime /
 #      cordis-wasm / 5 个插件包 / cordis-plugin-store 的依赖树（含开发依赖 -e normal,dev）里**没有**
 #      rscordis（CLI 只在最上层；下层与数据层都不得反向依赖它）。
-#  15. M5 §9.2 第 2 / 3 条同口径的 rscordis 依赖面：rscordis 的正常依赖树无 tokio / 异步运行时 /
-#      HTTP / fs crate（与既有 check_tree 同一份 FORBIDDEN；CLI 自己的 clap / serde_json / semver
-#      不在名单里；std::fs / std::process 的**代码面**白名单是第 6 条那条 grep）。
+#  15. M5 §9.1 / §9.2 第 4 条的 rscordis 依赖面（**T3 改准**；一条 PASS，内含 (a) / (b) / (c) 三条子断言）：T3 起 rscordis 是宿主
+#      （§5.5 的启动十步），运行时**要** tokio（signal / current_thread 执行器）与 wasmtime（经
+#      cordis-runtime 的 wasm feature 与 cordis-wasm）—— §9.2 第 4 条明写「rscordis 是 wasmtime 与
+#      reqwest / ureq 唯一的新入口」、§9.1 允许 rscordis 引 tokio（signal）。所以 T2 那条
+#      「rscordis 的正常依赖树无 tokio / 异步运行时 / HTTP / fs crate」（同一份 FORBIDDEN）在 T3
+#      之后不再成立（tokio / mio / rustix 都是预期依赖），换成三条仍能咬的断言：
+#        (a) rscordis 的正常依赖树里 **cordis-* 成员**只允许宿主必需的那七个 —— cordis-core /
+#            cordis-core-macros / cordis-loader / cordis-runtime / cordis-wasm / cordis-plugin-store /
+#            cordis-plugin-timer（不顺手把别的插件包拉进来；也不许反向依赖 rscordis 自己）；
+#        (b) 网络入口仍留到 T7 / T8：正常依赖树里**没有** ureq / reqwest / hyper（到 T7 注册来源 /
+#            T8 索引抓取引入时再按第 9 / 15 条同一口径放行）；
+#        (c) 没开 std-watch：正常依赖树里**没有** notify / cordis-plugin-hmr（宿主接线不需要文件监听；
+#            rscordis 给 cordis-runtime 关掉了默认 feature、只开 std-fs + wasm，别悄悄靠默认 feature
+#            把监听带进来）。
+#      代码面（std::fs / std::process / std::net）的白名单是第 6 条那条 grep；CLI 自己的 clap /
+#      serde_json / semver 仍不在任何禁用名单里。
 #
-#  **一条留给后续卡的**（M5 §9.2 第 4 条）：rscordis 是 wasmtime 与网络入口（reqwest / ureq）的唯一
-#  新入口。T2 的 rscordis 还没引 wasmtime / ureq（宿主接线归 T3、注册来源归 T7、索引抓取归 T8），
-#  所以那条的前半（cargo tree -i wasmtime 的反向树里把 rscordis 加进去）与 ureq 那半**留到 T3 / T7
-#  引入时再写**（本脚本的最后一次改动就是 T2，这里只留注释；届时按上面第 9 / 15 条同一口径加）。
+#  **留给后续卡的**（M5 §9.2 第 4 条的 ureq / reqwest 那半）：T3 已把 rscordis 加进第 9 条 wasmtime
+#  反向断言的允许名单、并把第 15 条按宿主依赖面改准（宿主接线归 T3、注册来源归 T7、索引抓取归 T8；
+#  ureq / reqwest / hyper 仍由第 15 条 (b) 拦到 T7 / T8 引入时再放行）。
+#
+#  **T3 这次改动为什么突破「拆解计划 §4 第 6 条：门禁只改两次」**：方案 §9.2 第 4 条与 §9.1 明写
+#  rscordis 是 wasmtime / 网络的新入口、允许引 tokio（signal）；T3 的宿主接线把宿主依赖（runtime /
+#  wasm / tokio signal）引进 rscordis 之后，第 8 / 9 / 15 条按 T2 的 rscordis 形态写死的名单会误报
+#  红的（notify / wasmtime 反向树多出 rscordis、第 15 条把 tokio / mio / rustix 当禁止项）。以方案为准、
+#  在 T3 改准这三处（其余断言一条未动）；与 §4 第 6 条的冲突登记在任务 PR 正文，留给 CTO 复核。
 #
 # 第 6 条（代码面 grep）的匹配与已知盲区：
 #   - 匹配 std::fs / std::process / std::net 的任意出现，以及同一行内的花括号写法
@@ -239,9 +265,13 @@ check_hmr_tree() {
   ok "cordis-plugin-hmr：正常依赖只到 cordis-core / cordis-loader / cordis-plugin-timer / serde_json，且下层未反向依赖它"
 }
 
-# notify 的反向断言（§9.1 / T7 的 API-32）：`cargo tree -i notify` 只许列出 cordis-runtime。
-# 正向侧由 FORBIDDEN 名单兜「8 个成员的正**常**依赖树」（notify 在名单里，core / macros / loader /
-# 五个插件包都已断言过）；这里补的是「反向只有一处」，并且**连开发依赖一起看**（`-e normal,dev`）：
+# notify 的反向断言（§9.1 / T7 的 API-32）：`cargo tree -i notify` 只许列出 cordis-runtime 与宿主 rscordis。
+# notify 的**直接依赖方仍只有 cordis-runtime**（StdWatchDriver）；T3 起 rscordis 依赖 cordis-runtime，
+# 而整 workspace 视角的 feature 统一会让 cordis-runtime 的默认 feature `std-watch` 打开，反向树就会
+# 把 rscordis 一起列出来 —— 所以允许名单是这两处；rscordis **自己**的单包树里不许有 notify（第 15 条
+# (c) 兜住：`cargo tree -p rscordis -e normal` 无 notify / cordis-plugin-hmr）。
+# 正向侧由 FORBIDDEN 名单兜「成员的正**常**依赖树」（notify 在名单里，core / macros / loader / 五个
+# 插件包都已断言过）；这里补的是「反向只有这两处」，并且**连开发依赖一起看**（`-e normal,dev`）：
 # 谁再顺手加一条 notify 依赖（哪怕只进 `[dev-dependencies]`），这条立刻红。
 check_notify_reverse() {
   local out names
@@ -252,23 +282,24 @@ check_notify_reverse() {
   fi
   names=$(printf '%s\n' "$out" | awk '{print $1}' | grep -vx 'notify' | sort -u || true)
   local unexpected
-  unexpected=$(printf '%s\n' "$names" | grep -vx 'cordis-runtime' || true)
+  unexpected=$(printf '%s\n' "$names" | grep -Evx 'cordis-runtime|rscordis' || true)
   if [ -n "$unexpected" ]; then
-    ng "notify 只允许 cordis-runtime 依赖，但反向树里还列出：$(printf '%s' "$unexpected" | tr '\n' ' ')"
+    ng "notify 只允许 cordis-runtime（直接依赖方）与宿主 rscordis（经 cordis-runtime）依赖，但反向树里还列出：$(printf '%s' "$unexpected" | tr '\n' ' ')"
     return
   fi
   if ! printf '%s\n' "$names" | grep -qx 'cordis-runtime'; then
     ng "cargo tree -i notify 里没有 cordis-runtime（StdWatchDriver 的 notify 依赖被删空不算过）"
     return
   fi
-  ok "notify 只在 cordis-runtime 的依赖树里（§9.1 反向断言，含开发依赖：其余 8 个成员都不依赖它）"
+  ok "notify 只在 cordis-runtime（直接依赖方）与宿主 rscordis（经 cordis-runtime）的依赖树里（§9.1 反向断言，含开发依赖 -e normal,dev）"
 }
 
-# wasmtime 的反向断言（M4 §9.1，比方案原文更严：连开发依赖一起看，-e normal,dev，与 notify 那条同口径）：
-# `cargo tree -i wasmtime -e normal,dev` 只许列出 cordis-wasm（以及开了 wasm feature 的 cordis-runtime）。
-# 此刻树里还没有 wasmtime：cargo tree -i 会报「package ID specification `wasmtime` did not match any
-# packages」—— 那是「尚未引入」，判绿；「引入后出现在不该出现的 crate 里」红；「cargo tree 因别的错
-# 失败」与「反向树成功却没有任何依赖方（断言变空）」也红。
+# wasmtime 的反向断言（M4 §9.1 + M5 §9.2 第 4 条，比方案原文更严：连开发依赖一起看，-e normal,dev，
+# 与 notify 那条同口径）：`cargo tree -i wasmtime -e normal,dev` 只许列出 cordis-wasm、开了 wasm
+# feature 的 cordis-runtime，以及宿主 rscordis（§9.2 第 4 条：rscordis 是 wasmtime 与 reqwest / ureq
+# 的唯一新入口；T3 宿主接线起 rscordis 引 cordis-wasm 与 cordis-runtime）。
+# 「尚未引入」（cargo tree -i 报 did not match any packages，M4 引入前的那一档）判绿；「出现在不该出现的
+# crate 里」红；「cargo tree 因别的错失败」与「反向树成功却没有任何依赖方（断言变空）」也红。
 check_wasmtime_reverse() {
   local out
   if ! out=$(cargo tree -i wasmtime -e normal,dev --prefix none --locked 2>&1); then
@@ -286,16 +317,16 @@ check_wasmtime_reverse() {
     ng "cargo tree -i wasmtime 里没有任何依赖方（wasmtime 在树里却没有 cordis-* 指向它，反向断言变空不算过）"
     return
   fi
-  unexpected=$(printf '%s\n' "$names" | grep -Evx 'cordis-wasm|cordis-runtime' || true)
+  unexpected=$(printf '%s\n' "$names" | grep -Evx 'cordis-wasm|cordis-runtime|rscordis' || true)
   if [ -n "$unexpected" ]; then
-    ng "wasmtime 只允许 cordis-wasm（以及开了 wasm feature 的 cordis-runtime）依赖，但反向树里还列出：$(printf '%s' "$unexpected" | tr '\n' ' ')"
+    ng "wasmtime 只允许 cordis-wasm（以及开了 wasm feature 的 cordis-runtime 与宿主 rscordis）依赖，但反向树里还列出：$(printf '%s' "$unexpected" | tr '\n' ' ')"
     return
   fi
   if ! printf '%s\n' "$names" | grep -qx 'cordis-wasm'; then
     ng "cargo tree -i wasmtime 里没有 cordis-wasm（wasmtime 只能经 cordis-wasm 引入）"
     return
   fi
-  ok "wasmtime 只在 cordis-wasm（以及开了 wasm feature 的 cordis-runtime）的依赖树里（§9.1 反向断言，含开发依赖 -e normal,dev）"
+  ok "wasmtime 只在 cordis-wasm（以及开了 wasm feature 的 cordis-runtime 与宿主 rscordis）的依赖树里（§9.1 + §9.2 第 4 条反向断言，含开发依赖 -e normal,dev）"
 }
 
 # wasmtime 的正向缺失断言（M4 §9.1，比方案原文更严：连开发依赖一起看，-e normal,dev，与 notify 同口径）：
@@ -391,6 +422,44 @@ check_lower_crates_do_not_depend_on_rscordis() {
   ok "cordis-core / cordis-loader / cordis-runtime / cordis-wasm / 5 个插件包 / cordis-plugin-store 的依赖树（含开发依赖 -e normal,dev）里没有 rscordis（M5 §9.2 第 1 条 rscordis 版）"
 }
 
+# M5 §9.1 / §9.2 第 4 条的 rscordis 依赖面（T3 改准；三条 PASS；见顶部第 15 条）：
+#   (a) cordis-* 成员只允许宿主必需的那七个；
+#   (b) 网络入口留到 T7 / T8：没有 ureq / reqwest / hyper；
+#   (c) 没开 std-watch：没有 notify / cordis-plugin-hmr。
+# T3 起 rscordis 是宿主（§5.5），tokio / mio / rustix / wasmtime 都是预期依赖（§9.2 第 4 条 / §9.1），
+# 所以不再套 FORBIDDEN 的 check_tree（那条是给内核 / 装载层 / 插件包 / 数据层用的）。
+check_rscordis_dependency_surface() {
+  local names
+  if ! names=$(tree_names rscordis); then
+    ng "rscordis：cargo tree 失败（依赖面断言不空转，判红）"
+    return
+  fi
+  if [ -z "$names" ]; then
+    ng "rscordis：依赖树是空的（依赖面断言会空转，判红）"
+    return
+  fi
+  local allowed_cordis='rscordis|cordis-core|cordis-core-macros|cordis-loader|cordis-runtime|cordis-wasm|cordis-plugin-store|cordis-plugin-timer'
+  local stray
+  stray=$(printf '%s\n' "$names" | grep -E '^cordis-' | grep -Evx "$allowed_cordis" | sort -u || true)
+  if [ -n "$stray" ]; then
+    ng "rscordis 的正常依赖里出现范围外的 cordis-* 成员（只允许 core / core-macros / loader / runtime / wasm / plugin-store / plugin-timer）：$(printf '%s' "$stray" | tr '\n' ' ')"
+    return
+  fi
+  local http
+  http=$(printf '%s\n' "$names" | grep -Ex 'ureq|reqwest|hyper' | sort -u || true)
+  if [ -n "$http" ]; then
+    ng "rscordis 的正常依赖里出现网络客户端 crate（ureq / reqwest / hyper 留到 T7 注册来源 / T8 索引抓取再按第 15 条放行）：$(printf '%s' "$http" | tr '\n' ' ')"
+    return
+  fi
+  local watch
+  watch=$(printf '%s\n' "$names" | grep -Ex 'notify|cordis-plugin-hmr' | sort -u || true)
+  if [ -n "$watch" ]; then
+    ng "rscordis 的正常依赖里出现文件监听（notify / cordis-plugin-hmr）：宿主接线用不到，别靠 cordis-runtime 的默认 feature 把 std-watch 带进来（只开 std-fs + wasm）"
+    return
+  fi
+  ok "rscordis 的依赖面（§9.1 / §9.2 第 4 条，T3 宿主）：cordis-* 只到 core / core-macros / loader / runtime / wasm / plugin-store / plugin-timer，无 ureq / reqwest / hyper，无 notify / cordis-plugin-hmr"
+}
+
 check_tree cordis-core
 check_macros_tree
 check_tree cordis-loader
@@ -403,19 +472,19 @@ check_shell_tree cordis-plugin-group
 check_shell_tree cordis-plugin-include
 # M3 工作项 4 的 hmr 插件包：正常依赖只到 core / loader / timer / serde_json（一条正向 tree 断言 + 范围断言）。
 check_hmr_tree
-# M3 的 T7（API-32）：notify 只许 cordis-runtime 依赖（一条反向断言）。
+# M3 的 T7（API-32）：notify 只许 cordis-runtime（直接依赖方）与宿主 rscordis（经 cordis-runtime）依赖（一条反向断言）。
 check_notify_reverse
-# M4 §9.1 的 wasmtime 两条：反向只许 cordis-wasm（+ 开了 wasm feature 的 cordis-runtime），
-# 以及 cordis-core / cordis-loader 的正常依赖树里没有 wasmtime。此刻树里还没有 wasmtime，两条都应是绿的。
+# M4 §9.1 + M5 §9.2 第 4 条的 wasmtime 两条：反向只许 cordis-wasm（+ 开了 wasm feature 的 cordis-runtime
+# 与宿主 rscordis），以及 cordis-core / cordis-loader 的正常依赖树里没有 wasmtime。
 check_wasmtime_reverse
 check_wasmtime_absent_from_core_loader
 # M5 §9.2 的 store 三条（第 1 条 store 版 + 同口径 tree 断言 + 第 3 条）：
 check_lower_crates_do_not_depend_on_store
 check_tree cordis-plugin-store
 check_store_dependency_surface
-# M5 §9.2 的 rscordis 两条（第 1 条的 rscordis 版 + 同口径 tree 断言）：
+# M5 §9.1 / §9.2 的 rscordis 两条（第 1 条的 rscordis 版 + 第 15 条的依赖面三条断言，T3 改准）：
 check_lower_crates_do_not_depend_on_rscordis
-check_tree rscordis
+check_rscordis_dependency_surface
 
 # 代码面：std::fs / std::process / std::net 只允许出现在 crates/cordis-runtime/（不变式 6），
 # 外加 M5 §9.2 第 2 条的白名单：crates/cordis-plugin-store/ 只放行 std::fs（process / net 仍只在

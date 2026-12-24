@@ -30,6 +30,8 @@ fn run(args: &[&str]) -> Run {
 /// §7.1 每一行对应的 argv（按 `COMMAND_TABLE` 的对账顺序走一遍）。
 fn argv_for(id: CommandId) -> Vec<&'static str> {
     match id {
+        // Host 那一行被 `every_plugin_command_in_the_table_answers_plugin_usage_exit_2` 跳过
+        // （无子命令是起宿主，不是用法错）；这里留着是为了让匹配保持穷尽。
         CommandId::Host => vec![],
         CommandId::PluginAdd => vec!["plugin", "add", "helloworld"],
         CommandId::PluginRemove => vec!["plugin", "remove", "helloworld"],
@@ -119,8 +121,8 @@ fn version_exits_zero_and_is_global() {
     );
 }
 
-// T2 ②：命令分发表——§7.1 的每一行都在表里，T2 的每条命令给 plugin.usage（退出 2），
-// 不静默成功、不 panic。
+// T2 ②：命令分发表——§7.1 的每一行都在表里；还没接实现的子命令给 plugin.usage（退出 2），
+// 不静默成功、不 panic。Host 那一行（T3 起接上宿主接线）不在本条里，见 tests/host.rs。
 
 #[test]
 fn command_table_covers_the_seven_required_commands() {
@@ -154,8 +156,13 @@ fn command_table_covers_the_seven_required_commands() {
 }
 
 #[test]
-fn every_command_in_the_table_answers_plugin_usage_exit_2() {
+fn every_plugin_command_in_the_table_answers_plugin_usage_exit_2() {
     for entry in COMMAND_TABLE {
+        // Host（T3）：无子命令**起宿主**（§5.5 的十步），不是用法错 —— 宿主自己的用例在
+        // tests/host.rs / tests/host_contract.rs / tests/host_signals.rs。
+        if entry.id == CommandId::Host {
+            continue;
+        }
         let argv = argv_for(entry.id);
         let result = run(&argv);
         assert_eq!(
