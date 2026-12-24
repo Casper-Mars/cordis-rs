@@ -17,7 +17,7 @@ env:
 
 jobs:
   lint:
-    name: lint（rustfmt / clippy / doc / wiki / 依赖边界 / 行为项差集 / W 编号差集 / AC-09 零特化）
+    name: lint（rustfmt / clippy / doc / wiki / 依赖边界 / 行为项差集 / 账本上游引用核对 / W 编号差集 / AC-09 零特化）
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -46,6 +46,15 @@ jobs:
 
       - name: bash scripts/check-parity-items.sh
         run: bash scripts/check-parity-items.sh
+
+      # 账本上游引用核对门：docs/parity.md 的 `vendor/...#符号` 引用（去重 170 条）与 §5 补丁 ID（两边各 30 条）
+      # 对 pin 住的上游快照：文件存在 + 符号能找到、补丁 ID 双向无差异。pin 取账本头部「上游基线」声明，
+      # **不读** .github/dsh-upstream-state.json（每日巡检会把它推到更新的上游 commit，拿它当 pin 会假红）。
+      # runner 上没有本地快照目录，这一步按 pin 从 raw.githubusercontent.com 取被引用的 27 个文件（26 个 .ts + README）到临时目录
+      # （跑完即清，不写仓库）；不需要 token，GH_TOKEN / GITHUB_TOKEN 有就带上（沿用 check-dsh-upstream.py 的约定）。
+      # 取不到上游（网络 / 非 404 的 HTTP 错误）直接红并说清原因，不静默跳过。
+      - name: python3 scripts/check-parity-refs.py
+        run: python3 scripts/check-parity-refs.py
 
       # M4 §10.1 的 W 编号差集门：docs/parity.md §10 的 17 行 ↔ crates/ 里的 W-M4 具名用例；缺项 0 才算齐。
       - name: bash scripts/check-wasm-parity-items.sh

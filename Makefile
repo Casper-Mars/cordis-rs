@@ -12,17 +12,21 @@
 #                    + M4 §9.1 的 wasmtime 两条（反向只到 cordis-wasm 以及开了 wasm feature 的
 #                    cordis-runtime；core / loader 的依赖树含开发依赖里 grep 不到 wasmtime）
 #   make check-parity 行为项差集门（docs/parity.md §9 的行为项编号 ↔ crates/ 里的编号用例；本期 40 条编号 / 缺项 0）
+#   make check-parity-refs 账本上游引用核对门（docs/parity.md 的 vendor/...#符号 引用 ↔ pin 住的上游快照；
+#                    本期去重引用 170 条 / 未解析 0 / 补丁 ID 两边各 30；没有本地快照时按 pin 从上游取，
+#                    离线可给 CORDIS_DSH_SNAPSHOT_DIR 指本地快照目录）
 #   make check-wasm-parity M4 的 W 编号差集门（docs/parity.md §10 的 17 行 ↔ crates/ 里的 W-M4 具名用例；缺项 0）
 #   make check-ac09  AC-09 / W-M4-09 判据：移掉 cordis-wasm 后 cordis-core / cordis-loader 的构建与测试仍绿
 #   make build / test / fmt / fmt-check / clippy / doc
 #   make lint        静态门合集：wiki + rustfmt + clippy + doc
 #   make ci          与 .github/workflows/ci.yml 的 lint job 同一组门：lint（wiki / fmt / clippy / doc）
-#                    + check-deps + check-parity，之后 build + test
+#                    + check-deps + check-parity + check-parity-refs + check-wasm-parity + check-ac09，
+#                    之后 build + test
 #
 # 有 cargo 的环境都能用（工具链版本由 rust-toolchain.toml 固定）。要换 cargo 可覆盖 CARGO。
 CARGO ?= cargo
 
-.PHONY: build test fmt fmt-check clippy doc lint ci lint-wiki check-deps check-parity check-wasm-parity check-ac09
+.PHONY: build test fmt fmt-check clippy doc lint ci lint-wiki check-deps check-parity check-parity-refs check-wasm-parity check-ac09
 
 ## build: 构建 workspace
 build:
@@ -60,6 +64,10 @@ check-deps:
 check-parity:
 	bash scripts/check-parity-items.sh
 
+## check-parity-refs: 账本上游引用核对门（docs/parity.md 的 vendor/...#符号 引用 ↔ pin 住的上游快照：文件存在 + 符号能找到；§5 补丁 ID ↔ 上游 vendor/README.md 本地修改日志双向对齐；本期去重引用 170 条 / 未解析 0 / 补丁 ID 两边各 30；pin 取账本头部「上游基线」声明；没有本地快照时按 pin 从上游取，离线可给 CORDIS_DSH_SNAPSHOT_DIR 指本地快照目录）
+check-parity-refs:
+	python3 scripts/check-parity-refs.py
+
 ## check-wasm-parity: M4 的 W 编号差集门（docs/parity.md §10 的 17 行 ↔ crates/ 里的 W-M4 具名用例；差集非空即红；本期 17 行 / 缺项 0）
 check-wasm-parity:
 	bash scripts/check-wasm-parity-items.sh
@@ -71,5 +79,5 @@ check-ac09:
 ## lint: 静态门合集（wiki + rustfmt + clippy + doc）
 lint: lint-wiki fmt-check clippy doc
 
-## ci: 与 .github/workflows/ci.yml 的 lint job 同一组门（lint + check-deps + check-parity + check-wasm-parity + check-ac09 之后再 build + test）
-ci: lint check-deps check-parity check-wasm-parity check-ac09 build test
+## ci: 与 .github/workflows/ci.yml 的 lint job 同一组门（lint + check-deps + check-parity + check-parity-refs + check-wasm-parity + check-ac09 之后再 build + test）
+ci: lint check-deps check-parity check-parity-refs check-wasm-parity check-ac09 build test
