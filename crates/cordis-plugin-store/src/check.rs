@@ -1,0 +1,429 @@
+//! 结构性检查（M5 方案 §8.6 的 D1–D4 / D7 / D8 / D10）：只读，只给 finding，不接 CLI。
+//!
+//! 数据层只做「文件与锁对不上」这一层的检查（编译 / api / 接口 / 能力归 M4 的加载前校验，
+//! 索引 / vendor / 工具归后续卡）：
+//!
+//! | # | 检查 | 码 | 级别 |
+//! | --- | --- | --- | --- |
+//! | D1 / D7 | `cordis.lock` 能解析、版本支持、数组合法、`active` / `previous` 指向 `installed` 内 | `plugin.lock_broken` | 错误 |
+//! | D2 | 每个 `installed` 版本都有 `plugins/<name>/<version>/` 目录，且清单与 `entry` 组件都在 | `plugin.store_missing` | 错误 |
+//! | D3 | `sha256(载荷) == lock.digest` | `plugin.digest_mismatch` | 错误 |
+//! | D4 | `sha256(manifest.yaml) == lock.manifest_sha256` | `plugin.manifest_mismatch` | 错误 |
+//! | D8 | `plugins.yaml` 能解析、同名不重复、`id` 不冲突；每行 `name` 是已装且有 active 的插件 | `plugin.entries_broken` / `plugin.entry_broken` | 错误 |
+//! | D10 | `plugins/` 下有锁里没有的版本目录 | `plugin.store_orphan` | 警告 |
+//!
+//! **不改任何文件**（`doctor` 全程只读）：本函数只 `read` / `read_dir`，不建目录、不写文件。
+
+use std::collections::BTreeMap;
+
+use cordis_loader::entry::EntryOptions;
+use cordis_loader::value::ConfigValue;
+use cordis_loader::yaml::parse_entry_yaml;
+
+use crate::entries::Entries;
+use crate::error::{
+    DIGEST_MISMATCH, ENTRIES_BROKEN, ENTRY_BROKEN, LOCK_BROKEN, MANIFEST_MISMATCH, STORE_MISSING,
+    STORE_ORPHAN,
+};
+use crate::home::Home;
+use crate::lock::Lock;
+use crate::package::{sha256_digest, Package};
+
+/// `cordis.lock` 里的清单文件名（§5.2 / M4 §5.7 同口径）。
+const MANIFEST_FILE: &str = "manifest.yaml";
+
+/// finding 的级别（与 `doctor --json` 的 `severity` 同口径）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Severity {
+    /// 错误：`doctor` 退出码 8。
+    Error,
+    /// 警告：只报，不影响退出码。
+    Warning,
+    /// 信息项（本卡不产出；留给后续卡）。
+    Info,
+}
+
+impl Severity {
+    /// 机读字符串（`error` / `warning` / `info`）。
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Error => "error",
+            Self::Warning => "warning",
+            Self::Info => "info",
+        }
+    }
+}
+
+/// 一条结构检查 finding（§7.2 的 `doctor --json` 字段：`severity` / `code` / `plugin` / `version` / `path` / `message`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Finding {
+    /// 级别。
+    pub severity: Severity,
+    /// 稳定错误码（`plugin.*`）。
+    pub code: &'static str,
+    /// 涉及的插件名（锁级 / 条目级 / 版本级 finding 有；没有就是 `None`）。
+    pub plugin: Option<String>,
+    /// 涉及的版本（版本级 finding 有）。
+    pub version: Option<String>,
+    /// 相关路径（文件 / 目录）。
+    pub path: Option<String>,
+    /// 给人读的原因（必含期望值 / 实际值或缺失项）。
+    pub message: String,
+}
+
+impl Finding {
+    /// 造一条错误级 finding。
+    fn error(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            severity: Severity::Error,
+            code,
+            plugin: None,
+            version: None,
+            path: None,
+            message: message.into(),
+        }
+    }
+
+    /// 填上插件与版本。
+    fn with_plugin(mut self, plugin: &str, version: Option<&str>) -> Self {
+        self.plugin = Some(plugin.to_owned());
+        self.version = version.map(str::to_owned);
+        self
+    }
+
+    /// 填上路径。
+    fn with_path(mut self, path: impl Into<String>) -> Self {
+        self.path = Some(path.into());
+        self
+    }
+}
+
+/// 做一遍结构性检查（D1–D4 / D7 / D8 / D10），返回 finding 列表（顺序稳定：锁 → 条目 → 各版本 → 条目引用 → 孤立目录）。
+///
+/// **只读**：不改任何文件、不建目录。没有 finding = 这一层对得上。
+pub fn check_structure(home: &Home) -> Vec<Finding> {
+    let mut findings: Vec<Finding> = Vec::new();
+    let lock_path = home.lock_file();
+    let lock_label = lock_path.display().to_string();
+    let entries_path = home.plugins_yaml();
+    let entries_label = entries_path.display().to_string();
+
+    // D1 + D7：锁能解析、版本支持、指针不悬空（validate 在 parse 里跑过）。
+    let lock = match Lock::load(&lock_path) {
+        Ok(lock) => Some(lock),
+        Err(error) => {
+            findings
+                .push(Finding::error(LOCK_BROKEN, error.message()).with_path(lock_label.as_str()));
+            None
+        }
+    };
+
+    // D2 / D3 / D4：每个已装版本核对目录、清单、组件与两个摘要。
+    if let Some(lock) = &lock {
+        let mut plugins: Vec<&crate::lock::LockedPlugin> = lock.plugins.iter().collect();
+        plugins.sort_by(|left, right| left.name.cmp(&right.name));
+        for plugin in plugins {
+            let mut installed: Vec<&crate::lock::InstalledVersion> =
+                plugin.installed.iter().collect();
+            installed.sort_by(|left, right| left.version.cmp(&right.version));
+            for item in installed {
+                let name = plugin.name.as_str();
+                let version = item.version.as_str();
+                let dir = home.version_dir(name, version);
+                let dir_label = dir.display().to_string();
+                if !dir.is_dir() {
+                    findings.push(
+                        Finding::error(
+                            STORE_MISSING,
+                            format!(
+                                "plugin `{name}` version `{version}`: version directory is missing"
+                            ),
+                        )
+                        .with_plugin(name, Some(version))
+                        .with_path(dir_label),
+                    );
+                    continue;
+                }
+
+                let manifest_path = dir.join(MANIFEST_FILE);
+                let manifest_label = manifest_path.display().to_string();
+                let manifest_bytes = match std::fs::read(&manifest_path) {
+                    Ok(bytes) => bytes,
+                    Err(error) => {
+                        findings.push(
+                            Finding::error(
+                                STORE_MISSING,
+                                format!(
+                                    "plugin `{name}` version `{version}`: {MANIFEST_FILE} is missing or unreadable ({error})"
+                                ),
+                            )
+                            .with_plugin(name, Some(version))
+                            .with_path(manifest_label),
+                        );
+                        continue;
+                    }
+                };
+
+                // D4：落盘清单的 sha256 == 锁里的 manifest_sha256。
+                let actual_manifest_digest = sha256_digest(&manifest_bytes);
+                if actual_manifest_digest != item.manifest_sha256 {
+                    findings.push(
+                        Finding::error(
+                            MANIFEST_MISMATCH,
+                            format!(
+                                "plugin `{name}` version `{version}`: {MANIFEST_FILE} digest mismatch: expected {}, got {}",
+                                item.manifest_sha256, actual_manifest_digest
+                            ),
+                        )
+                        .with_plugin(name, Some(version))
+                        .with_path(manifest_label.as_str()),
+                    );
+                }
+
+                // 清单里的 entry 组件路径：只做轻量读字段（清单字段校验归 M4 / T6 的 D5）。
+                let Some(entry) = manifest_entry(&manifest_label, &manifest_bytes) else {
+                    continue;
+                };
+                if !is_safe_entry(&entry) {
+                    findings.push(
+                        Finding::error(
+                            STORE_MISSING,
+                            format!(
+                                "plugin `{name}` version `{version}`: manifest `entry` `{entry}` escapes the version directory"
+                            ),
+                        )
+                        .with_plugin(name, Some(version))
+                        .with_path(manifest_label),
+                    );
+                    continue;
+                }
+                let component_path = dir.join(&entry);
+                let component_label = component_path.display().to_string();
+                let component_bytes = match std::fs::read(&component_path) {
+                    Ok(bytes) => bytes,
+                    Err(error) => {
+                        findings.push(
+                            Finding::error(
+                                STORE_MISSING,
+                                format!(
+                                    "plugin `{name}` version `{version}`: entry component `{entry}` is missing or unreadable ({error})"
+                                ),
+                            )
+                            .with_plugin(name, Some(version))
+                            .with_path(component_label),
+                        );
+                        continue;
+                    }
+                };
+
+                // D3：sha256(载荷) == lock.digest。
+                match Package::open(component_bytes, &component_label) {
+                    Ok(package) => {
+                        if package.digest() != item.digest {
+                            findings.push(
+                                Finding::error(
+                                    DIGEST_MISMATCH,
+                                    format!(
+                                        "plugin `{name}` version `{version}`: payload digest mismatch: expected {}, got {}",
+                                        item.digest,
+                                        package.digest()
+                                    ),
+                                )
+                                .with_plugin(name, Some(version))
+                                .with_path(component_label),
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        findings.push(
+                            Finding::error(
+                                DIGEST_MISMATCH,
+                                format!(
+                                    "plugin `{name}` version `{version}`: payload digest cannot be computed: {}; expected {}",
+                                    error.message(),
+                                    item.digest
+                                ),
+                            )
+                            .with_plugin(name, Some(version))
+                            .with_path(component_label),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    // D8：托管 entry 树（能解析、同名不重复、id 不冲突、引用已装且有 active 的插件）。
+    match Entries::load(&entries_path) {
+        Ok(entries) => check_entries(&entries, &entries_label, lock.as_ref(), &mut findings),
+        Err(error) => {
+            findings.push(
+                Finding::error(ENTRIES_BROKEN, error.message()).with_path(entries_label.as_str()),
+            );
+        }
+    }
+
+    // D10：plugins/ 下有锁里没有的版本目录（警告级）。
+    if let Some(lock) = &lock {
+        check_orphans(home, lock, &mut findings);
+    }
+
+    findings
+}
+
+/// D8：条目文件里的重复与悬空引用。
+fn check_entries(
+    entries: &Entries,
+    entries_path: &str,
+    lock: Option<&Lock>,
+    findings: &mut Vec<Finding>,
+) {
+    let mut seen_names: BTreeMap<String, usize> = BTreeMap::new();
+    let mut seen_ids: BTreeMap<String, usize> = BTreeMap::new();
+    for (index, row) in entries.rows().iter().enumerate() {
+        let options = EntryOptions::from_value(row.clone());
+        let name = options.name().unwrap_or_default().to_owned();
+        let id = options
+            .id()
+            .map(str::to_owned)
+            .unwrap_or_else(|| name.clone());
+
+        if let Some(first) = seen_names.insert(name.clone(), index) {
+            findings.push(
+                Finding::error(
+                    ENTRIES_BROKEN,
+                    format!(
+                        "entry[{index}]: duplicate managed entry for plugin `{name}` (first at entry[{first}])"
+                    ),
+                )
+                .with_plugin(&name, None)
+                .with_path(entries_path),
+            );
+        }
+        if let Some(first) = seen_ids.insert(id.clone(), index) {
+            if first != index {
+                findings.push(
+                    Finding::error(
+                        ENTRIES_BROKEN,
+                        format!(
+                            "entry[{index}]: duplicate entry id `{id}` (first at entry[{first}])"
+                        ),
+                    )
+                    .with_plugin(&name, None)
+                    .with_path(entries_path),
+                );
+            }
+        }
+
+        // 引用检查（锁能解析时才有意义）：entry 行必须指向已装且有 active 的插件。
+        if let Some(lock) = lock {
+            match lock.plugin(&name) {
+                None => {
+                    findings.push(
+                        Finding::error(
+                            ENTRY_BROKEN,
+                            format!(
+                                "entry[{index}] (id `{id}`): plugin `{name}` is not installed (no entry in cordis.lock)"
+                            ),
+                        )
+                        .with_plugin(&name, None)
+                        .with_path(entries_path),
+                    );
+                }
+                Some(plugin) if plugin.active.is_none() => {
+                    findings.push(
+                        Finding::error(
+                            ENTRY_BROKEN,
+                            format!(
+                                "entry[{index}] (id `{id}`): plugin `{name}` has no active version (enable it after a successful probe)"
+                            ),
+                        )
+                        .with_plugin(&name, None)
+                        .with_path(entries_path),
+                    );
+                }
+                Some(_) => {}
+            }
+        }
+    }
+}
+
+/// D10：`plugins/` 下有锁里没有的版本目录（警告级；只报不改）。
+fn check_orphans(home: &Home, lock: &Lock, findings: &mut Vec<Finding>) {
+    let plugins_dir = home.plugins_dir();
+    let Ok(names) = std::fs::read_dir(&plugins_dir) else {
+        return;
+    };
+    let mut plugin_dirs: Vec<(String, std::path::PathBuf)> = Vec::new();
+    for entry in names.flatten() {
+        if !entry.path().is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        plugin_dirs.push((name, entry.path()));
+    }
+    plugin_dirs.sort_by(|left, right| left.0.cmp(&right.0));
+    for (name, plugin_dir) in plugin_dirs {
+        let Ok(versions) = std::fs::read_dir(&plugin_dir) else {
+            continue;
+        };
+        let mut version_dirs: Vec<(String, std::path::PathBuf)> = Vec::new();
+        for entry in versions.flatten() {
+            if !entry.path().is_dir() {
+                continue;
+            }
+            let version = entry.file_name().to_string_lossy().into_owned();
+            version_dirs.push((version, entry.path()));
+        }
+        version_dirs.sort_by(|left, right| left.0.cmp(&right.0));
+        for (version, path) in version_dirs {
+            let recorded = lock
+                .plugin(&name)
+                .map(|plugin| plugin.has_installed(&version))
+                .unwrap_or(false);
+            if recorded {
+                continue;
+            }
+            let mut finding = Finding::error(
+                STORE_ORPHAN,
+                format!(
+                    "plugin `{name}` version `{version}`: version directory is not recorded in cordis.lock"
+                ),
+            )
+            .with_plugin(&name, Some(&version))
+            .with_path(path.display().to_string());
+            finding.severity = Severity::Warning;
+            findings.push(finding);
+        }
+    }
+}
+
+/// 从清单源文里轻量读 `entry` 字段（组件路径）。
+///
+/// 只读字段、不校验清单（字段 / 未知键 / api 的校验是 M4 的 `Manifest::parse`，D5 归 T6 的 `doctor`）。
+/// 清单解析不了 / 没有字符串 `entry` 时返回 `None`（这一版的检查跳过组件那一条；D4 的摘要已经报过）。
+fn manifest_entry(path: &str, bytes: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let document = parse_entry_yaml(path, text).ok()??;
+    let ConfigValue::Object(object) = document.value() else {
+        return None;
+    };
+    match object.get("entry") {
+        Some(ConfigValue::Str(entry)) => Some(entry.to_string()),
+        _ => None,
+    }
+}
+
+/// `entry` 只能是版本目录内的相对路径（不绝对、不跳出目录）。
+fn is_safe_entry(entry: &str) -> bool {
+    use std::path::{Component, Path};
+    if entry.is_empty() {
+        return false;
+    }
+    let path = Path::new(entry);
+    if path.is_absolute() {
+        return false;
+    }
+    path.components()
+        .all(|component| matches!(component, Component::Normal(_) | Component::CurDir))
+}

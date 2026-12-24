@@ -3,6 +3,10 @@
 //! 字段逐条对齐 §6.1 的表（v1.1）：`manifest` / `name` / `version` / `runtime` / `api` / `entry` /
 //! `subscribe` / `emit` / `capabilities`；`provides` / `requires` 已在 v1.1 删除（服务从组件类型推导）。
 //!
+//! M5（方案 §6.3）再补两个**可选**字段（格式版本仍是 `manifest: 1`）：`digest`（载荷摘要
+//! `^sha256:[0-9a-f]{64}$`）与 `config_schema`（任意映射，原样保留）。未知字段照旧拒收
+//! （`signature` 本期不做，出现仍按未知字段拒——这是预期的）。
+//!
 //! **清单是安全边界**（§6.1）：未知字段**拒收**（不是保留），`manifest` / `runtime` 是闭集，
 //! `entry` 不能跳出清单所在目录。所有清单侧失败统一是 `wasm.manifest`，`message` 里带清单路径、
 //! 字段名与期望值（§7.5 的「消息里必须有什么」）。
@@ -29,8 +33,8 @@ pub const MANIFEST_FORMAT_VERSION: i64 = 1;
 /// `runtime` 的闭集取值：本期只能是 `wasm-component`（§6.1）。
 pub const RUNTIME_WASM_COMPONENT: &str = "wasm-component";
 
-/// 清单里认识的字段（v1.1 的九个，§6.1）：未知字段拒收。
-const KNOWN_FIELDS: [&str; 9] = [
+/// 清单里认识的字段（v1.1 的九个 + M5 的两个可选字段，§6.1 / §6.3）：未知字段拒收。
+const KNOWN_FIELDS: [&str; 11] = [
     "manifest",
     "name",
     "version",
@@ -40,12 +44,15 @@ const KNOWN_FIELDS: [&str; 9] = [
     "subscribe",
     "emit",
     "capabilities",
+    "digest",
+    "config_schema",
 ];
 
 /// 插件清单（§6.1）：解析 + 校验后的形态。
 ///
 /// `provides` / `requires` 不在这里：v1.1 起服务从组件 import / export 类型推导（D-M4-23）。
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// M5 加 `config_schema`（任意映射 = `ConfigValue`，含浮点）后不再实现 `Eq`，只保留 `PartialEq`。
+#[derive(Debug, Clone, PartialEq)]
 pub struct Manifest {
     /// 插件名：进 fiber 名、日志 label、注册表键（非空、≤ 64 字符、`[A-Za-z0-9._-]`）。
     pub name: String,
@@ -65,6 +72,13 @@ pub struct Manifest {
     pub emit: Vec<String>,
     /// 用到的宿主能力（缺省 `[]`；`log` / `timer` / `effect` / `event`）。
     pub capabilities: Vec<Capability>,
+    /// **载荷**摘要（M5 方案 §6.3）：`sha256:` + 64 位小写 hex；可选（目录安装可缺）。发布 / 打包
+    /// 形态必须有（`pack` 自动写进包内清单）；`digest` = 去掉 `cordis.manifest` 段后其余字节的
+    /// sha256（§5.3）。
+    pub digest: Option<String>,
+    /// 配置的 schema 声明（M5 方案 §6.3）：任意映射，原样保留；本期只解析与展示，**不接**装载期
+    /// 配置校验（那会改 M4 的加载语义）。
+    pub config_schema: Option<ConfigValue>,
 }
 
 impl Manifest {
@@ -197,6 +211,9 @@ impl Manifest {
             capabilities.push(capability);
         }
 
+        let digest = optional_digest(object, path)?;
+        let config_schema = optional_config_schema(object, path)?;
+
         Ok(Self {
             name,
             version,
@@ -207,6 +224,8 @@ impl Manifest {
             subscribe,
             emit,
             capabilities,
+            digest,
+            config_schema,
         })
     }
 
@@ -280,6 +299,65 @@ fn optional_string_array(
             path,
             format!(
                 "field `{key}`: expected an array of strings, got {}",
+                value_kind(other)
+            ),
+        )),
+    }
+}
+
+/// 可选的 `digest` 字段（M5 方案 §6.3）：缺省 / `null` = 缺；给了就必须是 `sha256:` + 64 位小写 hex。
+fn optional_digest(
+    object: &cordis_loader::value::ConfigObject,
+    path: &str,
+) -> Result<Option<String>, CordisError> {
+    let Some(value) = object.get("digest") else {
+        return Ok(None);
+    };
+    match value {
+        ConfigValue::Null => Ok(None),
+        ConfigValue::Str(text) => {
+            if is_sha256_digest(text) {
+                Ok(Some(text.to_string()))
+            } else {
+                Err(manifest_error(
+                    path,
+                    format!(
+                        "field `digest`: expected `sha256:` followed by 64 lowercase hex characters, got `{text}`"
+                    ),
+                ))
+            }
+        }
+        other => Err(manifest_error(
+            path,
+            format!("field `digest`: expected string, got {}", value_kind(other)),
+        )),
+    }
+}
+
+/// `sha256:<64 小写 hex>` 的形状（与 M5 的载荷摘要同一口径，§5.3 / §6.3）。
+fn is_sha256_digest(text: &str) -> bool {
+    let Some(hex) = text.strip_prefix("sha256:") else {
+        return false;
+    };
+    hex.len() == 64
+        && hex
+            .chars()
+            .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
+}
+
+/// 可选的 `config_schema` 字段（M5 方案 §6.3）：缺省 / `null` = 缺；给了就必须是映射（任意映射，
+/// 原样保留，不在这里解释内容）。
+fn optional_config_schema(
+    object: &cordis_loader::value::ConfigObject,
+    path: &str,
+) -> Result<Option<ConfigValue>, CordisError> {
+    match object.get("config_schema") {
+        None | Some(ConfigValue::Null) => Ok(None),
+        Some(value @ ConfigValue::Object(_)) => Ok(Some(value.clone())),
+        Some(other) => Err(manifest_error(
+            path,
+            format!(
+                "field `config_schema`: expected a mapping, got {}",
                 value_kind(other)
             ),
         )),
@@ -683,5 +761,121 @@ api: ">=0.1.0 <0.2.0"
         assert_eq!(error.code, ErrorCode::WasmManifest);
         let error = Manifest::parse("- a\n- b\n", "/p/manifest.yaml").expect_err("不是映射要拒");
         assert_eq!(error.code, ErrorCode::WasmManifest);
+    }
+
+    /// M5 / §6.3：`digest` 与 `config_schema` 两个可选字段能解析出来，`config_schema` 原样保留
+    /// （嵌套映射、数组、标量都不动）；`manifest: 1` 不变。
+    #[test]
+    fn digest_and_config_schema_are_parsed_and_preserved() {
+        let hex = "0123456789abcdef".repeat(4);
+        let source = format!(
+            "{GOOD}digest: \"sha256:{hex}\"\nconfig_schema:\n  type: object\n  required: [message]\n  properties:\n    message:\n      type: string\n      default: hi\n"
+        );
+        let manifest =
+            Manifest::parse(&source, "/p/manifest.yaml").expect("两个可选字段要能解析出来");
+        assert_eq!(
+            manifest.digest.as_deref(),
+            Some(format!("sha256:{hex}").as_str())
+        );
+        let schema = manifest
+            .config_schema
+            .as_ref()
+            .expect("config_schema 要原样保留");
+        assert_eq!(schema.get("type"), Some(&ConfigValue::str("object")));
+        assert_eq!(
+            schema.get("required"),
+            Some(&ConfigValue::array(vec![ConfigValue::str("message")]))
+        );
+        let default = schema
+            .get("properties")
+            .and_then(|properties| properties.get("message"))
+            .and_then(|message| message.get("default"));
+        assert_eq!(default, Some(&ConfigValue::str("hi")));
+    }
+
+    /// 不带两个新字段的老清单照常解析（两个字段都是 `None`）；`null` 也当缺省。
+    #[test]
+    fn manifest_without_the_new_fields_still_parses() {
+        let manifest = Manifest::parse(GOOD, "/p/manifest.yaml").expect("老清单照常解析");
+        assert!(manifest.digest.is_none());
+        assert!(manifest.config_schema.is_none());
+
+        let with_nulls = format!("{GOOD}digest: null\nconfig_schema: null\n");
+        let manifest = Manifest::parse(&with_nulls, "/p/manifest.yaml").expect("null 当缺省");
+        assert!(manifest.digest.is_none());
+        assert!(manifest.config_schema.is_none());
+    }
+
+    /// `digest` 的形状：必须 `sha256:` + 64 位小写 hex，别的都归 `wasm.manifest` 且消息指出字段。
+    #[test]
+    fn digest_format_is_validated() {
+        let lowercase = "a".repeat(64);
+        let uppercase = "A".repeat(64);
+        let short = "a".repeat(63);
+        let long = "a".repeat(65);
+        let bad_word = "g".repeat(64);
+        let cases = [
+            format!("digest: \"sha256:{uppercase}\"\n"),
+            format!("digest: \"sha256:{short}\"\n"),
+            format!("digest: \"sha256:{long}\"\n"),
+            format!("digest: \"sha255:{lowercase}\"\n"),
+            format!("digest: \"{lowercase}\"\n"),
+            format!("digest: \"sha256:{bad_word}\"\n"),
+            "digest: 7\n".to_owned(),
+            "digest: [a]\n".to_owned(),
+        ];
+        for extra in cases {
+            let source = format!("{GOOD}{extra}");
+            let error = Manifest::parse(&source, "/p/manifest.yaml").expect_err("非法 digest 要拒");
+            assert_eq!(error.code, ErrorCode::WasmManifest);
+            assert!(
+                error.message.contains("digest"),
+                "消息要指出字段：{}",
+                error.message
+            );
+        }
+    }
+
+    /// `config_schema` 必须是映射（数组 / 标量拒，消息指出字段）；映射就算内容再怪也原样收。
+    #[test]
+    fn config_schema_must_be_a_mapping() {
+        for extra in [
+            "config_schema: [1, 2]\n",
+            "config_schema: text\n",
+            "config_schema: 3\n",
+        ] {
+            let source = format!("{GOOD}{extra}");
+            let error = Manifest::parse(&source, "/p/manifest.yaml")
+                .expect_err("非映射的 config_schema 要拒");
+            assert_eq!(error.code, ErrorCode::WasmManifest);
+            assert!(
+                error.message.contains("config_schema"),
+                "消息要指出字段：{}",
+                error.message
+            );
+        }
+        let weird = format!("{GOOD}config_schema:\n  x-nested:\n    a: [1, two, true]\n");
+        let manifest = Manifest::parse(&weird, "/p/manifest.yaml").expect("任意映射原样收");
+        let schema = manifest.config_schema.expect("有 config_schema");
+        let nested = schema
+            .get("x-nested")
+            .and_then(|value| value.get("a"))
+            .and_then(|value| value.index(2));
+        assert_eq!(nested, Some(&ConfigValue::Bool(true)));
+    }
+
+    /// `signature` 本期不加（D-M5-09）：出现时仍按未知字段拒收——这是预期的。
+    #[test]
+    fn signature_is_still_rejected_as_an_unknown_field() {
+        let source = format!("{GOOD}signature: sigstore-placeholder\n");
+        let error =
+            Manifest::parse(&source, "/p/manifest.yaml").expect_err("signature 仍是未知字段");
+        assert_eq!(error.code, ErrorCode::WasmManifest);
+        assert!(
+            error.message.contains("unknown field"),
+            "要按未知字段拒：{}",
+            error.message
+        );
+        assert!(error.message.contains("signature"));
     }
 }

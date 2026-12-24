@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 依赖边界门：bash scripts/check-deps.sh
 #
-# 覆盖设计里的依赖边界断言（**脚本实际 PASS 15 条**，逐条见下面 1–10 与每次运行的 PASS 行）：
+# 覆盖设计里的依赖边界断言（**脚本实际 PASS 18 条**，逐条见下面 1–13 与每次运行的 PASS 行）：
 # §5.2 / §9.1 的三条 tree（core / core-macros / loader）+ M3 的插件包与薄壳 tree 断言八条（logger-console /
 # timer 只到 core；group / include 薄壳只到 loader 各两条；hmr 只到 core / loader / timer / serde_json
 # 两条）+ §9.1 的代码面 grep 一条（std::fs / std::process / std::net）+ §9.1 的 notify 反向断言一条
@@ -21,8 +21,10 @@
 #      cordis-plugin-include 的正常依赖只到装载层 —— 正常依赖树无 tokio / 异步运行时 / HTTP / fs
 #      crate，直接依赖只有 cordis-loader（不越级依赖 core / runtime），且 cordis-loader 不得反向
 #      依赖这个包（插件包 → loader 是单向边，反向会成环）；
-#   6. §9.1 的代码面断言：std::fs / std::process / std::net 只命中 crates/cordis-runtime/
-#      （不变式 6：唯一直接碰文件系统 / 进程的库位置）。
+#   6. §9.1 的代码面断言：std::fs / std::process / std::net 只命中 crates/cordis-runtime/，
+#      外加 M5 §9.2 第 2 条的白名单 —— crates/cordis-plugin-store/ 只放行 std::fs（std::process /
+#      std::net 仍只在 crates/cordis-runtime/；本卡仍是一条 PASS，T2 再加 crates/rscordis/ 时改成
+#      三条断言）。
 #   7. §9.1 / §5.2 的 hmr 插件包 tree 断言（工作项 4，M3 的最后一条正向断言）：cordis-plugin-hmr 的正常
 #      依赖只到 cordis-core / cordis-loader / cordis-plugin-timer / serde_json 这个范围 —— 深度 1 的直接
 #      依赖确实且只有这四个，整棵正常依赖树里没有别的 cordis-* 成员（不含 runtime / 其它插件），无
@@ -46,6 +48,14 @@
 #      两棵树都真的拉到（tree_names 失败即红、树为空也判红）才看有没有它 —— 此刻树里没有 wasmtime
 #      所以是绿的，等 cordis-wasm 引入 wasmtime 后这条开始真的咬；与第 9 条配套：反向往「只在
 #      cordis-wasm」、正向往「core / loader 必无（含开发依赖）」。
+#
+#  11. M5 §9.2 第 1 条（store 版；T2 再补 rscordis）：cordis-core / cordis-loader / cordis-runtime /
+#      cordis-wasm / 5 个插件包的依赖树（含开发依赖 -e normal,dev）里**没有** cordis-plugin-store
+#      （新数据层只在最上层；T2 加 rscordis 时把 rscordis 也加进这条的禁止名单）。
+#  12. M5 §9.2 第 2 条之外的同口径 tree 断言：cordis-plugin-store 的正常依赖树无 tokio / 异步运行时 /
+#      HTTP / fs crate（与既有 check_tree 同一份 FORBIDDEN）。
+#  13. M5 §9.2 第 3 条：cordis-plugin-store 的依赖树（含开发依赖 -e normal,dev）里**没有** tokio /
+#      wasmtime / ureq / clap（数据层不背运行时、网络与命令面；也不许经开发依赖绕进来）。
 #
 # 第 6 条（代码面 grep）的匹配与已知盲区：
 #   - 匹配 std::fs / std::process / std::net 的任意出现，以及同一行内的花括号写法
@@ -301,6 +311,51 @@ check_wasmtime_absent_from_core_loader() {
   ok "cordis-core / cordis-loader 的依赖树（含开发依赖 -e normal,dev）里没有 wasmtime（§9.1 正向断言）"
 }
 
+# M5 §9.2 第 1 条（store 版）：下层与 5 个插件包的依赖树（含开发依赖）里没有 cordis-plugin-store。
+# 反向方向只向下：数据层在最上层，下层不得反向依赖它。
+check_lower_crates_do_not_depend_on_store() {
+  local crate names hits
+  local crates='cordis-core cordis-loader cordis-runtime cordis-wasm cordis-plugin-logger-console cordis-plugin-timer cordis-plugin-group cordis-plugin-include cordis-plugin-hmr'
+  for crate in $crates; do
+    if ! names=$(tree_names_with_dev "$crate"); then
+      ng "$crate：cargo tree 失败（cordis-plugin-store 反向断言不空转，判红）"
+      return
+    fi
+    if [ -z "$names" ]; then
+      ng "$crate：依赖树是空的（cordis-plugin-store 反向断言会空转，判红）"
+      return
+    fi
+    hits=$(printf '%s
+' "$names" | grep -x 'cordis-plugin-store' || true)
+    if [ -n "$hits" ]; then
+      ng "$crate 的依赖里出现 cordis-plugin-store（新数据层只在最上层，下层不得反向依赖它）"
+      return
+    fi
+  done
+  ok "cordis-core / cordis-loader / cordis-runtime / cordis-wasm / 5 个插件包的依赖树（含开发依赖 -e normal,dev）里没有 cordis-plugin-store（M5 §9.2 第 1 条）"
+}
+
+# M5 §9.2 第 3 条：数据层（cordis-plugin-store）的依赖树（含开发依赖）里没有 tokio / wasmtime / ureq / clap。
+check_store_dependency_surface() {
+  local names hits
+  if ! names=$(tree_names_with_dev cordis-plugin-store); then
+    ng "cordis-plugin-store：cargo tree 失败（依赖面断言不空转，判红）"
+    return
+  fi
+  if [ -z "$names" ]; then
+    ng "cordis-plugin-store：依赖树是空的（依赖面断言会空转，判红）"
+    return
+  fi
+  hits=$(printf '%s
+' "$names" | grep -Ex 'tokio|wasmtime|ureq|clap' | sort -u || true)
+  if [ -n "$hits" ]; then
+    ng "cordis-plugin-store 的依赖里出现禁止的 crate（数据层不背运行时 / 网络 / 命令面）：$(printf '%s' "$hits" | tr '
+' ' ')"
+    return
+  fi
+  ok "cordis-plugin-store：依赖树（含开发依赖 -e normal,dev）里没有 tokio / wasmtime / ureq / clap（M5 §9.2 第 3 条）"
+}
+
 check_tree cordis-core
 check_macros_tree
 check_tree cordis-loader
@@ -319,16 +374,23 @@ check_notify_reverse
 # 以及 cordis-core / cordis-loader 的正常依赖树里没有 wasmtime。此刻树里还没有 wasmtime，两条都应是绿的。
 check_wasmtime_reverse
 check_wasmtime_absent_from_core_loader
+# M5 §9.2 的 store 三条（第 1 条 store 版 + 同口径 tree 断言 + 第 3 条）：
+check_lower_crates_do_not_depend_on_store
+check_tree cordis-plugin-store
+check_store_dependency_surface
 
-# 代码面：std::fs / std::process / std::net 只允许出现在 crates/cordis-runtime/（不变式 6）。
+# 代码面：std::fs / std::process / std::net 只允许出现在 crates/cordis-runtime/（不变式 6），
+# 外加 M5 §9.2 第 2 条的白名单：crates/cordis-plugin-store/ 只放行 std::fs（process / net 仍只在 runtime）。
 PATTERN='std::(fs|process|net)|std::\{[^}]*\b(fs|process|net)\b'
 hits=$(grep -rnE "$PATTERN" crates/ || true)
 others=$(printf '%s\n' "$hits" | grep -v '^crates/cordis-runtime/' | grep -v '^$' || true)
-if [ -n "$others" ]; then
-  ng "std::fs / std::process / std::net 出现在 crates/cordis-runtime/ 之外："
-  printf '%s\n' "$others"
+store_forbidden=$(printf '%s\n' "$others" | grep '^crates/cordis-plugin-store/' | grep -E 'std::(process|net)|std::\{[^}]*\b(process|net)\b' || true)
+others=$(printf '%s\n' "$others" | grep -v '^crates/cordis-plugin-store/' || true)
+if [ -n "$others" ] || [ -n "$store_forbidden" ]; then
+  ng "std::fs / std::process / std::net 出现在白名单之外（runtime 全部；store 只放行 std::fs）："
+  printf '%s\n' "$others" "$store_forbidden" | grep -v '^$' || true
 else
-  ok "std::fs / std::process / std::net 只命中 crates/cordis-runtime/（不变式 6）"
+  ok "std::fs 只命中 crates/cordis-runtime/ 与 crates/cordis-plugin-store/；std::process / std::net 只在 crates/cordis-runtime/（不变式 6 + M5 §9.2 第 2 条）"
 fi
 
 echo

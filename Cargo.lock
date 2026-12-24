@@ -149,6 +149,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "cordis-plugin-store"
+version = "0.1.0"
+dependencies = [
+ "cordis-loader",
+ "semver",
+ "sha2",
+ "wasm-encoder",
+ "wasmparser",
+]
+
+[[package]]
 name = "cordis-plugin-timer"
 version = "0.1.0"
 dependencies = [

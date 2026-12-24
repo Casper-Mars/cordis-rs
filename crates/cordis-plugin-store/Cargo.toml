@@ -1,0 +1,23 @@
+[package]
+name = "cordis-plugin-store"
+description = "Cordis V4 插件分发数据层（M5）：宿主 home 布局、cordis.lock、托管 entry 树（plugins.yaml）、cordis.manifest 自定义段与载荷摘要、结构检查"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+# 依赖面按 M5 方案 §5.1 / §9.1：只到装载层（YAML 解析 / emit / entry 选项校验），
+# 不含 tokio / wasmtime / HTTP 客户端 / 子进程（门禁 scripts/check-deps.sh 断言）。
+cordis-loader = { path = "../cordis-loader" }
+# 本地摘要（sha256）。
+sha2 = "0.10"
+# `cordis.manifest` 自定义段：读用 wasmparser、写用 wasm-encoder（与 wasmtime 同代，pin 到次版本）。
+wasmparser = "0.264"
+wasm-encoder = "0.264"
+# 版本字符串的校验与升序排序（已在 workspace 的 Cargo.lock 里，由 cordis-wasm 引入）。
+semver = "1"
+
+[dev-dependencies]
+# 集成测试里读 YAML 值 / 造选项做比对：同一个 cordis-loader（不是新依赖，重复声明只为测试可用）。
+cordis-loader = { path = "../cordis-loader" }
