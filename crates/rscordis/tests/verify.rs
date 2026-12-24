@@ -278,8 +278,8 @@ fn packaged_file_with_wrong_digest_is_digest_mismatch_exit_4() {
     assert!(support::snapshot_store(&home).is_empty());
 }
 
-/// §7.3 的用法 / 来源码：`version_required`（2）、`source_unresolved`（2）；registry / vendor 来源本卡
-/// 不做（T7 / T9）→ `plugin.usage`（2），不静默成功。
+/// §7.3 的用法 / 来源码：`version_required`（2）、`source_unresolved`（2）；vendored 来源归 T9（本卡）
+/// → `plugin.usage`（2），不静默成功。registry 来源的用例在 `tests/registry_install.rs`（T7）。
 #[test]
 fn missing_versions_and_sources_use_the_section_7_3_codes() {
     let (_temp, home) = fresh_home("verify-sources");
@@ -312,26 +312,8 @@ fn missing_versions_and_sources_use_the_section_7_3_codes() {
         );
     }
 
-    // registry / vendor 来源路径本卡不做：给明确的 plugin.usage（退出 2），不假装装上。
-    let registry = support::run_cli(
-        &home,
-        &[
-            "plugin",
-            "add",
-            "helloworld@0.1.0",
-            "--registry",
-            "ghcr.io/casper-mars",
-            "--yes",
-        ],
-    );
-    assert_eq!(registry.code, 2, "stderr: {}", registry.stderr);
-    assert!(
-        registry.stderr.contains("plugin.usage"),
-        "{}",
-        registry.stderr
-    );
-    assert!(registry.stderr.contains("registry"), "{}", registry.stderr);
-    // `--vendor` 需要 <home>/vendor/<name>-<ver>.wasm；解析落到 vendor 来源，同样本卡不做。
+    // vendored 来源（T9）本卡不做：给明确的 plugin.usage（退出 2），不假装装上。
+    // `--vendor` 需要 <home>/vendor/<name>-<ver>.wasm；解析落到 vendor 来源。
     let vendor = support::run_cli(
         &home,
         &["plugin", "add", "helloworld@0.1.0", "--vendor", "--yes"],

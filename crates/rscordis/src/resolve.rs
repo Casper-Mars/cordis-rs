@@ -18,7 +18,7 @@
 //!
 //! **`--offline`**：解析结果带 `offline` 标记位；解析落到需要网络的那几行（4 / 5 / 6 / 7 / 8 的
 //! registry 结果）时**不尝试网络路径**，直接 `plugin.source_unreachable`（退出 5，提示已开启
-//! `--offline`，§5.7）。真网络是 T7 / T9。
+//! `--offline`，§5.7）。真拉包是 T7（registry，`wkg oci pull`）/ T9（vendored）。
 //!
 //! 本模块**不做**：索引抓取（T8）、包内容校验 / 安装事务（T4）、`vendor.lock` 与摘要校验（T9）。
 //! 索引解析只有一份实现，在 `cordis_plugin_store::index`（这里只消费 [`IndexLookup`]）。

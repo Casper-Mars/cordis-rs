@@ -166,7 +166,7 @@ Wasm Component 本身没有「安装」语义；安装由插件管理 CLI（`rsc
 
 ### 5.1 安装流程（现行：本地来源）
 
-`rscordis plugin add <spec>` 的现行口径（M5 / T4；registry / vendored 来源另归后续卡）：
+`rscordis plugin add <spec>` 的现行口径（M5 / T4；registry 来源见 5.8，vendored 来源归 T9）：
 
 1. **解析 `<spec>`**：本地路径 → `file:<path>` → `--vendor` → `--source <ref|path>` → OCI ref → `<name>@<ver>` + 索引 → `<name>@<ver>` + `--registry` / `host.yaml` 的默认 registry → `<name>` + 索引；解析不到给 `plugin.version_required` / `plugin.source_unresolved`（退出 2）。清单名字撞保留名（`group` / `include` / `timer` / `logger-console` / `hmr` 与任何 `cordis:` 前缀）→ `plugin.name_reserved`（退出 4）。
 2. **取锁 + 暂存**：取 `<home>/.lock` 排他锁（被占 → `plugin.state_conflict`，退出 7），清掉 `<home>/.tmp/add/` 并建新的暂存目录。
@@ -256,7 +256,7 @@ plugins:
 
 | 命令 | 现行口径（M5 / T4 本地来源） |
 | --- | --- |
-| `rscordis plugin add <spec> [--source <ref\|path>] [--registry <host>] [--vendor] [--yes] [--no-probe]` | 装 + 静态校验 + 落盘 + 探针 + 启用（5.1）；本地目录 / 单文件来源；`--yes` 跳过确认；`--no-probe` 跳过探针（输出 `probe: skipped`）；registry / vendored 来源归后续卡（本构建下落到那两种来源给 `plugin.usage`，退出 2） |
+| `rscordis plugin add <spec> [--source <ref\|path>] [--registry <host>] [--vendor] [--yes] [--no-probe]` | 装 + 静态校验 + 落盘 + 探针 + 启用（5.1）；本地目录 / 单文件来源；`--yes` 跳过确认；`--no-probe` 跳过探针（输出 `probe: skipped`）；registry 来源见 5.8；vendored 来源归 T9（本构建下落到 vendor 来源给 `plugin.usage`，退出 2） |
 | `rscordis plugin remove <name>[@<version>] [--force]` | `remove <name>`：删 `plugins/<name>/` 整目录 + 锁里的 `name` 条目 + `plugins.yaml` 对应行（三处 residue = 0）；`remove <name>@<version>`：版本不是 `active` 才允许，是 `active` 且没 `--force` → `plugin.state_conflict`（退出 7）；`--force` 时 `active` 退到 `previous`（或清空），entry 行不动。`--force` 只用于带版本的 remove（`remove <name> --force` → `plugin.usage`，退出 2） |
 | `rscordis plugin list` | 只读：锁 + `plugins.yaml` + `plugins/` 目录；不写文件、不持锁、不出网 |
 | `rscordis plugin enable <name>` | 插件已装；**先探针**（没有 `--no-probe`），通过 → 写 `active`（需要时；没有 `active` 取 `installed` 里最新）与行 `disabled: false`；失败 → 退出 6、`last_failure` 入锁、行保持停用 |
@@ -431,6 +431,46 @@ upgrade（目录 / 单个 `.wasm`）；解析落到 registry / vendored 来源�
 
 - 超时按退出码 5 归口：`pull` 超时算「来源不可达」（`plugin.source_unreachable`），`push` / 版本检查超时算「工具失败」（`plugin.tool_failed`），两处消息都写清超时秒数。
 - 摘要 / 清单 / api / 接口 / 能力的转译（`plugin.digest_mismatch`、`wasm.*` 那几行）在 5.6 与 M4 的加载前校验里，不在本节。
+
+### 5.8 注册来源（registry：`add <name>@<ver>` → ref → `wkg oci pull` → 校验落盘）
+
+`rscordis plugin add` 的来源解析顺序与 ref 拼法按 M5 技术方案 §7.1 的 1–10 行（实现只有 `resolve` 一份）：
+
+| 顺序 | 形态 | 判据 | 来源 kind |
+| --- | --- | --- | --- |
+| 4 | `--source <ref\|path>` | ref 形态（含 `/` 且含 `:`，或以 `@sha256:` 结尾）→ registry；其余按本地路径 | 按 ref / path |
+| 5 | OCI ref 形态（`<spec>` 本身） | 同上 | `registry` |
+| 6 | `<name>@<ver>` + 索引命中 | 用条目的 `source` 作 ref（`file:` 前缀按本地） | `registry` |
+| 7 | `<name>@<ver>` + `--registry <host>` / `host.yaml` 的 `registry.default` | 按 `ref_template` 拼 ref；`--registry` 覆盖 `host.yaml` | `registry` |
+| 8 | `<name>`（无版本）+ 索引 | 取最新稳定版本（跳过预发布），用条目的 `source` | `registry` |
+| 9 | `<name>`（无版本）但没索引 | — | `plugin.version_required`（退出 2） |
+| 10 | `<name>@<ver>` 但没索引也没 `--registry` / `--source` | — | `plugin.source_unresolved`（退出 2，三条来源入口各一行） |
+
+- **ref 拼法**：`host.yaml` 的 `registry.ref_template`（缺省 `{registry}/{name}:{version}`），三个占位符 `{registry}` / `{name}` / `{version}`；`--registry <host>` 覆盖 `registry.default`。`host.yaml` 的 `registry` 段解析不了 / 类型不对 → `plugin.usage`（退出 2）。
+- **索引**：`add` 只读本地已有的 `index-sources.yaml` + `<home>/cache/indexes/<id>.json`（数据面在 `cordis-plugin-store::index`，T2 收口；`rscordis` 不另开一份）。抓索引与 `plugin.index_invalid` / `plugin.index_unreachable` 的定码归 T8，本卡不新增码。坏缓存 / 坏 `index-sources.yaml` 会被当作空索引：依赖索引解析的 `add name@ver` 表现为 `plugin.source_unresolved`（退出 2），真实原因不展示——T8 接上 `plugin.index_invalid` / `index_unreachable` 后改报码；缺缓存不挡住安装。
+
+**拉包与校验（§8.1 步 3 / 4 / 5 的 registry 分支）**：
+
+1. `wkg oci pull <ref> -o <home>/.tmp/add/<name>.wasm`（T2 的 `Transport` / `WkgTransport` 适配器；只用参数数组、不经 shell）；拉之前跑一次 `wkg --version`，版本不在 `1.x` → `plugin.tool_version`（退出 5）。
+2. 拉完断言目录里**恰好一个** `.wasm`（0 或 ≥2 → `plugin.package_invalid`，退出 4）；拉下来的临时文件不留在 store 里。
+3. 读组件：找**恰好一个** `cordis.manifest` 段（缺 / 多 → `plugin.package_invalid`，退出 4）→ 抽出清单 → 载荷摘要 `sha256(剥掉清单段后的字节)` 与清单 `digest` 比（不等 → `plugin.digest_mismatch`，退出 4）→ M4 清单校验（`wasm.manifest`）→ `WasmResolver::load(<暂存目录>)` 静态校验（`wasm.*`，退出 4）。
+4. 之后的确认 / 提交 / 探针 / 启用与本地来源**同一份实现**（5.1 的 9 / 10 步）：确认提示里 `source:` 写 `<ref> (registry)`。
+
+**`wkg` 的失败转译（§7.3）**：
+
+| 来源 | 原始表现 | CLI 码 | 退出 | 用户看到的关键信息 |
+| --- | --- | --- | --- | --- |
+| `wkg` 不在（`CORDIS_WKG` 不合法 / `PATH` 上找不到） | spawn `NotFound` | `plugin.tool_missing` | 5 | 工具名 `wkg` + 需要的版本线（`1.x`）+ `CORDIS_WKG` 提示 + 离线入口 |
+| `wkg --version` 不在 `1.x` | 版本不符 | `plugin.tool_version` | 5 | 实际版本 + 期望线（`1.x`） |
+| `wkg oci pull` 非 0 | exit ≠ 0 | `plugin.source_unreachable` | 5 | ref + stderr 前 3 行 + 离线入口提示（完整 stderr 只在 `--verbose`） |
+| `wkg oci pull` 超时（120 s） | 超时被终止 | `plugin.source_unreachable` | 5 | ref + 超时秒数 + 离线入口提示 |
+| `wkg oci pull` 落了 0 / ≥2 个 `.wasm` | 文件断言失败 | `plugin.package_invalid` | 4 | 期望「恰好一个 `.wasm`」+ 找到的文件名 |
+
+**`--offline`（全局开关）**：registry 来源（`--registry` / `--source <ref>` / 索引命中 / OCI ref 形态）在解析阶段直接给 `plugin.source_unreachable`（退出 5），消息带「已开启 `--offline`」提示与离线入口，**不调 `wkg`**、不建 home。
+
+**私有 registry 与凭据**：`--registry <host>`、`--source <ref>` 或 `host.yaml` 的默认 registry 都可以指向私有 registry；凭据由 `wkg` 自己读它的配置（`wkg config` / docker config），**`rscordis` 不读、不存、不打印**任何凭据。锁里记 `source.kind: registry` + `source.ref: <ref>`（原样，`--registry` 走 `ref_template` 拼出来的 ref 也原样记），供验收 15 / `doctor` / `list` 用。
+
+**不在本节**：vendored 来源与 `vendor.lock` 归 T9；真实 `wkg` / GHCR 端到端归 T10；索引抓取归 T8。
 
 ## 6. 设计边界与未决问题
 

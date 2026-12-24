@@ -1,18 +1,19 @@
-//! `rscordis plugin add <spec>`（M5 方案 §8.1 的十二步；本卡只做**本地来源**：目录 / 单文件）。
+//! `rscordis plugin add <spec>`（M5 方案 §8.1 的十二步；来源支持**本地目录 / 单文件**（T4）与
+//! **registry**（T7）。vendored 来源归 T9）。
 //!
 //! ## 十二步的落点
 //!
 //! | 步 | 做什么 | 在这里 |
 //! | --- | --- | --- |
-//! | 1 | 解析 `<spec>`（§7.1 的 1–10 行，T2 的实现）+ 保留名校验（§5.4 / D-M5-22） | `resolve_local` + `check_reserved_name` |
+//! | 1 | 解析 `<spec>`（§7.1 的 1–10 行，T2 的实现）+ 保留名校验（§5.4 / D-M5-22） | `resolve_plugin_source` + `check_reserved_name` |
 //! | 2 | 取 `<home>/.lock` 排他锁、清掉 `<home>/.tmp/add`、建暂存目录 | `acquire_lock` + `TmpOp::fresh` |
-//! | 3–4 | 取包：本地目录读 `manifest.yaml` + `entry` 组件；单文件读 `.wasm` 并抽 `cordis.manifest` 段 | `read_local_package` |
+//! | 3–4 | 取包：本地目录读 `manifest.yaml` + `entry` 组件；单文件读 `.wasm` 并抽 `cordis.manifest` 段；registry 走 `wkg oci pull <ref> -o <暂存目录>/<name>.wasm`（T2 的 `Transport` / `WkgTransport`，§7.4）再按单文件读包 | `read_local_package` + `pull_registry` |
 //! | 5 | 载荷摘要：剥掉清单段后 sha256 与清单 `digest` 比（目录可缺，缺则算并记） | `compute_digest` |
 //! | 6 | 尺寸与字段校验（`Package` + M4 的 `Manifest::parse`） | `read_local_package` |
 //! | 7 | **静态校验**：`WasmResolver::load(<暂存目录>)`（编译 + api / 事件表 / 接口 / 能力） | `static_check` |
 //! | 8 | 幂等：同 `name@version` 已装且摘要相同 → 退出 0（不落盘、不改锁）；摘要不同 → `plugin.digest_conflict` | `idempotency` |
 //! | 9 | **确认**：静态校验之后、落盘之前，stderr 打印 §7.2 那段并读一行 stdin | `confirm` |
-//! | 10 | **提交**：暂存目录 rename 到 `plugins/<name>/<version>/`；写 `cordis.lock` 的 `installed`（提交点 1） | `run` 里 |
+//! | 10 | **提交**：暂存目录 rename 到 `plugins/<name>/<version>/`；写 `cordis.lock` 的 `installed`（提交点 1） | `lifecycle::commit_version` |
 //! | 11 | **探针**（§5.6）：从**落盘后的目录**起一次最小宿主 | `crate::probe::probe` |
 //! | 12 | 成功 → `active` + 写 `plugins.yaml` 行 `disabled: false`；失败 → `last_failure` 入锁、退出 6 | `run` 里 |
 //!
@@ -24,8 +25,10 @@
 //! - **store 里存原始组件**（单文件来源保留 `cordis.manifest` 段）+ 抽出来的 `manifest.yaml`；
 //! - **探针用的是落盘后的目录**（不是暂存目录）：与宿主将来要读的是同一份字节；
 //! - `--no-probe` 跳过探针（仍做静态校验），输出标 `probe: skipped`，探针位写 `skipped`（§5.6）；
-//! - 本卡**不做** registry / vendored 来源（T7 / T9）：解析落到那两种来源时给 `plugin.usage` 的
-//!   「本构建只支持本地来源」提示（不静默成功）。
+//! - **registry 来源**（T7，§8.1 步 3 / 4 / 5）：解析到 ref 后调 `wkg oci pull`，工具失败按 §7.3 转译；
+//!   `--offline` 下解析层直接给 `plugin.source_unreachable`（不调 `wkg`）；锁里记 `source.kind: registry`
+//!   + `source.ref`（原样，§6.1）；凭据由 `wkg` 自己读，本仓库不读、不存、不打印；
+//! - 本卡**不做** vendored 来源（T9）：解析落到 `vendor` 时给 `plugin.usage` 的提示（不静默成功）。
 
 use std::fs;
 use std::io::{BufRead, IsTerminal, Write};
@@ -34,7 +37,7 @@ use std::rc::Rc;
 
 use cordis_loader::fs::FileStore;
 use cordis_plugin_store::package::{Package, MAX_COMPONENT_BYTES, MAX_MANIFEST_BYTES};
-use cordis_plugin_store::{sha256_digest, Entries, Home, Lock, Source};
+use cordis_plugin_store::{sha256_digest, Entries, Home, Lock, Source, SourceKind};
 use cordis_runtime::StdFileStore;
 use cordis_wasm::{Manifest, MANIFEST_FILE};
 use serde_json::{json, Value};
@@ -45,11 +48,14 @@ use crate::error::{self, CliError};
 use crate::host::build_wasm_stack;
 use crate::lifecycle::{
     acquire_lock, activate_version, check_reserved_name, commit_version, entry_config,
-    package_invalid, read_state, record_last_failure, resolve_local_source, source_json,
+    package_invalid, read_state, record_last_failure, resolve_plugin_source, source_json,
     source_label, FailureClear, Printer, TmpOp,
 };
 use crate::probe::{probe, ProbeOutcome, SilentSink, PROBE_TIMEOUT};
 use crate::resolve::HostSettings;
+use crate::tools::{
+    translate_pull_error, translate_tool_error, ToolLocator, ToolOperation, Transport, WkgTransport,
+};
 
 /// `add` 的正确用法一行（`plugin.usage` 的消息里带它）。
 pub const ADD_USAGE: &str =
@@ -61,8 +67,9 @@ pub fn run(global: &GlobalFlags, args: &AddArgs) -> Result<u8, CliError> {
     let home = Home::discover(global.home.as_deref())?;
     let settings = HostSettings::load(&home)?;
 
-    // 第 1 步：解析 <spec>（§7.1 的 1–10 行）。本地路径走第 1 / 2 / 4 行；registry / vendor 不在本卡。
-    let resolved = resolve_local_source(
+    // 第 1 步：解析 <spec>（§7.1 的 1–10 行）。本地路径走第 1 / 2 / 4 行；registry 走索引 /
+    // --registry / --source / host.yaml 默认 registry（T7）；vendor 来源归 T9。
+    let resolved = resolve_plugin_source(
         global,
         &home,
         &settings,
@@ -71,15 +78,13 @@ pub fn run(global: &GlobalFlags, args: &AddArgs) -> Result<u8, CliError> {
         args.vendor,
         args.registry.as_deref(),
         ADD_USAGE,
+        true,
     )?;
-    let source_path = resolved
-        .path
-        .clone()
-        .ok_or_else(|| error::internal("local source resolved without a path"))?;
     let source = resolved.to_store_source().ok_or_else(|| {
         error::internal(format!(
-            "cannot build a store source for {}",
-            source_path.display()
+            "cannot build a store source for {} (rule {})",
+            resolved.kind.as_str(),
+            resolved.rule.row()
         ))
     })?;
 
@@ -88,7 +93,44 @@ pub fn run(global: &GlobalFlags, args: &AddArgs) -> Result<u8, CliError> {
     let mut tmp = TmpOp::fresh(&home, "add")?;
 
     // 第 3–6 步：取包 / 读包 / 摘要 / 尺寸与字段校验（全部只写 .tmp/add）。
-    let package = read_local_package(&source_path, tmp.path(), &source_label(&source))?;
+    // registry：wkg oci pull 到暂存目录（工具失败按 §7.3 转译）再按单文件读包。
+    let package = match resolved.kind {
+        SourceKind::Registry => {
+            let reference = resolved
+                .reference
+                .clone()
+                .ok_or_else(|| error::internal("registry source resolved without a ref"))?;
+            let pulled = pull_registry(&reference, tmp.path())?;
+            let package = read_single_file_package(&pulled, tmp.path(), &source_label(&source))?;
+            // 拉下来的 `<name>.wasm` 不留在 store 里（store 只放 manifest.yaml + 清单 entry 指的组件）。
+            // `pull` 的落名是 `<staging>/<artifact_name(ref)>.wasm`（ref 末段去 tag / digest 后经字符过滤）；
+            // 暂存组件的落名是 `<staging>/<normalize_entry(entry)>`（去掉 `./` 这类 CurDir 段后的相对路径）。
+            // 两条路径**恰好相等**只会出现在：ref 末段名与清单 `entry` 命中同一份，即
+            // `artifact_name(ref)` + `.wasm` == `entry` 归一后的相对路径——例如
+            // `registry.internal/team/hello:0.1.0` → `hello` 落成 `hello.wasm`，清单 `entry: hello.wasm`
+            // （或 `./hello.wasm`）。这时 `read_single_file_package` 的 `stage_package` 已用同一份组件
+            // 字节覆盖写回原路径，不删；其余情况（ref 末段与 entry 不同名、entry 带子目录等）`pull` 那份
+            // 是多余文件，必须删掉——`commit_version` 会把整个暂存目录 rename 进 store。
+            let staged_component = tmp.path().join(normalize_entry(&package.manifest.entry));
+            if pulled != staged_component {
+                fs::remove_file(&pulled).map_err(|error| {
+                    error::internal(format!(
+                        "cannot remove the pulled artifact {} from the staging directory {}: {error}",
+                        pulled.display(),
+                        tmp.path().display()
+                    ))
+                })?;
+            }
+            package
+        }
+        _ => {
+            let source_path = resolved
+                .path
+                .clone()
+                .ok_or_else(|| error::internal("local source resolved without a path"))?;
+            read_local_package(&source_path, tmp.path(), &source_label(&source))?
+        }
+    };
     // 第 1 步的后半：保留名校验（名字来自清单，读完清单才能判）。
     check_reserved_name(&package.manifest.name)?;
 
@@ -208,14 +250,15 @@ pub fn run(global: &GlobalFlags, args: &AddArgs) -> Result<u8, CliError> {
     }
 }
 
-/// 读进来的本地包（暂存目录里已经是 `manifest.yaml` + 组件两件）；`add` 与 `upgrade` 共用这一份
-/// 读包结果（upgrade 复用 1–10 步，不另读一份包）。
+/// 读进来的包（本地目录 / 单文件 / registry 拉回的组件；暂存目录里已经是 `manifest.yaml` + 组件两件）；
+/// `add` 与 `upgrade` 共用这一份读包结果（upgrade 复用 1–10 步，不另读一份包）。
 pub(crate) struct LocalPackage {
     pub(crate) manifest: Manifest,
     pub(crate) manifest_sha256: String,
     pub(crate) version: String,
     pub(crate) digest: String,
-    /// 确认提示里的 `source:` 一行（`<path> (local)`）。
+    /// 确认提示里的 `source:` 一行：本地来源是 `<path> (local)`，registry 来源是 `<ref> (registry)`
+    /// （都取自 `source_label(&source)`）。
     pub(crate) source_text: String,
 }
 
@@ -234,8 +277,12 @@ impl LocalPackage {
 ///
 /// - **目录**：读 `manifest.yaml` + 清单 `entry:` 指的组件（`Package::open`：不要求带段）；清单可缺
 ///   `digest`，缺则算并记；
-/// - **单文件**：读 `.wasm` 字节，`Package::read` 找**恰好一个** `cordis.manifest` 段（没有 / 多个 →
+/// - **单文件**（本地 `.wasm` 与 **registry 拉回来的组件**都走这一支，正文在 `read_single_file_package`）：
+///   读 `.wasm` 字节，`Package::read` 找**恰好一个** `cordis.manifest` 段（没有 / 多个 →
 ///   `plugin.package_invalid`）；清单**必须**声明 `digest`（打包形态的收包校验，§5.3）。
+///
+/// registry 来源由 `add` 先把 `wkg oci pull` 拉回的文件路径交进来（暂存目录里的单文件），与本地的单文件
+/// 来源走同一套收包校验，不另写一份读包实现。
 pub(crate) fn read_local_package(
     path: &Path,
     staging: &Path,
@@ -280,6 +327,19 @@ pub(crate) fn read_local_package(
             source_text.to_owned(),
         );
     }
+    read_single_file_package(path, staging, source_text)
+}
+
+/// 单文件 / registry 拉回来的组件：读 `.wasm` 字节，找**恰好一个** `cordis.manifest` 段、抽出清单、
+/// 校验载荷摘要（§8.1 步 4 / 5），再把 `manifest.yaml` + 原始组件写进暂存目录。
+///
+/// - 没有 / 多个 `cordis.manifest` 段 → `plugin.package_invalid`（退出 4）；
+/// - 清单必须声明 `digest`（打包形态的收包校验，§5.3）；摘要不符 → `plugin.digest_mismatch`（退出 4）。
+fn read_single_file_package(
+    path: &Path,
+    staging: &Path,
+    source_text: &str,
+) -> Result<LocalPackage, CliError> {
     let label = path.display().to_string();
     let component = fs::read(path).map_err(|error| {
         CliError::new(
@@ -306,6 +366,25 @@ pub(crate) fn read_local_package(
         digest,
         source_text.to_owned(),
     )
+}
+
+/// 第 3 步（registry 分支）：`wkg oci pull <ref> -o <暂存目录>/<name>.wasm`（§7.4 / §8.1 步 3）。
+///
+/// - 工具查找走 `CORDIS_WKG`（绝对路径）否则 `PATH`（[`ToolLocator`]）：找不到 → `plugin.tool_missing`（退出 5）；
+/// - 拉之前跑一次 `wkg --version`：不在支持的版本线 → `plugin.tool_version`（退出 5）；
+/// - `oci pull` 非 0 / 超时 → `plugin.source_unreachable`（退出 5，ref + stderr 前 3 行 + 离线入口提示）；
+/// - 拉完 `.wasm` 不是恰好一个 → `plugin.package_invalid`（退出 4）；
+/// - **凭据**由 `wkg` 自己读它的配置，这里不读、不存、不打印。
+fn pull_registry(reference: &str, staging: &Path) -> Result<PathBuf, CliError> {
+    let locator = ToolLocator::from_env();
+    let transport = WkgTransport::discover(&locator)
+        .map_err(|error| translate_tool_error(ToolOperation::Pull, Some(reference), &error))?;
+    transport
+        .version()
+        .map_err(|error| translate_tool_error(ToolOperation::VersionCheck, None, &error))?;
+    transport
+        .pull(reference, staging)
+        .map_err(|error| translate_pull_error(reference, &error))
 }
 
 /// 写暂存目录（`manifest.yaml` + 组件）并回填摘要。

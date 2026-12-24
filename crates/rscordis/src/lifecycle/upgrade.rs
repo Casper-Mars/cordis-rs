@@ -5,7 +5,7 @@
 //! | 步 | 做什么 | 在这里 |
 //! | --- | --- | --- |
 //! | 1 | 目标插件没装 → `plugin.not_installed`（退出 3）、不改任何东西 | `install` 开头 + 读包之后 |
-//! | 1–10 | 按 §8.1 的 1–10 步装目标版本（**复用 `add` 的读包 / 静态校验 / 确认，提交点 1 用 `lifecycle::commit_version`（与 `add` 同一份）**；旧版本目录一律不动） | `resolve_local_source` + `add::*` + `commit_version` |
+//! | 1–10 | 按 §8.1 的 1–10 步装目标版本（**复用 `add` 的读包 / 静态校验 / 确认，提交点 1 用 `lifecycle::commit_version`（与 `add` 同一份）**；旧版本目录一律不动） | `resolve_plugin_source` + `add::*` + `commit_version` |
 //! | 2 | 旧 `active` 记在内存里（**不先写** `previous`：失败时它要「不动」） | `old_active` |
 //! | 11 | 探针新版本（落盘后的目录；复用 `crate::probe`） | `probe` |
 //! | 12 | 成功 → `active = 新版本`、`previous = 旧 active`、`last_failure` 清掉、entry 行写回 `disabled: false`；退出 0 | `activate_version(…, FailureClear::All)` |
@@ -50,7 +50,7 @@ use crate::lifecycle::add::{confirm, read_local_package, static_check, LocalPack
 use crate::lifecycle::{
     acquire_lock, activate_version, check_reserved_name, commit_version, ensure_installed,
     entry_config, parse_name_version, read_lock, read_state, record_last_failure,
-    resolve_local_source, source_json, source_label, FailureClear, Printer, TmpOp,
+    resolve_plugin_source, source_json, source_label, FailureClear, Printer, TmpOp,
 };
 use crate::probe::{probe, ProbeOutcome, PROBE_TIMEOUT};
 use crate::resolve::HostSettings;
@@ -160,8 +160,9 @@ fn install(
         ensure_installed(home, &lock, name)?;
     }
 
-    // 第 1 步：解析本地来源（§7.1 的 1–10 行，与 add 共用同一份）。
-    let resolved = resolve_local_source(
+    // 第 1 步：解析来源（§7.1 的 1–10 行，与 add 共用同一份；upgrade 目前只收本地来源，
+    // registry 来源仍给 plugin.usage，vendored 归 T9）。
+    let resolved = resolve_plugin_source(
         global,
         home,
         &settings,
@@ -170,6 +171,7 @@ fn install(
         args.vendor,
         args.registry.as_deref(),
         upgrade_usage(),
+        false,
     )?;
     let source_path = resolved
         .path
