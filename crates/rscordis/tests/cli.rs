@@ -1,5 +1,7 @@
-//! CLI 骨架的黑盒用例（起真二进制）：`--help` / `--version` 退出 0、§7.1 每条命令给
-//! `plugin.usage`（退出 2）、全局开关任意位置都认、`--json` 外壳（schema 1）。
+//! CLI 骨架的黑盒用例（起真二进制）：`--help` / `--version` 退出 0、用法错给 `plugin.usage`（退出 2）、
+//! 全局开关任意位置都认、`--json` 外壳（schema 1）。§7.1 的命令面在 T10 合入后全部接了实现
+//! （各命令自己的用例在 tests/{local_install,upgrade,doctor,index_search,pack_publish}.rs），
+//! 这里只验命令表、用法错与外壳。
 
 mod support;
 
@@ -24,42 +26,6 @@ fn run(args: &[&str]) -> Run {
         code: output.status.code().unwrap_or(-1),
         stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
         stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-    }
-}
-
-/// §7.1 每一行对应的 argv（按 `COMMAND_TABLE` 的对账顺序走一遍）。
-fn argv_for(id: CommandId) -> Vec<&'static str> {
-    match id {
-        // Host 那一行被 `every_plugin_command_in_the_table_answers_plugin_usage_exit_2` 跳过
-        // （无子命令是起宿主，不是用法错）；这里留着是为了让匹配保持穷尽。
-        CommandId::Host => vec![],
-        CommandId::PluginAdd => vec!["plugin", "add", "helloworld"],
-        CommandId::PluginRemove => vec!["plugin", "remove", "helloworld"],
-        CommandId::PluginUpgrade => vec!["plugin", "upgrade", "helloworld"],
-        CommandId::PluginList => vec!["plugin", "list"],
-        CommandId::PluginEnable => vec!["plugin", "enable", "helloworld"],
-        CommandId::PluginDisable => vec!["plugin", "disable", "helloworld"],
-        CommandId::PluginDoctor => vec!["plugin", "doctor"],
-        CommandId::PluginSearch => vec!["plugin", "search", "hello"],
-        CommandId::PluginInfo => vec!["plugin", "info", "helloworld"],
-        CommandId::IndexAdd => vec![
-            "plugin",
-            "index",
-            "add",
-            "https://example.com/cordis/index.json",
-            "--name",
-            "casper-mars",
-        ],
-        CommandId::IndexRemove => vec!["plugin", "index", "remove", "casper-mars"],
-        CommandId::IndexList => vec!["plugin", "index", "list"],
-        CommandId::Pack => vec!["plugin", "pack", "plugin-dir", "-o", "out.wasm"],
-        CommandId::Publish => vec![
-            "plugin",
-            "publish",
-            "plugin-dir",
-            "--ref",
-            "ghcr.io/casper-mars/helloworld:0.1.0",
-        ],
     }
 }
 
@@ -121,8 +87,8 @@ fn version_exits_zero_and_is_global() {
     );
 }
 
-// T2 ②：命令分发表——§7.1 的每一行都在表里；还没接实现的子命令给 plugin.usage（退出 2），
-// 不静默成功、不 panic。Host 那一行（T3 起接上宿主接线）不在本条里，见 tests/host.rs。
+// T2 ②：命令分发表——§7.1 的每一行都在表里（十五行；每条命令的实现在自己的用例文件里，见文件头）。
+// 未实现的子命令曾经给 plugin.usage（退出 2）；T10 合入后没有未实现的分支了（`commands::not_yet` 已删）。
 
 #[test]
 fn command_table_covers_the_seven_required_commands() {
@@ -153,68 +119,6 @@ fn command_table_covers_the_seven_required_commands() {
     seen.sort_unstable();
     seen.dedup();
     assert_eq!(seen.len(), COMMAND_TABLE.len(), "命令名不能重复");
-}
-
-#[test]
-fn every_plugin_command_in_the_table_answers_plugin_usage_exit_2() {
-    for entry in COMMAND_TABLE {
-        // Host（T3）：无子命令**起宿主**（§5.5 的十步），不是用法错 —— 宿主自己的用例在
-        // tests/host.rs / tests/host_contract.rs / tests/host_signals.rs。
-        if entry.id == CommandId::Host {
-            continue;
-        }
-        // T4：本地生命周期（add / remove / list / enable / disable）已接实现 —— 自己的用例在
-        // tests/local_install.rs / tests/verify.rs；T5：upgrade / --rollback 已接实现 —— 自己的用例在
-        // tests/upgrade.rs；T8：search / info / index add|remove|list 已接实现 —— 自己的用例在
-        // tests/index_search.rs；T10：pack / publish 已接实现 —— 自己的用例在 tests/pack_publish.rs
-        // （这里只验还没接实现的那一条 —— `doctor`（T6）—— 给 plugin.usage）。
-        if matches!(
-            entry.id,
-            CommandId::PluginAdd
-                | CommandId::PluginRemove
-                | CommandId::PluginUpgrade
-                | CommandId::PluginList
-                | CommandId::PluginEnable
-                | CommandId::PluginDisable
-                | CommandId::PluginSearch
-                | CommandId::PluginInfo
-                | CommandId::IndexAdd
-                | CommandId::IndexRemove
-                | CommandId::IndexList
-                | CommandId::Pack
-                | CommandId::Publish
-        ) {
-            continue;
-        }
-        let argv = argv_for(entry.id);
-        let result = run(&argv);
-        assert_eq!(
-            result.code, 2,
-            "{:?}（{}）应退 2，实际 {}；stdout: {}，stderr: {}",
-            argv, entry.name, result.code, result.stdout, result.stderr
-        );
-        assert!(
-            result.stderr.contains("plugin.usage"),
-            "{:?} 缺 plugin.usage：{}",
-            argv,
-            result.stderr
-        );
-        assert!(
-            result.stderr.contains(entry.usage),
-            "{:?} 的消息缺正确用法一行 {}：{}",
-            argv,
-            entry.usage,
-            result.stderr
-        );
-        assert!(
-            result.stderr.contains(entry.name),
-            "{:?} 的消息缺命令名 {}：{}",
-            argv,
-            entry.name,
-            result.stderr
-        );
-        assert!(result.stdout.is_empty(), "{:?} 人读模式不该写 stdout", argv);
-    }
 }
 
 #[test]
@@ -252,7 +156,8 @@ fn global_switches_work_before_and_after_the_subcommand() {
     let temp = support::TempDir::new("cli-global");
     let home = temp.path().to_str().expect("utf8 temp path").to_owned();
 
-    // 用还没接实现的 `plugin doctor` 验开关位置（T4 起 `plugin list` 已实现，空 home 退出 0）。
+    // 用「缺必填位置参数」的 `plugin add` 验开关位置（§7.1 命令面全部接了实现之后，用法错是唯一还能稳定
+    // 拿到 `plugin.usage` 退出 2 的路径）：全局开关写在子命令之前 / 之后都认。
     for argv in [
         vec![
             "--home",
@@ -261,11 +166,11 @@ fn global_switches_work_before_and_after_the_subcommand() {
             "--offline",
             "--verbose",
             "plugin",
-            "doctor",
+            "add",
         ],
         vec![
             "plugin",
-            "doctor",
+            "add",
             "--home",
             &home,
             "--json",
@@ -284,7 +189,7 @@ fn global_switches_work_before_and_after_the_subcommand() {
         let value: serde_json::Value =
             serde_json::from_str(&result.stdout).expect("stdout is a json envelope");
         assert_eq!(value["schema"], SCHEMA_VERSION);
-        assert_eq!(value["command"], "doctor");
+        assert_eq!(value["command"], "add");
         assert_eq!(value["ok"], false);
         assert_eq!(value["errors"][0]["code"], "plugin.usage");
         assert!(value["data"].is_object());
@@ -294,21 +199,19 @@ fn global_switches_work_before_and_after_the_subcommand() {
 
 #[test]
 fn json_error_envelope_carries_schema_command_and_code() {
-    let result = run(&["--json", "plugin", "doctor", "--fast"]);
+    // 缺必填位置参数（`plugin add`）：外壳的 `command` 按认出来的命令给（`add`），消息带该命令自己的 usage 行。
+    let result = run(&["--json", "plugin", "add"]);
     assert_eq!(result.code, 2);
     assert!(result.stderr.is_empty(), "stderr: {}", result.stderr);
     let value: serde_json::Value = serde_json::from_str(&result.stdout).expect("json envelope");
     assert_eq!(value["schema"], SCHEMA_VERSION);
-    assert_eq!(value["command"], "doctor");
+    assert_eq!(value["command"], "add");
     assert_eq!(value["ok"], false);
     assert_eq!(value["errors"][0]["code"], "plugin.usage");
     let message = value["errors"][0]["message"]
         .as_str()
         .expect("message string");
-    assert!(
-        message.contains("usage: rscordis plugin doctor"),
-        "{message}"
-    );
+    assert!(message.contains("usage: rscordis plugin add"), "{message}");
 
     // 解析阶段就失败（未知子命令）也走同一张外壳，`command` 是 unknown。
     let unknown = run(&["--json", "frobnicate"]);
@@ -319,29 +222,11 @@ fn json_error_envelope_carries_schema_command_and_code() {
     assert_eq!(value["errors"][0]["code"], "plugin.usage");
 }
 
-// 未实现的子命令在 T2 是「明确的 plugin.usage + 提示」，不是 panic 也不是静默成功。
-
-#[test]
-fn unimplemented_command_is_a_clear_usage_error_not_a_panic() {
-    // T4 起 add 已实现、T5 起 upgrade 已实现；还没接实现的是 doctor（T6），拿它验
-    // 「明确的 plugin.usage + 提示」。
-    let result = run(&["plugin", "doctor"]);
-    assert_eq!(result.code, 2);
-    assert!(result.stderr.contains("plugin.usage"), "{}", result.stderr);
-    assert!(
-        result.stderr.contains("not available yet"),
-        "{}",
-        result.stderr
-    );
-    assert!(
-        result
-            .stderr
-            .contains("usage: rscordis plugin doctor [--fast]"),
-        "{}",
-        result.stderr
-    );
-    assert!(!result.stderr.contains("panicked"), "{}", result.stderr);
-}
+// 「未实现的子命令给明确的 plugin.usage 而不是 panic」那条用例是本卡接上 `doctor` 之后撤的：§7.1 的
+// 命令面在 T10 合入时只剩 doctor 未实现，本卡把它接上后没有「未实现」的分支可验（`commands::not_yet` 随
+// 本卡删掉）。用法错与未知子命令的 plugin.usage 仍在
+// `unknown_subcommands_and_missing_args_are_plugin_usage_exit_2` 与
+// `parse_failures_pick_the_recognised_command_usage_line` 里。
 
 #[test]
 fn command_table_covers_every_command_id_exactly_once() {

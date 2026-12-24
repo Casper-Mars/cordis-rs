@@ -296,6 +296,37 @@ impl CliRun {
     }
 }
 
+/// 与当前 `wkg` 版本线匹配的一个假版本号（`1.x` → `1.0.0`、`0.16.x` → `0.16.0`）：doctor 的 D14 用例
+/// 靠它落「工具在且版本在线」，不依赖容器里装的真 `wkg`（换版本线时用例跟着常量走，不写死）。
+pub fn supported_wkg_version() -> String {
+    let line = rscordis::tools::wkg::SUPPORTED_VERSION_LINE;
+    let mut parts: Vec<String> = line
+        .split('.')
+        .map(|part| {
+            if part == "x" {
+                "0".to_owned()
+            } else {
+                part.to_owned()
+            }
+        })
+        .collect();
+    while parts.len() < 3 {
+        parts.push("0".to_owned());
+    }
+    parts.join(".")
+}
+
+/// `CORDIS_WKG` + `FAKE_WKG_VERSION`：让 doctor 的 D14 稳定落在「工具在、版本在支持的线上」。
+pub fn supported_wkg_envs() -> Vec<(String, String)> {
+    vec![
+        (
+            "CORDIS_WKG".to_owned(),
+            fake_wkg("ok").display().to_string(),
+        ),
+        ("FAKE_WKG_VERSION".to_owned(), supported_wkg_version()),
+    ]
+}
+
 /// 以 `--home <home>` 跑一次 `rscordis`（stdin = null，非 TTY；不读环境变量里的 home）。
 ///
 /// 子进程里先去掉继承来的 `CORDIS_WKG`（测试不依赖跑测试的 shell 环境），需要时用

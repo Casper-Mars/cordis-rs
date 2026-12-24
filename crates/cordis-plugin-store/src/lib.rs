@@ -13,6 +13,8 @@
 //!   载荷摘要（`sha256(去掉该段后其余字节)`；目录形态 = `sha256(组件)`；缺段 / 多段 / 超大 /
 //!   非 UTF-8 → `plugin.package_invalid`）；
 //! - [`Finding`] / [`Severity`] / [`check_structure`]：结构检查（只读，只给 finding 不接 CLI）；
+//!   D2 的判据（版本目录 / 清单 / `entry` 组件在不在）另有唯一实现 [`locate_version`] +
+//!   [`VersionFiles::component`]：`doctor` 的 D2 与宿主解析期的 `StoreResolver` 同源调用；
 //! - [`Index`] / [`IndexPlugin`] / [`IndexVersion`] / [`parse_index`] / [`parse_index_sources`] /
 //!   [`load_cached_index`] / [`render_index_sources`] / [`write_index_sources`] / [`write_cached_index`] /
 //!   [`cached_index_age_seconds`]：索引数据面（§6.4 的 `index.json` v1 容错解析、`index-sources.yaml`
@@ -49,7 +51,8 @@ pub mod storage;
 pub mod vendor;
 
 pub use check::{
-    check_structure, Finding, Severity, COMPONENT_INVALID_PREFIX, DIGEST_MISMATCH_PREFIX,
+    check_structure, locate_version, Finding, Severity, VersionComponent, VersionDefect,
+    VersionFiles, COMPONENT_INVALID_PREFIX, DIGEST_MISMATCH_PREFIX,
 };
 pub use entries::{row_key, Entries, MANAGED_ENTRIES_FILE};
 pub use error::StoreError;

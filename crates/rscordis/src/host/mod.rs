@@ -365,6 +365,18 @@ pub(crate) struct WasmStack {
     pub(crate) registry: WasmRegistry,
 }
 
+/// 宿主与 `doctor` 共用的 `WasmConfig`（D-M5-17）：空事件表 / 无服务绑定由契约面管；这里只有限额、
+/// `auto_tick`、`label` 与 `dynamic_services = false`。**唯一一份正文**——`build_wasm_stack`（宿主 / 探针 /
+/// `doctor` 的 D6）与 `doctor` 的 D16（`WasmConfig::validate`）都调它，不各造一份配置。
+pub(crate) fn wasm_config(settings: &HostSettings) -> WasmConfig {
+    WasmConfig {
+        limits: settings.wasm.limits,
+        auto_tick: Some(Duration::from_millis(settings.wasm.auto_tick_ms)),
+        label: WASM_LABEL.to_owned(),
+        dynamic_services: false,
+    }
+}
+
 /// 建宿主契约栈（§5.5 的第 2–5 步）：宿主与探针共用这一份接线。
 ///
 /// `sink` 是日志 sink：宿主给 stderr sink，探针给静默 sink（§5.6 第 ① 步）。
@@ -381,13 +393,8 @@ pub(crate) fn build_wasm_stack(
     let root = runtime.root_context();
     root.install_log_sink(sink);
 
-    // 第 3 步：建 WasmHost（D-M5-17 的 WasmConfig）。
-    let wasm_config = WasmConfig {
-        limits: settings.wasm.limits,
-        auto_tick: Some(Duration::from_millis(settings.wasm.auto_tick_ms)),
-        label: WASM_LABEL.to_owned(),
-        dynamic_services: false,
-    };
+    // 第 3 步：建 WasmHost（D-M5-17 的 WasmConfig）：配置正文只有一份，在 [`wasm_config`]。
+    let wasm_config = wasm_config(settings);
     let wasm =
         WasmHost::try_new(wasm_config.clone()).map_err(|error| wasm_config_error(home, &error))?;
 
@@ -646,7 +653,10 @@ fn internal(error: CordisError) -> CliError {
 
 /// `host.yaml` 的 wasm 配置不合法（`config.invalid`）→ `plugin.usage`（退出 2），与 T2 / T6 的
 /// `host.yaml` 口径同一档。
-fn wasm_config_error(home: &Home, error: &CordisError) -> CliError {
+///
+/// **宿主与 `doctor` 的 D16 共用这一份格式化**（文件 + `wasm config:` + 码 + 原因；`doctor` 拿
+/// `.message()` 当 finding 的 message），不各拼一份消息。
+pub(crate) fn wasm_config_error(home: &Home, error: &CordisError) -> CliError {
     error::usage_error(
         crate::cli::ROOT_USAGE,
         format!(
@@ -679,4 +689,59 @@ fn wasm_registry(root: &Context) -> Result<WasmRegistry, CliError> {
     root.service(WASM_SERVICE)
         .and_then(|value| value.downcast_ref::<WasmRegistry>().cloned())
         .ok_or_else(|| CliError::new(INTERNAL, "the wasm service is not available"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::resolve::{WasmSettings, DEFAULT_REF_TEMPLATE};
+    use cordis_wasm::WasmLimits;
+
+    /// `WasmConfig` 只有一份正文（`wasm_config`）：`build_wasm_stack` 建栈用的那一份与它逐字段相同
+    /// （`doctor` 的 D16 校验与 D6 也调同一个 `wasm_config`）。同一份 `host.yaml` 的 `limits` / `auto_tick_ms`
+    /// 在宿主栈与 `doctor` 那里取值一致——改口径只改 `wasm_config` 一处，不会漏判。
+    #[test]
+    fn wasm_config_is_the_single_source_for_host_and_doctor() {
+        let settings = HostSettings {
+            registry_default: None,
+            ref_template: DEFAULT_REF_TEMPLATE.to_owned(),
+            wasm: WasmSettings {
+                limits: WasmLimits {
+                    max_instances: 3,
+                    ..WasmLimits::default()
+                },
+                auto_tick_ms: 7,
+            },
+        };
+        let expected = wasm_config(&settings);
+        assert_eq!(expected.limits.max_instances, 3);
+        assert_eq!(
+            expected.limits.memory_bytes,
+            WasmLimits::default().memory_bytes
+        );
+        assert_eq!(expected.auto_tick, Some(Duration::from_millis(7)));
+        assert_eq!(expected.label, WASM_LABEL);
+        assert!(!expected.dynamic_services);
+
+        // 建栈（宿主 / 探针 / doctor 的 D6 同一份接线）用的就是这一份，不另造一份配置。
+        let temp = std::env::temp_dir().join(format!(
+            "rscordis-wasm-config-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0)
+        ));
+        let home = Home::resolve(Some(&temp), None, None, &temp).expect("resolve temp home");
+        let stack = build_wasm_stack(&home, &settings, Rc::new(crate::probe::SilentSink))
+            .expect("build the wasm stack");
+        assert_eq!(stack.wasm_config, expected);
+        assert_eq!(stack.wasm.config().limits.max_instances, 3);
+        assert_eq!(
+            stack.wasm.config().auto_tick,
+            Some(Duration::from_millis(7))
+        );
+        drop(stack);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
 }
