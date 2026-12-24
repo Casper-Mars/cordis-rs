@@ -254,7 +254,8 @@ fn command_id_of(cli: &Cli) -> CommandId {
 /// **不重排、不改别人的分支**。`Host` 那一支（T3）已接上 [crate::host::run]；
 /// T4 接上 `add` / `remove` / `enable` / `disable` / `list`（[crate::lifecycle]）；
 /// T5 接上 `upgrade` / `upgrade --rollback`（[crate::lifecycle::upgrade]）；
-/// T8 接上 `search` / `info` / `index add|remove|list`（[crate::index_cli]）。
+/// T8 接上 `search` / `info` / `index add|remove|list`（[crate::index_cli]）；
+/// T10 接上 `pack` / `publish`（[crate::publish]）。
 pub fn dispatch(cli: &Cli) -> Result<u8, CliError> {
     match &cli.command {
         None => {
@@ -274,10 +275,11 @@ pub fn dispatch(cli: &Cli) -> Result<u8, CliError> {
             PluginCommand::Search(args) => crate::index_cli::run_search(&cli.global, args),
             PluginCommand::Info(args) => crate::index_cli::run_info(&cli.global, args),
             PluginCommand::Index(args) => crate::index_cli::run_index(&cli.global, args),
-            // 还没接实现的分支（T6 / T10）。
-            PluginCommand::Doctor(_) | PluginCommand::Pack(_) | PluginCommand::Publish(_) => {
-                not_yet(command_of(cli))
-            }
+            // T10：发布侧（§8.8）——把清单嵌进组件产出单个 .wasm；wkg oci push 推组件并打印索引条目。
+            PluginCommand::Pack(args) => crate::publish::run_pack(&cli.global, args),
+            PluginCommand::Publish(args) => crate::publish::run_publish(&cli.global, args),
+            // 还没接实现的分支（T6）。
+            PluginCommand::Doctor(_) => not_yet(command_of(cli)),
         },
     }
 }

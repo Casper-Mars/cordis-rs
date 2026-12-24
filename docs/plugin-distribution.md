@@ -109,6 +109,8 @@ wkg oci push ghcr.io/casper-mars/cordis-plugin-pricing:0.1.0 pricing.wasm
 wkg oci pull ghcr.io/casper-mars/cordis-plugin-pricing:0.1.0 -o pricing.wasm
 ```
 
+M5 起发布入口是 `rscordis plugin pack` / `publish`（见 5.10）：**先把清单嵌进组件**（`cordis.manifest` 段）再 `wkg oci push`。上面这两条手工命令仍可用，但手工 `wkg oci push` 不会替你嵌清单段——装的时候会因「不是 cordis 插件包（缺清单段）」被拒（`plugin.package_invalid`，退出 4）。
+
 - 复用容器生态：权限、digest 不可变、cosign/notation 签名、私有仓库。
 - 注意 registry 必须真正支持 OCI Artifact（会剥离非镜像 manifest 的 registry 不可用）。
 - 生态现状：Bytecode Alliance 的旧 Warg 参考实现已停止活跃开发，方向收敛到 OCI + `wasm-pkg-tools`（`wkg`）；wasmCloud 同样用 OCI；`wasm.directory` 提供跨 registry 元索引。
@@ -261,8 +263,10 @@ plugins:
 | `rscordis plugin list` | 只读：锁 + `plugins.yaml` + `plugins/` 目录；不写文件、不持锁、不出网 |
 | `rscordis plugin enable <name>` | 插件已装；**先探针**（没有 `--no-probe`），通过 → 写 `active`（需要时；没有 `active` 取 `installed` 里最新）与行 `disabled: false`；失败 → 退出 6、`last_failure` 入锁、行保持停用 |
 | `rscordis plugin disable <name>` | 把行 `disabled` 置 `true`（没有行补一行）；不改锁、不动 `active`；已停用再调退出 0 |
+| `rscordis plugin pack <dir> -o <file>` | 发布侧（5.10）：读目录 → 载荷摘要 → 静态校验 → 清单段末尾纯追加 → 单个 `.wasm`；输出 `path / size / payload_digest / manifest{name,version,digest}` |
+| `rscordis plugin publish <dir\|file> --ref <ref>` | 发布侧（5.10）：目录先 pack 到临时文件 → `wkg oci push <ref> <file>` → 打印 `ref / digest（工具报的 manifest digest）/ payload_digest / index_entry`；**不上传索引**、没有 `--sign` |
 
-命令名 `rscordis` 是负责人 2026-12-23 定的；命令面以 M5 技术方案 §7.1 / §7.2 为准（doctor / 发布侧归 M5 后续卡；索引与检索见 5.9）。
+命令名 `rscordis` 是负责人 2026-12-23 定的；命令面以 M5 技术方案 §7.1 / §7.2 为准（doctor 归 M5 的 T6；索引与检索见 5.9；发布侧见 5.10）。
 
 **确认环节**（`add`；验收 3）：在静态校验通过之后、落盘之前，向 **stderr** 打印下面这段并读一行 stdin：
 
@@ -400,7 +404,9 @@ upgrade（目录 / 单个 `.wasm`）；解析落到 registry / vendored 来源�
 
 ### 5.7 工具与发布（M5：`wkg` 适配器）
 
-**为什么只有 `wkg`**：v1.1 改成「单个 wasm component + `cordis.manifest` 段」（5.6）之后，`wkg` 一个工具就能推 / 拉（`wkg oci push` / `wkg oci pull`）；签名 / 验签推到后期（本期不做），所以本期**没有** `oras` / `cosign`。适配器（`Transport`）是给「以后换工具 / 加签名」留的口子：只换实现，命令面、包格式、锁与验收口径都不变。本仓库只接它下面三条命令，**不实现 OCI 协议**、**不下载、不捆绑工具**（装 `wkg` 是使用者的前置条件；版本线 `1.x`，实际版本以 `doctor` 输出为准）。
+**为什么只有 `wkg`**：v1.1 改成「单个 wasm component + `cordis.manifest` 段」（5.6）之后，`wkg` 一个工具就能推 / 拉（`wkg oci push` / `wkg oci pull`）；签名 / 验签推到后期（本期不做），所以本期**没有** `oras` / `cosign`。适配器（`Transport`）是给「以后换工具 / 加签名」留的口子：只换实现，命令面、包格式、锁与验收口径都不变。本仓库只接它下面三条命令，**不实现 OCI 协议**、**不下载、不捆绑工具**（装 `wkg` 是使用者的前置条件）。
+
+**支持的版本线 = `0.16.x`（实测版本 `wkg 0.16.3`）**：M5 方案 §9.1 原文写的是「1.x 线」，同时写明「实施时把实际版本写进 `docs/plugin-distribution.md` 与 `doctor` 的输出；版本不符在验收前对齐」——真实工具线是 **0.x**（本卡实测 `wkg --version` → `wkg 0.16.3`），所以按那一句对齐到 0.16.x：`SUPPORTED_VERSION_LINE = "0.16.x"`，判定看 `major = 0` 且 `minor = 16`（`SUPPORTED_MAJOR = 0` / `SUPPORTED_MINOR = 16`），patch 不限。方案 v1.2 的「1.x」由 CTO 在下一版改口径；`doctor` 的 `tools{wkg}` 报实际版本（T6）。
 
 **工具查找**：`CORDIS_WKG` 环境变量给工具的**绝对路径**（`PATH` 上没有 `wkg` 时用这个），否则在 `PATH` 上找 `wkg`。`CORDIS_WKG` 不是绝对路径 / 指向的文件不存在，按「找不到工具」处理。
 
@@ -420,8 +426,8 @@ upgrade（目录 / 单个 `.wasm`）；解析落到 registry / vendored 来源�
 
 | 来源 | 原始表现 | CLI 码 | 退出 | 用户看到的关键信息 |
 | --- | --- | --- | --- | --- |
-| `wkg` 不在（`CORDIS_WKG` 不合法 / `PATH` 上找不到） | spawn `NotFound` | `plugin.tool_missing` | 5 | 工具名 `wkg` + 需要的版本线（`1.x`）+ `CORDIS_WKG` 提示 + 离线入口 |
-| `wkg --version` 不在支持的线 | 版本不在 `1.x` / 输出解析不出 | `plugin.tool_version` | 5 | 实际版本 + 期望线（`1.x`） |
+| `wkg` 不在（`CORDIS_WKG` 不合法 / `PATH` 上找不到） | spawn `NotFound` | `plugin.tool_missing` | 5 | 工具名 `wkg` + 需要的版本线（`0.16.x`）+ `CORDIS_WKG` 提示 + 离线入口 |
+| `wkg --version` 不在支持的线 | 版本不在 `0.16.x`（含 `major` / `minor` 对不上）/ 输出解析不出 | `plugin.tool_version` | 5 | 实际版本 + 期望线（`0.16.x`） |
 | `wkg oci pull` 非 0 | exit ≠ 0 | `plugin.source_unreachable` | 5 | ref + stderr 前 3 行 + 离线入口提示（本地单文件 / vendored） |
 | `wkg oci pull` 超时 | 超过 120 s 被终止 | `plugin.source_unreachable` | 5 | ref + 超时秒数 + 离线入口提示 |
 | `wkg oci pull` 落成 0 或 ≥2 个 `.wasm` | 文件断言失败 | `plugin.package_invalid` | 4 | 期望「恰好一个 `.wasm`」+ 找到的文件名 |
@@ -451,7 +457,7 @@ upgrade（目录 / 单个 `.wasm`）；解析落到 registry / vendored 来源�
 
 **拉包与校验（§8.1 步 3 / 4 / 5 的 registry 分支）**：
 
-1. `wkg oci pull <ref> -o <home>/.tmp/add/<name>.wasm`（T2 的 `Transport` / `WkgTransport` 适配器；只用参数数组、不经 shell）；拉之前跑一次 `wkg --version`，版本不在 `1.x` → `plugin.tool_version`（退出 5）。
+1. `wkg oci pull <ref> -o <home>/.tmp/add/<name>.wasm`（T2 的 `Transport` / `WkgTransport` 适配器；只用参数数组、不经 shell）；拉之前跑一次 `wkg --version`，版本不在 `0.16.x` → `plugin.tool_version`（退出 5）。
 2. 拉完断言目录里**恰好一个** `.wasm`（0 或 ≥2 → `plugin.package_invalid`，退出 4）；拉下来的临时文件不留在 store 里。
 3. 读组件：找**恰好一个** `cordis.manifest` 段（缺 / 多 → `plugin.package_invalid`，退出 4）→ 抽出清单 → 载荷摘要 `sha256(剥掉清单段后的字节)` 与清单 `digest` 比（不等 → `plugin.digest_mismatch`，退出 4）→ M4 清单校验（`wasm.manifest`）→ `WasmResolver::load(<暂存目录>)` 静态校验（`wasm.*`，退出 4）。
 4. 之后的确认 / 提交 / 探针 / 启用与本地来源**同一份实现**（5.1 的 9 / 10 步）：确认提示里 `source:` 写 `<ref> (registry)`。
@@ -460,8 +466,8 @@ upgrade（目录 / 单个 `.wasm`）；解析落到 registry / vendored 来源�
 
 | 来源 | 原始表现 | CLI 码 | 退出 | 用户看到的关键信息 |
 | --- | --- | --- | --- | --- |
-| `wkg` 不在（`CORDIS_WKG` 不合法 / `PATH` 上找不到） | spawn `NotFound` | `plugin.tool_missing` | 5 | 工具名 `wkg` + 需要的版本线（`1.x`）+ `CORDIS_WKG` 提示 + 离线入口 |
-| `wkg --version` 不在 `1.x` | 版本不符 | `plugin.tool_version` | 5 | 实际版本 + 期望线（`1.x`） |
+| `wkg` 不在（`CORDIS_WKG` 不合法 / `PATH` 上找不到） | spawn `NotFound` | `plugin.tool_missing` | 5 | 工具名 `wkg` + 需要的版本线（`0.16.x`）+ `CORDIS_WKG` 提示 + 离线入口 |
+| `wkg --version` 不在 `0.16.x` | 版本不符 | `plugin.tool_version` | 5 | 实际版本 + 期望线（`0.16.x`） |
 | `wkg oci pull` 非 0 | exit ≠ 0 | `plugin.source_unreachable` | 5 | ref + stderr 前 3 行 + 离线入口提示（完整 stderr 只在 `--verbose`） |
 | `wkg oci pull` 超时（120 s） | 超时被终止 | `plugin.source_unreachable` | 5 | ref + 超时秒数 + 离线入口提示 |
 | `wkg oci pull` 落了 0 / ≥2 个 `.wasm` | 文件断言失败 | `plugin.package_invalid` | 4 | 期望「恰好一个 `.wasm`」+ 找到的文件名 |
@@ -470,7 +476,7 @@ upgrade（目录 / 单个 `.wasm`）；解析落到 registry / vendored 来源�
 
 **私有 registry 与凭据**：`--registry <host>`、`--source <ref>` 或 `host.yaml` 的默认 registry 都可以指向私有 registry；凭据由 `wkg` 自己读它的配置（`wkg config` / docker config），**`rscordis` 不读、不存、不打印**任何凭据。锁里记 `source.kind: registry` + `source.ref: <ref>`（原样，`--registry` 走 `ref_template` 拼出来的 ref 也原样记），供验收 15 / `doctor` / `list` 用。
 
-**不在本节**：vendored 来源与 `vendor.lock` 归 T9；真实 `wkg` / GHCR 端到端归 T10；索引抓取与 `search` / `info` / `index` 见 5.9。
+**不在本节**：vendored 来源与 `vendor.lock` 归 T9；发布侧（`pack` / `publish`）见 5.10；索引抓取与 `search` / `info` / `index` 见 5.9。
 
 ### 5.9 索引与检索（`search` / `info` / `index add|remove|list`；M5：T8）
 
@@ -545,7 +551,59 @@ sources:
 
 **报码**（§7.3）：`plugin.index_invalid`（退出 5：整份解析不了 / 版本不支持 / 超限 / 坏 `index-sources.yaml` / 坏缓存）、`plugin.index_unreachable`（退出 5：抓取失败且无缓存 / `--offline` 下无缓存）、`plugin.digest_mismatch`（退出 4：索引预检不符）、`plugin.usage`（退出 2：`index add` / `index remove` 的参数问题）、`plugin.not_installed`（退出 3：`info` 既没装也不在索引里）。
 
-**不在本节**：`pack` / `publish` 归 T10；vendored 来源与 `vendor.lock` 归 T9；`doctor` 的索引检查（D12）归 T6；签名 / 验签本期不做；索引没有 Web 外壳，也没有评分 / 评论 / 推荐。
+**不在本节**：`pack` / `publish` 见 5.10；vendored 来源与 `vendor.lock` 归 T9；`doctor` 的索引检查（D12）归 T6；签名 / 验签本期不做；索引没有 Web 外壳，也没有评分 / 评论 / 推荐。
+
+### 5.10 发布侧（`pack` / `publish`；M5：T10）
+
+**`rscordis plugin pack <dir> -o <file>`**（§8.8 ①–⑦，逐条落地）：
+
+| 步 | 做什么 |
+| --- | --- |
+| ① | 读 `<dir>/manifest.yaml` + 清单 `entry:` 指的组件（与目录安装**同一份**读取规则：清单走 M4 的解析器，组件走 `Package::open`） |
+| ② | 算**载荷摘要**：目录形态没有清单段，等价于 `sha256(组件)`（5.6） |
+| ③ | 清单**缺** `digest` → 把算出来的值写进**包内**清单（源目录的 `manifest.yaml` **不改**；常规是追加一行 `digest: <载荷摘要>`，追加后回读校验，不成立就退回「解析成值 → 插 `digest` → 用 loader 的 emitter 整份重写」）；清单**有**但与载荷不符 → `plugin.digest_mismatch`（退出 4） |
+| ④ | `WasmResolver::load(<暂存目录>)` 做静态校验（编译 + api / 事件表 / 接口 / 能力）——打包前就拦住坏包（`wasm.*`，退出 4） |
+| ⑤ | `wasm-encoder` 在组件**末尾纯追加** `cordis.manifest` 自定义段（payload = 包内清单的 UTF-8 字节）；**前面字节一个不动**；嵌入之后再按读包规则算回来，载荷摘要必须还是那个值 |
+| ⑥ | 写 `-o` 指定的单个 `.wasm`（原子写：同目录临时文件 → `fsync` → `rename`；父目录缺就建）；两处 `-o` 守卫都是 `plugin.usage`（退出 2）：指到已存在的目录、或**落在源目录里**（`-o <dir>/<entry>` 会盖掉源组件，之后该目录再 pack 会因「组件已有 `cordis.manifest` 段」被拒 4；比较前两边按当前目录词法归一） |
+| ⑦ | 输出 `path` / `size` / 载荷摘要（`payload_digest`）/ `manifest{name,version,digest}`（`--json` 的 `data` 同形状；人读写 stderr） |
+
+**两次 pack 逐字节一致**：整条链上没有时间戳、没有临时路径进字节、没有重编码——同一份目录读两次得到同一份字节（`crates/rscordis/tests/pack_publish.rs` 断言：不同输出路径各跑一次、同一路径连跑两次）。
+
+**`rscordis plugin publish <dir|file> --ref <ref>`**（§8.8）：
+
+1. **目录** → 先 `pack` 到临时文件（`<home>/.tmp/publish/out/package.wasm`）；**单文件** → 直接用那一个文件（推的就是它，不是副本）；
+2. 按收包规则读一遍（`cordis.manifest` 段恰好一个、清单必须声明 `digest`、载荷摘要相等）——坏包在**调工具之前**就拒（`plugin.package_invalid` / `plugin.digest_mismatch`，退出 4），`wkg` 一次都不调；
+3. `wkg oci push <ref> <file.wasm>`（T2 的 `Transport::push`；推之前先跑一次 `wkg --version`，不在 `0.16.x` → `plugin.tool_version`，退出 5）；
+4. 输出：`ref`、**载荷摘要**（`payload_digest`）、**工具报的 manifest digest**（`digest`：`wkg oci push` 打的那行 `digest: sha256:…` 是 **artifact** digest，与载荷摘要不是一回事，两个字段分开给）、以及一段**可直接贴进索引的 JSON**（`index_entry`，形状见下）。
+5. **`--ref` 与清单不一致只提示**（不改退出码）：ref 末段的仓库名与清单 `name` 不一致、或 `:tag` 与清单 `version` 不一致，各给一条 warning（人读写 stderr，`--json` 进 `data.warnings`）；照常推——装的时候认的是**包内清单**（名 / 版本 / 摘要），ref 只定位。按 `@sha256:…` 固定的 ref 没有 tag，跳过 tag 那条。
+
+`index_entry`（§6.4 的 `plugins[]` 一条；`digest` 与清单同口径 = **载荷**摘要）：
+
+```json
+{
+  "name": "helloworld",
+  "versions": [
+    {
+      "version": "0.1.0",
+      "source": "ghcr.io/casper-mars/helloworld:0.1.0",
+      "digest": "sha256:<64 hex>",
+      "api": ">=0.1.0 <0.2.0",
+      "capabilities": ["log", "effect"],
+      "published_at": "2026-12-24T10:00:00Z"
+    }
+  ]
+}
+```
+
+**索引登记是发布者的事**：`publish` 只打印条目，**不**替发布者上传 / 改写任何 `index.json`（写进他们自己的索引并托管，5.9 的索引源由使用者 `index add`）。
+
+**错误与退出码**（§7.3）：`wkg` 缺失 → `plugin.tool_missing`（5）；版本不在线 → `plugin.tool_version`（5）；`oci push` 非 0 / 超时 → `plugin.tool_failed`（5，消息带 ref + 退出码 + stderr 前 3 行）；`--offline` 下要网络 → `plugin.source_unreachable`（5，**不调** `wkg`）；`--ref` 是空白串 → `plugin.usage`（2）。**没有 `--sign`**（签名本期不做）。**凭证**由 `wkg` 自己读它的配置，本仓库不读、不存、不打印。
+
+**真实 GHCR 端到端（验收 2）**：`crates/rscordis/tests/e2e_ghcr.rs`（`#[ignore]` + `CORDIS_E2E_GHCR=1`；附录 D 的 M5-AC02）——pack → `publish --ref ghcr.io/casper-mars/helloworld:0.1.0` → 干净 home 上 `plugin add helloworld@0.1.0 --registry ghcr.io/casper-mars --yes` → 锁里 `source.kind=registry` + `source.ref` → 起宿主出现 `hello: helloworld` → SIGTERM 退出 0。**工具本身的正确性只由这一条（真 `wkg`）证明**，假 `wkg` 只模拟退出码与输出文本。
+
+**home 要求（读什么 / 写什么）**：`pack` / `publish` 都要**可解析的 home**（`--home` > `CORDIS_HOME` > `$HOME/.cordis`）——静态校验读 `<home>/host.yaml` 的 `wasm` 限额、暂存走 `<home>/.tmp/<op>/`、写的时候持 `<home>/.lock`（§7.6）。所以两条命令**会写** `<home>/`、`<home>/.tmp/<op>/`（退出即删）与 `<home>/.lock`（排他锁 + 本进程 pid）——同一 home 上再跑一条写命令会撞锁 → `plugin.state_conflict`（退出 7）；**不写**的是 home 里的状态文件（`cordis.lock` / `plugins.yaml` / `plugins/` / `cordis.yaml` / `index-sources.yaml` / `cache/`，`host.yaml` 也只读），发布不改任何已装插件 / 条目 / 索引。
+
+**不在本节**：签名 / 验签（后期，5.7）；索引抓取与 `search` / `info` / `index`（5.9）；vendored（T9）；`doctor`（T6）。
 
 ## 6. 设计边界与未决问题
 

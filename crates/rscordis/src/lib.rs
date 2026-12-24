@@ -25,13 +25,16 @@
 //! - [`index_fetch`]：索引抓取（`ureq` + rustls 的 https、`file://` 与本地路径；`http://` 需
 //!   `--insecure-http`；超时 10 s、重试 1 次；URL → 源 id 派生）；
 //! - [`index_cli`]：`search` / `info` / `index add|remove|list`（§8.7；人读 + `--json`）；
-//! - [`output`]：`--json` 外壳（schema 1）的失败形态。
+//! - [`output`]：`--json` 外壳（schema 1）的失败形态；
+//! - [`publish`]：发布侧（T10 / §8.8）——`pack`（读目录 → 载荷摘要 → 静态校验 → 末尾纯追加
+//!   `cordis.manifest` 段 → 单个 `.wasm`）与 `publish`（`wkg oci push` + 打印可直接贴进索引的
+//!   `index_entry`；**索引登记是发布者的事**，本命令不上传索引、没有 `--sign`）。
 //!
 //! ## 边界（T3 不做的事）
 //!
 //! - 安装事务 / 写 entries / 探针在 T4（[crate::lifecycle]）；registry 来源的拉包在 T7 的 `add` 里经
 //!   `wkg oci pull`（[crate::tools]）完成；索引抓取在 T8（[crate::index_fetch] / [crate::index]）；
-//!   **不做 vendored 来源**（T9）、**不做 doctor**（T6）、**不做 pack / publish**（T10）；
+//!   **不做 vendored 来源**（T9）、**不做 doctor**（T6）；
 //!   本 crate 不实现 OCI 协议、不读凭据；`--offline` 下不碰任何需要网络的路径（也不抓索引）。
 //! - **不加事件表 / 服务绑定**：本期 `rscordis` 不提供任何宿主事件与宿主自定义服务（D-M5-17）。
 //! - 数据层（home 布局 / 锁 / 条目 / 包段 / 摘要 / 结构检查）只有一份实现，在 `cordis-plugin-store`；
@@ -58,6 +61,7 @@ pub mod index_fetch;
 pub mod lifecycle;
 pub mod output;
 pub mod probe;
+pub mod publish;
 pub mod resolve;
 pub mod tools;
 
