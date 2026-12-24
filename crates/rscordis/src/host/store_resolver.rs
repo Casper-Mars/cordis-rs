@@ -18,6 +18,20 @@
 //!   - lock 解析不了 → `ResolveError::Other("plugin.lock_broken: …")`（原生注册名照旧走内层，不被锁拖累）。
 //! - 手工路径 entry（`cordis.yaml` 里写 `name: ./some/dir`）照旧按路径解析（M4 行为不变）：
 //!   名字不是裸名 → 委派内层 → `WasmResolver`。
+//!
+//! ## 与 store 的 D2 / D3 / D4 是同一套判据（两处口径同步，T6 抽共用判据）
+//!
+//! 「目录 / 清单 / 组件缺 → `plugin.store_missing`」这条判据现在有**两份正文**，改一条时另一条一起改：
+//!
+//! - **store 侧**：`crates/cordis-plugin-store/src/check.rs` 的 **D2**（每个 `installed` 版本都要有
+//!   `plugins/<name>/<version>/` 目录、`manifest.yaml` 与清单 `entry:` 组件都在 → `plugin.store_missing`）；
+//!   D3（`sha256(载荷) == lock.digest`）与 D4（`sha256(manifest.yaml) == lock.manifest_sha256`）也在那里；
+//! - **本模块（解析期）**：[`StoreResolver::load_store_plugin`] 在宿主启动按 entry 解析时按 D2 的同一口径
+//!   判一遍（**不做 D3 / D4 的摘要校验**：解析期不核摘要，那是安装期 / `doctor` 的事）。
+//!
+//! 两份正文是为了「宿主启动时按 entry 逐条报」与「`doctor` 只报不改」各自能给出对得上的码与措辞；
+//! **T6 抽共用判据**（把「目录 / 清单 / 组件在不在」收到 store 的一个函数里，这里与 `doctor` 同源调用）。
+//! 本卡按约束**不动 store**，先在本模块注释里指过去（`check.rs` 那一侧不动；T6 抽共用判据时两边一起收）。
 
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
@@ -93,6 +107,10 @@ impl StoreResolver {
 
     /// 裸名 + lock 里有 → 查 `active` → 目录 → `WasmResolver::load`（§5.4）；
     /// 在 lock 里但 store 不完整 → `plugin.store_missing`。
+    ///
+    /// **判据与 store 的 D2 同源**（`crates/cordis-plugin-store/src/check.rs` 的 D2：版本目录、`manifest.yaml`
+    /// 与清单 `entry:` 组件都要在 → `plugin.store_missing`）：两处**口径同步**，改一条时另一条一起改；
+    /// **T6 抽共用判据**（本卡不动 store，只在两处注释里互相指）。解析期不做 D3 / D4 的摘要校验。
     fn load_store_plugin(
         &self,
         name: &str,

@@ -38,14 +38,16 @@ fn stored_plugin_entry_activates_and_logs_helloworld() {
     .expect("write plugins.yaml");
     let mut host = support::HostProcess::start(&home);
 
-    // ① 启动清单（§8.9）：entry / name / version / dir 一行。
+    // ① 启动清单（§8.9）：entry / name / version / dir 一行；`entry` 是树里的**完整 id**
+    //    （`managed:helloworld`），与下面相位行的 `entry=` 同一口径（评审 minor 3）。
     let manifest =
-        host.wait_for_line("manifest entry=helloworld name=helloworld version=0.1.0 dir=");
+        host.wait_for_line("manifest entry=managed:helloworld name=helloworld version=0.1.0 dir=");
     let dir = home.version_dir("helloworld", "0.1.0");
     assert!(manifest.ends_with(&dir.display().to_string()), "{manifest}");
     assert!(manifest.starts_with("[info] rscordis "), "{manifest}");
 
-    // ② 每个 entry 一行 id / phase（托管 entry 在 managed 子树里：`managed:<id>`）。
+    // ② 每个 entry 一行 id / phase（托管 entry 在 managed 子树里：`managed:<id>`；与清单行的
+    //    `entry=` 同一个 id）。
     let phase = host.wait_for_line("entry=managed:helloworld phase=active");
     assert!(phase.starts_with("[info] rscordis "), "{phase}");
 

@@ -54,7 +54,7 @@ use cordis_loader::resolve::{
     plugin_factory, PluginResolver, StaticResolver, CORDIS_INCLUDE, DEFAULT_SCOPE_MARKERS,
 };
 use cordis_loader::tree::EntryTree;
-use cordis_plugin_store::{Entries, Home, Lock};
+use cordis_plugin_store::{Home, Lock};
 use cordis_plugin_timer::{TimerPlugin, TimerService, TIMER_KEY};
 use cordis_runtime::{Runtime, RuntimeConfig, RuntimeHandle, StdFileStore, TokioTimerDriver};
 use cordis_wasm::{
@@ -84,6 +84,10 @@ pub const ROOT_USER: &str = "user";
 /// 托管 entry 树的 include 根 id（`plugins.yaml`）。
 pub const ROOT_MANAGED: &str = "managed";
 
+/// 托管根子树里 entry 的完整 id 前缀（`managed:` + 局部 id；与 `EntryTree::SEP` 同一条分隔符）。
+/// 启动清单行与相位行都用这个全 id（同一个 `entry=` 字段只有一种口径）。
+const MANAGED_PREFIX: &str = "managed:";
+
 /// 原生注册名（§5.4 的 StaticResolver 那一层：rscordis 只注册 `timer`）。
 pub const NATIVE_TIMER: &str = "timer";
 
@@ -103,9 +107,13 @@ impl LogSink for StderrSink {
 }
 
 /// 启动清单的一行（§8.9：`entry` / `name` / `version` / `dir`）。
+///
+/// `entry` 用**树里的完整 entry id**（托管 entry 带 `managed:` 前缀，如 `managed:helloworld`）——
+/// 与第 9 步相位行 `entry=<id>` 同一口径（两行按同一个 id 对得上；早期版本清单行用局部 id，
+/// 评审指出同一字段两种口径，已统一成全 id）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ManifestLine {
-    /// 托管 entry 的 id（`plugins.yaml` 行的 `id`，缺省取 `name`）。
+    /// 托管 entry 的**完整树 id**（`managed:<id>`；与相位行的 `entry=` 同一口径）。
     pub entry: String,
     /// 插件名（`plugins.yaml` 行的 `name`，也是锁里的键）。
     pub name: String,
@@ -228,6 +236,15 @@ impl Host {
         let store: Rc<dyn FileStore> = Rc::new(StdFileStore::new());
         let wasm_resolver = wasm.resolver(Rc::clone(&store), Rc::clone(&contract));
         let native = Rc::new(StaticResolver::new(scope_markers()));
+        // StaticResolver 那一层（§5.4 的「原生注册名」）：rscordis 只注册 `timer`。
+        //
+        // 注意这里的 `timer` **只为兼容原生注册名**，是**另一个** `TimerPlugin` / `TimerService`
+        // 实例（每次 `spawn` 新建一个 `TokioTimerDriver` + `TimerService`），与第 4 步装在 root 上的
+        // 那个**不是同一实例** —— 第 4 步那个才是契约 `TimerPort` 与宿主 timer 的来源。手写
+        // `name: timer` 的 entry 会与第 4 步的 timer 撞同一个服务名 `timer`：`Context::provide` 对同
+        // label 重复 provide 回 `lifecycle.service_conflict`（不覆盖旧表），该 entry 落 `Failed`、
+        // 宿主本身不挂。「`timer` 不得作托管插件名」的安装期保留名校验（`plugin.name_reserved`，
+        // D-M5-22）归 T4，本卡不做。
         native.register(
             NATIVE_TIMER,
             plugin_factory(|| TimerPlugin::new(Rc::new(TokioTimerDriver::new()))),
@@ -262,7 +279,7 @@ impl Host {
         // 第 9 步：等收敛 → 启动清单与每个 entry 的相位。
         handle.block_on(loader.await_ready()).map_err(internal)?;
         let entries = loader.snapshot();
-        let manifest = manifest_lines(home, &lock, roots.managed.is_some());
+        let manifest = manifest_lines(home, &lock, &entries);
         for line in &manifest {
             log_line(&line.render());
         }
@@ -320,8 +337,16 @@ impl Host {
             handle.shutdown_timeout(SHUTDOWN_TIMEOUT),
         )) {
             Ok(outcome) => outcome,
-            // block_on 只有在错线程 / 执行器没了时才回错：按「没关成」处理，退出 1。
-            Err(_) => ServeOutcome::Interrupted,
+            // block_on 只有在错线程 / 执行器没了时才回错：先打一行 `shutdown failed: …`（别静默），
+            // 再按「没关成」处理（退出 1）。
+            Err(error) => {
+                log_error(&format!(
+                    "shutdown failed: {}: {}",
+                    error.code.as_str(),
+                    error.message
+                ));
+                ServeOutcome::Interrupted
+            }
         };
         if outcome == ServeOutcome::Shutdown {
             let summary = self.summary();
@@ -470,36 +495,37 @@ fn load_lock(home: &Home) -> Result<LockState, CliError> {
     }
 }
 
-/// 启动清单（§8.9）：只列 `plugins.yaml` 里、且在锁里有 `active` 的那些托管 entry。
+/// 启动清单（§8.9）：只列**托管根子树**里、且在锁里有 `active` 的那些 entry（按树里的顺序）。
+///
+/// `entry` 取快照的**完整 id**（`managed:<id>`），与相位行同一个口径：两行按同一个 id 对得上
+/// （评审 minor：原先清单行用 `plugins.yaml` 的局部 id、相位行用全 id，同一个 `entry=` 字段两种写法）。
+/// 只认托管根的直接子项（`managed:group:child` 这类嵌套子树里的行不算托管 entry）；托管根自己
+/// （`managed`，不是插件）与 `user` 子树也都不列。
 ///
 /// 锁解析不了 / `plugins.yaml` 解析不了时清单为空：那两种情况由 entry 的相位行报（`Failed` + 码），
 /// 不在这里另造一条错误。
-fn manifest_lines(home: &Home, lock: &LockState, managed: bool) -> Vec<ManifestLine> {
+fn manifest_lines(home: &Home, lock: &LockState, entries: &[EntrySnapshot]) -> Vec<ManifestLine> {
     let LockState::Ready(lock) = lock else {
         return Vec::new();
     };
-    if !managed {
-        return Vec::new();
-    }
-    let Ok(entries) = Entries::load(&home.plugins_yaml()) else {
-        return Vec::new();
-    };
     let mut lines = Vec::new();
-    for row in entries.rows() {
-        let options = EntryOptions::from_value(row.clone());
-        let Some(name) = options.name() else {
+    for snapshot in entries {
+        let Some(local) = snapshot.id().strip_prefix(MANAGED_PREFIX) else {
             continue;
         };
+        if local.is_empty() || local.contains(EntryTree::SEP) {
+            continue;
+        }
+        let name = snapshot.name();
         let Some(plugin) = lock.plugin(name) else {
             continue;
         };
         let Some(active) = plugin.active.as_deref() else {
             continue;
         };
-        let entry = options.id().unwrap_or(name).to_owned();
         let dir = home.version_dir(name, active);
         lines.push(ManifestLine {
-            entry,
+            entry: snapshot.id().to_owned(),
             name: name.to_owned(),
             version: active.to_owned(),
             dir: dir.display().to_string(),
@@ -537,6 +563,11 @@ fn split_error(error: &str) -> (&str, &str) {
 /// 写一行 rscordis 自己的日志（stderr；`[info] rscordis <line>`）。
 fn log_line(line: &str) {
     eprintln!("[info] {LOG_NAME} {line}");
+}
+
+/// 写一行 rscordis 自己的失败日志（stderr；`[error] rscordis <line>`）。
+fn log_error(line: &str) {
+    eprintln!("[error] {LOG_NAME} {line}");
 }
 
 /// 插件的可用性 / 激活失败包成 CLI 错误（`plugin.internal`，退出 1）：宿主自己的启动前置失败。

@@ -185,6 +185,8 @@ cp target/wasm32-wasip2/release/hello.wasm hello/hello.wasm
 
 宿主**启动 / 装载时**做的事（不是安装期）：按 `name` 找到目录 → 读 `<目录>/manifest.yaml`（字段校验、未知字段拒收）→ 读 `entry:` 指向的组件字节 → 编译成 component → 加载前校验（`api` / 事件表 / 宿主接口 / 能力，§8）→ 进四阶段。**坏 entry 不拖垮宿主**：哪条解析 / 激活失败就停在 `Failed`（日志里带码与消息），其余 entry 照常 `Active`、宿主进程不退出；只有启动前置失败（`cordis.lock` 读不了、两条 yaml 都读不了）才非 0 退出。
 
+宿主启动后会在 stderr 打两类行，字段口径如下（都带 `[info] rscordis` 前缀）：启动清单 `manifest entry=<树里的完整 entry id> name=<插件名> version=<锁里的 active> dir=<home>/plugins/<name>/<version>/` —— 托管 entry 的 id 带 `managed:` 前缀（如 `managed:helloworld`），与下面相位行的 `entry=` 同一个 id；每个 entry 一行 `entry=<完整 entry id> phase=<active|failed|disabled|…>`（失败再带 `code=<码> message=<消息>`）。
+
 **`rscordis` 的契约面**（M5 方案 D-M5-17）：`Contract::builder().timer(TimerPort).build()` —— **空事件表**、**无服务绑定表**，四个宿主接口（`log` / `timer` / `effect` / `event`）恒在，`WasmConfig { dynamic_services: false, auto_tick: Some(5ms), limits: host.yaml 或默认, label: "wasm" }`。所以：插件 `import` 服务接口（如 `cordis:plugin-services/*`）或声明的事件名不在空表里 → `wasm.interface_missing`（装上就 `Failed`）；只用四个能力（本示例只用 `log` + `effect`）→ 正常装载。
 
 **宿主侧要开 `cordis-runtime` 的 `wasm` feature**（默认关，不开时依赖树里没有 wasmtime）：
