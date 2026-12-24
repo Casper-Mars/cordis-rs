@@ -46,7 +46,7 @@ pub mod storage;
 pub use check::{
     check_structure, Finding, Severity, COMPONENT_INVALID_PREFIX, DIGEST_MISMATCH_PREFIX,
 };
-pub use entries::{Entries, MANAGED_ENTRIES_FILE};
+pub use entries::{row_key, Entries, MANAGED_ENTRIES_FILE};
 pub use error::StoreError;
 pub use home::Home;
 pub use index::{

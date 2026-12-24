@@ -43,9 +43,6 @@ use crate::error::{self, CliError};
 /// 保留名（§5.4 / D-M5-22）：这些名字与任何 `cordis:` 前缀都不得作为插件名（`plugin.name_reserved`，退出 4）。
 pub const RESERVED_NAMES: &[&str] = &["group", "include", "timer", "logger-console", "hmr"];
 
-/// `remove` / `enable` / `disable` 的 `<name>[@<version>]` 用法一行（`plugin.usage` 的消息里带它）。
-pub const NAME_USAGE: &str = "rscordis plugin remove <name>[@<version>] [--force]";
-
 /// 统一出口：`--json` 时把 `data` 写成 stdout 的 schema 1 外壳（§7.2）；否则人读文本写 stderr。
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Printer {
@@ -54,12 +51,13 @@ pub(crate) struct Printer {
 }
 
 impl Printer {
-    /// 按全局开关与 §7.2 的命令名（`add` / `remove` / `list` / `enable` / `disable`）造一个出口。
-    pub(crate) fn new(global: &GlobalFlags, command: &'static str) -> Self {
+    /// 按全局开关与 §7.2 的命令名造一个出口：命令名从 [`crate::commands::COMMAND_TABLE`] 的那一行取
+    /// （`CommandId` → `command`），不在命令实现里另写字面量（两处不漂移）。
+    pub(crate) fn new(global: &GlobalFlags, id: crate::commands::CommandId) -> Self {
         // `--verbose` 目前只影响错误路径的 `detail`（run_cli 的事），命令面不另打原始输出。
         Self {
             json: global.json,
-            command,
+            command: crate::commands::entry_of(id).command,
         }
     }
 
@@ -287,9 +285,12 @@ pub(crate) fn check_reserved_name(name: &str) -> Result<(), CliError> {
     Ok(())
 }
 
-/// 插件在不在：锁里有记录或 store 里有目录（崩溃残留的孤儿目录也算「已装」，好让 `remove` 能清掉它）。
+/// 插件在不在（`enable` / `disable` 的 `plugin.not_installed`，退出 3）：锁里有记录或 store 里有目录
+/// （崩溃残留的孤儿目录也算「已装」）。
 ///
-/// `remove` / `enable` / `disable` 的 `plugin.not_installed`（退出 3）用它判。
+/// `remove` **不共用**它：`remove <name>` 的「有这个插件」按三处并集判（锁条目 / `plugins/<name>/`
+/// 目录 / `plugins.yaml` 行任一），因为 `remove <name>@<version> --force` 删掉最后一个版本后锁记录会
+/// 删掉、entry 行按 §8.3 留下，这时仍要能用 `remove <name>` 把那条孤行清掉（判定在 `remove.rs::run`）。
 pub(crate) fn ensure_installed(home: &Home, lock: &Lock, name: &str) -> Result<(), CliError> {
     if lock.plugin(name).is_none() && !home.plugins_dir().join(name).exists() {
         return Err(error::not_installed(name));

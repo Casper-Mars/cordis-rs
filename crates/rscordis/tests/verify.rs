@@ -345,6 +345,41 @@ fn missing_versions_and_sources_use_the_section_7_3_codes() {
     );
 }
 
+/// `remove <name> --force`（不带版本）：`--force` 只属带版本的 remove → `plugin.usage`（退出 2），
+/// 不改任何东西（不静默接受一个不生效的开关）。
+#[test]
+fn remove_force_without_a_version_is_plugin_usage_exit_2() {
+    let (_temp, home) = fresh_home("verify-force");
+    let hello = support::hello_plugin_dir();
+    let add = support::run_cli(
+        &home,
+        &[
+            "plugin",
+            "add",
+            hello.to_str().unwrap(),
+            "--yes",
+            "--no-probe",
+        ],
+    );
+    assert_eq!(add.code, 0, "stderr: {}", add.stderr);
+    let before = support::snapshot_store(&home);
+    let run = support::run_cli(&home, &["plugin", "remove", "hello", "--force"]);
+    assert_eq!(run.code, 2, "stderr: {}", run.stderr);
+    assert!(run.stderr.contains("plugin.usage"), "{}", run.stderr);
+    assert!(
+        run.stderr
+            .contains("usage: rscordis plugin remove <name>[@<version>] [--force]"),
+        "{}",
+        run.stderr
+    );
+    assert!(run.stderr.contains("--force"), "{}", run.stderr);
+    assert_eq!(
+        support::snapshot_store(&home),
+        before,
+        "用法错不该改任何东西"
+    );
+}
+
 /// 未装插件的 `remove` / `enable` / `disable` → `plugin.not_installed`（退出 3），不改任何东西。
 #[test]
 fn removing_or_toggling_an_unknown_plugin_is_not_installed_exit_3() {

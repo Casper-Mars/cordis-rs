@@ -9,6 +9,7 @@ use cordis_plugin_store::Home;
 use serde_json::json;
 
 use crate::cli::{DisableArgs, GlobalFlags};
+use crate::commands::CommandId;
 use crate::error::CliError;
 use crate::lifecycle::{
     acquire_lock, ensure_installed, parse_name_version, read_lock, read_state, Printer,
@@ -19,7 +20,7 @@ pub const DISABLE_USAGE: &str = "rscordis plugin disable <name>";
 
 /// 跑 `plugin disable`：成功 / 已停用返回 0；没装退出 3。
 pub fn run(global: &GlobalFlags, args: &DisableArgs) -> Result<u8, CliError> {
-    let printer = Printer::new(global, "disable");
+    let printer = Printer::new(global, CommandId::PluginDisable);
     let home = Home::discover(global.home.as_deref())?;
     let (name, _) = parse_name_version(&args.name, false, DISABLE_USAGE)?;
 

@@ -16,6 +16,7 @@ use cordis_plugin_store::Home;
 use serde_json::json;
 
 use crate::cli::{GlobalFlags, RemoveArgs};
+use crate::commands::CommandId;
 use crate::error::{self, CliError};
 use crate::lifecycle::{acquire_lock, parse_name_version, read_state, sort_versions, Printer};
 
@@ -24,9 +25,17 @@ pub const REMOVE_USAGE: &str = "rscordis plugin remove <name>[@<version>] [--for
 
 /// 跑 `plugin remove`：成功（含幂等删不存在的空壳）返回 0；其余按 §7.3 的码。
 pub fn run(global: &GlobalFlags, args: &RemoveArgs) -> Result<u8, CliError> {
-    let printer = Printer::new(global, "remove");
+    let printer = Printer::new(global, CommandId::PluginRemove);
     let home = Home::discover(global.home.as_deref())?;
     let (name, version) = parse_name_version(&args.name, true, REMOVE_USAGE)?;
+    // `--force` 只用于带版本的 remove（§8.3：删 active 的那个版本）；`remove <name>` 删整插件不需要它，
+    // 静默接受会让用户以为「整插件删除也受影响」——给 `plugin.usage`（退出 2），不写任何东西。
+    if version.is_none() && args.force {
+        return Err(error::usage_error(
+            REMOVE_USAGE,
+            "`--force` only applies to `remove <name>@<version>` (removing the whole plugin needs no `--force`)",
+        ));
+    }
 
     // ①② 读锁与 plugins.yaml，判「没这个插件」——在拿锁 / 建目录之前，退出 3 时**不改任何东西**。
     // 三处里任一处还有这个插件（锁条目 / store 目录 / 托管 entry 行）都算「有这个插件」：

@@ -201,7 +201,10 @@ impl Entries {
 }
 
 /// 一行的身份：`id` 优先，缺省用 `name`（托管行两者都是插件名）。
-fn row_key(row: &ConfigValue) -> Option<&str> {
+///
+/// 公开给 CLI 层（`list` 的 entry id / 将来的 `doctor` / `info` 共用这一条规则）：不另写第二份
+/// 「`id` 优先、缺省 `name`」的判定。
+pub fn row_key(row: &ConfigValue) -> Option<&str> {
     match row.get("id") {
         Some(ConfigValue::Str(text)) => Some(text.as_ref()),
         _ => match row.get("name") {

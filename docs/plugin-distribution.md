@@ -257,7 +257,7 @@ plugins:
 | 命令 | 现行口径（M5 / T4 本地来源） |
 | --- | --- |
 | `rscordis plugin add <spec> [--source <ref\|path>] [--registry <host>] [--vendor] [--yes] [--no-probe]` | 装 + 静态校验 + 落盘 + 探针 + 启用（5.1）；本地目录 / 单文件来源；`--yes` 跳过确认；`--no-probe` 跳过探针（输出 `probe: skipped`）；registry / vendored 来源归后续卡（本构建下落到那两种来源给 `plugin.usage`，退出 2） |
-| `rscordis plugin remove <name>[@<version>] [--force]` | `remove <name>`：删 `plugins/<name>/` 整目录 + 锁里的 `name` 条目 + `plugins.yaml` 对应行（三处 residue = 0）；`remove <name>@<version>`：版本不是 `active` 才允许，是 `active` 且没 `--force` → `plugin.state_conflict`（退出 7）；`--force` 时 `active` 退到 `previous`（或清空），entry 行不动 |
+| `rscordis plugin remove <name>[@<version>] [--force]` | `remove <name>`：删 `plugins/<name>/` 整目录 + 锁里的 `name` 条目 + `plugins.yaml` 对应行（三处 residue = 0）；`remove <name>@<version>`：版本不是 `active` 才允许，是 `active` 且没 `--force` → `plugin.state_conflict`（退出 7）；`--force` 时 `active` 退到 `previous`（或清空），entry 行不动。`--force` 只用于带版本的 remove（`remove <name> --force` → `plugin.usage`，退出 2） |
 | `rscordis plugin list` | 只读：锁 + `plugins.yaml` + `plugins/` 目录；不写文件、不持锁、不出网 |
 | `rscordis plugin enable <name>` | 插件已装；**先探针**（没有 `--no-probe`），通过 → 写 `active`（需要时；没有 `active` 取 `installed` 里最新）与行 `disabled: false`；失败 → 退出 6、`last_failure` 入锁、行保持停用 |
 | `rscordis plugin disable <name>` | 把行 `disabled` 置 `true`（没有行补一行）；不改锁、不动 `active`；已停用再调退出 0 |

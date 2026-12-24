@@ -83,6 +83,25 @@ fn usage_messages_carry_a_correct_usage_line() {
     assert!(stub.message().contains("plugin doctor"));
 }
 
+/// `plugin.probe_timeout`（退出 6）：消息带版本 + 超时秒数 + 后果（`add` / `enable` 的 `Timeout` 分支用它）。
+#[test]
+fn probe_timeout_message_carries_version_timeout_and_consequence() {
+    let error = error::probe_timeout(
+        "0.1.0",
+        std::time::Duration::from_secs(30),
+        "installed but not enabled",
+    );
+    assert_eq!(error.code(), error::PROBE_TIMEOUT);
+    assert_eq!(error.exit_code(), 6);
+    assert!(error.message().contains("0.1.0"), "{}", error.message());
+    assert!(error.message().contains("30s"), "{}", error.message());
+    assert!(
+        error.message().contains("installed but not enabled"),
+        "{}",
+        error.message()
+    );
+}
+
 #[test]
 fn version_required_and_source_unresolved_carry_the_required_hints() {
     let required = error::version_required("helloworld");

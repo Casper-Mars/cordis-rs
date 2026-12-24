@@ -43,6 +43,7 @@ use cordis_wasm::{Manifest, MANIFEST_FILE};
 use serde_json::{json, Value};
 
 use crate::cli::{AddArgs, GlobalFlags};
+use crate::commands::CommandId;
 use crate::error::{self, CliError};
 use crate::host::build_wasm_stack;
 use crate::index::LocalIndex;
@@ -61,7 +62,7 @@ pub const ADD_USAGE: &str =
 
 /// 跑 `plugin add`：成功 / 幂等返回 0，用户取消返回 1；其余按 §7.3 的码（[`CliError`]）。
 pub fn run(global: &GlobalFlags, args: &AddArgs) -> Result<u8, CliError> {
-    let printer = Printer::new(global, "add");
+    let printer = Printer::new(global, CommandId::PluginAdd);
     let home = Home::discover(global.home.as_deref())?;
     let settings = HostSettings::load(&home)?;
 

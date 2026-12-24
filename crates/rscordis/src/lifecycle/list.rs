@@ -15,11 +15,12 @@ use std::collections::BTreeSet;
 use std::fs;
 
 use cordis_plugin_store::lock::valid_plugin_name;
-use cordis_plugin_store::{Entries, Home, LastFailure, Lock, LockedPlugin, Source};
+use cordis_plugin_store::{row_key, Entries, Home, LastFailure, Lock, LockedPlugin, Source};
 use cordis_wasm::{Manifest, MANIFEST_FILE};
 use serde_json::{json, Value};
 
 use crate::cli::GlobalFlags;
+use crate::commands::CommandId;
 use crate::error::CliError;
 use crate::lifecycle::{pad, sort_versions, source_json, Printer};
 
@@ -28,7 +29,7 @@ pub const SIGNATURE_TEXT: &str = "unverified";
 
 /// 跑 `plugin list`：永远返回 0（读不了锁 / 条目是 `plugin.lock_broken` / `plugin.entries_broken`，退出 7）。
 pub fn run(global: &GlobalFlags) -> Result<u8, CliError> {
-    let printer = Printer::new(global, "list");
+    let printer = Printer::new(global, CommandId::PluginList);
     let home = Home::discover(global.home.as_deref())?;
 
     // 只读：缺文件 = 空表，不建目录、不持锁（§8.5）。
@@ -266,15 +267,4 @@ fn render_table(rows: &[Row]) -> Vec<String> {
             line.trim_end().to_owned()
         })
         .collect()
-}
-
-/// 一行的身份：`id` 优先，缺省用 `name`（托管行两者都是插件名）。
-fn row_key(row: &cordis_loader::value::ConfigValue) -> Option<&str> {
-    match row.get("id") {
-        Some(cordis_loader::value::ConfigValue::Str(text)) => Some(text.as_ref()),
-        _ => match row.get("name") {
-            Some(cordis_loader::value::ConfigValue::Str(text)) => Some(text.as_ref()),
-            _ => None,
-        },
-    }
 }

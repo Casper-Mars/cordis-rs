@@ -152,14 +152,12 @@ pub fn probe_with_timeout(
         })?;
 
     // 6：等收敛 + 轮询 EntryPhase 到 Active / Failed / Disabled，超时按 timeout。
-    handle.block_on(loader.await_ready()).map_err(|error| {
-        error::internal(format!(
-            "probe: await_ready failed: {}: {}",
-            error.code.as_str(),
-            error.message
-        ))
-    })?;
+    //
+    // 超时从建完 entry 起算：先看相位（已落终态就不必等）；还没落终态且期限已过 → 直接按超时收；
+    // 否则先驱动一次 `loader.await_ready()`（loader 是 async 的、没有 async 超时——tokio 没开 `time`
+    // feature），之后按 2 ms 轮询到期限。这样短超时（含 0 ms）也能走到 `Timeout` 分支。
     let deadline = Instant::now() + timeout;
+    let mut drove_ready = false;
     let mut outcome = loop {
         match loader
             .entry(PROBE_ENTRY_ID)
@@ -194,7 +192,18 @@ pub fn probe_with_timeout(
                 if Instant::now() >= deadline {
                     break ProbeOutcome::Timeout;
                 }
-                std::thread::sleep(Duration::from_millis(2));
+                if drove_ready {
+                    std::thread::sleep(Duration::from_millis(2));
+                } else {
+                    handle.block_on(loader.await_ready()).map_err(|error| {
+                        error::internal(format!(
+                            "probe: await_ready failed: {}: {}",
+                            error.code.as_str(),
+                            error.message
+                        ))
+                    })?;
+                    drove_ready = true;
+                }
             }
         }
     };

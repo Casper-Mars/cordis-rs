@@ -432,6 +432,28 @@ fn probe_failure_leaves_installed_but_not_enabled_and_exits_6() {
     assert_eq!(value["data"]["last_failure"]["version"], "0.1.0");
 }
 
+/// 探针短超时（进程内调 `probe_with_timeout`，不等 30 s）：`ProbeOutcome::Timeout` 分支可达
+/// （建完 entry 时还没落终态、期限 0 ms 已过 → 直接按超时收）；同一条路径上 `add` / `enable` 把
+/// `Timeout` 映射成 `plugin.probe_timeout`（退出 6），错误码映射见 `tests/error_codes.rs`。
+#[test]
+fn probe_with_zero_timeout_hits_the_timeout_branch() {
+    let (_temp, home) = fresh_home("probe-timeout");
+    let dir = home.version_dir("hello", "0.1.0");
+    support::install_plugin(&support::hello_plugin_dir(), &dir);
+    let outcome = rscordis::probe::probe_with_timeout(&home, &dir, None, std::time::Duration::ZERO)
+        .expect("probe wiring");
+    assert_eq!(
+        outcome,
+        rscordis::probe::ProbeOutcome::Timeout,
+        "0 ms 预算应在轮询阶段收成 Timeout"
+    );
+    // 正常预算（30 s 真实值不可等：这里给足 30 s 的上限不跑；用 5 s 上限证明同一目录能 Ok）。
+    let ok =
+        rscordis::probe::probe_with_timeout(&home, &dir, None, std::time::Duration::from_secs(5))
+            .expect("probe wiring");
+    assert_eq!(ok, rscordis::probe::ProbeOutcome::Ok);
+}
+
 /// 同摘要幂等：第二次 `add` 退出 0、输出 `already installed`、store / 锁 / 条目逐字节不变（M5-U11 前半）。
 #[test]
 fn idempotent_add_same_digest_exits_0_without_writing() {

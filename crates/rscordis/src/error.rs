@@ -261,7 +261,7 @@ pub fn name_reserved(name: &str, reserved: &[&str]) -> CliError {
     CliError::new(
         NAME_RESERVED,
         format!(
-            "plugin name `{name}` is reserved (reserved names: {} plus anything starting with `cordis:`);              pick another name in the manifest",
+            "plugin name `{name}` is reserved (reserved names: {} plus anything starting with `cordis:`); pick another name in the manifest",
             reserved.join(", ")
         ),
     )
@@ -282,7 +282,7 @@ pub fn digest_conflict(name: &str, version: &str, installed: &str, new: &str) ->
     CliError::new(
         DIGEST_CONFLICT,
         format!(
-            "`{name}@{version}` is already installed with a different payload digest: installed {installed}, new {new};              remove that version first (`rscordis plugin remove {name}@{version}`)"
+            "`{name}@{version}` is already installed with a different payload digest: installed {installed}, new {new}; remove that version first (`rscordis plugin remove {name}@{version}`; add `--force` when that version is active)"
         ),
     )
 }

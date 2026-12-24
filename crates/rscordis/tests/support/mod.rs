@@ -315,12 +315,28 @@ pub fn run_cli(home: &Home, args: &[&str]) -> CliRun {
 /// 在伪终端里跑一次 `rscordis`（确认环节要 TTY）：用 util-linux 的 `script -qec`，`answer` 从 stdin
 /// 喂给 pty（如 `"n\n"` / `"yes\n"`）。stdout / stderr 在 pty 上合流（都进 `stdout`，`stderr` 为空）。
 pub fn run_cli_in_pty(home: &Home, args: &[&str], answer: &str) -> CliRun {
-    let command = format!(
-        "{} --home {} {}",
-        env!("CARGO_BIN_EXE_rscordis"),
-        home.root().display(),
-        args.join(" ")
-    );
+    // `script` 是**未声明的系统依赖**（util-linux）：先探测，缺了给明确报错（不是 spawn 的裸 NotFound）；
+    // argv 数组逐项 shell-quote 后交给 `script -c`（pty 只吃一条命令串——路径含空格 / 引号不散）。
+    if let Err(error) = Command::new("script")
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+    {
+        panic!("run_cli_in_pty needs util-linux `script` on PATH (a pty for the confirmation prompt): {error}");
+    }
+    let mut words = vec![
+        env!("CARGO_BIN_EXE_rscordis").to_owned(),
+        "--home".to_owned(),
+        home.root().display().to_string(),
+    ];
+    words.extend(args.iter().map(|arg| (*arg).to_owned()));
+    let command = words
+        .iter()
+        .map(|word| shell_quote(word))
+        .collect::<Vec<_>>()
+        .join(" ");
     let mut child = Command::new("script")
         .args(["-qec", &command, "/dev/null"])
         .stdin(Stdio::piped())
@@ -339,6 +355,19 @@ pub fn run_cli_in_pty(home: &Home, args: &[&str], answer: &str) -> CliRun {
         code: output.status.code().unwrap_or(-1),
         stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
         stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    }
+}
+
+/// 单引号 shell-quote：字面量只由安全字符组成时原样给，否则用 `'...'`（内部的 `'` 写成 `'\''`）。
+fn shell_quote(word: &str) -> String {
+    let safe = !word.is_empty()
+        && word
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_/.:=@%+".contains(c));
+    if safe {
+        word.to_owned()
+    } else {
+        format!("'{}'", word.replace('\'', "'\\''"))
     }
 }
 

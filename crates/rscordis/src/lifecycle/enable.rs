@@ -13,6 +13,7 @@ use cordis_plugin_store::Home;
 use serde_json::json;
 
 use crate::cli::{EnableArgs, GlobalFlags};
+use crate::commands::CommandId;
 use crate::error::{self, CliError};
 use crate::lifecycle::{
     acquire_lock, ensure_installed, entry_config, now_rfc3339, parse_name_version, read_lock,
@@ -25,7 +26,7 @@ pub const ENABLE_USAGE: &str = "rscordis plugin enable <name>";
 
 /// 跑 `plugin enable`：成功返回 0；探针失败 / 超时退出 6；没装退出 3。
 pub fn run(global: &GlobalFlags, args: &EnableArgs) -> Result<u8, CliError> {
-    let printer = Printer::new(global, "enable");
+    let printer = Printer::new(global, CommandId::PluginEnable);
     let home = Home::discover(global.home.as_deref())?;
     let (name, _) = parse_name_version(&args.name, false, ENABLE_USAGE)?;
 
