@@ -1,0 +1,5 @@
+#!/bin/sh
+# 假 `wkg` 的 two-files 变体：设好 FAKE_WKG_MODE 后交给同目录的 `wkg`（见那个脚本的说明）。
+FAKE_WKG_MODE=two-files
+export FAKE_WKG_MODE
+exec "$(dirname "$0")/wkg" "$@"

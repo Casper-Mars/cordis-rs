@@ -312,6 +312,40 @@ rscordis plugin doctor                     # 校验损坏/接口不兼容/缓存
 
 **兼容性后果**：带 `digest` / `config_schema` 的包在 M4 宿主（`8649201`）上会以 `wasm.manifest: unknown field` 被拒——这是预期的清晰失败（M4 的「未知字段拒收」本来就是为这个设计的）。反过来，M5 宿主读老清单（不带这两个字段）照常。
 
+### 5.7 工具与发布（M5：`wkg` 适配器）
+
+**为什么只有 `wkg`**：v1.1 改成「单个 wasm component + `cordis.manifest` 段」（5.6）之后，`wkg` 一个工具就能推 / 拉（`wkg oci push` / `wkg oci pull`）；签名 / 验签推到后期（本期不做），所以本期**没有** `oras` / `cosign`。适配器（`Transport`）是给「以后换工具 / 加签名」留的口子：只换实现，命令面、包格式、锁与验收口径都不变。本仓库只接它下面三条命令，**不实现 OCI 协议**、**不下载、不捆绑工具**（装 `wkg` 是使用者的前置条件；版本线 `1.x`，实际版本以 `doctor` 输出为准）。
+
+**工具查找**：`CORDIS_WKG` 环境变量给工具的**绝对路径**（`PATH` 上没有 `wkg` 时用这个），否则在 `PATH` 上找 `wkg`。`CORDIS_WKG` 不是绝对路径 / 指向的文件不存在，按「找不到工具」处理。
+
+**argv 形态（只用参数数组、不经 shell）**：
+
+| 动作 | 命令 | 落盘断言 / 结论 |
+| --- | --- | --- |
+| 拉包 | `wkg oci pull <ref> -o <dir>/<name>.wasm` | 拉完断言 `<dir>` 里**恰好一个** `.wasm`，返回它的路径 |
+| 推包 | `wkg oci push <ref> <file.wasm>` | 成功时从输出里取 manifest digest（本期不用 `--annotation`） |
+| 版本检查 | `wkg --version` | 一次调用内只跑一次；结果进 `--verbose` 与 `doctor` 的 `tools{wkg}` |
+
+- **超时**：默认 **120 s**（拉 / 推 / 版本检查同一上限），超时后终止子进程，错误消息里写清超时秒数。
+- **输出**：stdout / stderr 全量捕获；进错误消息的只有 stderr 前 3 行，完整输出与目录清单只在 `--verbose` 下打。
+- **凭证**：`wkg` 自己读它的配置（`wkg config` / docker config）；`rscordis` **不读、不存、不打印**任何凭据。
+
+**转译表（工具的结论 → 用户看到的，M5 方案 §7.3）**：
+
+| 来源 | 原始表现 | CLI 码 | 退出 | 用户看到的关键信息 |
+| --- | --- | --- | --- | --- |
+| `wkg` 不在（`CORDIS_WKG` 不合法 / `PATH` 上找不到） | spawn `NotFound` | `plugin.tool_missing` | 5 | 工具名 `wkg` + 需要的版本线（`1.x`）+ `CORDIS_WKG` 提示 + 离线入口 |
+| `wkg --version` 不在支持的线 | 版本不在 `1.x` / 输出解析不出 | `plugin.tool_version` | 5 | 实际版本 + 期望线（`1.x`） |
+| `wkg oci pull` 非 0 | exit ≠ 0 | `plugin.source_unreachable` | 5 | ref + stderr 前 3 行 + 离线入口提示（本地单文件 / vendored） |
+| `wkg oci pull` 超时 | 超过 120 s 被终止 | `plugin.source_unreachable` | 5 | ref + 超时秒数 + 离线入口提示 |
+| `wkg oci pull` 落成 0 或 ≥2 个 `.wasm` | 文件断言失败 | `plugin.package_invalid` | 4 | 期望「恰好一个 `.wasm`」+ 找到的文件名 |
+| `wkg oci push` 非 0 | exit ≠ 0 | `plugin.tool_failed` | 5 | 工具名 + 退出码 + stderr 前 3 行 |
+| `wkg oci push` 超时 | 超过 120 s 被终止 | `plugin.tool_failed` | 5 | 工具名 + 超时秒数 |
+| `wkg --version` 非 0 | exit ≠ 0 | `plugin.tool_failed` | 5 | 工具名 + 退出码 + stderr 前 3 行 |
+
+- 超时按退出码 5 归口：`pull` 超时算「来源不可达」（`plugin.source_unreachable`），`push` / 版本检查超时算「工具失败」（`plugin.tool_failed`），两处消息都写清超时秒数。
+- 摘要 / 清单 / api / 接口 / 能力的转译（`plugin.digest_mismatch`、`wasm.*` 那几行）在 5.6 与 M4 的加载前校验里，不在本节。
+
 ## 6. 设计边界与未决问题
 
 1. **标准缺口**：Wasm 生态只有分发标准（OCI artifact），没有标准安装语义（lockfile/权限/升级策略）；`rscordis plugin add` 需要自建 npm-like 层。

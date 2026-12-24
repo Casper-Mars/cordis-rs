@@ -7,7 +7,7 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
-# 依赖面按 M5 方案 §5.1 / §9.1：只到装载层（YAML 解析 / emit / entry 选项校验），
+# 依赖面按 M5 方案 §5.1 / §9.1：只到装载层（YAML 解析 / emit / entry 选项校验）与 JSON 解析（索引），
 # 不含 tokio / wasmtime / HTTP 客户端 / 子进程（门禁 scripts/check-deps.sh 断言）。
 cordis-loader = { path = "../cordis-loader" }
 # 本地摘要（sha256）。
@@ -17,6 +17,8 @@ wasmparser = "0.264"
 wasm-encoder = "0.264"
 # 版本字符串的校验与升序排序（已在 workspace 的 Cargo.lock 里，由 cordis-wasm 引入）。
 semver = "1"
+# 索引 JSON v1 的解析（§6.4 / §9.1：serde_json 只进 cordis-plugin-store 与 rscordis）。
+serde_json = "1"
 
 [dev-dependencies]
 # 集成测试里读 YAML 值 / 造选项做比对：同一个 cordis-loader（不是新依赖，重复声明只为测试可用）。

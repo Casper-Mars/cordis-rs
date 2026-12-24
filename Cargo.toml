@@ -12,6 +12,7 @@ members = [
     "crates/cordis-plugin-hmr",
     "crates/cordis-wasm",
     "crates/cordis-plugin-store",
+    "crates/rscordis",
 ]
 
 [workspace.package]
