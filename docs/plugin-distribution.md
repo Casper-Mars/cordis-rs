@@ -1,9 +1,9 @@
 # 插件格式与分发：构建 - 发布 - 安装
 
-> 状态：草案 v0.1 · 2026-12-17（**M5 的前置设计**：2026-12-23 起为当前目标，D19；方案待技术方案评审）
+> 状态：草案 v0.1 · 2026-12-17（**M5 的前置设计**：2026-12-23 起为当前目标，D19；技术方案见 [docs/tech/m5-plugin-distribution-design-v1.2.md](tech/m5-plugin-distribution-design-v1.2.md)）
 > 关联：[technical-design.md](technical-design.md) · [roadmap.md](roadmap.md)
 
-> **M5 的前置设计** · 2026-12-23：本文档描述的是插件分发与市场链路的设计（Wasm 动态插件 + 分发链路），2026-12-23 起属 [roadmap.md](roadmap.md) §7 的**里程碑 M5**（D19；2026-12-17 的「后置 / 可选 B」是当时口径）。方案待 M5 技术方案评审；CLI 命令面细节以 M5 技术方案为准，本页按负责人 2026-12-23 定的名称写成 `rscordis`。
+> **M5 的前置设计** · 2026-12-23：本文档描述的是插件分发与市场链路的设计（Wasm 动态插件 + 分发链路），2026-12-23 起属 [roadmap.md](roadmap.md) §7 的**里程碑 M5**（D19；2026-12-17 的「后置 / 可选 B」是当时口径）。技术方案见 [docs/tech/m5-plugin-distribution-design-v1.2.md](tech/m5-plugin-distribution-design-v1.2.md)；CLI 命令面细节以该方案为准，本页按负责人 2026-12-23 定的名称写成 `rscordis`。
 
 ## 1. 结论
 
