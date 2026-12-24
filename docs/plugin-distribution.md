@@ -164,25 +164,22 @@ let price = instance.call_quote(&mut store, "SKU-1").await?;
 
 Wasm Component 本身没有「安装」语义；安装由插件管理 CLI（`rscordis`，M5）完成。核心三步：**拉取 → 校验 → 登记**。
 
-### 5.1 安装流程
+### 5.1 安装流程（现行：本地来源）
 
-```text
-rscordis plugin add pricing@0.1.0
-  1. 解析：market 查 pricing@0.1.0 → OCI ref
-  2. 拉取：OCI pull 得到 plugin.wasm + manifest
-  3. 校验：
-     - sha256 digest
-     - 签名（cosign/sigstore）
-     - 组件导出接口（wasmparser / wasm-tools）
-     - 导入是否可被宿主满足（缺接口 → 安装失败，不等到运行时）
-     - manifest.api 与宿主 API 版本范围
-  4. 落盘：~/.cordis/plugins/pricing/0.1.0/{plugin.wasm, manifest.yaml}
-  5. 登记：写 lockfile；记录 capabilities；
-     敏感权限（net/fs）提示用户授权并写入 grants.json
-  6. 启用：生成/修改 profile 配置 entry（或 disabled 待手动 enable）
-```
+`rscordis plugin add <spec>` 的现行口径（M5 / T4；registry / vendored 来源另归后续卡）：
 
-安装阶段**不执行插件代码**（可选做 wasmtime 预编译到本地缓存）。
+1. **解析 `<spec>`**：本地路径 → `file:<path>` → `--vendor` → `--source <ref|path>` → OCI ref → `<name>@<ver>` + 索引 → `<name>@<ver>` + `--registry` / `host.yaml` 的默认 registry → `<name>` + 索引；解析不到给 `plugin.version_required` / `plugin.source_unresolved`（退出 2）。清单名字撞保留名（`group` / `include` / `timer` / `logger-console` / `hmr` 与任何 `cordis:` 前缀）→ `plugin.name_reserved`（退出 4）。
+2. **取锁 + 暂存**：取 `<home>/.lock` 排他锁（被占 → `plugin.state_conflict`，退出 7），清掉 `<home>/.tmp/add/` 并建新的暂存目录。
+3. **取包 / 读包**：本地目录读 `manifest.yaml` + `entry:` 指的组件；单个 `.wasm` 读 `cordis.manifest` 段（恰好一个，否则 `plugin.package_invalid`；清单缺 `digest` 也按包非法，目录来源可缺）。
+4. **载荷摘要**：`sha256(去掉 cordis.manifest 段后的字节)` 与清单 `digest` 比（不等 → `plugin.digest_mismatch`，退出 4）；目录来源缺 `digest` 时算并记进锁。
+5. **静态校验**：用与宿主同一份 `WasmResolver` / 契约 / 限额加载暂存目录（编译 + api 范围 / 事件表 / 宿主接口 / 能力）——失败原样透出 `wasm.*`（退出 4）。
+6. **幂等**：同 `name@version` 已装且摘要相同 → 退出 0、`already installed`、不写任何文件；摘要不同 → `plugin.digest_conflict`（退出 7）。
+7. **确认**：静态校验之后、落盘之前向 stderr 打印 name / version / source / digest（完整 64 位）/ api / capabilities 并读一行 stdin：只接受 `y` / `yes`（大小写不敏感），其余 = 拒绝 → 删 `.tmp/add/`、打印 `cancelled`、退出 1；**非 TTY 且没给 `--yes`** → 不落盘、退出 2、提示「非交互环境请加 --yes」；`--yes` 跳过确认。
+8. **提交**：暂存目录（`manifest.yaml` + 组件）rename 到 `<home>/plugins/<name>/<version>/`，写 `cordis.lock` 的 `installed`（提交点 1）。
+9. **探针**：对**落盘后**的目录起一次最小宿主（与宿主逐字段相同的契约 / 限额 / `WasmResolver`）跑一遍 `start`，30 s 不收敛 → `plugin.probe_timeout`（退出 6）；`--no-probe` 跳过探针（仍做静态校验，输出标 `probe: skipped`）。
+10. **登记**：成功 → 写 `active` 与 `plugins.yaml` 行 `disabled: false`（退出 0）；探针失败 → `last_failure` 入锁、不写 `active` 与 entry 行（已装未启用）、`plugin.activation_failed` + `cause`（退出 6）。
+
+确认前不落盘的判据：`<home>/plugins/`、`<home>/cordis.lock`、`<home>/plugins.yaml` 与确认前逐字节相同；唯一的写入是 `<home>/.tmp/add/`，拒绝时整目录删除。**探针会真实执行插件代码**（只跑 `start`，不授 WASI / 网络 / 事件，无外部副作用）——这是方案 §1.3.3 的代价。store 里存的是**原始组件**（单文件来源保留 `cordis.manifest` 段）+ 抽出的 `manifest.yaml`（与 M4 的目录形态一致）。
 
 ### 5.2 宿主 home 布局与 cordis.lock
 
@@ -255,16 +252,55 @@ plugins:
 
 ### 5.3 CLI 命令面（`rscordis`）
 
+全局开关（写在 `plugin` 之前或任意位置都认）：`--home <dir>`、`--json`、`--offline`、`--verbose`、`--version`。
+
+| 命令 | 现行口径（M5 / T4 本地来源） |
+| --- | --- |
+| `rscordis plugin add <spec> [--source <ref\|path>] [--registry <host>] [--vendor] [--yes] [--no-probe]` | 装 + 静态校验 + 落盘 + 探针 + 启用（5.1）；本地目录 / 单文件来源；`--yes` 跳过确认；`--no-probe` 跳过探针（输出 `probe: skipped`）；registry / vendored 来源归后续卡（本构建下落到那两种来源给 `plugin.usage`，退出 2） |
+| `rscordis plugin remove <name>[@<version>] [--force]` | `remove <name>`：删 `plugins/<name>/` 整目录 + 锁里的 `name` 条目 + `plugins.yaml` 对应行（三处 residue = 0）；`remove <name>@<version>`：版本不是 `active` 才允许，是 `active` 且没 `--force` → `plugin.state_conflict`（退出 7）；`--force` 时 `active` 退到 `previous`（或清空），entry 行不动 |
+| `rscordis plugin list` | 只读：锁 + `plugins.yaml` + `plugins/` 目录；不写文件、不持锁、不出网 |
+| `rscordis plugin enable <name>` | 插件已装；**先探针**（没有 `--no-probe`），通过 → 写 `active`（需要时；没有 `active` 取 `installed` 里最新）与行 `disabled: false`；失败 → 退出 6、`last_failure` 入锁、行保持停用 |
+| `rscordis plugin disable <name>` | 把行 `disabled` 置 `true`（没有行补一行）；不改锁、不动 `active`；已停用再调退出 0 |
+
+命令名 `rscordis` 是负责人 2026-12-23 定的；命令面以 M5 技术方案 §7.1 / §7.2 为准（升级 / doctor / 索引 / 发布侧归 M5 后续卡）。
+
+**确认环节**（`add`；验收 3）：在静态校验通过之后、落盘之前，向 **stderr** 打印下面这段并读一行 stdin：
+
 ```text
-rscordis plugin add <name>[@<version>]     # 拉取+校验+安装+登记
-rscordis plugin remove <name>              # 卸载（先卸载运行实例）
-rscordis plugin upgrade [<name>]           # 拉新版本，并存，切换 lockfile
-rscordis plugin list                       # 已安装/已启用/权限
-rscordis plugin enable|disable <name>
-rscordis plugin doctor                     # 校验损坏/接口不兼容/缓存
+about to install:
+  name:      helloworld
+  version:   0.1.0
+  source:    /abs/path/helloworld (local)
+  digest:    sha256:9f2c…（完整 64 位）
+  api:       >=0.1.0 <0.2.0
+  capabilities: log, effect
+proceed? [y/N]
 ```
 
-命令名 `rscordis` 是负责人 2026-12-23 定的；命令面的最终拼写与子命令细节以 M5 技术方案为准（本页只做形态示例）。
+只接受 `y` / `yes`（大小写不敏感）；其余一律算拒绝（删 `.tmp/add/`、打印 `cancelled`、退出 1）。非 TTY 且没有 `--yes` → 不落盘、退出 2、提示「非交互环境请加 --yes」。`--yes` 跳过确认。确认前 `plugins/`、`cordis.lock`、`plugins.yaml` 与确认前逐字节相同（只有 `.tmp/<op>/` 被写，退出即删）。
+
+**`list` 输出（人读，stderr）**：按 `name` 升序：
+
+```text
+NAME        ACTIVE  INSTALLED      ENTRY    SIGNATURE   STATE
+helloworld  0.1.0   0.1.0, 0.2.0   enabled  unverified  enabled (v0.2.0 failed: wasm.trap)
+```
+
+列含义：`NAME` / `ACTIVE`（锁里的 `active`，没有写 `-`）/ `INSTALLED`（已装版本，升序）/ `ENTRY`（`enabled` / `disabled` / `-` 无行）/ `SIGNATURE`（本期恒为 `unverified`）/ `STATE`：判定顺序 `broken`（锁里有且 `active` 指向的目录缺 / 清单坏）→ `enabled`（有行且未停用）→ `disabled`（有行且停用）→ `inactive`（无行）；有 `last_failure` 时以括注显示版本与码。
+
+**`--json`（所有命令同一外壳，schema 1）**：
+
+```json
+{"schema":1,"command":"add","ok":true,"data":{},"findings":[],"errors":[]}
+```
+
+`ok` = 退出码为 0；机器面只走 stdout，日志与确认提示走 stderr。`data`：`add` → `name / version / state(enabled|inactive) / source{kind,ref,path,vendor} / digest / api / capabilities[] / entry{id,enabled} / probe(ok|skipped|failed)`（失败时也带 `state / probe / last_failure`）；`remove` → `name / removed_versions[] / entry_removed`；`list` → `home / plugins[]{name, active, installed[], entry{id,enabled}, source, signature, state, last_failure}`；`enable` / `disable` → `name / enabled(bool) / probe`。`errors` 一条 `{code,message}`（§7.3 的码表）。
+
+**退出码**（固定，§7.3）：0 成功（含幂等 `already installed` / 已停用再 `disable`）；1 用户拒绝确认（`cancelled`）/ 内部错误；2 用法错（参数、`version_required`、`source_unresolved`、非交互缺 `--yes`）；3 未安装（`plugin.not_installed` / `plugin.version_not_installed`）；4 校验不通过（`plugin.digest_mismatch` / `plugin.package_invalid` / `plugin.name_reserved` / `wasm.*`）；5 来源不可达或工具不可用；6 已落盘但启用失败（`plugin.activation_failed` / `plugin.probe_timeout`）；7 状态冲突（锁被占 / `plugin.digest_conflict` / 文件解析不了）；8 `doctor` 发现不一致。
+
+**store 里存什么**：`<home>/plugins/<name>/<version>/` 两个文件 —— `manifest.yaml`（目录来源原样拷入 / 单文件来源 = 抽出来的 `cordis.manifest` 段）与清单 `entry:` 指定的组件（原始字节；单文件来源保留清单段）。`cordis.lock` 记 `installed[]`（`version / source / digest（载荷摘要）/ manifest_sha256 / api / capabilities / installed_at`）、`active` / `previous`、`last_failure`；`plugins.yaml` 一行 `{ id: <name>, name: <name>, disabled: <bool> }`（写回只改 `disabled`，其余键原样保留）。
+
+**生效时机**：改配置 / 装 / 卸 / 启停都在**下一次宿主启动**生效；`remove` 不查也不杀正在跑的宿主进程（没有跨进程协议，不做 pid 文件）。
 
 ### 5.4 升级与回滚
 

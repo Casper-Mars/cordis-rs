@@ -163,6 +163,18 @@ fn every_plugin_command_in_the_table_answers_plugin_usage_exit_2() {
         if entry.id == CommandId::Host {
             continue;
         }
+        // T4：本地生命周期（add / remove / list / enable / disable）已接实现 —— 自己的用例在
+        // tests/local_install.rs / tests/verify.rs（这里只验还没接实现的那几条给 plugin.usage）。
+        if matches!(
+            entry.id,
+            CommandId::PluginAdd
+                | CommandId::PluginRemove
+                | CommandId::PluginList
+                | CommandId::PluginEnable
+                | CommandId::PluginDisable
+        ) {
+            continue;
+        }
         let argv = argv_for(entry.id);
         let result = run(&argv);
         assert_eq!(
@@ -229,6 +241,7 @@ fn global_switches_work_before_and_after_the_subcommand() {
     let temp = support::TempDir::new("cli-global");
     let home = temp.path().to_str().expect("utf8 temp path").to_owned();
 
+    // 用还没接实现的 `plugin doctor` 验开关位置（T4 起 `plugin list` 已实现，空 home 退出 0）。
     for argv in [
         vec![
             "--home",
@@ -237,11 +250,11 @@ fn global_switches_work_before_and_after_the_subcommand() {
             "--offline",
             "--verbose",
             "plugin",
-            "list",
+            "doctor",
         ],
         vec![
             "plugin",
-            "list",
+            "doctor",
             "--home",
             &home,
             "--json",
@@ -260,7 +273,7 @@ fn global_switches_work_before_and_after_the_subcommand() {
         let value: serde_json::Value =
             serde_json::from_str(&result.stdout).expect("stdout is a json envelope");
         assert_eq!(value["schema"], SCHEMA_VERSION);
-        assert_eq!(value["command"], "list");
+        assert_eq!(value["command"], "doctor");
         assert_eq!(value["ok"], false);
         assert_eq!(value["errors"][0]["code"], "plugin.usage");
         assert!(value["data"].is_object());
@@ -299,7 +312,8 @@ fn json_error_envelope_carries_schema_command_and_code() {
 
 #[test]
 fn unimplemented_command_is_a_clear_usage_error_not_a_panic() {
-    let result = run(&["plugin", "add", "helloworld"]);
+    // T4 起 add 已实现；还没接实现的是 upgrade（T5），拿它验「明确的 plugin.usage + 提示」。
+    let result = run(&["plugin", "upgrade", "helloworld"]);
     assert_eq!(result.code, 2);
     assert!(result.stderr.contains("plugin.usage"), "{}", result.stderr);
     assert!(
@@ -308,7 +322,9 @@ fn unimplemented_command_is_a_clear_usage_error_not_a_panic() {
         result.stderr
     );
     assert!(
-        result.stderr.contains("usage: rscordis plugin add <spec>"),
+        result
+            .stderr
+            .contains("usage: rscordis plugin upgrade <name>[@<version>]"),
         "{}",
         result.stderr
     );

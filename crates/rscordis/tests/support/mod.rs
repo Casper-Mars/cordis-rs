@@ -269,6 +269,163 @@ impl Drop for HostProcess {
     }
 }
 
+// ---------------------------------------------------------------------------
+// 本地生命周期（T4）的夹具：跑 CLI、变体插件目录、单文件打包、home 快照、pty 确认
+// ---------------------------------------------------------------------------
+
+/// 一次 `rscordis` 命令的结论（黑盒：真二进制、`--home <临时 home>`、stdin 默认 null = 非 TTY）。
+#[derive(Debug)]
+pub struct CliRun {
+    /// 进程退出码。
+    pub code: i32,
+    /// stdout（`--json` 的外壳 / 空）。
+    pub stdout: String,
+    /// stderr（人读输出 / 错误 / 确认提示）。
+    pub stderr: String,
+}
+
+impl CliRun {
+    /// 把 stdout 当 `--json` 外壳解析。
+    pub fn json(&self) -> serde_json::Value {
+        serde_json::from_str(&self.stdout).unwrap_or_else(|error| {
+            panic!(
+                "stdout is not a json envelope ({error}): stdout={:?} stderr={:?}",
+                self.stdout, self.stderr
+            )
+        })
+    }
+}
+
+/// 以 `--home <home>` 跑一次 `rscordis`（stdin = null，非 TTY；不读环境变量里的 home）。
+pub fn run_cli(home: &Home, args: &[&str]) -> CliRun {
+    let output = Command::new(env!("CARGO_BIN_EXE_rscordis"))
+        .arg("--home")
+        .arg(home.root())
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .expect("spawn rscordis");
+    CliRun {
+        code: output.status.code().unwrap_or(-1),
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    }
+}
+
+/// 在伪终端里跑一次 `rscordis`（确认环节要 TTY）：用 util-linux 的 `script -qec`，`answer` 从 stdin
+/// 喂给 pty（如 `"n\n"` / `"yes\n"`）。stdout / stderr 在 pty 上合流（都进 `stdout`，`stderr` 为空）。
+pub fn run_cli_in_pty(home: &Home, args: &[&str], answer: &str) -> CliRun {
+    let command = format!(
+        "{} --home {} {}",
+        env!("CARGO_BIN_EXE_rscordis"),
+        home.root().display(),
+        args.join(" ")
+    );
+    let mut child = Command::new("script")
+        .args(["-qec", &command, "/dev/null"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn script (util-linux)");
+    {
+        use std::io::Write as _;
+        let stdin = child.stdin.as_mut().expect("piped stdin");
+        stdin.write_all(answer.as_bytes()).expect("feed answer");
+        stdin.flush().expect("flush answer");
+    }
+    let output = child.wait_with_output().expect("wait script");
+    CliRun {
+        code: output.status.code().unwrap_or(-1),
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    }
+}
+
+/// 清单里的 `entry:` 文件名（夹具清单都写成一行 `entry: x.wasm`）。
+pub fn entry_of_manifest(manifest: &str) -> String {
+    manifest
+        .lines()
+        .find_map(|line| {
+            let value = line.trim().strip_prefix("entry:")?.trim().trim_matches('"');
+            let valid = !value.is_empty() && !value.contains('/') && !value.contains('\\');
+            valid.then(|| value.to_owned())
+        })
+        .expect("manifest has a flat `entry:` line")
+}
+
+/// 照 `source` 造一个变体插件目录（只拷 `manifest.yaml` + `entry` 组件），并按 `edits` 改清单文本。
+pub fn plugin_variant(source: &Path, destination: &Path, edits: &[(&str, &str)]) -> PathBuf {
+    fs::create_dir_all(destination).expect("create variant dir");
+    let mut manifest = fs::read_to_string(source.join("manifest.yaml")).expect("read manifest");
+    for (from, to) in edits {
+        manifest = manifest.replace(from, to);
+    }
+    let entry = entry_of_manifest(&manifest);
+    fs::write(destination.join("manifest.yaml"), &manifest).expect("write variant manifest");
+    fs::copy(source.join(&entry), destination.join(&entry)).expect("copy variant component");
+    destination.to_path_buf()
+}
+
+/// 把插件目录打成单个 `.wasm` 包（清单嵌进 `cordis.manifest` 段）：走 store 的唯一实现
+/// `embed_manifest`。`digest` 给 `None` = 算对的载荷摘要（缺 `digest:` 就补一行）；`Some(text)` =
+/// 写进清单的摘要原文（造「摘要不符」的坏包用）。
+pub fn pack_plugin(
+    source: &Path,
+    manifest_edits: &[(&str, &str)],
+    digest: Option<&str>,
+) -> Vec<u8> {
+    let mut manifest = fs::read_to_string(source.join("manifest.yaml")).expect("read manifest");
+    for (from, to) in manifest_edits {
+        manifest = manifest.replace(from, to);
+    }
+    let entry = entry_of_manifest(&manifest);
+    let component = fs::read(source.join(&entry)).expect("read component");
+    let payload = cordis_plugin_store::sha256_digest(&component);
+    let declared = digest.map(str::to_owned).unwrap_or_else(|| payload.clone());
+    if !manifest
+        .lines()
+        .any(|line| line.trim_start().starts_with("digest:"))
+    {
+        manifest.push_str(&format!("digest: {declared}\n"));
+    }
+    cordis_plugin_store::embed_manifest(&component, manifest.as_bytes(), "tests/support/pack")
+        .expect("embed manifest into the component")
+}
+
+/// home 的「不该在确认前变」的那部分快照：`plugins/` 下所有文件 + `cordis.lock` + `plugins.yaml`
+/// （按相对路径排序的 `(路径, 字节)`；`.lock` / `.tmp/` 不算）。
+pub fn snapshot_store(home: &Home) -> Vec<(String, Vec<u8>)> {
+    let mut files = Vec::new();
+    for relative in ["plugins", "cordis.lock", "plugins.yaml"] {
+        let path = home.root().join(relative);
+        collect_files(&path, home.root(), &mut files);
+    }
+    files.sort_by(|left, right| left.0.cmp(&right.0));
+    files
+}
+
+fn collect_files(path: &Path, root: &Path, out: &mut Vec<(String, Vec<u8>)>) {
+    if path.is_dir() {
+        let mut children: Vec<PathBuf> = fs::read_dir(path)
+            .expect("read dir")
+            .flatten()
+            .map(|entry| entry.path())
+            .collect();
+        children.sort();
+        for child in children {
+            collect_files(&child, root, out);
+        }
+    } else if path.is_file() {
+        let relative = path
+            .strip_prefix(root)
+            .expect("inside home")
+            .to_string_lossy()
+            .replace('\\', "/");
+        out.push((relative, fs::read(path).expect("read file")));
+    }
+}
+
 /// 锁里两个固定的假摘要（`sha256:` + 64 位小写 hex；锁校验只认形状）。
 const DIGEST_A: &str = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const DIGEST_B: &str = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";

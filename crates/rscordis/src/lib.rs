@@ -46,7 +46,9 @@ pub mod commands;
 pub mod error;
 pub mod host;
 pub mod index;
+pub mod lifecycle;
 pub mod output;
+pub mod probe;
 pub mod resolve;
 pub mod tools;
 
@@ -74,7 +76,8 @@ where
             0
         }
         Ok(cli::ParseOutcome::Parsed(cli)) => match commands::dispatch(&cli) {
-            Ok(()) => 0,
+            // 成功返回这一条命令该给的退出码（一般 0；用户取消确认时是 1，§7.2）。
+            Ok(code) => code,
             Err(error) => {
                 let command = commands::command_of(&cli).command;
                 report(&cli.global, command, &error);

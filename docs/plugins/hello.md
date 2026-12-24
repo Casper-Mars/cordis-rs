@@ -173,13 +173,24 @@ cp target/wasm32-wasip2/release/hello.wasm hello/hello.wasm
 
 本次实跑的产物：`104384` 字节，`sha256 = 7c83059e02bf2c49ef26737fabedca6f569eccdfa59dbf8b392ab317f9158ca8`（同源 / 同锁 / 同工具链可复现，与提交的夹具逐字节一致；换工具链可能有差——判据是 §6 的文本行，不是这个 hash）。
 
-## 5 装（放目录 + 配一行）
+## 5 装（`rscordis plugin add`，或手工放目录 + 配一行）
 
-**本期还没有安装命令**：`rscordis plugin add` 之类还没落地（安装事务与探针归 M5 后续卡），也没有 registry / 签名 / 索引 / 升级回滚 CLI。但**宿主已经能直接用 `rscordis` 起**（不带子命令就是起宿主，M5 / T3）：启动时按两条 `cordis:include` 根挂 entry 树 —— `id: user` → `<home>/cordis.yaml`、`id: managed` → `<home>/plugins.yaml`（存在才挂；两条都不存在 = 空宿主，打一行提示、不报错）。「装」仍是两件事 —— 放目录 + 配一行；「配一行」有两条路：
+**一条命令装完（M5 / T4 起，本地目录来源）**：
+
+```bash
+# 仓库根；home 缺省 $HOME/.cordis，用 --home <dir> 或 CORDIS_HOME 指定别的
+rscordis plugin add guest/hello --yes
+rscordis plugin list            # hello 0.1.0 enabled
+rscordis                        # 起宿主：日志出现 phase init / configure / start / helloworld
+```
+
+`add` 做完整条链路：读目录里的 `manifest.yaml` 与 `hello.wasm` → 载荷摘要校验（目录来源清单可缺 `digest`，缺则算并记）→ 静态校验（编译 + api / 事件 / 接口 / 能力）→ 确认（`--yes` 跳过；TTY 里答 `y` / `yes`，非 TTY 没 `--yes` 退 2）→ 落盘到 `<home>/plugins/hello/0.1.0/`（`manifest.yaml` + `hello.wasm`）→ 探针（起一次最小宿主跑 `start`，30 s 超时）→ 写 `cordis.lock` 的 `active` 与 `plugins.yaml` 的 `id: hello` 行（`disabled: false`）。停用 / 启用是 `rscordis plugin disable hello` / `rscordis plugin enable hello`（`enable` 先探针），卸载是 `rscordis plugin remove hello`（清 store 目录、锁条目、entry 行三处）。确认提示、退出码与 `--json` 外壳见 `docs/plugin-distribution.md` §5.3；registry / 签名 / 索引 / 升级回滚仍归 M5 后续卡。
+
+**手工装法仍可用**（M4 行为不变）：宿主能直接用 `rscordis` 起（不带子命令就是起宿主，M5 / T3）：启动时按两条 `cordis:include` 根挂 entry 树 —— `id: user` → `<home>/cordis.yaml`、`id: managed` → `<home>/plugins.yaml`（存在才挂；两条都不存在 = 空宿主，打一行提示、不报错）。手工「装」仍是两件事 —— 放目录 + 配一行；「配一行」有两条路：
 
 1. **放目录**：一个目录里两个文件 —— `manifest.yaml` + 清单 `entry:` 指向的组件（本示例 `hello.wasm`）。放哪儿由宿主决定（见下面两条装载路）。
 2. **配一行**（entry 树里一条 entry，`name` 指向插件目录）：
-   - **托管 entry（`rscordis` 起宿主时按名加载）**：目录放 `<home>/plugins/<插件名>/<版本>/`（`<home>` 缺省 `$HOME/.cordis`，用 `--home <dir>` 或 `CORDIS_HOME` 指定），`<home>/cordis.lock` 里记一条（`name: helloworld`、`active: 0.1.0`、`installed:` 一项），托管 entry 写在 `<home>/plugins.yaml` 的一行里（`id: helloworld` / `name: helloworld` / `disabled: false`）。宿主启动时按**裸名**查锁的 `active` → 读 `<home>/plugins/<name>/<active>/`。**这三份文件本期是手工写的**（`rscordis plugin add` 与探针还没落地；自动写它们归 M5 后续卡，本期只保证宿主按这个形状加载）；
+   - **托管 entry（`rscordis` 起宿主时按名加载）**：目录放 `<home>/plugins/<插件名>/<版本>/`（`<home>` 缺省 `$HOME/.cordis`，用 `--home <dir>` 或 `CORDIS_HOME` 指定），`<home>/cordis.lock` 里记一条（`name: helloworld`、`active: 0.1.0`、`installed:` 一项），托管 entry 写在 `<home>/plugins.yaml` 的一行里（`id: helloworld` / `name: helloworld` / `disabled: false`）。宿主启动时按**裸名**查锁的 `active` → 读 `<home>/plugins/<name>/<active>/`。**这三份文件现在由 `rscordis plugin add <目录> --yes` 写**（上面那条命令就是自动写它们；手工写仍然有效、宿主按同一个形状加载）；
    - **手工路径 entry（M4 行为，照旧有效）**：在 `<home>/cordis.yaml` 里写一行 `id: hello` / `name: ./hello`，`name` 是相对 `cordis.yaml` 所在目录的相对路径（loader 把它解析成绝对目录路径交给 `WasmResolver`），不需要 `cordis.lock` / `plugins.yaml`；`name` 也可以直接写指向 `manifest.yaml` 的路径；
    - 示例宿主（`examples/wasm_host.rs`）不走配置文件：它在代码里建这一行 `EntryOptions::from_json(&json!({ "id": "hello", "name": "./hello" }))`，用临时工作目录 `/tmp/cordis-wasm-host-<pid>/`，`base_url` 指向其中的 `cordis.example.yaml`（**该文件不存在也不读，只作路径基准**：`base_url` 的目录就是 `./hello` 相对解析的起点，示例宿主把插件目录的两个文件复制到临时目录下的 `hello/` 里）。
 

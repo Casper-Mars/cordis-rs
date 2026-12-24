@@ -82,7 +82,7 @@ pub const COMMAND_TABLE: &[CommandEntry] = &[
         id: CommandId::PluginRemove,
         name: "plugin remove",
         command: "remove",
-        usage: "rscordis plugin remove <name>[@<version>]",
+        usage: "rscordis plugin remove <name>[@<version>] [--force]",
         required: true,
     },
     CommandEntry {
@@ -246,41 +246,40 @@ fn command_id_of(cli: &Cli) -> CommandId {
     }
 }
 
-/// 分发：把解析出来的 CLI 送到表里对应的分支。
+/// 分发：把解析出来的 CLI 送到表里对应的分支；成功时返回这条命令该给的退出码（一般 0；
+/// 用户取消确认时是 1，§7.2）。
 ///
 /// 还没接实现的分支返回 `plugin.usage`（退出 2，消息带正确用法一行并说明还没实现）——
 /// 不静默成功、不 panic。后续卡只把自己的那一支换成实现（读 `cli` 的参数、拿 `cli.global` 的开关），
-/// **不重排、不改别人的分支**。`Host` 那一支（T3）已接上 [crate::host::run]。
-pub fn dispatch(cli: &Cli) -> Result<(), CliError> {
-    let entry = command_of(cli);
-    match entry.id {
-        // T3：宿主接线（无子命令起宿主，§5.5）：按启动十步起宿主、等信号关停。
-        CommandId::Host => crate::host::run(&cli.global),
-        // T4：本地生命周期（add / remove / enable / disable）。
-        CommandId::PluginAdd => not_yet(entry),
-        CommandId::PluginRemove => not_yet(entry),
-        CommandId::PluginEnable => not_yet(entry),
-        CommandId::PluginDisable => not_yet(entry),
-        // T5：升级与回滚。
-        CommandId::PluginUpgrade => not_yet(entry),
-        // T6：doctor。
-        CommandId::PluginDoctor => not_yet(entry),
-        // T8：索引与检索。
-        CommandId::PluginSearch => not_yet(entry),
-        CommandId::PluginInfo => not_yet(entry),
-        CommandId::IndexAdd => not_yet(entry),
-        CommandId::IndexRemove => not_yet(entry),
-        CommandId::IndexList => not_yet(entry),
-        // T10：发布侧。
-        CommandId::Pack => not_yet(entry),
-        CommandId::Publish => not_yet(entry),
-        // T4：list（只读路径）。
-        CommandId::PluginList => not_yet(entry),
+/// **不重排、不改别人的分支**。`Host` 那一支（T3）已接上 [crate::host::run]；
+/// T4 接上 `add` / `remove` / `enable` / `disable` / `list`（[crate::lifecycle]）。
+pub fn dispatch(cli: &Cli) -> Result<u8, CliError> {
+    match &cli.command {
+        None => {
+            // T3：宿主接线（无子命令起宿主，§5.5）：按启动十步起宿主、等信号关停。
+            crate::host::run(&cli.global).map(|()| 0)
+        }
+        Some(Command::Plugin(plugin)) => match &plugin.command {
+            // T4：本地生命周期（§8.1 / §8.3 / §8.4 / §8.5）。
+            PluginCommand::Add(args) => crate::lifecycle::add::run(&cli.global, args),
+            PluginCommand::Remove(args) => crate::lifecycle::remove::run(&cli.global, args),
+            PluginCommand::List => crate::lifecycle::list::run(&cli.global),
+            PluginCommand::Enable(args) => crate::lifecycle::enable::run(&cli.global, args),
+            PluginCommand::Disable(args) => crate::lifecycle::disable::run(&cli.global, args),
+            // 还没接实现的分支（T5 / T6 / T8 / T10）。
+            PluginCommand::Upgrade(_)
+            | PluginCommand::Doctor(_)
+            | PluginCommand::Search(_)
+            | PluginCommand::Info(_)
+            | PluginCommand::Index(_)
+            | PluginCommand::Pack(_)
+            | PluginCommand::Publish(_) => not_yet(command_of(cli)),
+        },
     }
 }
 
 /// 「这条命令还没实现」：`plugin.usage`（退出 2），消息里带正确用法一行。
-fn not_yet(entry: &CommandEntry) -> Result<(), CliError> {
+fn not_yet(entry: &CommandEntry) -> Result<u8, CliError> {
     Err(error::not_implemented(entry.usage, entry.name))
 }
 

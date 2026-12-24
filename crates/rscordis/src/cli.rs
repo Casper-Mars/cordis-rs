@@ -116,11 +116,14 @@ pub struct AddArgs {
     pub no_probe: bool,
 }
 
-/// `plugin remove <name>[@<version>]` 的参数（§7.1）。
+/// `plugin remove <name>[@<version>]` 的参数（§7.1 / §8.3）。
 #[derive(Debug, Args)]
 pub struct RemoveArgs {
     /// 插件名（可带 `@<version>`）。
     pub name: String,
+    /// 删 `active` 那个版本时要带它（`active` 退到 `previous` 或清空；§8.3）。
+    #[arg(long)]
+    pub force: bool,
 }
 
 /// `plugin upgrade <name>[@<version>]` 的参数（§7.2）。

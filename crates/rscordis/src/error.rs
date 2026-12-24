@@ -99,12 +99,15 @@ pub fn exit_code_for(code: &str) -> u8 {
     }
 }
 
-/// CLI 错误：稳定码 + 消息；`detail` 是只在 `--verbose` 下给全量的原始输出（§7.3 的转译表）。
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// CLI 错误：稳定码 + 消息；`detail` 是只在 `--verbose` 下给全量的原始输出（§7.3 的转译表）；
+/// `data` 是可选的 `--json` 外壳 `data`（失败但有机器面信息时用：`add` 探针失败仍要给
+/// `name / version / state / probe`，§7.2）。
+#[derive(Debug, Clone, PartialEq)]
 pub struct CliError {
     code: &'static str,
     message: String,
     detail: Option<String>,
+    data: Option<serde_json::Value>,
 }
 
 impl CliError {
@@ -121,6 +124,7 @@ impl CliError {
             code,
             message: message.into(),
             detail: None,
+            data: None,
         }
     }
 
@@ -128,6 +132,18 @@ impl CliError {
     pub fn with_detail(mut self, detail: impl Into<String>) -> Self {
         self.detail = Some(detail.into());
         self
+    }
+
+    /// 附上 `--json` 外壳的 `data`（失败时也有机器面信息：如 `add` 探针失败仍给
+    /// `name / version / state / probe`，§7.2）。
+    pub fn with_data(mut self, data: serde_json::Value) -> Self {
+        self.data = Some(data);
+        self
+    }
+
+    /// `--json` 外壳的 `data`（没有返回 `None`，外壳给 `{}`）。
+    pub fn data(&self) -> Option<&serde_json::Value> {
+        self.data.as_ref()
     }
 
     /// 稳定可机读的错误码（`plugin.*` / `wasm.*`）。
@@ -215,6 +231,115 @@ pub fn source_blocked_by_offline(reference: &str) -> CliError {
              offline options: a local file (`--source <path>` or a path spec) or a vendored component (`--vendor`)"
         ),
     )
+}
+
+/// `plugin.not_installed`（退出 3）：消息必须包含「插件名」。
+pub fn not_installed(name: &str) -> CliError {
+    CliError::new(
+        NOT_INSTALLED,
+        format!("plugin `{name}` is not installed; `rscordis plugin list` shows what is installed"),
+    )
+}
+
+/// `plugin.version_not_installed`（退出 3）：消息必须包含「插件名 + 已装版本列表」。
+pub fn version_not_installed(name: &str, version: &str, installed: &[String]) -> CliError {
+    let installed_text = if installed.is_empty() {
+        "none".to_owned()
+    } else {
+        installed.join(", ")
+    };
+    CliError::new(
+        VERSION_NOT_INSTALLED,
+        format!(
+            "plugin `{name}` version `{version}` is not installed (installed versions: {installed_text})"
+        ),
+    )
+}
+
+/// `plugin.name_reserved`（退出 4）：消息必须包含「名字 + 保留名表」。
+pub fn name_reserved(name: &str, reserved: &[&str]) -> CliError {
+    CliError::new(
+        NAME_RESERVED,
+        format!(
+            "plugin name `{name}` is reserved (reserved names: {} plus anything starting with `cordis:`);              pick another name in the manifest",
+            reserved.join(", ")
+        ),
+    )
+}
+
+/// `plugin.digest_mismatch`（退出 4）：消息必须包含「期望值 + 实际值 + 来源」。
+pub fn digest_mismatch(expected: &str, actual: &str, source: &str) -> CliError {
+    CliError::new(
+        DIGEST_MISMATCH,
+        format!(
+            "payload digest mismatch for {source}: manifest declares {expected}, computed {actual}"
+        ),
+    )
+}
+
+/// `plugin.digest_conflict`（退出 7）：消息必须包含「已装摘要 + 新摘要」。
+pub fn digest_conflict(name: &str, version: &str, installed: &str, new: &str) -> CliError {
+    CliError::new(
+        DIGEST_CONFLICT,
+        format!(
+            "`{name}@{version}` is already installed with a different payload digest: installed {installed}, new {new};              remove that version first (`rscordis plugin remove {name}@{version}`)"
+        ),
+    )
+}
+
+/// `plugin.state_conflict`（退出 7）的通用形态（消息里要写清「谁占着」或「怎么办」）。
+pub fn state_conflict(message: impl Into<String>) -> CliError {
+    CliError::new(STATE_CONFLICT, message)
+}
+
+/// `plugin.state_conflict`（退出 7）：`<home>/.lock` 被另一个 `rscordis` 占着。
+///
+/// 消息必须包含「谁占着 + 怎么办」：占着的那个进程 pid（`.lock` 里记的；读不到就写 unknown）+ 稍后重试。
+pub fn lock_held(path: &std::path::Path, holder: Option<u32>) -> CliError {
+    let holder_text = match holder {
+        Some(pid) => format!("pid {pid}"),
+        None => "another process".to_owned(),
+    };
+    CliError::new(
+        STATE_CONFLICT,
+        format!(
+            "{} is locked by {holder_text}; wait for that rscordis command to finish and retry",
+            path.display()
+        ),
+    )
+}
+
+/// `plugin.activation_failed`（退出 6）：探针失败。
+///
+/// 消息必须包含「版本 + 原因（cause 码 + 原文）+ 后果说明」（`add`：已装未启用；`enable`：entry 行保持停用）。
+pub fn activation_failed(
+    version: &str,
+    cause: &str,
+    cause_message: &str,
+    consequence: &str,
+) -> CliError {
+    CliError::new(
+        ACTIVATION_FAILED,
+        format!("probe of version `{version}` failed: {cause}: {cause_message}; {consequence}"),
+    )
+}
+
+/// `plugin.probe_timeout`（退出 6）：探针 30 s 没收敛。消息必须包含「版本 + 超时秒数」。
+///
+/// `consequence` 写清后果（`add`：已装未启用；`enable`：entry 行保持停用）。
+pub fn probe_timeout(version: &str, timeout: Duration, consequence: &str) -> CliError {
+    CliError::new(
+        PROBE_TIMEOUT,
+        format!(
+            "probe of version `{version}` did not settle within {} (plugin.probe_timeout); {consequence}",
+            format_duration(timeout)
+        ),
+    )
+}
+
+/// `plugin.internal`（退出 1）：兜底（文件读写失败等），消息带原因。
+pub fn internal(message: impl Into<String>) -> CliError {
+    CliError::new(INTERNAL, message)
 }
 
 /// `plugin.package_invalid`（退出 4）：`wkg oci pull` 落成的 `.wasm` 不是恰好一个。
