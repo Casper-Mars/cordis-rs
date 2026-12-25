@@ -13,6 +13,8 @@
 | `docs/parity.md` | dsh `vendor/` 七个包（内核与核心插件层）；范围声明写明不登记 dsh 产品层 | `scripts/check-parity-items.sh`（42 条编号） |
 | `docs/parity-p1.md`（本页） | dsh 产品层 · 批次 1「单会话竖切」（P1，issue #86 总览；一单元一 issue #88–#101），组号 `P101` 起 | `scripts/check-p1-parity-items.sh`（P101 组 29 行） |
 
+**已知差异（老门 vs 本页门）**：老门 `scripts/check-parity-items.sh`（M 侧 42 条编号）**没有** `EXPECTED_TOTAL` 硬断言（删一行账本它不会红）；本次不动老门 —— 它是 M1–M5 已结单的验收面，改它要单独核对那 42 条里的 2 条豁免（`O1-B5` / `O1-B6`）。本页的 `scripts/check-p1-parity-items.sh` 已有 `EXPECTED_TOTAL=29` / `EXPECTED_EXEMPT=0` 两个硬断言（技术方案 §12.3 第 2 行）。
+
 本页的组是「一个需求单元一组」：`P101` = issue #88「会话数据模型与事件日志」（P1-01，技术方案附录 D 的 29 行）；后续单元（`P102` …）各自往本页 §9 加一节，编号规则与判据不变。
 
 ## 2. 口径
@@ -20,21 +22,21 @@
 - **编号**：`P1xx-B<n>`（组号 + `-B` + 序号）。一组一条一行、一行一个处置。
 - **列序**与 `docs/parity.md` §9 一致：编号 / 账本里的 dsh 行为 / 处置 / Rust 侧的可观察结果 / 用例 / 判法；末尾另加一列 **来源（`e018ed8`）**，标上游的文件与符号（不写行号）。
 - **处置**三类：**落地** = Rust 侧给出同语义的可观察结果；**形态替换** = 语义保留、机制不同（行里写清替换成什么）；**不适用** = JS / Node / 构建期细节（行里写清原因）。
-- **用例映射**：编号 → 用例名前缀 = **组小写 + `_b<n>_`**（`P101-B4` → `p101_b4_`；一个编号两条用例算命中，同编号多行按一个编号算）。
-- **豁免规则**（按行内容判，不按编号硬编码）：只有**处置列写「不适用」且用例列是 `—`** 的行才没有用例、不算缺项；当前 P101 组**豁免 0 行**（29 行全部落地，全部有具名用例）。
-- **门禁**：`bash scripts/check-p1-parity-items.sh`（已接进 CI 的 `lint` job 与 `make check-p1-parity`）：读本页 §9 的 `P1xx-B<n>` 表格行 ↔ `crates/` 里 `#[test]` 函数的用例名，差集非空即红。抽取范围（只读 §9 的表格行、`#[test]` 后抽不到 `fn` 显式失败、空集显式失败）与当前条数（29 行 / 缺项 0）写在脚本头注释。
+- **用例映射**：编号 → 用例名前缀 = **组小写 + `_b<n>_`**（`P101-B4` → `p101_b4_`；一个编号两条用例算命中，同编号多行按一个编号算）。另有**用例列逐字判据**（口径补记 3）：用例列反引号里的每个名字必须**逐字等于** `crates/` 里真实存在的 `#[test]` 函数名（不是前缀匹配）；两条都过才算命中，红时分清「编号没覆盖」与「用例列的名字不存在」。
+- **豁免规则**（按行内容判，不按编号硬编码）：只有**处置列写「不适用」且用例列是 `—`** 的行才没有用例、不算缺项；豁免行的**判法列必须非空**（写明为什么不适用），空则红。当前 P101 组**豁免 0 行**（29 行全部落地，全部有具名用例），由 `EXPECTED_EXEMPT=0` 盯着（想豁免一行就要同时改常数，在 PR diff 里显形）。
+- **门禁**：`bash scripts/check-p1-parity-items.sh`（已接进 CI 的 `lint` job 与 `make check-p1-parity`）：读本页 §9 的 `P1xx-B<n>` 表格行 ↔ `crates/` 里 `#[test]` 函数的用例名，差集非空即红；另加两道期望条数硬断言 `EXPECTED_TOTAL=29` / `EXPECTED_EXEMPT=0`（`-eq` 比较，不符即红并打印期望 vs 实际）。抽取范围（只读 §9 的表格行、`#[test]` 后抽不到 `fn` 显式失败、空集显式失败）与当前条数（29 行 / 缺项 0 / 豁免 0）写在脚本头注释；账本增删行时要同步脚本顶部常数与本页「当前结果」。
 
 ## 3. 上游对照基线（`e018ed8`，技术方案附录 E 的口径）
 
-| 包 | 测试文件 | 用例数（`it(` / `test(` 计数，`each` 展开前） |
+| 包 | 测试文件（`*.spec.ts`） | 用例数（`it(` / `test(` 计数，`each` 展开前） |
 | --- | --- | --- |
 | `packages/core/scope` | 2 | 21 |
-| `packages/core/session` | 5 | 61 |
+| `packages/core/session` | 4 | 61 |
 | `packages/core/session-data` | 3 | 47 |
-| `packages/core/session-store` | 21 | 304 |
-| 合计 | 45 | 433 |
+| `packages/core/session-store` | 20 | 304 |
+| 合计 | 29 | 433 |
 
-取数方式：`git ls-tree -r --name-only e018ed8 -- packages/core/<pkg>/tests` 取 `*.spec.ts`，`git show` 拼接后 `grep -cE '^\s*(it|test)(\.each\([^)]*\))?\('`。**不要求逐条移植**：账本按行为项收口（本节下表 = 技术方案附录 D），TS 用例是「这条行为项的来源证据」。
+口径（技术方案附录 E，口径补记 3）：**文件数只数 `*.spec.ts`**（`git ls-tree -r --name-only e018ed8 -- packages/core/<pkg>/tests` 过滤），**不含 `*.type-test.ts`、`tests/support/` 与 fixtures**；用例按行首 `it(` / `test(` 计数、`each` 展开前，合计 433（`git show` 拼接后 `grep -cE '^\s*(it|test)(\.each\([^)]*\))?\('`）；**另有 2 个 `*.type-test.ts`**（session / session-store 各 1）是类型测试，不进用例数。**不要求逐条移植**：账本按行为项收口（本节下表 = 技术方案附录 D），TS 用例是「这条行为项的来源证据」。
 
 ## 9. 行为项：P101 · 会话数据模型与事件日志（29 行）
 
@@ -70,7 +72,7 @@
 | P101-B28 | 消息投影缝：缺投影即拒、投影改内容不改节点、卸载后拒读 | 落地 | 消息投影缝（`SessionMessageProjection`）：日志里有投影事件而没注册投影 → `session.projection_missing` 拒；投影只改消息内容不改节点表；注册被卸载之后读派生 → `session.projection_removed`；重复注册同 id → `session.projection_duplicate` | `p101_b28_message_projection_seam` | 缺投影 / 卸载后 / 重复注册各一条负例断言码；投影改内容段断言节点表不动、消息内容按投影变 | `packages/core/session-store/tests/message-projections.spec.ts` |
 | P101-B29 | 状态表生命周期 + 转移失败停在原位（每键一次 warn） | 落地 | 状态表（`session_data` 的 state map）：`register_state` 注册进 effect、卸载即摘；转移函数抛错时键停在原状态并记 warn（每键一次），错误不打断后续键；未注册读 → `session.state_unregistered`，类型不符 → `session.state_type_mismatch`，版本冲突 → `session.state_version_conflict` | `p101_b29_state_map_lifecycle` | 注册 / 推进 / 卸载各一段断言状态值；转移失败断言停在原位 + 码；未注册 / 类型 / 版本三条负例各断言码 | `packages/core/session-data/tests/state.spec.ts` / `packages/core/session-data/tests/state-map.spec.ts` |
 
-**当前结果**：29 行 / 落地 29 / 不适用豁免 0 / 缺项 0（`bash scripts/check-p1-parity-items.sh`，已接进 CI 的 `lint` job 与 `make check-p1-parity`）。
+**当前结果**：29 行 / 落地 29 / 不适用豁免 0 / 缺项 0（`bash scripts/check-p1-parity-items.sh` 输出「29 行 / 缺项 0」并 exit 0；`EXPECTED_TOTAL=29` / `EXPECTED_EXEMPT=0` 硬断言与用例列逐字判据同在该脚本；已接进 CI 的 `lint` job 与 `make check-p1-parity`）。
 
 ## 10. 例外与差异（§9 之外）
 
