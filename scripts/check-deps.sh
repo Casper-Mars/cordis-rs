@@ -124,6 +124,12 @@
 #     第 1、3、4、5 条 tree 断言兜（reqwest / hyper 不在允许名单；ureq 只允许出现在 rscordis，
 #     由第 15 条 (b) 与 ureq 反向断言兜）。
 #
+# **stderr 与判定分离（PR #111 收尾）**：所有 cargo tree 调用统一走下面的 tree_run ——
+# stdout（依赖树）才进依赖名判定，stderr 单独落到临时文件（成功时只作为 INFO 诊断打印、不参与判定；
+# 失败时 tail -5 打印原因并判红），不用 `2>/dev/null` 静默吞。冷 registry 的 Updating / Downloading
+# 进度行、并发 cargo 的 `Blocking waiting for file lock` 不再被当成依赖名误红；cargo tree 非零退出 /
+# 取不到树 / 断言不满足仍然 exit 非 0 并说清原因。PASS 条数不变（23 条）。
+#
 # 需要 cargo（依赖树由 Cargo.lock 决定）；任一不过即非零退出。
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
@@ -137,27 +143,50 @@ ng() { printf 'FAIL %s\n' "$1"; fail=$((fail + 1)); }
 # 异步运行时 / HTTP：内核与 loader 都不跑在它们之上；fs 类 crate：文件读写走注入接口（不变式 6）。
 FORBIDDEN='tokio|async-std|async-io|smol|mio|futures-io|reqwest|hyper|ureq|notify|walkdir|tempfile|fs-err|cap-std|rustix|nix'
 
-# 拉一棵正常依赖树，输出「每行第一个词」（crate 名）；失败时返回非零并在 stderr 打尾部。
+# cargo tree 的统一出口：**stdout（依赖树）与 stderr 分开**。
+#   - stdout 存进 TREE_OUT，只有它参与「依赖名」判定；
+#   - stderr 单独落到临时文件（TREE_ERR），成功时只作为 INFO 诊断打到 stderr、不参与判定；
+#   - **不吞 stderr**（不用 2>/dev/null）：失败时调用方 tail -5 打印 TREE_ERR 并判红。
+# 返回 cargo tree 的退出码（非零 = 真实失败，调用方必须判红，不许静默跳过）。
+TREE_ERR_DIR="$(mktemp -d)"
+trap 'rm -rf "$TREE_ERR_DIR"' EXIT
+TREE_OUT=""
+TREE_ERR=""
+tree_run() {
+  local err rc
+  err="$TREE_ERR_DIR/tree.err"
+  TREE_OUT="$(cargo tree "$@" 2>"$err")"
+  rc=$?
+  TREE_ERR="$err"
+  if [ "$rc" -ne 0 ]; then
+    return "$rc"
+  fi
+  if [ -s "$err" ]; then
+    printf 'INFO cargo tree %s：stderr（不参与依赖判定，仅诊断）\n' "$*" >&2
+    cat "$err" >&2
+  fi
+  return 0
+}
+
+# 拉一棵正常依赖树，输出「每行第一个词」（crate 名）；失败时返回非零并打 stderr 尾部。
 tree_names() {
   local crate="$1"
-  local tree
-  if ! tree=$(cargo tree -p "$crate" -e normal --prefix none --locked 2>&1); then
-    printf '%s\n' "$tree" | tail -5 >&2
+  if ! tree_run -p "$crate" -e normal --prefix none --locked; then
+    tail -5 "$TREE_ERR" >&2
     return 1
   fi
-  printf '%s\n' "$tree" | awk '{print $1}'
+  printf '%s\n' "$TREE_OUT" | awk '{print $1}'
 }
 
 # 拉一棵含开发依赖的依赖树（-e normal,dev），输出「每行第一个词」（crate 名）；失败时返回非零并打尾部。
 # 只给 wasmtime 的正向缺失断言用（M4 §9.1 比原文更严的一处：连 [dev-dependencies] 一起看，与 notify 同口径）。
 tree_names_with_dev() {
   local crate="$1"
-  local tree
-  if ! tree=$(cargo tree -p "$crate" -e normal,dev --prefix none --locked 2>&1); then
-    printf '%s\n' "$tree" | tail -5 >&2
+  if ! tree_run -p "$crate" -e normal,dev --prefix none --locked; then
+    tail -5 "$TREE_ERR" >&2
     return 1
   fi
-  printf '%s\n' "$tree" | awk '{print $1}'
+  printf '%s\n' "$TREE_OUT" | awk '{print $1}'
 }
 
 check_tree() {
@@ -204,11 +233,12 @@ check_shell_tree() {
     return
   fi
   local depth1 direct
-  if ! depth1=$(cargo tree -p "$crate" -e normal --prefix none --depth 1 --locked 2>&1); then
-    printf '%s\n' "$depth1" | tail -5 >&2
+  if ! tree_run -p "$crate" -e normal --prefix none --depth 1 --locked; then
+    tail -5 "$TREE_ERR" >&2
     ng "$crate：cargo tree --depth 1 失败"
     return
   fi
+  depth1="$TREE_OUT"
   direct=$(printf '%s\n' "$depth1" | awk '{print $1}')
   if ! printf '%s\n' "$direct" | grep -qx 'cordis-loader'; then
     ng "$crate 的正常依赖里没有 cordis-loader（薄壳必须真的只到装载层，依赖被删空不算过）"
@@ -241,11 +271,12 @@ check_hmr_tree() {
     return
   fi
   local depth1 direct
-  if ! depth1=$(cargo tree -p cordis-plugin-hmr -e normal --prefix none --depth 1 --locked 2>&1); then
-    printf '%s\n' "$depth1" | tail -5 >&2
+  if ! tree_run -p cordis-plugin-hmr -e normal --prefix none --depth 1 --locked; then
+    tail -5 "$TREE_ERR" >&2
     ng "cordis-plugin-hmr：cargo tree --depth 1 失败"
     return
   fi
+  depth1="$TREE_OUT"
   direct=$(printf '%s\n' "$depth1" | awk '{print $1}')
   local allowed_direct='cordis-core|cordis-loader|cordis-plugin-timer|serde_json'
   local unexpected
@@ -297,11 +328,12 @@ check_hmr_tree() {
 # 谁再顺手加一条 notify 依赖（哪怕只进 `[dev-dependencies]`），这条立刻红。
 check_notify_reverse() {
   local out names
-  if ! out=$(cargo tree -i notify -e normal,dev --prefix none --locked 2>&1); then
-    printf '%s\n' "$out" | tail -5 >&2
+  if ! tree_run -i notify -e normal,dev --prefix none --locked; then
+    tail -5 "$TREE_ERR" >&2
     ng "notify 反向断言：cargo tree -i notify 失败（notify 依赖被删空不算过）"
     return
   fi
+  out="$TREE_OUT"
   names=$(printf '%s\n' "$out" | awk '{print $1}' | grep -vx 'notify' | sort -u || true)
   local unexpected
   unexpected=$(printf '%s\n' "$names" | grep -Evx 'cordis-runtime|rscordis' || true)
@@ -324,15 +356,16 @@ check_notify_reverse() {
 # crate 里」红；「cargo tree 因别的错失败」与「反向树成功却没有任何依赖方（断言变空）」也红。
 check_wasmtime_reverse() {
   local out
-  if ! out=$(cargo tree -i wasmtime -e normal,dev --prefix none --locked 2>&1); then
-    if printf '%s\n' "$out" | grep -q 'did not match any packages'; then
+  if ! tree_run -i wasmtime -e normal,dev --prefix none --locked; then
+    if grep -q 'did not match any packages' "$TREE_ERR"; then
       ok "wasmtime 尚未在依赖树里（cargo tree -i 报 did not match any packages：此刻没有 wasmtime，断言不空转）"
       return
     fi
-    printf '%s\n' "$out" | tail -5 >&2
+    tail -5 "$TREE_ERR" >&2
     ng "wasmtime 反向断言：cargo tree -i wasmtime 失败，且不是「尚未引入」的那条错误（判红）"
     return
   fi
+  out="$TREE_OUT"
   local names unexpected
   names=$(printf '%s\n' "$out" | awk '{print $1}' | grep -vx 'wasmtime' | sort -u || true)
   if [ -z "$names" ]; then
@@ -487,11 +520,12 @@ check_rscordis_dependency_surface() {
 # 依赖方）与「出现在别的成员里」都判红 —— 与 notify / wasmtime 的反向断言同一口径（含开发依赖）。
 check_ureq_reverse() {
   local out names unexpected
-  if ! out=$(cargo tree -i ureq -e normal,dev --prefix none --locked 2>&1); then
-    printf '%s\n' "$out" | tail -5 >&2
+  if ! tree_run -i ureq -e normal,dev --prefix none --locked; then
+    tail -5 "$TREE_ERR" >&2
     ng "ureq 反向断言：cargo tree -i ureq 失败（ureq 依赖被删空不算过）"
     return
   fi
+  out="$TREE_OUT"
   names=$(printf '%s\n' "$out" | awk '{print $1}' | grep -vx 'ureq' | sort -u || true)
   if [ -z "$names" ]; then
     ng "cargo tree -i ureq 里没有任何依赖方（ureq 在树里却没有 crate 指向它，反向断言变空不算过）"
@@ -518,11 +552,12 @@ check_tree cordis-loader
 # wasm / 插件包 / 数据层 / CLI，也不背异步运行时 / HTTP / fs crate（不变式 1 / 6 的同一口径）。
 check_dsh_core_tree() {
   local depth1 direct unexpected names stray
-  if ! depth1=$(cargo tree -p dsh-core -e normal --prefix none --depth 1 --locked 2>&1); then
-    printf '%s\n' "$depth1" | tail -5 >&2
+  if ! tree_run -p dsh-core -e normal --prefix none --depth 1 --locked; then
+    tail -5 "$TREE_ERR" >&2
     ng "dsh-core：cargo tree --depth 1 失败"
     return
   fi
+  depth1="$TREE_OUT"
   direct=$(printf '%s\n' "$depth1" | awk '{print $1}')
   unexpected=$(printf '%s\n' "$direct" | grep -vx 'dsh-core' | grep -Evx 'cordis-core|serde|serde_json' | sort -u || true)
   if [ -n "$unexpected" ]; then
