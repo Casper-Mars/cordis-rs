@@ -19,7 +19,7 @@
 
 ## 别碰哪儿
 
-- **内核四 crate 一行不动**：`crates/cordis-core`、`crates/cordis-loader`、`crates/cordis-runtime`、`crates/cordis-wasm` 不改 API、不加 dsh 概念（AC-P1-07 / 不变式 4；`scripts/check-deps.sh` 断言内核四棵依赖树里没有 `dsh-core`）。dsh 名词只允许出现在产品层 crate。
+- **内核四 crate 一行不动**：`crates/cordis-core`、`crates/cordis-loader`、`crates/cordis-runtime`、`crates/cordis-wasm` 不改 API、不加 dsh 概念（AC-P1-07 原文只点名 `cordis-core` / `cordis-loader` / `cordis-runtime` 三个 crate，本页把 `cordis-wasm` 一并纳入；不变式 4；`scripts/check-deps.sh` 断言内核四棵依赖树里没有 `dsh-core`）。dsh 名词只允许出现在产品层 crate。
 - **`docs/parity.md` 不动**：它的范围声明写明只取 `vendor/` 七个包、不登记产品层；P1 的行为账本在 `docs/parity-p1.md`，两页不交叉登记。
 - **用例名不改**：差集门按「组小写 + `_b<n>_`」前缀抽用例（`P101-B4` → `p101_b4_`），账本行引用的是 T1 / T2 落好的具名用例（如 `crates/dsh-core/tests/p101_b16_b22.rs#p101_b16_derived_cache_equivalence`）。名字对不上就红，**不许靠改名把门变绿**。
 - **差集门判据不放宽**：豁免只有一条路 —— 处置列写「不适用」且用例列是 `—`（当前 P101 组豁免 0 行）；带 test 属性的函数抽不到具名函数、§9 抽不到编号、`crates/` 抽不到用例名都显式失败，不静默跳过。
