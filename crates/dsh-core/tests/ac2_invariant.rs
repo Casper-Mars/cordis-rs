@@ -275,6 +275,74 @@ fn p1_01_ac2_replacement_hides_but_keeps_log() {
     assert_eq!(session.seq().get(), 4, "the log only grows");
 }
 
+/// AC2 / §8.2 A1（口径补记 2 第 3 项）：中段 replace 是原地 splice——替换节点插到老节点中间，
+/// 后面旧节点的 seq 比它小；表面节点是有序集合而不是单调序列。**不占 P101-B* 编号**（返工卡
+/// `w_e5022230` 的单点用例）。
+#[test]
+fn p1_01_ac2_mid_log_replace_splices_surface() {
+    let harness = setup_store();
+    let (session, _entered) = harness.open_session("s-a1-mid");
+    append_and_check(&session, system_input("sys", "system prompt"), &[]);
+    append_and_check(&session, user_input("u1", "first question"), &[]);
+    append_and_check(&session, assistant_input("a1", "first answer"), &[]);
+    append_and_check(&session, user_input("u3", "last question"), &[]);
+    assert_eq!(
+        session.surface().expect("surface").nodes,
+        vec![
+            SessionSeq::new(0),
+            SessionSeq::new(1),
+            SessionSeq::new(2),
+            SessionSeq::new(3)
+        ],
+        "four surface nodes before the replace"
+    );
+
+    // 覆盖中间一段（节点 1..=2）的 replace：替换事件的 seq 是当时的日志末位（4）
+    let event = append_and_check(
+        &session,
+        replace_input(user_payload("u-rep", "merged middle"), 1, 2, &[1, 2]),
+        &[],
+    );
+    assert_eq!(
+        event.seq,
+        SessionSeq::new(4),
+        "the replacement is the last event of the log"
+    );
+
+    // 节点 = 原前缀 + [替换节点] + 余下节点；后面的旧节点 seq(3) 比替换节点 seq(4) 小
+    let nodes = session.surface().expect("surface").nodes;
+    assert_eq!(
+        nodes,
+        vec![SessionSeq::new(0), SessionSeq::new(4), SessionSeq::new(3)],
+        "middle replace splices in place: prefix + [replacement] + remaining nodes"
+    );
+    for (index, seq) in nodes.iter().enumerate() {
+        assert!(
+            !nodes[..index].contains(seq),
+            "surface nodes must not repeat (seq {seq} appears again at index {index})"
+        );
+    }
+    let derived = session.derive_messages().expect("derive");
+    let ids: Vec<&str> = derived.iter().map(|message| message.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        vec!["sys", "u-rep", "u3"],
+        "derived messages follow the surface node order (not seq order)"
+    );
+
+    // 被遮蔽节点仍在日志里、不在节点表；派生 == 按当前节点从头投影（A5）
+    assert_replacement_hides_but_keeps_log(
+        &session,
+        &event,
+        &[SessionSeq::new(1), SessionSeq::new(2)],
+        &[],
+    );
+
+    // 中段替换之后的 A1–A4 + 派生等价：A1 的「⊆ 日志 + 无重复 + 顺序即表面顺序」在这里成立
+    // （返工前的 `seq > previous` 断言会在这一步变红：4 之后是 3）。
+    check_invariants(&session, &[]);
+}
+
 /// 固定种子的性质用例：200 步，每步随机做「合法 append / 非法 append / replace / 注册或卸载投影」，
 /// 每一步之后跑 A1–A5（主体在 `support::runtime::property_run`）。
 #[test]
