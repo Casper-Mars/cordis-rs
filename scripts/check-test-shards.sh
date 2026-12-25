@@ -2,7 +2,7 @@
 # 测试覆盖守卫 + CI 矩阵产物生成：bash scripts/check-test-shards.sh [check|emit-matrix test|emit-matrix fresh|emit-clippy fast|emit-clippy wasm]
 #
 # 背景：CI 的 test 把 workspace 全部测试目标（lib / bin / 每个 tests/*.rs / doctest）按测试二进制粒度拆进
-# 两个并行矩阵 job：$test$（提交 fixture 一遍）与 $test-fresh$（cordis-wasm 用刚构建的 guest fixture 再跑
+# 两个并行矩阵 job：`test`（提交 fixture 一遍）与 `test-fresh`（cordis-wasm 用刚构建的 guest fixture 再跑
 # 一遍，CTO 口径 M2 选 A）。批次表的唯一来源是本脚本顶部的 TABLE_TEST / TABLE_FRESH 表（git 里只有这一份；
 # ci.yml 的 strategy.matrix.include 逐行等于 emit-matrix 的输出，check 会逐字核）。
 #
@@ -41,7 +41,10 @@
 #   6. TABLE_FRESH 的选择子集合必须恰好等于 TABLE_TEST 里 cordis-wasm 的目标集合（第二遍只重跑它）；
 #   7. ci.yml 的 env 有两行 CARGO_INCREMENTAL / CARGO_PROFILE_DEV_DEBUG 且都为 "0"；
 #   8. matrix 产物：test / test-fresh 两个 job 的 include 行逐行等于 emit-matrix 的输出（矩阵被改 /
-#      被塞参数 -> 红）；test 与 test-fresh 的 run 行都是整行 run: matrix.cmd；
+#      被塞参数 -> 红）；test 的 run 行整行是 run: matrix.cmd，test-fresh 的 matrix test 步是 run 块（开头是
+#      §9.2 target 降级分支，命令行是整行 matrix.cmd）；test-fresh 的矩阵 test 步带 env CORDIS_WASM_FIXTURE_DIR
+#      （step 级：job 级 env 不能用 runner 上下文）；emitted cmd 的 flag 计数回读必须与 TABLE 选择子计数一致
+#      （--lib / --doc / --test / --bin / --example / --features wasm）；
 #   9. 禁用项：全文不许有 YAML 的 if: / continue-on-error: 键；非注释行不许出现 --no-run / --skip /
 #      --exclude / --release / --ignored 开关；每个 job 的 job 级键与每个 step 的键都在白名单里；
 #  10. job 集合恰为 gates / clippy-fast / clippy-wasm / guest-sdk / wasm-host / test / test-fresh；
@@ -54,6 +57,12 @@
 #  13. 缓存接线：cargo registry cache（key 按 Cargo.lock）恰 6 处（gates / clippy-fast / clippy-wasm / wasm-host /
 #      test / test-fresh）+ gates 的 cargo fetch --locked；guest fixture 产物 cache（key 含 guest/** 与构建脚本摘要）恰 2 处（wasm-host /
 #      test-fresh），且命中时跳过重编的 shell 分支在（YAML 里没有 if:）。
+#  14. §9.2 / A-5 的 target 降级分支（不静默删）：`rustup target add wasm32-wasip2` 装不上时，`wasm-host` 与
+#      `test-fresh` 用 shell 标志位（`id: wasm-target` 写 available=true/false）打 `::warning` 并**显式记录**跳过
+#      （guest 构建 / wasm_host 示例 / cordis-wasm 新 fixture 那遍）；提交 fixture 那遍在 test 矩阵里恒跑。
+#      整行锁死：target add 步（含降级文案）、available=false 分支、4 处 `steps.wasm-target.outputs.available`
+#      分支、2 处 guest 构建跳过记录、wasm_host 与 test-fresh 各自的跳过 warning（各恰 1 行）——删任一条即红；
+#      仍不许用 YAML 的 if:（全局判据 9）。
 set -uo pipefail
 
 # bash 版本检查（declare -A / mapfile 要 bash 4+）：先给明确红，不等到 declare 那行才炸。
@@ -266,6 +275,7 @@ toml_names() {
 cmd_check() {
   local b p d n s m f seen missing unknown dup line name label rest tok i ns st kk pkg dir
   local actual_test actual_fresh expected_test expected_fresh
+  local inv_lib=0 inv_doc=0 inv_test=0 inv_bin=0 inv_ex=0
   local -a raw_members member_paths member_names test_lines fresh_lines
   local -a inv_order
   local -A inv=() cov=() fcov=() fresh_expect=() cfast=() cwasm=()
@@ -316,22 +326,30 @@ cmd_check() {
     dir="${member_paths[$i]}"
     [ -f "$dir/src/lib.rs" ] || { ng "成员 $pkg 没有 src/lib.rs（lib / doc 目标不存在）"; continue; }
     inv["lib:$pkg"]=1
+    inv_lib=$((inv_lib + 1))
     inv["doc:$pkg"]=1
+    inv_doc=$((inv_doc + 1))
     local nbin=0
     while IFS= read -r n; do
-      [ -n "$n" ] && inv["bin:$pkg/$n"]=1 && nbin=1
+      if [ -n "$n" ] && [ -z "${inv[bin:$pkg/$n]+x}" ]; then inv["bin:$pkg/$n"]=1; inv_bin=$((inv_bin + 1)); fi
+      nbin=1
     done < <(toml_names "$dir" bin)
-    if [ "$nbin" = 0 ] && [ -f "$dir/src/main.rs" ]; then inv["bin:$pkg/$pkg"]=1; fi
-    while IFS= read -r n; do [ -n "$n" ] && inv["example:$pkg/$n"]=1; done < <(toml_names "$dir" example)
+    if [ "$nbin" = 0 ] && [ -f "$dir/src/main.rs" ] && [ -z "${inv[bin:$pkg/$pkg]+x}" ]; then
+      inv["bin:$pkg/$pkg"]=1
+      inv_bin=$((inv_bin + 1))
+    fi
+    while IFS= read -r n; do
+      if [ -n "$n" ] && [ -z "${inv[example:$pkg/$n]+x}" ]; then inv["example:$pkg/$n"]=1; inv_ex=$((inv_ex + 1)); fi
+    done < <(toml_names "$dir" example)
     for tok in "$dir"/examples/*.rs; do
       [ -f "$tok" ] || continue
       n="$(basename "$tok" .rs)"
-      inv["example:$pkg/$n"]=1
+      if [ -z "${inv[example:$pkg/$n]+x}" ]; then inv["example:$pkg/$n"]=1; inv_ex=$((inv_ex + 1)); fi
     done
     for tok in "$dir"/tests/*.rs; do
       [ -f "$tok" ] || continue
       n="$(basename "$tok" .rs)"
-      inv["test:$pkg/$n"]=1
+      if [ -z "${inv[test:$pkg/$n]+x}" ]; then inv["test:$pkg/$n"]=1; inv_test=$((inv_test + 1)); fi
     done
   done
   mapfile -t inv_order < <(printf '%s\n' "${!inv[@]}" | sort)
@@ -427,7 +445,7 @@ cmd_check() {
     done
   done
   fresh_lines=("${TABLE_FRESH[@]}")
-  local fresh_ok=1
+  local fresh_ok=1 n_fresh_test=0 n_fresh_lib=0 n_fresh_doc=0
   for line in "${fresh_lines[@]}"; do
     name="${line%%|*}"
     rest="${line#*|}"
@@ -440,7 +458,9 @@ cmd_check() {
     for tok in $rest; do
       parse_selector "$tok"
       case "$sk_kind" in
-        lib | doc | test) ;;
+        lib) n_fresh_lib=$((n_fresh_lib + 1)) ;;
+        doc) n_fresh_doc=$((n_fresh_doc + 1)) ;;
+        test) n_fresh_test=$((n_fresh_test + 1)) ;;
         *) ng "TABLE_FRESH 的选择子 $tok 只能是 lib/doc/test（cordis-wasm 的测试目标）"; fresh_ok=0 ;;
       esac
       if [ "$sk_pkg" != "cordis-wasm" ]; then
@@ -525,7 +545,7 @@ cmd_check() {
   else
     ng "ci.yml 的 job 集合不对：实际「$(job_ids)」应「$expect_jobs」"
   fi
-  local jk_bad="" sk_bad="" jname jb st k
+  local jk_bad="" sk_bad="" jname jb st k want_n
   for jname in gates clippy-fast clippy-wasm guest-sdk test test-fresh wasm-host; do
     jb="$(job_block "$jname")"
     if [ -z "$jb" ]; then ng "ci.yml 里没有 job 块 $jname"; continue; fi
@@ -534,7 +554,17 @@ cmd_check() {
       test-fresh) local want_jk="name runs-on steps strategy " ;;
       *) local want_jk="name runs-on steps " ;;
     esac
-    [ "$(job_keys "$jb")" = "$want_jk" ] || jk_bad="$jk_bad $jname={$(job_keys "$jb")}"
+    [ "$(job_keys "$jb")" = "$want_jk" ] || jk_bad="$jk_bad $jname 键={$(job_keys "$jb")}"
+    case "$jname" in
+      gates) want_n=15 ;;
+      clippy-fast) want_n=5 ;;
+      clippy-wasm) want_n=4 ;;
+      guest-sdk) want_n=3 ;;
+      wasm-host) want_n=7 ;;
+      test) want_n=4 ;;
+      test-fresh) want_n=7 ;;
+    esac
+    [ "$(job_step_count "$jb")" -eq "$want_n" ] || jk_bad="$jk_bad $jname 步数=$(job_step_count "$jb")≠$want_n"
     for ((i = 1; i <= $(job_step_count "$jb"); i++)); do
       st="$(job_step "$jb" "$i")"
       for k in $(step_keys "$st"); do
@@ -546,7 +576,7 @@ cmd_check() {
     done
   done
   if [ -z "$jk_bad" ]; then
-    ok "job 级键白名单：每个 job 只有 name / runs-on / steps（test 另加 strategy、test-fresh 另加 env+strategy）—— job 级 if / continue-on-error 会红"
+    ok "job 级键与步数白名单：job 级键只有 name / runs-on / steps（test 与 test-fresh 另加 strategy；test-fresh 的 CORDIS_WASM_FIXTURE_DIR 在矩阵 test 步的 env 上），步数固定（gates 15 / clippy-fast 5 / clippy-wasm 4 / guest-sdk 3 / wasm-host 7 / test 4 / test-fresh 7）—— job 级 if / continue-on-error / 加步都红"
   else
     ng "job 级键不在白名单：$jk_bad"
   fi
@@ -574,6 +604,60 @@ cmd_check() {
     diff <(printf '%s\n' "$expected_fresh") <(printf '%s\n' "$actual_fresh") | head -8 | sed 's/^/    /' || true
   fi
 
+  # ── 8b. emitted cmd 回读：flag 计数 == TABLE 选择子计数（生成器改坏也红） ──
+  local n_lib_sel=0 n_doc_sel=0 n_test_sel=0 n_bin_sel=0 n_ex_sel=0 n_wasm_sel=0
+  local -A wpair=()
+  for line in "${test_lines[@]}"; do
+    rest="${line#*|}"
+    rest="${rest#*|}"
+    for tok in $rest; do
+      parse_selector "$tok"
+      case "$sk_kind" in
+        lib) n_lib_sel=$((n_lib_sel + 1)) ;;
+        doc) n_doc_sel=$((n_doc_sel + 1)) ;;
+        test) n_test_sel=$((n_test_sel + 1)) ;;
+        bin) n_bin_sel=$((n_bin_sel + 1)) ;;
+        example) n_ex_sel=$((n_ex_sel + 1)) ;;
+      esac
+      if [ "$sk_wasm" = 1 ]; then wpair[$sk_pkg]=1; fi
+    done
+  done
+  n_wasm_sel=${#wpair[@]}
+  local f_lib f_doc f_test f_bin f_ex f_wasm f2_lib f2_doc f2_test f2_bin f2_ex f2_wasm rb_bad=""
+  f_lib=$(printf '%s\n' "$expected_test" | grep -o -- '--lib' | wc -l | tr -d ' ')
+  f_doc=$(printf '%s\n' "$expected_test" | grep -o -- '--doc' | wc -l | tr -d ' ')
+  f_test=$(printf '%s\n' "$expected_test" | grep -o -- '--test ' | wc -l | tr -d ' ')
+  f_bin=$(printf '%s\n' "$expected_test" | grep -o -- '--bin ' | wc -l | tr -d ' ')
+  f_ex=$(printf '%s\n' "$expected_test" | grep -o -- '--example ' | wc -l | tr -d ' ')
+  f_wasm=$(printf '%s\n' "$expected_test" | grep -o -- '--features wasm' | wc -l | tr -d ' ')
+  [ "$f_lib" = "$n_lib_sel" ] || rb_bad="$rb_bad test 矩阵 --lib=$f_lib 应 $n_lib_sel;"
+  [ "$f_doc" = "$n_doc_sel" ] || rb_bad="$rb_bad test 矩阵 --doc=$f_doc 应 $n_doc_sel;"
+  [ "$f_test" = "$n_test_sel" ] || rb_bad="$rb_bad test 矩阵 --test=$f_test 应 $n_test_sel;"
+  [ "$f_bin" = "$n_bin_sel" ] || rb_bad="$rb_bad test 矩阵 --bin=$f_bin 应 $n_bin_sel;"
+  [ "$f_ex" = "$n_ex_sel" ] || rb_bad="$rb_bad test 矩阵 --example=$f_ex 应 $n_ex_sel;"
+  [ "$f_wasm" = "$n_wasm_sel" ] || rb_bad="$rb_bad test 矩阵 --features wasm=$f_wasm 应 $n_wasm_sel;"
+  [ "$n_lib_sel" = "${#member_names[@]}" ] || rb_bad="$rb_bad lib 选择子 $n_lib_sel 应 = 成员数 ${#member_names[@]};"
+  [ "$n_doc_sel" = "${#member_names[@]}" ] || rb_bad="$rb_bad doc 选择子 $n_doc_sel 应 = 成员数 ${#member_names[@]};"
+  [ "$n_test_sel" = "$inv_test" ] || rb_bad="$rb_bad test 选择子 $n_test_sel 应 = 清单 tests/*.rs 数 $inv_test;"
+  [ "$n_bin_sel" = "$inv_bin" ] || rb_bad="$rb_bad bin 选择子 $n_bin_sel 应 = 清单 bin 数 $inv_bin;"
+  [ "$n_ex_sel" = "$((inv_ex - 1))" ] || rb_bad="$rb_bad example 选择子 $n_ex_sel 应 = 清单 example 数 $inv_ex - 1（wasm_host 由 wasm-host job 覆盖）;"
+  f2_lib=$(emit_matrix fresh | grep -o -- '--lib' | wc -l | tr -d ' ')
+  f2_doc=$(emit_matrix fresh | grep -o -- '--doc' | wc -l | tr -d ' ')
+  f2_test=$(emit_matrix fresh | grep -o -- '--test ' | wc -l | tr -d ' ')
+  f2_bin=$(emit_matrix fresh | grep -o -- '--bin ' | wc -l | tr -d ' ')
+  f2_ex=$(emit_matrix fresh | grep -o -- '--example ' | wc -l | tr -d ' ')
+  f2_wasm=$(emit_matrix fresh | grep -o -- '--features wasm' | wc -l | tr -d ' ')
+  if [ "$f2_lib" = "$n_fresh_lib" ] && [ "$f2_doc" = "$n_fresh_doc" ] && [ "$f2_test" = "$n_fresh_test" ] && [ "$f2_bin" = 0 ] && [ "$f2_ex" = 0 ] && [ "$f2_wasm" = 0 ]; then
+    :
+  else
+    rb_bad="$rb_bad fresh 矩阵 flag 计数不对（--lib=$f2_lib --doc=$f2_doc --test=$f2_test --bin=$f2_bin --example=$f2_ex --features wasm=$f2_wasm）;"
+  fi
+  if [ -z "$rb_bad" ]; then
+    ok "emitted cmd 回读：test 矩阵 --lib=$f_lib / --doc=$f_doc / --test=$f_test / --bin=$f_bin / --example=$f_ex / --features wasm=$f_wasm 与 TABLE_TEST 选择子计数一致（并 = 清单数：成员 ${#member_names[@]} / tests $inv_test / bin $inv_bin / example $inv_ex）；fresh 矩阵 --lib=$f2_lib / --doc=$f2_doc / --test=$f2_test / --features wasm=$f2_wasm"
+  else
+    ng "emitted cmd 回读不对（生成器改坏 / 漏 flag？）：$rb_bad"
+  fi
+
   # ── test / test-fresh job 结构（run 行整行 matrix.cmd；步结构与键已在上面核过） ──
   local tb="$(job_block test)" tf="$(job_block test-fresh)" wb="$(job_block wasm-host)"
   local gb="$(job_block gates)" sj="$(job_block guest-sdk)"
@@ -596,13 +680,13 @@ cmd_check() {
   f1=""
   [ "$(count_line "$tf" '          CORDIS_WASM_FIXTURE_DIR: ${{ runner.temp }}/wasm-fixtures')" -eq 1 ] || f1="$f1 test-fresh 的矩阵 test 步 env 不是整行 CORDIS_WASM_FIXTURE_DIR: runner.temp/wasm-fixtures;"
   [ "$(job_step_count "$tf")" -eq 7 ] || f1="$f1 test-fresh 步数不是 7（实际 $(job_step_count "$tf")）;"
-  [ "$(count_line "$tf" '        run: ${{ matrix.cmd }}')" -eq 1 ] || f1="$f1 test-fresh 的 run 行不是整行 run: matrix.cmd;"
+  [ "$(count_line "$tf" '          ${{ matrix.cmd }}')" -eq 1 ] || f1="$f1 test-fresh 的矩阵命令不是 run 块里的整行 matrix.cmd;"
   [ "$(count_line "$tf" '      - name: cargo test（${{ matrix.name }}）')" -eq 1 ] || f1="$f1 test-fresh 的 cargo test 步 name 不是整行;"
   [ "$(printf '%s\n' "$tf" | grep -cE '^        run:')" -eq 4 ] || f1="$f1 test-fresh 的 run: 行总数不是 4（toolchain / target add / guest 构建分支 / matrix.cmd）;"
   [ "$(count_line "$tf" '      fail-fast: false')" -eq 1 ] || f1="$f1 test-fresh 缺整行 fail-fast: false;"
-  [ "$(count_line "$tf" '      - name: rustup target add wasm32-wasip2')" -eq 1 ] || f1="$f1 test-fresh 缺整行 target add 步;"
+  [ "$(count_line "$tf" '      - name: rustup target add wasm32-wasip2（装不上按 §9.2 降级：warning + 跳过并记录）')" -eq 1 ] || f1="$f1 test-fresh 缺整行 target add 阶梯步;"
   if [ -z "$f1" ]; then
-    ok "test-fresh job：7 步（checkout / toolchain / target add / guest cache / guest 构建分支 / registry cache / 带 env CORDIS_WASM_FIXTURE_DIR 的 run matrix.cmd）"
+    ok "test-fresh job：7 步（checkout / toolchain / target add 阶梯 / guest cache / guest 构建分支 / registry cache / 带 env CORDIS_WASM_FIXTURE_DIR 的 run 块：先 §9.2 target 降级分支（warning + 跳过并记录）再整行 matrix.cmd）"
   else
     ng "test-fresh job 结构不达标：$f1"
   fi
@@ -634,8 +718,16 @@ cmd_check() {
   req_check '          cargo build -p cordis-runtime --features wasm --example wasm_host' 'wasm_host 构建'
   req_check '          output="$(cargo run -q -p cordis-runtime --features wasm --example wasm_host 2>&1)"' 'wasm_host 运行'
   req_check '          printf '"'"'%s\n'"'"' "$output" | grep -q '"'"'helloworld'"'"'' 'wasm_host helloworld'
-  req_check '      - name: rustup target add wasm32-wasip2' 'target add 步（test-fresh + wasm-host）' 2
-  req_check '        run: rustup target add wasm32-wasip2' 'target add run 行' 2
+  req_check '      - name: rustup target add wasm32-wasip2（装不上按 §9.2 降级：warning + 跳过并记录）' 'target add 步（test-fresh + wasm-host，带 §9.2 降级）' 2
+  req_check '        id: wasm-target' 'target add 步的 id（available 标志位）' 2
+  req_check '          if rustup target add wasm32-wasip2; then' 'target add 的降级分支（成功路径）' 2
+  req_check '            echo "available=false" >> "$GITHUB_OUTPUT"' 'target add 降级分支（写 available=false）' 2
+  req_check '          if [ "${{ steps.wasm-target.outputs.available }}" != "true" ]; then' 'target 不可用时的 shell 降级分支（YAML 里仍无 if:）' 4
+  req_check '            echo "wasm32-wasip2 不可用：跳过 guest 构建（§9.2 降级）"' 'guest 构建跳过记录（wasm-host + test-fresh）' 2
+  req_check '            echo "::warning title=wasm target unavailable::rustup target add wasm32-wasip2 失败：按方案 §9.2 跳过 guest 构建与 wasm_host 示例（提交 fixture 的 cordis-wasm 用例在 test 矩阵里照常跑）"' 'wasm-host: target 装不上的 warning' 1
+  req_check '            echo "::warning title=wasm target unavailable::rustup target add wasm32-wasip2 失败：按方案 §9.2 跳过 cordis-wasm 新 fixture 那遍（提交 fixture 那遍在 test 矩阵里照常跑）"' 'test-fresh: target 装不上的 warning' 1
+  req_check '            echo "::warning title=wasm target unavailable::wasm32-wasip2 不可用 → wasm_host 示例按 §9.2 跳过并记录（提交 fixture 的 cordis-wasm 用例不受影响）"' 'wasm-host 跳过时显式 warning' 1
+  req_check '            echo "::warning title=wasm target unavailable::wasm32-wasip2 不可用 → cordis-wasm 新 fixture 那遍（${{ matrix.name }}）按 §9.2 跳过并记录（提交 fixture 那遍照常）"' 'test-fresh 跳过时显式 warning（不静默绿）' 1
   req_check '          if [ "${{ steps.guest-cache.outputs.cache-hit }}" = "true" ]; then' 'guest cache 命中分支' 2
   req_check '            bash scripts/build-guest-fixtures.sh "$RUNNER_TEMP/wasm-fixtures"' 'guest 未命中才真编' 2
   req_check '          path: ~/.cargo/registry' 'cargo registry cache 路径（6 处）' 6

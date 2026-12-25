@@ -176,8 +176,17 @@ jobs:
         run: |
           rustup show active-toolchain
 
-      - name: rustup target add wasm32-wasip2
-        run: rustup target add wasm32-wasip2
+      # §9.2 / A-5 的降级：装不上 target 不让 CI 常红 —— 记 ::warning + 跳过并记录依赖 wasm32-wasip2 的步骤
+      # （仍不用 YAML 的 if:，用 step 输出 + shell 分支）。
+      - name: rustup target add wasm32-wasip2（装不上按 §9.2 降级：warning + 跳过并记录）
+        id: wasm-target
+        run: |
+          if rustup target add wasm32-wasip2; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::warning title=wasm target unavailable::rustup target add wasm32-wasip2 失败：按方案 §9.2 跳过 guest 构建与 wasm_host 示例（提交 fixture 的 cordis-wasm 用例在 test 矩阵里照常跑）"
+          fi
 
       - name: actions/cache（guest fixture 产物：key 含 guest/** 与构建脚本摘要）
         id: guest-cache
@@ -188,8 +197,12 @@ jobs:
             guest/hello/hello.wasm
           key: guest-fixtures-${{ hashFiles('guest/**', 'scripts/build-guest-fixtures.sh', 'rust-toolchain.toml') }}-v1
 
-      - name: bash scripts/build-guest-fixtures.sh（cache 命中复用产物；未命中才真编）
+      - name: bash scripts/build-guest-fixtures.sh（target 不可用则跳过；cache 命中复用产物；未命中才真编）
         run: |
+          if [ "${{ steps.wasm-target.outputs.available }}" != "true" ]; then
+            echo "wasm32-wasip2 不可用：跳过 guest 构建（§9.2 降级）"
+            exit 0
+          fi
           if [ "${{ steps.guest-cache.outputs.cache-hit }}" = "true" ]; then
             echo "guest fixture 缓存命中：复用刚构建过的产物（key 含 guest/** 与构建脚本摘要）"
           else
@@ -202,8 +215,12 @@ jobs:
           path: ~/.cargo/registry
           key: cargo-registry-${{ hashFiles('Cargo.lock') }}-v1
 
-      - name: cargo run -p cordis-runtime --features wasm --example wasm_host（终端出现 helloworld）
+      - name: cargo run -p cordis-runtime --features wasm --example wasm_host（终端出现 helloworld；target 不可用则按 §9.2 跳过）
         run: |
+          if [ "${{ steps.wasm-target.outputs.available }}" != "true" ]; then
+            echo "::warning title=wasm target unavailable::wasm32-wasip2 不可用 → wasm_host 示例按 §9.2 跳过并记录（提交 fixture 的 cordis-wasm 用例不受影响）"
+            exit 0
+          fi
           cargo build -p cordis-runtime --features wasm --example wasm_host
           output="$(cargo run -q -p cordis-runtime --features wasm --example wasm_host 2>&1)"
           printf '%s\n' "$output"
@@ -268,8 +285,15 @@ jobs:
         run: |
           rustup show active-toolchain
 
-      - name: rustup target add wasm32-wasip2
-        run: rustup target add wasm32-wasip2
+      - name: rustup target add wasm32-wasip2（装不上按 §9.2 降级：warning + 跳过并记录）
+        id: wasm-target
+        run: |
+          if rustup target add wasm32-wasip2; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::warning title=wasm target unavailable::rustup target add wasm32-wasip2 失败：按方案 §9.2 跳过 cordis-wasm 新 fixture 那遍（提交 fixture 那遍在 test 矩阵里照常跑）"
+          fi
 
       - name: actions/cache（guest fixture 产物：key 含 guest/** 与构建脚本摘要）
         id: guest-cache
@@ -280,8 +304,12 @@ jobs:
             guest/hello/hello.wasm
           key: guest-fixtures-${{ hashFiles('guest/**', 'scripts/build-guest-fixtures.sh', 'rust-toolchain.toml') }}-v1
 
-      - name: bash scripts/build-guest-fixtures.sh（cache 命中复用产物；未命中才真编）
+      - name: bash scripts/build-guest-fixtures.sh（target 不可用则跳过；cache 命中复用产物；未命中才真编）
         run: |
+          if [ "${{ steps.wasm-target.outputs.available }}" != "true" ]; then
+            echo "wasm32-wasip2 不可用：跳过 guest 构建（§9.2 降级）"
+            exit 0
+          fi
           if [ "${{ steps.guest-cache.outputs.cache-hit }}" = "true" ]; then
             echo "guest fixture 缓存命中：复用刚构建过的产物（key 含 guest/** 与构建脚本摘要）"
           else
@@ -297,4 +325,9 @@ jobs:
       - name: cargo test（${{ matrix.name }}）
         env:
           CORDIS_WASM_FIXTURE_DIR: ${{ runner.temp }}/wasm-fixtures
-        run: ${{ matrix.cmd }}
+        run: |
+          if [ "${{ steps.wasm-target.outputs.available }}" != "true" ]; then
+            echo "::warning title=wasm target unavailable::wasm32-wasip2 不可用 → cordis-wasm 新 fixture 那遍（${{ matrix.name }}）按 §9.2 跳过并记录（提交 fixture 那遍照常）"
+            exit 0
+          fi
+          ${{ matrix.cmd }}
