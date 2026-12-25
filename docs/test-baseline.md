@@ -601,13 +601,13 @@ hmr 组的上游用例在 `packages/boot/hmr/tests/modules.spec.ts`（16 条）�
 - 用例计数：`tests/timer_driver.rs` 3 条 + `src/timer_driver.rs` 的 2 条单测（引用不成环、cancel 会 abort）、`tests/watch_driver.rs` 3 条（后者整份按 feature `std-watch` 门起来：关掉后 `cargo test -p cordis-runtime --no-default-features` 跑 0 条并通过）；临时目录由用例自己建、自己删（`$TMPDIR/cordis-watch-*`，带 `Drop` 清理），不依赖仓库里的 fixture。
 - 命令：`cargo test -p cordis-runtime`（默认 feature）/ `cargo test -p cordis-runtime --no-default-features`（关掉 `std-fs` 与 `std-watch`：真监听与 `StdFileStore` 两面的用例文件不编，其余照跑）；依赖边界门 `bash scripts/check-deps.sh` 有 `notify` 的反向断言（只允许 `cordis-runtime` 依赖它，且连开发依赖一起看：`-e normal,dev`）。
 - 这两条编号用例的真驱动面不改手控用例的判定：T1-B2 的确定性判定仍在 `t1_b2_timeout_once_rejects_on_owner_disposal` / `t1_b2_timeout_handle_cancels`（§4.6），H1-B2 的收敛判定仍在 `h1_b2_events_are_debounced_through_the_timer`（§4.8）；这里补的是「真实现上也成立」。
-### 4.10 M3 行为项总表（40 条编号 → 用例名）与库内 smoke
+### 4.10 行为项总表（42 条编号 → 用例名）与库内 smoke
 
-M3 的 40 条行为项（parity §9 的各组表：K13 7 + O1 6 + T1 5 + T2 5 + H1 5 + H2 5 + H3 4 + L13 3）逐条对到具名用例；缺项判定由 `scripts/check-parity-items.sh` 做（已接进 CI 的 `lint` job）：
+parity §9 的 42 条行为项（M3 的 40 条：K13 7 + O1 6 + T1 5 + T2 5 + H1 5 + H2 5 + H3 4 + L13 3；另加 M5 的 2 条：K2-B1 / L4-B1，见 §4.22）逐条对到具名用例；缺项判定由 `scripts/check-parity-items.sh` 做（已接进 CI 的 `lint` job）：
 
 - **编号 → 用例名的映射**：组小写 + `_b<n>_` 前缀（K13-B4 → `k13_b4_`）；一个编号下可以有两条用例（**表内登记**按实测补齐，见 §4.5–4.8 的分组表）。**门禁只判「前缀命中 ≥1 条」** —— 一个编号的第二条用例改名 / 删除不会让门禁变红（K13-B3 / H1-B5 / H3-B3 都是这种），第二条靠表与评审守，不靠脚本。同编号多行（T1-B1 与「T1-B1（子项）」）按一个编号算。
 - **豁免规则（按行内容判，不按编号硬编码）**：parity §9 里处置列写「不适用」**且**用例列是「—」的行没有用例，不算缺项 —— 当前就是 O1-B5 / O1-B6 两行（原因写在 parity 的行里）。这条规则同时写在 `scripts/check-parity-items.sh` 的头部注释与本节。
-- **跑起来**：`bash scripts/check-parity-items.sh` → 40 条编号 / 38 条有具名用例 / 2 条不适用豁免 / 缺项 0，exit 0；差集非空即红（exit 1）。
+- **跑起来**：`bash scripts/check-parity-items.sh` → 42 条编号 / 40 条有具名用例 / 2 条不适用豁免 / 缺项 0，exit 0；差集非空即红（exit 1）。
 - **已核**：脚本的「差集非空会红」有一条可复核的对照（临时副本里把 T2-B4 的编号用例改名 → `MISS T2-B4` / 缺项 1 / exit 1；未改的同一副本 exit 0）。
 
 | 行为项 | 用例名 | 落点 |
@@ -652,8 +652,10 @@ M3 的 40 条行为项（parity §9 的各组表：K13 7 + O1 6 + T1 5 + T2 5 + 
 | L13-B1 | `l13_b1_compose_reuses_the_single_patch_algorithm` | `crates/cordis-loader/tests/compose.rs` |
 | L13-B2 | `l13_b2_composition_matches_the_mounted_tree`、`compose_only_reads_through_the_file_store_and_resolves_nothing`、`compose_is_idempotent_apart_from_anonymous_ids`、`compose_output_shape_matches_the_model`、`compose_rejects_a_row_whose_id_is_its_own_ancestor`、`compose_does_not_expand_a_disabled_include_row` | 同上 |
 | L13-B3 | `l13_b3_expression_is_rejected_with_a_location` | 同上 |
+| K2-B1 | `k2_b1_service_names_are_compared_literally` | `crates/cordis-core/tests/service_names.rs`（M5 · 服务名口径） |
+| L4-B1 | `l4_b1_entry_scope_keys_are_compared_literally` | `crates/cordis-loader/tests/scope_keys.rs`（M5 · 服务名口径） |
 
-- 计数：40 条编号里 **38 条有具名用例**，2 条（O1-B5 / O1-B6）判「不适用」且用例列是「—」（豁免，原因在 parity 行里）。
+- 计数：42 条编号里 **40 条有具名用例**，2 条（O1-B5 / O1-B6）判「不适用」且用例列是「—」（豁免，原因在 parity 行里）；M5 的两条（K2-B1 / L4-B1）都是「落地」，各有一条具名用例。
 
 **库内 smoke（方案 §8.6；AC-01 / AC-14 / AC-15）**：`crates/cordis-runtime/tests/m3_smoke.rs` + `crates/cordis-runtime/tests/fixtures/m3-smoke/`（`cordis.yaml` + `worker.yaml`，全 `include_str!` 进 `MemoryFileStore`）。装配按 §9.2 的九步写，驱动用手控的 `ManualClock` / `ManualWatchDriver`（T7 的真驱动 `TokioTimerDriver` / `StdWatchDriver` 已随 PR #40 合入，真驱动面的用例见 §4.9；smoke 按任务口径走手控驱动，判的是确定性面），五个插件行按规范名 `group` / `include` / `timer` / `logger-console` / `hmr` 引用，宿主把 `LogWriter` 与两个驱动放进注册进解析器的工厂里；关停按 §9.4（移除 hmr entry → `Include::flush()` → `shutdown()`）。方案 §9.2 第 6 / 7 步的正式口径（方案 §0 勘误 4：要按名字引用就不对三个插件 `ctx.plugin` 一次，宿主注入物经第 4 步注册名字时的工厂闭包给 —— 并装会重复 provide `timer` 服务、撞 `lifecycle.service_conflict`）与两条白盒精确值（hmr 的 effect 列表、`TimerLedger.pending == 2`，接 T7 真驱动或 hmr / timer 增删 effect / slot 时要复核）都写在 `crates/cordis-runtime/tests/m3_smoke.rs` 的模块头与 `wiki/modules/plugins.md`。
 
@@ -1491,6 +1493,50 @@ M5（issue #6）的用例面按 M5 技术方案**附录 D** 的 ID 记账（验�
 **发布侧（T10 / §8.8）的落点**：`crates/rscordis/src/publish.rs`（`pack` = 读目录 → 载荷摘要 → 静态校验 → 末尾纯追加 `cordis.manifest` 段 → 单个 `.wasm`；`publish` = `wkg oci push` + 打印 `index_entry`）；用例 `crates/rscordis/tests/pack_publish.rs`（happy path / 两次一致 / 清单已有 digest 不重复 / 摘要不符 / 静态校验拦坏包 / 非目录输入与目录输出 / 人读输出 / 目录与文件两种 publish / 坏包不调工具 / 工具三类失败转译 / `--offline` / 空 ref / `index_entry` 形状；条数以上面计数行的 `pack_publish 17` 为准）。
 
 **`wkg` 版本线**：支持的线 = `0.16.x`（实测 `wkg 0.16.3`；`SUPPORTED_VERSION_LINE = "0.16.x"` / `SUPPORTED_MAJOR = 0` / `SUPPORTED_MINOR = 16`）——按 M5 方案 §9.1 的「实施时把实际版本写进 `docs/plugin-distribution.md` 与 `doctor` 的输出；版本不符在验收前对齐」对齐，`plugin.tool_version` 的负向用例（假 `wkg` 报不在线的版本）随之改到新线。
+
+### 4.22 M5 服务名口径的映射（U5 / P19 / U6 + 上游 2 个 spec / 8 条用例 + 5 个既有 spec 的核对，其中 3 个改名）
+
+M5 技术方案写的是 §4.19，但本清单的 §4.19 已被「M4 / T11 的资源实测」、§4.21 已是「M5 的 Rust 落点」，所以本次落在下一个空闲节号 **§4.22**；内容与方案 §6.7 逐条对应。口径来源：`docs/parity.md` §5 的 U5 / U6 / P19 三行与 §9 的「M5 · 服务名口径」（K2-B1 / L4-B1）；迁移说明见 `docs/migration.md`；契约条款见 `docs/embedding-contract.md` §1 第 7 条。
+
+**U5 / P19 / U6 的落点**
+
+| 项 | 落点 / 理由 |
+| --- | --- |
+| U5（上游 #383：关联名分隔符改冒号） | **不适用**：Rust 的服务名是整串字面量，没有「关联名」概念 —— 内核不拆冒号、不拼 a:b，也不从 a 推导 a:b（契约 §1 第 7 条）。若服务键沿用上游的关联名写法，改写约定见 `docs/migration.md`（迁移说明 U5 行），内核没有可测的行为面 |
+| U6（`on` / `once` 去 boolean 简写） | **不适用**：Rust 的监听入口只收 `HookOptions`（`on` / `once` / `on_with`），没有 boolean 第三参；行为由既有用例 `prepend_puts_a_hook_in_front_of_its_event`（`crates/cordis-core/tests/events.rs`，prepend 只经 `HookOptions`）与 `s_evt_04_once_runs_exactly_once`（`crates/cordis-core/tests/events.rs`，once 语义）覆盖 |
+| P19（点号到冒号的归一垫片） | **反向**：由两条新用例钉「不归一」—— `k2_b1_service_names_are_compared_literally`（`crates/cordis-core/tests/service_names.rs`）与 `l4_b1_entry_scope_keys_are_compared_literally`（`crates/cordis-loader/tests/scope_keys.rs`），期望与上游相反：旧写法不解析到新名（AC-08 的断言入口；AC-09 的 loader 影响） |
+
+**上游新增 spec 一**：`scripts/cordis-associate.spec.ts`（6 条，d87fa15 不存在）
+
+| # | 上游用例标题 | 映射 | 落点 / 理由 |
+| --- | --- | --- | --- |
+| 1 | resolves colon-separated associated services on get, set, and def site | 不适用 | Rust 没有 associate / tracker：服务名是整串，没有父子关联解析（契约 §1 第 7 条） |
+| 2 | governs associated service access by the def site rather than the caller | 不适用 | 同上；「方法调用看到哪个 ctx」的语义已在 K15 判「不要 Proxy / this」里收住 |
+| 3 | supports mixin targets using colon-separated associated names | 不适用 | Rust 没有 mixin 机制 |
+| 4 | silently normalizes legacy dot-separated service keys across Core APIs (P19) | **反向**：由 `k2_b1_service_names_are_compared_literally` 钉「不归一」 | 期望与上游相反：旧写法不解析到新名（AC-08 的断言入口） |
+| 5 | normalizes the composed key of a hand-written dotted tracker (P19) | 不适用（Rust 无 tracker 组合键）；「两边拼出同名才解析」由 `k2_b1_…` 覆盖 | — |
+| 6 | normalizes legacy dot keys in Loader entry inject, isolate, and intercept (P19) | **反向**：由 `l4_b1_entry_scope_keys_are_compared_literally` 钉 | loader 的 isolate / intercept 键按字面（AC-09 的 loader 影响） |
+
+**上游新增 spec 二**：`scripts/cordis-core-event-options.spec.ts`（2 条）
+
+| # | 上游用例标题 | 映射 | 落点 / 理由 |
+| --- | --- | --- | --- |
+| 7 | prepends only through the EventOptions object | 不适用（形态本来就不同：Rust 的 `on_with` 只收 `HookOptions`） | 既有用例 `prepend_puts_a_hook_in_front_of_its_event` 覆盖行为 |
+| 8 | treats a boolean third argument to once() as ordinary listener options | 不适用（Rust 的 `once` 没有 boolean 第三参） | 既有用例 `s_evt_04_once_runs_exactly_once` 覆盖 once 行为 |
+
+**5 个既有 spec 的核对（其中 3 个改了服务名；标题未变、映射不动 —— 在 e018ed8 上逐条核对，结论按实测写）**
+
+| spec | 改了什么（e018ed8 实测） | 用例数（d87fa15 → e018ed8） | 映射影响 |
+| --- | --- | --- | --- |
+| packages/boot/app-boot/tests/app-boot.spec.ts | **无服务名改动**；只有一行无关改动（`auditStartupEntries` 的 `requiredIds` 加 `'credentials'`，dsh 产品层，不进 M3 / M4 账本） | 未变（标题集合前后一致） | 无 |
+| packages/boot/hmr/tests/modules.spec.ts | 服务名：`test.revision` → `test:revision`（点号 → 冒号，改用例体里的 provide / inject / get） | 未变（标题集合前后一致） | 无 |
+| packages/boot/hmr/tests/profile.spec.ts | **零改动**（d87fa15 → e018ed8 无 diff） | 未变（标题集合前后一致） | 无 |
+| packages/extensions/tool-cordis/tests/cordis-lifecycle.spec.ts | 服务名：`late-inject` → `lateInject`（连字符 → 驼峰；`ctx.provide` 与 `internal/plugin` 里写的 `fiber.inject` 键一起改） | 未变（标题集合前后一致） | 无 |
+| scripts/loader-volatile-update.spec.ts | 服务名：连字符 → 驼峰（`volatile-test-provider` → `volatileTestProvider`、`volatile-isolated-service` → `volatileIsolatedService`、`volatile-expression-source` → `volatileExpressionSource` 等，含 `isolate` 表键与 `__jsExpr` 里的 `ctx.get(...)`） | 未变（标题集合前后一致） | 无 |
+
+判断依据（在 `/workspace/.upstream/deepseek-harness` 上跑 `git diff --stat d87fa15 e018ed8 -- <5 个 spec>` 与 `git show <commit>:<spec>`）：① 5 个文件的 `it(...)` 标题集合前后逐条一致（排序后哈希相同），**标题一条未变**；② diff 里只有服务名文本（或与本次无关的一行）变化，没有新增 / 删除用例；③ 把账本 / 本清单里引用到的英文用例标题在 e018ed8 上逐条找，命中的都在。所以这 5 个 spec 只记「改名核对：标题未变，映射不变」，**不改已有的映射**。**与方案 §6.7 的差异（按实测更正）**：方案把 5 个都写成「服务名：点号 → 冒号 / 驼峰」，实测只有 3 个改了服务名（`modules` / `cordis-lifecycle` / `loader-volatile-update`，且是点号→冒号或连字符→驼峰两种，`loader-volatile-update` 是连字符→驼峰）；`profile.spec.ts` 零改动、`app-boot.spec.ts` 只有一行无关改动。映射结论不变（都是「无」）。
+
+- **计数同步**：`bash scripts/check-parity-items.sh` 从本卡起是 **42 条编号 / 40 条有具名用例 / 2 条豁免 / 缺项 0**（§4.10 的计数同批改）。
 
 ## 5. Schema / CLI / App-Boot 辅助基线（参考）
 

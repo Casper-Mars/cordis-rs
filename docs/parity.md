@@ -681,9 +681,9 @@ git -C /tmp/dsh rev-parse HEAD
 
 未执行：没有跑 vitest 或任何 dsh 测试；node_modules 里不找源码（已按上面的方式复核过一台机器）。
 
-## 9. M3 行为项（编号用例）
+## 9. 行为项（编号用例）
 
-> **状态（2026-12-21，T8 收尾）**：M3 的 40 条行为项**已落**（本节各表即逐条落点；§2 索引表与 §3 的里程碑列已标 `M3（已落）`）。缺项判定由 `scripts/check-parity-items.sh` 做：从本节各组的 `<组>-B<n>` 行抽出全部编号，与 `crates/` 里的 `#[test]` 用例名做差集（映射「组小写 + `_b<n>_` 前缀」），差集非空即红；**豁免规则**：处置「不适用」且用例列为 `—` 的行（本节的 O1-B5 / O1-B6）没有用例，不算缺项。脚本已接进 CI 的 `lint` job；本期结果：40 条编号 / 38 条有具名用例 / 2 条豁免 / 缺项 0。库内 smoke（AC-01 / AC-14 / AC-15）在 `crates/cordis-runtime/tests/m3_smoke.rs`。
+> **状态（2026-12-21，T8 收尾；2026-12-25 M5 / T2 追加「M5 · 服务名口径」两行）**：M3 的 40 条与 M5 的 2 条（K2-B1 / L4-B1）行为项**已落**（本节各表即逐条落点；§2 索引表与 §3 的里程碑列已标 `M3（已落）`）。缺项判定由 `scripts/check-parity-items.sh` 做：从本节各组的 `<组>-B<n>` 行抽出全部编号，与 `crates/` 里的 `#[test]` 用例名做差集（映射「组小写 + `_b<n>_` 前缀」），差集非空即红；**豁免规则**：处置「不适用」且用例列为 `—` 的行（本节的 O1-B5 / O1-B6）没有用例，不算缺项。脚本已接进 CI 的 `lint` job；本期结果：42 条编号 / 40 条有具名用例 / 2 条豁免 / 缺项 0（M3 的 40 / 38 / 2 + M5 的 2 / 2 / 0）。库内 smoke（AC-01 / AC-14 / AC-15）在 `crates/cordis-runtime/tests/m3_smoke.rs`。
 >
 > 口径（方案 §1.3.1 的 U1 判法）：把账本条目的「dsh 行为」拆成**行为项**，每条一行、每行一个处置、至少一条具名用例；用例名带编号（`k13_b3_...`），编号对不上即判缺项。处置三类：**落地** = Rust 侧给出同语义的可观察结果；**形态替换** = 语义保留、机制不同（行里写清替换成什么）；**不适用** = JS / Node / 构建期细节（行里写清原因，不静默丢弃）。本节的各小节按条目组分开维护：K13 / O1 归 T1，T1 / T2 归 T2，L13 归 T3，H1–H3 归 T6，L5 / L6 归 T4。
 
@@ -821,6 +821,15 @@ git -C /tmp/dsh rev-parse HEAD
 | L13-B3 | dsh 的 dump 原样输出 `!!js` 节点并附 `# == 来源注释` | 落地（D9） | 不做表达式：遇 `!!js` **返回 `Err`**（`ComposeError { code: config.expression_unsupported, path, location, issues }`，`location` 是 1 基行列），**不返回 `Composition`**；来源标注用 `ComposedEntry.origin`（`EntryOrigin::{File, Patch{index}, Embedded{index, key}}`），不进输出文本 | `l13_b3_expression_is_rejected_with_a_location` | AC-13：码 + `path` + `location` 行列 + 「没有产出结果」（走 `Result` 的 `Err` 支） |
 
 > 已知边界（D-M3-13）：**匿名行的 id 由导出期分配**（`ensure_ids`），与挂载期的 `AnonymousIds` 复用表不保证相同 —— 这类行进 `Composition.warnings`（`assigned at export time`），AC-12 的 fixture 只用显式 id。递归只认 `cordis:include` 这一个名字（D-M3-12：导出不调 `PluginResolver`）；include 递归成环 → `loader.compose_cycle`（M3 的加性错误码）。树侧的「一行的局部 id 撞上自己的祖先 group 行」这条拒绝条件也复刻了（`is_own_ancestor` → 挂载报 `TreeError::AlreadyExists`、导出报 `loader.entry_invalid`）；`ComposeError` 不另开 `stage` 字段，机读的 `stage` 写在 `issues` 每条前面的 `stage=read:` / `stage=parse:` / `stage=validate:`。**生效 disabled 的 `cordis:include` 行不递归**（挂载侧那条 entry 的载体插件不被装配 —— `Entry::init` 先看 `disabled()` —— 所以它不读文件、不建子树）：导出照样不读、不展开，那一行自己仍在表里且 `disabled = true`，它文件里的行一行都不在 `entries` 里、那个文件也不进 `files`、它的 `patches` 不跑（没有未命中告警）；「沿父链 disabled」（include 行挂在一个被 disable 的 group 下面）同样算。对拍的 fixture 含这一条形状（`loader:offinc`）。
+
+### M5 · 服务名口径（2 条）
+
+> 落点与判据：契约 §1 第 7 条（服务键按字面比较、不做归一、不保留兼容层，`docs/embedding-contract.md`）与迁移说明 `docs/migration.md`；上游 U5 / P19 / U6 的处置见 §5，上游 2 个 spec / 8 条用例的逐条映射见 `docs/test-baseline.md` §4.22。两行**都是「落地」**，各有一条具名用例，不进豁免。
+
+| 编号 | 账本里的 dsh 行为 | 处置 | Rust 侧的可观察结果 | 用例 | 判法 |
+| --- | --- | --- | --- | --- | --- |
+| K2-B1 | 服务名按字面比较、不归一：a.b 与 a:b 是两个服务，旧写法不解析到新名（P19 的反向） | 落地 | 注册 / 查询 / 依赖解析 / isolate / intercept 都用原样字符串作键；a.b 与 a:b 可并存；没有归一入口 | `k2_b1_service_names_are_compared_literally` | 断言并存互不解析、依赖按字面、作用域表按字面 |
+| L4-B1 | entry 的 isolate / intercept 键按字面（上游 P19 在 loader isolate 里归一） | 落地 | entry 的 isolate / intercept 表键是服务名原样字符串，a.b 的表项不影响 a:b | `l4_b1_entry_scope_keys_are_compared_literally` | 两条 entry 各提供 a.b / a:b，只 scope 自己那一份 |
 
 ## 10. Tier 2（Wasm）语义对拍
 
