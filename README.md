@@ -13,6 +13,7 @@
 | 写一个 helloworld 插件（清单、编译、装、跑、错误码、限额） | [docs/plugins/hello.md](docs/plugins/hello.md) |
 | 插件分发与安装（home 布局、包格式、命令面、退出码、索引、离线、`doctor`） | [docs/plugin-distribution.md](docs/plugin-distribution.md) |
 | M5 技术方案 / 需求 | [docs/tech/m5-plugin-distribution-design-v1.2.md](docs/tech/m5-plugin-distribution-design-v1.2.md) · [docs/tech/m5-plugin-distribution-requirements-v1.6.md](docs/tech/m5-plugin-distribution-requirements-v1.6.md) |
+| P1（dsh 产品层·批次 1 单会话竖切）需求 | [docs/tech/p1-single-session-requirements-v1.2.md](docs/tech/p1-single-session-requirements-v1.2.md) |
 | 内核库 API 最小契约 | [docs/embedding-contract.md](docs/embedding-contract.md) |
 | 路线图与里程碑状态 | [docs/roadmap.md](docs/roadmap.md) |
 | 开发向：命令表、目录结构、门禁、测试基线 | [AGENTS.md](AGENTS.md) |
