@@ -11,7 +11,7 @@
 | --- | --- | --- | --- | --- |
 | U5（上游 #383：关联名分隔符由点号改冒号） | 服务名是整串字面量，没有「关联名」概念：内核不拆冒号、不拼 a:b，也不从 a 推导 a:b | 不变（内核没有对应面） | 若服务键沿用上游的关联名写法，改用冒号连接（remote.goals → remote:goals、connection.authentication → connection:authentication、uiSession.sessionStatus → uiSession:sessionStatus）；**提供方与依赖方两边一起改** | 契约 §1 第 7 条；`docs/parity.md` §5 的 U5 行 |
 | P19（点号到冒号的归一垫片） | 没有归一：a.b 与 a:b 是两个不同的服务 | 仍然没有归一，且明确不保留兼容层：旧写法 a.b 不会解析到只提供 a:b 的提供方 | 把仍写在**服务键位置**的点号改成冒号（受影响面：`inject` / `Inject`、`ctx.get` / `ctx.service` / `ctx.provide`（含 `provide_named`）、`ctx.isolate` / `ctx.intercept`、Loader entry 的 `isolate` / `intercept` 键、Wasm 动态服务接口名）。**没有别名：两边名字必须逐字相等** | 契约 §1 第 7 条；`docs/parity.md` §5 的 P19 行；`docs/parity.md` §9 的 K2-B1 / L4-B1 |
-| U6（`on` / `once` 去 boolean 简写） | Rust 的监听入口只收 `HookOptions`（`on` / `once` / `on_with`），没有 boolean 第三参 | 不变 | 无 | 契约 §7.3（其他接口面）；`docs/parity.md` §5 的 U6 行 |
+| U6（`on` / `once` 去 boolean 简写） | Rust 的监听入口只收 `HookOptions`（`on` / `once` / `on_with`），没有 boolean 第三参 | 不变 | 无 | `docs/parity.md` §5 的 U6 行；`docs/test-baseline.md` §4.22（U6 不适用 + 既有用例 `prepend_puts_a_hook_in_front_of_its_event` / `s_evt_04_once_runs_exactly_once`） |
 
 ### 不用改的（别把这份说明读成「必须全改」）
 

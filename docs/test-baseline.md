@@ -1494,7 +1494,7 @@ M5（issue #6）的用例面按 M5 技术方案**附录 D** 的 ID 记账（验�
 
 **`wkg` 版本线**：支持的线 = `0.16.x`（实测 `wkg 0.16.3`；`SUPPORTED_VERSION_LINE = "0.16.x"` / `SUPPORTED_MAJOR = 0` / `SUPPORTED_MINOR = 16`）——按 M5 方案 §9.1 的「实施时把实际版本写进 `docs/plugin-distribution.md` 与 `doctor` 的输出；版本不符在验收前对齐」对齐，`plugin.tool_version` 的负向用例（假 `wkg` 报不在线的版本）随之改到新线。
 
-### 4.22 M5 服务名口径的映射（U5 / P19 / U6 + 上游 2 个 spec / 8 条用例 + 5 个改名 spec）
+### 4.22 M5 服务名口径的映射（U5 / P19 / U6 + 上游 2 个 spec / 8 条用例 + 5 个既有 spec 的核对，其中 3 个改名）
 
 M5 技术方案写的是 §4.19，但本清单的 §4.19 已被「M4 / T11 的资源实测」、§4.21 已是「M5 的 Rust 落点」，所以本次落在下一个空闲节号 **§4.22**；内容与方案 §6.7 逐条对应。口径来源：`docs/parity.md` §5 的 U5 / U6 / P19 三行与 §9 的「M5 · 服务名口径」（K2-B1 / L4-B1）；迁移说明见 `docs/migration.md`；契约条款见 `docs/embedding-contract.md` §1 第 7 条。
 
@@ -1524,7 +1524,7 @@ M5 技术方案写的是 §4.19，但本清单的 §4.19 已被「M4 / T11 的�
 | 7 | prepends only through the EventOptions object | 不适用（形态本来就不同：Rust 的 `on_with` 只收 `HookOptions`） | 既有用例 `prepend_puts_a_hook_in_front_of_its_event` 覆盖行为 |
 | 8 | treats a boolean third argument to once() as ordinary listener options | 不适用（Rust 的 `once` 没有 boolean 第三参） | 既有用例 `s_evt_04_once_runs_exactly_once` 覆盖 once 行为 |
 
-**五个既有 spec 的核对（只换服务名 / 标题未变 / 映射不动；在 e018ed8 上逐条核对，结论按实测写）**
+**5 个既有 spec 的核对（其中 3 个改了服务名；标题未变、映射不动 —— 在 e018ed8 上逐条核对，结论按实测写）**
 
 | spec | 改了什么（e018ed8 实测） | 用例数（d87fa15 → e018ed8） | 映射影响 |
 | --- | --- | --- | --- |

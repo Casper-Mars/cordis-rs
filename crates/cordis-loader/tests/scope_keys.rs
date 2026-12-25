@@ -62,7 +62,7 @@ impl Plugin for Provider {
         config: Value,
     ) -> LocalBoxFuture<'static, Result<(), CordisError>> {
         Box::pin(async move {
-            let value = config.as_u64().unwrap_or_default() as u32;
+            let value = config.as_u64().expect("fixture config 必须是数字") as u32;
             let key: ServiceKey<u32> = ServiceKey::new(self.key);
             ctx.provide(key, Rc::new(value))?;
             Ok(())
