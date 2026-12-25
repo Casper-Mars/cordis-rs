@@ -10,7 +10,8 @@
 #   1. 编号覆盖：**组小写 + `_b<n>_` 前缀**（例如 P101-B4 → `p101_b4_`）。一个编号下有两条用例
 #      （用例列写多个名字）算命中；同编号多行（如 `P101-B4（子项）`）按一个编号算。红时打印「编号没覆盖」。
 #   2. 用例列逐字判据：§9 用例列反引号里的**每个名字**都必须**逐字等于** crates/ 里真实存在的
-#      `#[test]` 函数名（不是前缀匹配）。红时打印「用例列的名字不存在」。理由：账本里写着一个不存在的
+#      `#[test]` 函数名（不是前缀匹配）**且必须以该编号的 prefix 开头**（归属同一编号，不许张冠李戴）。
+#      红时打印「用例列的名字不存在」（点名编号、名字与该前缀）。理由：账本里写着一个不存在的
 #      用例名而门不红，就是验收标准在漂移（账本自己在说谎）。
 #
 # 豁免规则（**按行内容判，不按编号硬编码**，照 scripts/check-parity-items.sh）：处置列写「不适用」
@@ -149,7 +150,8 @@ if [ -z "$tests" ]; then
   exit 1
 fi
 
-# 3. 按编号合并：豁免任一非豁免行→不豁免；豁免行判法列为空→记下；用例列名字按编号收集。
+# 3. 按编号合并：豁免任一非豁免行→不豁免；豁免行判法列为空→按「任一行」记下（合并之外无条件判，
+#    同编号多行时兄弟行把 exempt_of 置 0 也不能让这条锁失声）；用例列名字按编号收集。
 declare -A exempt_of=()
 declare -A verdict_bad_of=()
 declare -A names_of=()
@@ -196,21 +198,21 @@ while IFS= read -r num; do
   # 编号 → 前缀：组小写 + _b<n>_（P101-B4 → p101_b4_）。不依赖 tr / sed。
   prefix="${num,,}"
   prefix="${prefix//-/_}_"
+  # 豁免行判法列必填：按「任一行」记（verdict_bad_of），在豁免合并之外无条件判。
+  if [ "${verdict_bad_of[$num]:-0}" = "1" ]; then
+    exempt_verdict_bad=$((exempt_verdict_bad + 1))
+    echo "FAIL  $num：豁免行判法列为空 —— 处置「不适用」且用例为「—」的行必须在判法列写清理由"
+  fi
   if [ "${exempt_of[$num]}" = "1" ]; then
     exempt_count=$((exempt_count + 1))
-    if [ "${verdict_bad_of[$num]:-0}" = "1" ]; then
-      exempt_verdict_bad=$((exempt_verdict_bad + 1))
-      echo "FAIL  $num：豁免行判法列为空 —— 处置「不适用」且用例为「—」的行必须在判法列写清理由"
-    else
-      echo "SKIP  $num：处置「不适用」且用例为「—」，没有用例（豁免）"
-    fi
+    echo "SKIP  $num：处置「不适用」且用例为「—」，没有用例（豁免）"
     continue
   fi
   # 判据 1：编号覆盖（组小写 + _b<n>_ 前缀）
   matched=$(printf '%s\n' "$tests" | grep "^${prefix}" || true)
   prefix_ok=0
   if [ -n "$matched" ]; then prefix_ok=1; fi
-  # 判据 2：用例列逐字判据（反引号里的每个名字都要逐字等于一个 #[test] 函数名）
+  # 判据 2：用例列逐字判据（反引号里的每个名字都要逐字等于一个 #[test] 函数名，且必须以该编号前缀开头）
   name_ok=1
   names="${names_of[$num]:-}"
   if [ -z "$names" ] || [ "${noname_of[$num]:-0}" = "1" ]; then
@@ -222,7 +224,15 @@ while IFS= read -r num; do
       if ! printf '%s\n' "$tests" | grep -Fxq -- "$nm"; then
         name_ok=0
         echo "FAIL  $num：用例列的名字不存在 —— 「$nm」不是 crates/ 里的 #[test] 函数名"
+        continue
       fi
+      case "$nm" in
+        "$prefix"*) ;;
+        *)
+          name_ok=0
+          echo "FAIL  $num：用例列的名字不存在 —— 「$nm」不是 $num 自己的用例（应以 ${prefix} 开头，用例列不能张冠李戴）"
+          ;;
+      esac
     done <<< "$names"
   fi
   if [ "$name_ok" = "0" ]; then name_bad=$((name_bad + 1)); fi
