@@ -60,9 +60,11 @@
 #  14. §9.2 / A-5 的 target 降级分支（不静默删）：`rustup target add wasm32-wasip2` 装不上时，`wasm-host` 与
 #      `test-fresh` 用 shell 标志位（`id: wasm-target` 写 available=true/false）打 `::warning` 并**显式记录**跳过
 #      （guest 构建 / wasm_host 示例 / cordis-wasm 新 fixture 那遍）；提交 fixture 那遍在 test 矩阵里恒跑。
-#      整行锁死：target add 步（含降级文案）、available=false 分支、4 处 `steps.wasm-target.outputs.available`
-#      分支、2 处 guest 构建跳过记录、wasm_host 与 test-fresh 各自的跳过 warning（各恰 1 行）——删任一条即红；
-#      仍不许用 YAML 的 if:（全局判据 9）。
+#      整行锁死（含正向路径）：target add 步（含降级文案）、available=true 恰 2 行、available=false 恰 2 行、
+#      4 处 `steps.wasm-target.outputs.available` 分支、跳过分支的 `exit 0` 恰 4 行、2 处 guest 构建跳过记录、
+#      wasm_host 与 test-fresh 各自的跳过 warning（各恰 1 行），并且 test-fresh 的 `matrix.cmd` 与 wasm-host 的
+#      `cargo build … --example wasm_host` 上一行必须是 `fi`（跳过分支之后紧跟真命令，提前 exit 0 / 改坏
+#      available=true 都红）；仍不许用 YAML 的 if:（全局判据 9）。
 set -uo pipefail
 
 # bash 版本检查（declare -A / mapfile 要 bash 4+）：先给明确红，不等到 declare 那行才炸。
@@ -681,6 +683,7 @@ cmd_check() {
   [ "$(count_line "$tf" '          CORDIS_WASM_FIXTURE_DIR: ${{ runner.temp }}/wasm-fixtures')" -eq 1 ] || f1="$f1 test-fresh 的矩阵 test 步 env 不是整行 CORDIS_WASM_FIXTURE_DIR: runner.temp/wasm-fixtures;"
   [ "$(job_step_count "$tf")" -eq 7 ] || f1="$f1 test-fresh 步数不是 7（实际 $(job_step_count "$tf")）;"
   [ "$(count_line "$tf" '          ${{ matrix.cmd }}')" -eq 1 ] || f1="$f1 test-fresh 的矩阵命令不是 run 块里的整行 matrix.cmd;"
+  [ "$(printf '%s\n' "$tf" | grep -B1 -F '          ${{ matrix.cmd }}' | head -1)" = '          fi' ] || f1="$f1 test-fresh 的 matrix.cmd 上一行不是 fi（跳过分支之后必须紧跟真命令）;"
   [ "$(count_line "$tf" '      - name: cargo test（${{ matrix.name }}）')" -eq 1 ] || f1="$f1 test-fresh 的 cargo test 步 name 不是整行;"
   [ "$(printf '%s\n' "$tf" | grep -cE '^        run:')" -eq 4 ] || f1="$f1 test-fresh 的 run: 行总数不是 4（toolchain / target add / guest 构建分支 / matrix.cmd）;"
   [ "$(count_line "$tf" '      fail-fast: false')" -eq 1 ] || f1="$f1 test-fresh 缺整行 fail-fast: false;"
@@ -689,6 +692,14 @@ cmd_check() {
     ok "test-fresh job：7 步（checkout / toolchain / target add 阶梯 / guest cache / guest 构建分支 / registry cache / 带 env CORDIS_WASM_FIXTURE_DIR 的 run 块：先 §9.2 target 降级分支（warning + 跳过并记录）再整行 matrix.cmd）"
   else
     ng "test-fresh job 结构不达标：$f1"
+  fi
+
+  local wpath=""
+  [ "$(printf '%s\n' "$wb" | grep -B1 -F '          cargo build -p cordis-runtime --features wasm --example wasm_host' | head -1)" = '          fi' ] || wpath="wasm-host 的 cargo build 上一行不是 fi（跳过分支之后必须紧跟真命令）"
+  if [ -z "$wpath" ]; then
+    ok "wasm-host 正向路径：cargo build … --example wasm_host 紧跟 target 降级分支的 fi（跳过分支不会吞掉真命令）"
+  else
+    ng "wasm-host 正向路径被挪动：$wpath"
   fi
 
   # ── 10/11/12. 每道门与关键命令（整行恰 1 次） ──
@@ -721,7 +732,9 @@ cmd_check() {
   req_check '      - name: rustup target add wasm32-wasip2（装不上按 §9.2 降级：warning + 跳过并记录）' 'target add 步（test-fresh + wasm-host，带 §9.2 降级）' 2
   req_check '        id: wasm-target' 'target add 步的 id（available 标志位）' 2
   req_check '          if rustup target add wasm32-wasip2; then' 'target add 的降级分支（成功路径）' 2
+  req_check '            echo "available=true" >> "$GITHUB_OUTPUT"' 'target add 正向分支（写 available=true）' 2
   req_check '            echo "available=false" >> "$GITHUB_OUTPUT"' 'target add 降级分支（写 available=false）' 2
+  req_check '            exit 0' '跳过分支的 exit 0（guest 构建×2 + wasm-host + test-fresh）' 4
   req_check '          if [ "${{ steps.wasm-target.outputs.available }}" != "true" ]; then' 'target 不可用时的 shell 降级分支（YAML 里仍无 if:）' 4
   req_check '            echo "wasm32-wasip2 不可用：跳过 guest 构建（§9.2 降级）"' 'guest 构建跳过记录（wasm-host + test-fresh）' 2
   req_check '            echo "::warning title=wasm target unavailable::rustup target add wasm32-wasip2 失败：按方案 §9.2 跳过 guest 构建与 wasm_host 示例（提交 fixture 的 cordis-wasm 用例在 test 矩阵里照常跑）"' 'wasm-host: target 装不上的 warning' 1
