@@ -136,12 +136,15 @@ where
     F: Fn(&Session) -> Result<(), DshError> + 'static,
 {
     let service = sessions_service(ctx, "session/created")?;
-    let id = service
-        .dispatch()
-        .created
-        .push(scope_of(ctx), Rc::new(listener) as CreatedListener);
+    let scope = scope_of(ctx);
+    let callback: CreatedListener = Rc::new(listener);
+    // 「入表」与「取清理句柄」是同一步：`ctx.effect` 在 fiber 正在卸载 / 已 dispose 时**在跑 init
+    // 之前**就返回 `Err(lifecycle.inactive_effect)`，所以 `push` 放进 init 闭包 —— 失败路径上监听
+    // 根本不会进表（不会出现「已进表但永远拿不到清理句柄」的泄漏，§10.4 的计数才能回到装载前）。
+    let inner = Rc::clone(service.inner());
     let weak = Rc::downgrade(service.inner());
     ctx.effect("session/created", move |_scope| {
+        let id = inner.dispatch.created.push(scope, callback);
         Ok(Disposer::from_fn(move || {
             if let Some(inner) = weak.upgrade() {
                 inner.dispatch.created.remove(id);
@@ -160,12 +163,14 @@ where
     F: Fn(&Session) -> Result<(), DshError> + 'static,
 {
     let service = sessions_service(ctx, "session/disposed")?;
-    let id = service
-        .dispatch()
-        .disposed
-        .push(scope_of(ctx), Rc::new(listener) as DisposedListener);
+    let scope = scope_of(ctx);
+    let callback: DisposedListener = Rc::new(listener);
+    // 同 `on_session_created`：`push` 在 `ctx.effect` 的 init 闭包里，注册被拒（fiber 卸载 / 已 dispose）
+    // 时监听不进表，不留清理不了的孤儿条目。
+    let inner = Rc::clone(service.inner());
     let weak = Rc::downgrade(service.inner());
     ctx.effect("session/disposed", move |_scope| {
+        let id = inner.dispatch.disposed.push(scope, callback);
         Ok(Disposer::from_fn(move || {
             if let Some(inner) = weak.upgrade() {
                 inner.dispatch.disposed.remove(id);
@@ -184,12 +189,13 @@ where
     F: Fn(&Session, &Rc<SessionEvent>) -> Result<(), DshError> + 'static,
 {
     let service = sessions_service(ctx, "session/event")?;
-    let id = service
-        .dispatch()
-        .event
-        .push(scope_of(ctx), Rc::new(listener) as EventListener);
+    let scope = scope_of(ctx);
+    let callback: EventListener = Rc::new(listener);
+    // 同 `on_session_created`：`push` 在 `ctx.effect` 的 init 闭包里，注册被拒时监听不进表。
+    let inner = Rc::clone(service.inner());
     let weak = Rc::downgrade(service.inner());
     ctx.effect("session/event", move |_scope| {
+        let id = inner.dispatch.event.push(scope, callback);
         Ok(Disposer::from_fn(move || {
             if let Some(inner) = weak.upgrade() {
                 inner.dispatch.event.remove(id);
@@ -208,12 +214,13 @@ where
     F: Fn(&Session) -> LocalBoxFuture<'static, Result<(), DshError>> + 'static,
 {
     let service = sessions_service(ctx, "session/flush")?;
-    let id = service
-        .dispatch()
-        .flush
-        .push(scope_of(ctx), Rc::new(listener) as FlushListener);
+    let scope = scope_of(ctx);
+    let callback: FlushListener = Rc::new(listener);
+    // 同 `on_session_created`：`push` 在 `ctx.effect` 的 init 闭包里，注册被拒时监听不进表。
+    let inner = Rc::clone(service.inner());
     let weak = Rc::downgrade(service.inner());
     ctx.effect("session/flush", move |_scope| {
+        let id = inner.dispatch.flush.push(scope, callback);
         Ok(Disposer::from_fn(move || {
             if let Some(inner) = weak.upgrade() {
                 inner.dispatch.flush.remove(id);

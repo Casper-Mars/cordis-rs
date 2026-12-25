@@ -118,7 +118,8 @@ impl fmt::Debug for SurfaceInner {
 /// 一批候选事件通过隔离折叠后得到的提交句柄（`prepare_batch` 的产物）。
 pub(crate) struct PreparedBatch {
     plans: Vec<Option<Plan>>,
-    last_seq: SessionSeq,
+    /// 批里最后一条事件的 `seq`；空批为 `None`（空批不改已提交状态）。
+    last_seq: Option<SessionSeq>,
 }
 
 impl fmt::Debug for PreparedBatch {
@@ -586,7 +587,11 @@ impl SurfaceManager {
             }
             plans.push(plan);
         }
-        let last_seq = SessionSeq::new(start + events.len() as u64 - 1);
+        // 空批不产生事件序号（不靠调用方提前挡下溢）。
+        let last_seq = events
+            .len()
+            .checked_sub(1)
+            .map(|offset| SessionSeq::new(start + offset as u64));
         Ok(PreparedBatch { plans, last_seq })
     }
 
@@ -596,7 +601,9 @@ impl SurfaceManager {
         for plan in prepared.plans.into_iter().flatten() {
             apply_plan(&mut inner.state, plan);
         }
-        inner.last_processed = Some(prepared.last_seq);
+        if let Some(last_seq) = prepared.last_seq {
+            inner.last_processed = Some(last_seq);
+        }
         inner.pending = None;
     }
 

@@ -71,8 +71,15 @@ pub struct ToolHistoryFold {
 /// `toolHistory` 状态的值类型（`Rc` 共享，未变化的事件原样返回）。
 pub type ToolHistoryState = Rc<ToolHistoryFold>;
 
-fn tool_text(tool: &ToolSchema) -> String {
-    serde_json::to_string(tool).unwrap_or_default()
+/// 定义去重的键（JSON 文本）。`ToolSchema` 只含字符串 / 数值 / bool / `JsonValue`，序列化不会失败；
+/// 万一失败（上游改了类型）也不静默成 `""`（那会把不同定义判成同一个），而是 `session.log_corrupt`。
+fn tool_text(tool: &ToolSchema) -> Result<String, DshError> {
+    serde_json::to_string(tool).map_err(|err| {
+        DshError::new(
+            ErrorCode::LogCorrupt,
+            format!("tool history state: tool definition cannot be serialized ({err})"),
+        )
+    })
 }
 
 fn header_at(head: &Option<Rc<HeaderLink>>, seq: SessionSeq) -> Option<Rc<HeaderLink>> {
@@ -136,12 +143,16 @@ pub fn advance_tool_history(
         EventPayload::Core(CoreEvent::RequestHeader(payload)) => {
             let tools: Vec<ToolSchema> = payload.header.tools.clone().unwrap_or_default();
             let mut next = (**state).clone();
-            let old_texts: Vec<String> = next.pool.iter().map(tool_text).collect();
+            let old_texts: Vec<String> = next
+                .pool
+                .iter()
+                .map(tool_text)
+                .collect::<Result<Vec<_>, DshError>>()?;
             let mut texts: Vec<String> = old_texts.clone();
             let mut ids = Vec::with_capacity(tools.len());
             let mut new_texts = Vec::with_capacity(tools.len());
             for tool in &tools {
-                let text = tool_text(tool);
+                let text = tool_text(tool)?;
                 let id = match texts.iter().position(|existing| *existing == text) {
                     Some(position) => position,
                     None => {

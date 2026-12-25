@@ -5,9 +5,7 @@ mod support;
 
 use std::rc::Rc;
 
-use dsh_core::session::{
-    CoreEvent, EventPayload, RequestContextEvent, RequestHeaderEvent, RequestHeaderReason,
-};
+use dsh_core::session::{CoreEvent, EventPayload, RequestHeaderEvent, RequestHeaderReason};
 use dsh_core::session_data::SessionStateDefinition;
 use dsh_core::session_store::{canonical_header, header_equals};
 use dsh_core::values::{AdapterDefaults, EpochHeader};
@@ -627,18 +625,4 @@ fn p1_01_ac1_tool_history_requires_registered_state() {
     assert!(entry.value.is_none());
     assert!(entry.meta.registered);
     handle.dispose();
-}
-
-/// 让 `RequestContextEvent` 与 `serde_json::json` 的导入被用到。
-#[test]
-fn t2_ac1_payload_helper() {
-    let context = RequestContextEvent {
-        provider: "p".into(),
-        model: "m".into(),
-        context_window: None,
-        system_prompt_update: None,
-        extra: Default::default(),
-    };
-    assert_eq!(context.provider, "p");
-    let _ = json!({});
 }

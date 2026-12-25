@@ -168,6 +168,8 @@ impl SessionsInner {
     fn emit_disposed(&self, entry: &Rc<StoreEntry>) {
         let callbacks = self.dispatch.disposed.snapshot(entry.scope.as_ref());
         for callback in callbacks {
+            // §6.5「监听失败隔离」：`session/disposed` 的监听失败只记 warn（返回 `Err` 与 panic 都
+            // 收口在这一处），不能让一个坏监听拦住 detach / paired disposal。
             let outcome =
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| callback(&entry.session)));
             match outcome {
@@ -288,10 +290,6 @@ impl SessionsService {
         &self.inner
     }
 
-    pub(crate) fn dispatch(&self) -> &DispatchTables {
-        &self.inner.dispatch
-    }
-
     /// 活着的会话（已 detach / 未 enter 的查不到）。
     pub fn get(&self, id: &SessionId) -> Option<Rc<Session>> {
         self.inner
@@ -316,8 +314,9 @@ impl SessionsService {
     ///
     /// # Errors
     ///
-    /// `session.store_duplicate_id`（store 里已有同 id）、`session.inherited_cut`（继承切点不合）、
-    /// `session.log_corrupt`（表面回放失败，`context` 带原错）、`session.unknown_event_type`（日志里有未知必需事件）。
+    /// `session.store_duplicate_id`（store 里已有同 id）、`session.header_invalid`（header 字段规则）、
+    /// `session.inherited_cut`（继承切点不合）、`session.log_corrupt`（日志回放失败 —— 含 `seq_gap` /
+    /// 表面守卫 / 投影缺失 / 未知必需事件，`context` 带原错，按 §12 补记 2）。
     pub fn prepare(
         &self,
         data: Rc<dyn SessionData>,
@@ -570,16 +569,19 @@ impl Plugin for SessionsPlugin {
                     "session-store requires the \"sessionData\" service: load the session-data plugin before the session-store plugin",
                 )
             })?;
-            let header = data
-                .register_state(request_header_state_definition())
-                .map_err(to_cordis)?;
-            let context = data
-                .register_state(request_context_state_definition())
-                .map_err(to_cordis)?;
-            let tool = data
-                .register_state(tool_history_state_definition())
-                .map_err(to_cordis)?;
+            // 三个状态定义的注册与它们的清理句柄在同一条 effect 的 init 里取：`ctx.effect` 被拒
+            // （fiber 正在卸载 / 已 dispose）时 init 根本不跑，不会出现「句柄拿到手、清理挂不上」
+            // 导致该代永不冻结的泄漏。init 是 FnOnce，`ctx` 不会被清理闭包强持。
             ctx.effect("session-store.state-definitions", move |_scope| {
+                let header = data
+                    .register_state(request_header_state_definition())
+                    .map_err(to_cordis)?;
+                let context = data
+                    .register_state(request_context_state_definition())
+                    .map_err(to_cordis)?;
+                let tool = data
+                    .register_state(tool_history_state_definition())
+                    .map_err(to_cordis)?;
                 Ok(Disposer::from_fn(move || {
                     header.dispose();
                     context.dispose();

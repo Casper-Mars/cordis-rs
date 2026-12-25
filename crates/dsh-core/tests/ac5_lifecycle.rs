@@ -7,11 +7,10 @@ mod support;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use cordis_core::{Context, Inject};
+use cordis_core::Context;
 use dsh_core::error::{DshError, ErrorCode};
 use dsh_core::scope::{create_scope, CreateScopeOptions, ScopeKey};
 use dsh_core::session::{ConstructionMode, SessionEvent, SessionId, SessionSeq};
-use dsh_core::session_data::{OpenMode, SessionDataService};
 use dsh_core::session_store::{
     on_session_created, on_session_disposed, on_session_event, on_session_flush, Entered, Session,
 };
@@ -505,24 +504,4 @@ fn p1_01_ac5_scope_admission_truth_table() {
         0,
         "row 6b: tagged listeners never receive unscoped sessions"
     );
-}
-
-/// `OpenMode` 的两个模式名（进错误消息用）。
-#[test]
-fn open_mode_names_are_stable() {
-    assert_eq!(OpenMode::Read.as_str(), "read");
-    assert_eq!(OpenMode::Write.as_str(), "write");
-}
-
-/// 让 `Inject` 与 `SessionDataService` 的导入被用到（scope 行外的辅助面）。
-#[test]
-fn t2_harness_surface_smoke() {
-    let root = Context::root();
-    let service = SessionDataService::new();
-    assert!(format!("{service:?}").contains("SessionDataService"));
-    let fiber = root
-        .inject(Inject::none(), |_ctx| Box::pin(async { Ok(()) }))
-        .expect("inject");
-    block_on(fiber.await_settled()).expect("fiber settled");
-    let _ = root;
 }

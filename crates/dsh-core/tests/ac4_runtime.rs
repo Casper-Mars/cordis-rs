@@ -7,11 +7,11 @@ mod support;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use cordis_core::Inject;
+use cordis_core::{Context, Inject};
 use dsh_core::error::{DshError, ErrorCode};
 use dsh_core::session::{
     build_session_header, ConstructionMode, EventPayload, SessionHeaderMeta, SessionId,
-    SessionLogOffset, SessionMessageProjection, SessionSeq, UnixMillis,
+    SessionLogOffset, SessionSeq,
 };
 use dsh_core::session_data::{
     ArraySessionData, OpenMode, ReadonlySessionData, SessionData, SessionStateDefinition,
@@ -761,6 +761,82 @@ fn p1_01_ac4_diagnostics_listener_counts_reset() {
     assert_eq!(after_unload.log_events, 1);
 }
 
+/// AC4 / §10.4：在**已 dispose 的 ctx** 上注册四个订阅入口都失败，且四个监听计数不变
+/// （「入表」与「取清理句柄」同一步的历史回归：先入表再 `ctx.effect` 会留下清理不了的孤儿监听）。
+#[test]
+fn p1_01_ac4_subscription_on_disposed_ctx_leaves_no_listeners() {
+    let harness = setup_store();
+    let baseline = harness.sessions.diagnostics();
+    let (session, _entered) = harness.open_session("s-disposed-ctx");
+    let disposed_ctx: Rc<RefCell<Option<Context>>> = Rc::new(RefCell::new(None));
+    let slot = disposed_ctx.clone();
+    let fiber = harness
+        .root
+        .inject(Inject::none(), move |ctx| {
+            *slot.borrow_mut() = Some(ctx);
+            Box::pin(async { Ok(()) })
+        })
+        .expect("inject ctx holder");
+    block_on(fiber.await_settled()).expect("holder active");
+    block_on(fiber.dispose());
+    let ctx = disposed_ctx
+        .borrow()
+        .clone()
+        .expect("the inject closure captured its ctx");
+    assert!(
+        ctx.effect("probe", |_scope| Ok(cordis_core::Disposer::noop()))
+            .is_err(),
+        "an effect on a disposed ctx is rejected"
+    );
+
+    let created_err = dsh_core::session_store::on_session_created(&ctx, |_session| Ok(()))
+        .expect_err("subscription on a disposed ctx must fail");
+    let disposed_err = dsh_core::session_store::on_session_disposed(&ctx, |_session| Ok(()))
+        .expect_err("subscription on a disposed ctx must fail");
+    let event_err = dsh_core::session_store::on_session_event(&ctx, |_session, _event| Ok(()))
+        .expect_err("subscription on a disposed ctx must fail");
+    let flush_err =
+        dsh_core::session_store::on_session_flush(&ctx, |_session| Box::pin(async { Ok(()) }))
+            .expect_err("subscription on a disposed ctx must fail");
+    for err in [created_err, disposed_err, event_err, flush_err] {
+        assert_eq!(
+            err.code,
+            cordis_core::ErrorCode::LifecycleInactiveEffect,
+            "the rejection is the kernel's inactive-effect gate: {err}"
+        );
+    }
+
+    let after = harness.sessions.diagnostics();
+    assert_eq!(
+        (
+            after.created_listeners,
+            after.disposed_listeners,
+            after.event_listeners,
+            after.flush_listeners
+        ),
+        (
+            baseline.created_listeners,
+            baseline.disposed_listeners,
+            baseline.event_listeners,
+            baseline.flush_listeners
+        ),
+        "a rejected subscription must leave all four listener counts unchanged"
+    );
+    assert_eq!(
+        (
+            after.created_listeners,
+            after.disposed_listeners,
+            after.event_listeners,
+            after.flush_listeners
+        ),
+        (0, 0, 0, 0)
+    );
+    assert_eq!(after.live_sessions, 1);
+    // 会话照常可用（失败的注册没有污染监听表）
+    append_and_check(&session, user_input("u1", "still fine"), &[]);
+    assert!(!block_on(harness.sessions.flush(&session)).expect("no flush listeners"));
+}
+
 /// AC4：运行期错误消息可读（码 + 消息片段；消息回答「哪条事件 / 违反哪条规则 / 期望值」）。
 #[test]
 fn p1_01_ac4_runtime_error_messages_readable() {
@@ -835,6 +911,4 @@ fn p1_01_ac4_runtime_error_messages_readable() {
         .expect("register requestHeader on a bare service");
     assert_eq!(handle.key(), "requestHeader");
     handle.dispose();
-    let _ = UnixMillis::new(0);
-    let _ = std::any::type_name::<dyn SessionMessageProjection>();
 }

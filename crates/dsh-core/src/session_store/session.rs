@@ -140,7 +140,9 @@ impl Session {
     ///
     /// # Errors
     ///
-    /// `session.inherited_cut`（继承切点不合）、`session.log_corrupt`（表面回放失败，`context` 带原错）。
+    /// `session.header_invalid`（header 字段规则）、`session.inherited_cut`（继承切点不合）、
+    /// `session.log_corrupt`（日志回放失败：`seq_gap` / 表面守卫 / 投影缺失 / 未知必需事件都包成它，
+    /// `context` 带原错 —— 按 §12 补记 2）。
     pub fn from_data(
         data: Rc<dyn SessionData>,
         mode: ConstructionMode,
@@ -427,6 +429,8 @@ impl Session {
                         self.inner.batch_publication.replace(Some(event.clone()));
                     }
                     for callback in callbacks {
+                        // §6.5「监听失败隔离」：`session/event` 的监听失败只记 warn（`Err` 与 panic 都
+                        // 收口在这里），不影响这次 append 的结果与已提交的日志。
                         let outcome =
                             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                                 callback(self, &event)

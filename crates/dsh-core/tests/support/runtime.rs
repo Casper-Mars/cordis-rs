@@ -814,7 +814,11 @@ pub fn assert_derived_cache_matches_scratch(
     );
 }
 
-/// **A1–A5 全跑一遍**（A1 + A2 + A3 + A4 + A5 的 scratch 等价），供性质用例每步调用。
+/// **A1–A4 + 派生等价**一遍，供性质用例每步调用：A1（可见面 ⊆ 已落日志）、A2（未落日志候选不可见）、
+/// A3（被拒 append 不改可见面）、A4（仅日志事件不入可见面）+ 「增量派生 == 从头重放」的 scratch 等价。
+///
+/// 不带候选的 A5（替换只遮挡可见面、不删日志）需要被遮蔽的 seq 列表，由 replace 用例显式调用
+/// [`assert_replacement_hides_but_keeps_log`]（它内部也包含上面这条 scratch 等价）。
 pub fn check_invariants(session: &Session, projections: &[Rc<dyn SessionMessageProjection>]) {
     assert_visible_subset_of_logged(session);
     let _ = assert_unlogged_candidate_never_visible(session);
@@ -827,7 +831,8 @@ pub fn check_invariants(session: &Session, projections: &[Rc<dyn SessionMessageP
     assert_derived_cache_matches_scratch(session, projections);
 }
 
-/// `append` 包装：append 成功之后**自动**跑 A1–A5（A2 的「追加之后才会出现」也在这里判）。
+/// `append` 包装：append 成功之后**自动**跑 A1–A4 + 派生等价（A2 的「追加之后才会出现」也在这里判；
+/// A5 的替换遮蔽检查由 replace 路径显式调 `assert_replacement_hides_but_keeps_log`）。
 pub fn append_and_check(
     session: &Session,
     input: EventInput,
@@ -855,7 +860,7 @@ pub fn append_and_check(
     event
 }
 
-/// 批 append 包装：整批成功之后自动跑 A1–A5。
+/// 批 append 包装：整批成功之后自动跑 A1–A4 + 派生等价（同 `append_and_check`，不含需要候选的 A5）。
 pub fn append_batch_and_check(
     session: &Session,
     inputs: Vec<EventInput>,

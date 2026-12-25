@@ -2,12 +2,23 @@
 //!
 //! 每条断言都在 `support::runtime` 里（A1–A5），`append_and_check` / `append_batch_and_check`
 //! 在每次 append 之后**自动**调用（不靠人记得调）。
+//!
+//! ## 三条反例（方案 §8.4；实测均变红，不是口号）
+//!
+//! 1. 把 `derive_messages` 改成读「独立的消息缓存 / 整份日志的投影」而不看表面节点
+//!    → **A1** 红（`p1_01_ac2_replacement_hides_but_keeps_log`：节点投影里没有被遮蔽节点派生出的消息）
+//!    与 **A5** 红（性质用例：`derive_messages()` 不再等于「按当前 nodes 从头投影」）；
+//! 2. 把 `append` 改成「候选先入日志、校验失败也不回滚」→ **A3** 红
+//!    （每条 AC2 用例的 `assert_rejected_append_leaves_view_unchanged`：日志长度 / 可读性前后不相等）；
+//! 3. 把 `assistant/attempt` 也放进表面节点 → **A4** 红
+//!    （`p1_01_ac2_logged_attempt_not_visible` / `p1_01_ac2_visible_subset_of_logged`：仅日志事件进了 nodes）。
+//!
+//! 任何一条反例跑出绿 = 断言没写对（回退重写断言，不改反例）。
 
 mod support;
 
 use dsh_core::error::ErrorCode;
 use dsh_core::session::{CoreEvent, EventInput, EventPayload, SessionSeq};
-use dsh_core::session_store::Session;
 use dsh_core::values::MessageRole;
 use serde_json::json;
 use support::runtime::*;
@@ -269,10 +280,4 @@ fn p1_01_ac2_replacement_hides_but_keeps_log() {
 #[test]
 fn p1_01_ac2_property_fixed_seed_200_steps() {
     property_run(20_261_225, 200);
-}
-
-/// 让 `Session` 与 `_unused_imports_guard` 的导入被用到（编译期检查）。
-#[test]
-fn t2_ac2_surface_type_helper() {
-    let _: Option<fn(&Session) -> bool> = None;
 }

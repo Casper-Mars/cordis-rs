@@ -7,13 +7,10 @@ use std::rc::Rc;
 use dsh_core::error::{DshError, ErrorCode};
 use dsh_core::scope::ScopeKey;
 use dsh_core::session::{
-    CoreEvent, EventInput, EventPayload, RequestHeaderReason, SessionHeader, SessionLogOffset,
-    SessionSeq,
+    CoreEvent, EventPayload, RequestHeaderReason, SessionHeader, SessionLogOffset, SessionSeq,
 };
-use dsh_core::session_data::{ReadonlySessionData, SessionStateDefinition};
-use dsh_core::session_store::{
-    on_session_disposed, on_session_event, on_session_flush, SessionsService,
-};
+use dsh_core::session_data::SessionStateDefinition;
+use dsh_core::session_store::{on_session_disposed, on_session_event, on_session_flush};
 use support::runtime::*;
 use support::OffloadProjection;
 
@@ -545,15 +542,4 @@ fn p101_b29_state_map_lifecycle() {
         Some(SessionSeq::new(5)),
         "the retained handle advanced the released generation's cell on demand"
     );
-}
-
-/// 辅助：`SessionStateDefinition` 与 `SessionLogOffset` 的导入被用到（生命周期用例的类型面）。
-#[test]
-fn t2_b23_helpers() {
-    let _service: Option<fn(&dsh_core::session_data::SessionDataService) -> Rc<SessionsService>> =
-        None;
-    let _event_input: Option<EventInput> = None;
-    let _ = (SessionLogOffset::new(0), SessionSeq::new(0));
-    let _ = Rc::new(());
-    let _trait_used: Option<&dyn ReadonlySessionData> = None;
 }

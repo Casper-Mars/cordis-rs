@@ -379,11 +379,8 @@ impl StateTable {
         let mut entries = self.entries.borrow_mut();
         if let Some(existing) = entries.iter().find(|entry| entry.def.key == def.key) {
             if existing.refs.get() > 0 {
-                if existing.def.state_version != def.state_version
-                    && existing.def.state_version.is_some()
-                    && def.state_version.is_some()
-                    || existing.def.state_version.is_some() != def.state_version.is_some()
-                {
+                // 版本冲突 = 活代的 `stateVersion` 与新注册的不相等（含 `Some(v)` vs `None`）。
+                if existing.def.state_version != def.state_version {
                     return Err(DshError::new(
                         ErrorCode::StateVersionConflict,
                         format!(
@@ -582,6 +579,11 @@ impl StateTable {
 }
 
 /// 一次注册的句柄：读该代的当前状态（释放后仍能按需折叠），`dispose` 幂等释放一次。
+///
+/// **不实现 `Drop`（有意的）**：释放由显式 `dispose()` 触发 —— 句柄是所属 effect 的清理闭包的一部分
+/// （`register_state` 拿句柄、同一步把这个 `dispose` 挂进 `ctx.effect` 的清理），句柄被 drop 不代表
+/// 这一次注册结束（例如 `SessionsPlugin` 持有的三个句柄由它那条 effect 在卸载时统一释放）。需要
+/// 「注册失败不留句柄」的调用方把注册放进 effect 的 init 闭包（见 `SessionsPlugin::apply`）。
 pub struct StateHandle<S: 'static> {
     entry: Rc<StateGeneration>,
     disposed: Cell<bool>,
