@@ -51,8 +51,8 @@
 #  11. guest-sdk job：cd guest + cargo test -p cordis-plugin-sdk 各恰 1 行；
 #  12. wasm-host job：guest 构建（cache 命中复用 / 未命中才真编）+ cargo build --example wasm_host +
 #      cargo run -q --example wasm_host + grep -q 'helloworld' 各恰 1 行；
-#  13. 缓存接线：cargo registry cache（key 按 Cargo.lock）恰 5 处（clippy-fast / clippy-wasm / wasm-host /
-#      test / test-fresh）；guest fixture 产物 cache（key 含 guest/** 与构建脚本摘要）恰 2 处（wasm-host /
+#  13. 缓存接线：cargo registry cache（key 按 Cargo.lock）恰 6 处（gates / clippy-fast / clippy-wasm / wasm-host /
+#      test / test-fresh）+ gates 的 cargo fetch --locked；guest fixture 产物 cache（key 含 guest/** 与构建脚本摘要）恰 2 处（wasm-host /
 #      test-fresh），且命中时跳过重编的 shell 分支在（YAML 里没有 if:）。
 set -uo pipefail
 
@@ -638,8 +638,9 @@ cmd_check() {
   req_check '        run: rustup target add wasm32-wasip2' 'target add run 行' 2
   req_check '          if [ "${{ steps.guest-cache.outputs.cache-hit }}" = "true" ]; then' 'guest cache 命中分支' 2
   req_check '            bash scripts/build-guest-fixtures.sh "$RUNNER_TEMP/wasm-fixtures"' 'guest 未命中才真编' 2
-  req_check '          path: ~/.cargo/registry' 'cargo registry cache 路径（5 处）' 5
-  req_check '          key: cargo-registry-${{ hashFiles('"'"'Cargo.lock'"'"') }}-v1' 'cargo registry cache key（5 处）' 5
+  req_check '          path: ~/.cargo/registry' 'cargo registry cache 路径（6 处）' 6
+  req_check '          key: cargo-registry-${{ hashFiles('"'"'Cargo.lock'"'"') }}-v1' 'cargo registry cache key（6 处）' 6
+  req_check '        run: cargo fetch --locked' 'gates 的 cargo fetch（先填 registry）' 1
   req_check '          key: guest-fixtures-${{ hashFiles('"'"'guest/**'"'"', '"'"'scripts/build-guest-fixtures.sh'"'"', '"'"'rust-toolchain.toml'"'"') }}-v1' 'guest fixture cache key（2 处）' 2
   if [ -z "$req_missing" ]; then
     ok "门禁与关键命令整行恰 1 次（除注明多处的）：fmt / doc / lint-wiki / check-deps / 守卫 / parity-items / p1-parity-items / parity-refs / wasm-parity-items / ac09 / 两个 clippy / guest-sdk / wasm-host（build + run + grep helloworld）/ target add / guest 构建分支 / cargo registry cache 5 处 / guest fixture cache 2 处"

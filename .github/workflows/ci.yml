@@ -34,6 +34,18 @@ jobs:
           rustup show active-toolchain
           rustup component add rustfmt
 
+      - name: actions/cache（cargo registry：按 Cargo.lock）
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/registry
+          key: cargo-registry-${{ hashFiles('Cargo.lock') }}-v1
+
+      # 先把 registry 填满再跑门禁：check-deps.sh 的 cargo tree 把 stderr 合并进判定，冷 registry 的
+      # Updating / Downloading 进度行会被 notify 反向断言当成多出来的节点误判红（实测）；
+      # cargo fetch --locked 之后 cargo tree 输出干净。
+      - name: cargo fetch --locked（先填 registry：check-deps 的 cargo tree 会合并 stderr）
+        run: cargo fetch --locked
+
       - name: cargo fmt --all -- --check
         run: cargo fmt --all -- --check
 
