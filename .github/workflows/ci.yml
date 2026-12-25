@@ -49,8 +49,9 @@ jobs:
 
       # 账本上游引用核对门：docs/parity.md 的 `vendor/...#符号` 引用与 §5 补丁 ID 对 pin 住的上游快照
       # （文件存在 + 符号能找到，符号剥掉注释后按段级词法匹配；补丁 ID 双向无差异）。期望条数写死在
-      # scripts/check-parity-refs.py 顶部常数（EXPECTED_SRC_REFS / EXPECTED_PARITY_PATCH_IDS /
-      # EXPECTED_UPSTREAM_PATCH_IDS，当前 170 / 30 / 30），不符即红 —— 以脚本常数为准。
+      # scripts/check-parity-refs.py 顶部常数（EXPECTED_SRC_REFS / EXPECTED_README_REFS /
+      # EXPECTED_PARITY_PATCH_IDS / EXPECTED_UPSTREAM_PATCH_IDS，当前 172 / 32 / 33 / 33），
+      # 不符即红 —— 以脚本常数为准。
       # pin 取账本头部「上游基线」声明，**不读** .github/dsh-upstream-state.json（每日巡检会把它推到更新的
       # 上游 commit，拿它当 pin 会假红）。runner 上没有本地快照目录，这一步按 pin 从 raw.githubusercontent.com
       # 取被引用的 27 个文件（26 个 .ts + README）到临时目录（跑完即清，不写仓库）；先探 vendor/README.md，
