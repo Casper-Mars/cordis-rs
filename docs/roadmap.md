@@ -1,6 +1,6 @@
 # cordis-rs Roadmap
 
-> 状态：v0.15 · 2026-12-25（**P1 立项（D20，负责人 2026-12-25 拍板）**：dsh 产品层·批次 1「单会话竖切」落本仓库，产品层为单 crate 多模块（`dsh-core`），`sdk-minimal` 39 行验收按拆法（本期 21 行 + timer = 22 行最小 profile，完整 39 行留批次 3 回归）；需求文档 `docs/tech/p1-single-session-requirements-v1.2.md` v1.2，14 个需求单元（一单元一 issue：#88–#101，总览 #86）。§0 / §1 / §8 / §9 / §11 / §12 补记，目标、既有里程碑与内核零特化不变）
+> 状态：v0.15 · 2026-12-25（**P1 立项（D21，负责人 2026-12-25 拍板）**：dsh 产品层·批次 1「单会话竖切」落本仓库，产品层为单 crate 多模块（`dsh-core`），`sdk-minimal` 39 行验收按拆法（本期 21 行 + timer = 22 行最小 profile，完整 39 行留批次 3 回归）；需求文档 `docs/tech/p1-single-session-requirements-v1.2.md` v1.2，14 个需求单元（一单元一 issue：#88–#101，总览 #86）。§0 / §1 / §8 / §9 / §11 / §12 补记，目标、既有里程碑与内核零特化不变）
 > 前版状态：v0.14 · 2026-12-24（**M5 已完成（2026-12-24）**：T1–T10 十张卡全部合入项目分支 `feature/cordis-rs-4`（末张 = T9 vendored 来源，PR #76，merge `1e9e344`）—— 里程碑 M5 收口；§1 / §7 / §11 / §12 补记，目标、边界、既有 AC 与读数不变）
 > 前版状态：v0.13 · 2026-12-24（M5 进展同步（已被 v0.14 的收口取代）：T1 / T2 / T3 / T4 / T5 / T7 / T8 / T10 与 T6 `doctor`（PR #75）已合入项目分支 `feature/cordis-rs-4`，T9 vendored 当时已交 PR #76、合入见 v0.14；§7 / §11 / §12 补记，目标与边界不变）
 > v0.12 · 2026-12-23（**可选 B 升为目标 = 里程碑 M5**（D19，负责人 2026-12-23 指示）：插件分发与市场链路（issue #6）从「可选 B · 非目标」升为本项目目标、编号 M5，依赖 M4（已完成）；安装侧 CLI 落本仓库、命令名 `rscordis`；验收含真实 GHCR 推送；§0 / §1 / §7 / §8 / §9 / §11 / §12 v0.12 补记，dsh 产品层边界与内核零特化不变）
@@ -25,7 +25,7 @@
 
 **M5 的目标面（2026-12-23 起，D19）**：插件分发与市场链路 —— 让插件能被一句命令装进来：manifest 规范、OCI 发布、安装侧 CLI（命令名 `rscordis`，落本仓库）、本地 store + lockfile、校验链、权限、升级回滚、索引、离线 / 内网；验收含真实 GHCR 推送（见 §7）。
 
-**P1 的目标面（2026-12-25 起，D20）**：dsh 产品层第一批「单会话竖切」—— headless 跑通多轮会话（模型 / 工具 / 审批 / JSONL 落盘 / 重启恢复），`session v4` 与 TS 版双向可读；需求文档 `docs/tech/p1-single-session-requirements-v1.2.md`，14 个需求单元（issue #88–#101，总览 #86）。产品层建在 M1–M5 之上、**不改内核既有 API**（内核零特化不变）；代码落**单 crate 多模块**（`dsh-core`）。
+**P1 的目标面（2026-12-25 起，D21）**：dsh 产品层第一批「单会话竖切」—— headless 跑通多轮会话（模型 / 工具 / 审批 / JSONL 落盘 / 重启恢复），`session v4` 与 TS 版双向可读；需求文档 `docs/tech/p1-single-session-requirements-v1.2.md`，14 个需求单元（issue #88–#101，总览 #86）。产品层建在 M1–M5 之上、**不改内核既有 API**（内核零特化不变）；代码落**单 crate 多模块**（`dsh-core`）。
 
 **不是目标**（dsh 产品层里 P1 之外的部分；详见 §8）：
 
@@ -50,11 +50,11 @@
 | M3 | 核心插件 + HMR | M2 | timer / logger-console / hmr 行为与 dsh 一致；组合导出可用 |
 | M4 | Wasm Component 动态插件运行时（2026-12-22 升为目标，D18） | M3（已完成） | ① 动态插件走完「加载 → 激活 → 提供/消费服务 → 事件 → 卸载清理」且不泄漏资源；② 缺接口 / 版本不兼容 / 超限 / panic 明确拦截并给可读错误；③ 内核零特化 |
 | M5 | 插件分发与市场链路（2026-12-23 升为目标，D19；CLI = `rscordis`，落本仓库；**已完成（2026-12-24）**：T1–T10 十张卡全部合入项目分支 `feature/cordis-rs-4`，末张 = T9 vendored 来源，PR #76 / merge `1e9e344`） | M4（已完成） | ① `plugin add <name>@<ver>` 一条命令完成拉取、校验、安装、启用 —— 已达成（验收 1 / 2 / 3 / 14 / 15 / 16 / 18，判据见 §7）；② 签名错误、digest 不符、接口不兼容、缺权限都清晰失败 —— digest 不符 / 缺接口 / 接口不兼容 / 缺能力已落（验收 4 / 6 / 7 / 8），**签名错误挂起**（验收 5，本期不做，U-M5-02）；③ `upgrade` 后可回滚、`remove` 清理干净 —— 已达成（验收 9 / 10 / 11） |
-| P1 | dsh 产品层 · 批次 1：单会话竖切（2026-12-25 立项，D20；需求文档 `docs/tech/p1-single-session-requirements-v1.2.md`；14 个需求单元 #88–#101，总览 #86；crate = `dsh-core` 单 crate 多模块） | M1–M5（已完成） | 需求文档 §7 的 AC-P1-01…08（headless 多轮会话 / 重启恢复 / session v4 双向兼容 / tool-call 序列一致 / 管线语义 / 审批 / 内核零特化 / 最小 profile 可启动）；时间盒 2 周，Kill criteria 见需求文档 §10 |
+| P1 | dsh 产品层 · 批次 1：单会话竖切（2026-12-25 立项，D21；需求文档 `docs/tech/p1-single-session-requirements-v1.2.md`；14 个需求单元 #88–#101，总览 #86；crate = `dsh-core` 单 crate 多模块） | M1–M5（已完成） | 需求文档 §7 的 AC-P1-01…08（headless 多轮会话 / 重启恢复 / session v4 双向兼容 / tool-call 序列一致 / 管线语义 / 审批 / 内核零特化 / 最小 profile 可启动）；时间盒 2 周，Kill criteria 见需求文档 §10 |
 
 > M4 的触发条件已满足（2026-12-22，D18）。可选 B 的触发条件已满足（2026-12-23，D19）→ 升为里程碑 **M5**（issue #6）；原注「没有触发条件就不做」不再适用。
 > 原 M6「dsh 集成 spike」已**移出目标**（属 dsh 产品层，见 §8）。
-> dsh 产品层的工作从 **P 系列**起编号（P1 起），与 M 系列分开，避免与已关闭的 M6「dsh 集成 spike」撞号；P1 立项依据为 2026-12-25 负责人拍板（D20，见 §12 第 31–35 条）。
+> dsh 产品层的工作从 **P 系列**起编号（P1 起），与 M 系列分开，避免与已关闭的 M6「dsh 集成 spike」撞号；P1 立项依据为 2026-12-25 负责人拍板（D21，见 §12 第 31–35 条）。
 
 ## 2 M0 · Parity Ledger（已完成）
 
@@ -216,11 +216,11 @@
 
 ## 8 不在本项目范围（dsh 产品层）
 
-以下能力曾出现在 v0.2 的里程碑 / 契约里（`docs/embedding-contract.md`、`docs/embedding-compatibility.md` 的相应段落已标后置），**不属于「重写 cordis-v4」**，默认不在本仓库承诺（下表三行标的例外按括号注明；P1 的三维边界见 §0 与本段末）：① D5 的插件市场与分发治理一行已按 D19 于 2026-12-23 升为 M5，该行保留在此只为记录原边界与变更点；② CLI / 外壳行按 D19 收窄 —— cordis 自己的插件管理 CLI（`rscordis`）归本仓库、属 M5，dsh 的 CLI 归 dsh 仓库，Web / 移动 / 桌面外壳仍不在范围；③ **dsh 产品层·批次 1「单会话竖切」已按 2026-12-25 的 D20 立项为 P1**（`dsh-core` 单 crate 多模块，建在 M1–M5 之上、不改内核既有 API）——表中 agent 循环 / Host Ports / preset-profile 三行的归属已随之改写）：
+以下能力曾出现在 v0.2 的里程碑 / 契约里（`docs/embedding-contract.md`、`docs/embedding-compatibility.md` 的相应段落已标后置），**不属于「重写 cordis-v4」**，默认不在本仓库承诺（下表三行标的例外按括号注明；P1 的三维边界见 §0 与本段末）：① D5 的插件市场与分发治理一行已按 D19 于 2026-12-23 升为 M5，该行保留在此只为记录原边界与变更点；② CLI / 外壳行按 D19 收窄 —— cordis 自己的插件管理 CLI（`rscordis`）归本仓库、属 M5，dsh 的 CLI 归 dsh 仓库，Web / 移动 / 桌面外壳仍不在范围；③ **dsh 产品层·批次 1「单会话竖切」已按 2026-12-25 的 D21 立项为 P1**（`dsh-core` 单 crate 多模块，建在 M1–M5 之上、不改内核既有 API）——表中 agent 循环 / Host Ports / preset-profile 三行的归属已随之改写）：
 
 | 项 | 为什么不在范围 | 归属 |
 | --- | --- | --- |
-| agent 循环 / session / prompt / turn / approval / tool | 是 dsh 的产品逻辑，`vendor/cordis` 里没有 | **P1 承接批次 1**（2026-12-25，D20）；后续批次见需求文档 |
+| agent 循环 / session / prompt / turn / approval / tool | 是 dsh 的产品逻辑，`vendor/cordis` 里没有 | **P1 承接批次 1**（2026-12-25，D21）；后续批次见需求文档 |
 | Host Ports（LLM / Storage / Workspace / ToolExecutor / ApprovalPolicy / Secrets / Telemetry / Clock） | 宿主能力注入；cordis 内核是纯逻辑，不认这些概念 | **P1 只做最小接缝**（LLM / Workspace / ToolExecutor / ApprovalPolicy / Secrets）；其余不在 P1 |
 | 引擎协议 facade（HTTP+WS、PROTO / EVT、事件投影、断线续传） | 外壳协议；cordis-v4 没有协议概念 | 产品层 |
 | preset / profile 组合、bundle patch | dsh 层（`packages/preset` / `packages/bundle`），不在 `vendor/` | 批次 2 再议（不在 P1） |
@@ -230,7 +230,7 @@
 
 边界原则：**内核只认 Cordis 的对象（Context / Service / Event / Fiber / Effect / Plugin / Loader / Entry），不认 dsh 的名词（agent / session / preset / tool / LLM）。**
 
-P1 之后的边界口径（2026-12-25，D20）：dsh 名词只允许出现在**产品层 crate `dsh-core`**（及后续产品层 crate）里；`cordis-core` / `cordis-loader` / `cordis-runtime` 三个内核 crate 的既有 API 不得因产品层需求而改（AC-P1-07 / 不变式 4）。
+P1 之后的边界口径（2026-12-25，D21）：dsh 名词只允许出现在**产品层 crate `dsh-core`**（及后续产品层 crate）里；`cordis-core` / `cordis-loader` / `cordis-runtime` 三个内核 crate 的既有 API 不得因产品层需求而改（AC-P1-07 / 不变式 4）。
 
 ## 9 能力 → 里程碑映射
 
@@ -277,7 +277,7 @@ P1 之后的边界口径（2026-12-25，D20）：dsh 名词只允许出现在**�
 - [x] M4（issue #5）：Wasm Component 动态插件运行时 —— **已完成（2026-12-23）：K-2 首轮复核已签（2026-12-23）：可接受（未触发）**（实现与三条退出条件已具备（2026-12-23，T10 收尾；T12 补齐 `max_instances` 上限判定与 `auto_tick` ticker 线程）；T11 资源实测与 K-2 复核材料已交并已签（`docs/tech/m4-resource-measurement.md` §7，七行签字栏 2026-12-23））：`crates/cordis-wasm`（宿主侧：契约 / 解析 / 引擎 / 适配器 / 类型化服务 / 动态服务桥 / 事件双向桥 / 四类失败与限额 / 热换回滚 / 实例账本与 `wasm` 服务）+ `guest/` 独立 workspace（`cordis-plugin-sdk` + 19 份组件夹具）+ 语义对拍账本 W-01–W-17（缺项 0，门禁 `scripts/check-wasm-parity-items.sh` 已接 CI）+ AC-09 零特化判据（`scripts/check-ac09-kernel-zero-specialization.sh` 已接 CI）+ §9.3 九步示例宿主与 `wasm_smoke`；§6 的工作项与退出条件已逐条勾选（判据落点见 §6）。测试汇总见 `docs/test-baseline.md` §4.18；**T11 资源实测 + K-2 首轮复核材料已交并已签**（`docs/tech/m4-resource-measurement.md`，2026-12-23）—— 见 §6 的「剩余项已签」与 §12 第 18 / 19 / 21 条。
 - [x] M4 资源实测（T11，issue #5）：九项实测表与 K-2 首轮复核材料**已交并已签（2026-12-23）** —— `docs/tech/m4-resource-measurement.md`（2026-12-23；可复跑程序 `scripts/measure-resources.sh`，实测用程序与 guest 在 `scripts/resource-measure/`）；**K-2 首轮复核已签：可接受（未触发）**（负责人 2026-12-23，原文「没问题啊，这点代价比 node 技术栈要好吧」）；**T12 重测第 8 项**（ticker 已接线）：`auto_tick = None` 线程 1 / CPU 0.0 ms、`Some(5ms)` 线程 2 / CPU 60–70 ms —— 线程线过、CPU 越 10 ms 接受线与 50 ms 触发线，**负责人已判可接受（不触发复核）**；第 3 项产物增量 +15.87 MiB（合入 T10 的交付态轮 4 为 +16.15 MiB）超建议接受线（≤ 8 MiB）、未越触发复核线（> 20 MiB），**处置已签：按 §2 注 2 的下一步即可（不要求先 strip）**；`max_instances` 上限判定已实现（T12）、阈值已签 = **64**；`MAX_EVENT_DRAIN` 已签 = **64**（§7 七行签字栏，2026-12-23）。第 8 项超接受线是已知（该线低于平台裸线程地板 40–60 ms，**线不改**、后续复测仍会显示超接受线，**不重复触发 K-2**）。
 - [x] M5（issue #6）：插件分发与市场链路 —— **已完成（2026-12-24）**（2026-12-23 由「可选 B」升为目标，D19；CLI = `rscordis`，落本仓库；验收含真实 GHCR 推送；退出条件见 §7）。**T1–T10 十张卡全部合入项目分支 `feature/cordis-rs-4`**（末张 = T9 vendored 来源，PR #76，merge `1e9e344`）：T1 `cordis-plugin-store` 数据层 / T2 命令面与 `wkg` 适配器 / T3 宿主接线 / T4 本地生命周期（`add` / `remove` / `enable` / `disable` / `list`）/ T5 升级与回滚 / T6 `doctor`（PR #75）/ T7 registry 来源 / T8 索引与检索（`search` / `info` / `index add|remove|list`）/ T9 vendored 来源（`vendor.lock` + `--vendor` / `--offline`）/ T10 发布侧（`pack` / `publish` + 真推 GHCR 并在干净 home 上装一遍起宿主 + 文档收口）；用例落点与计数见 `docs/test-baseline.md` §4.21。**退出条件**：① / ③ 已达成，② 的 digest / 缺接口 / 接口不兼容 / 缺能力四条已落、**签名（验收 5）仍挂起**（U-M5-02，本期不做）—— 「已完成」按十张卡全部合入项目分支记，验收 5 挂起这条不写成已达成。
-- [ ] **P1（总览 #86，单元 #88–#101）**：dsh 产品层 · 批次 1「单会话竖切」—— 2026-12-25 立项（D20）；需求文档 `docs/tech/p1-single-session-requirements-v1.2.md`（v1.2，PR #87）；crate = `dsh-core`（单 crate 多模块）；14 个单元一单元一 issue，**未开工**；时间盒 2 周，Kill criteria 见需求文档 §10。详见 §12 第 31–35 条。
+- [ ] **P1（总览 #86，单元 #88–#101）**：dsh 产品层 · 批次 1「单会话竖切」—— 2026-12-25 立项（D21）；需求文档 `docs/tech/p1-single-session-requirements-v1.2.md`（v1.2，PR #87）；crate = `dsh-core`（单 crate 多模块）；14 个单元一单元一 issue，**未开工**；时间盒 2 周，Kill criteria 见需求文档 §10。详见 §12 第 31–35 条。
 
 ## 12 本次重审记录（2026-12-17）
 
@@ -347,8 +347,8 @@ P1 之后的边界口径（2026-12-25，D20）：dsh 名词只允许出现在**�
 
 ### v0.15 补记（2026-12-25）
 
-31. **P1 立项（D20，负责人 2026-12-25 拍板）**：dsh 产品层 · 批次 1「单会话竖切」落本仓库，编号 **P1**（P 系列与 M 系列分开，避免与已关闭的 M6「dsh 集成 spike」撞号）。依据：《deepseek-harness 插件全景与 Rust 重写优先级》§14 批次 1；需求文档 `docs/tech/p1-single-session-requirements-v1.2.md`（v1.2）；14 个需求单元 issue #88–#101，总览 #86。§0 补 P1 目标面、§1 里程碑表加 P1 行、§8 改边界与归属、§9 映射加 P1、§11 加 P1 一行。
+31. **P1 立项（D21，负责人 2026-12-25 拍板）**：dsh 产品层 · 批次 1「单会话竖切」落本仓库，编号 **P1**（P 系列与 M 系列分开，避免与已关闭的 M6「dsh 集成 spike」撞号）。依据：《deepseek-harness 插件全景与 Rust 重写优先级》§14 批次 1；需求文档 `docs/tech/p1-single-session-requirements-v1.2.md`（v1.2）；14 个需求单元 issue #88–#101，总览 #86。§0 补 P1 目标面、§1 里程碑表加 P1 行、§8 改边界与归属、§9 映射加 P1、§11 加 P1 一行。
 32. **边界调整（不是放弃内核零特化）**：§0 的「不是目标」从「dsh 产品层全部」收窄为「P1 之外的部分」；§8 三行（agent 循环 / Host Ports / preset-profile）的归属改为 P1 / P1 最小接缝 / 批次 2 再议；新增边界口径——dsh 名词只出现在产品层 crate（`dsh-core` 起），`cordis-core` / `cordis-loader` / `cordis-runtime` 既有 API 不得因产品层需求而改（AC-P1-07 / 不变式 4）。
-33. **验收口径（D20 第 2 条）**：接受需求文档 §5.4 的拆法 —— `sdk-minimal` 39 行里本期覆盖 21 行 + framework 已有 `timer` 1 行 = 22 行最小 profile；另 9 行属批次 2、8 行属批次 3（含 `sdk-app-startup` / `sdk-jsonrpc-server`）。P1 验收以「headless 最小 driver 跑通 S1–S7」+「22 行最小 profile 可启动」为准；完整 39 行回归用例在 P1 就写好但 skip，批次 3 完成后回归（AC-P1-08）。
-34. **crate 形态（D20 第 3 条）**：产品层用**单 crate 多模块**（`dsh-core`），不按 T0 12 个包拆 crate；契约稳定后再评估拆分。`Cargo.toml` 工作区新增成员时按此建。
+33. **验收口径（D21 第 2 条）**：接受需求文档 §5.4 的拆法 —— `sdk-minimal` 39 行里本期覆盖 21 行 + framework 已有 `timer` 1 行 = 22 行最小 profile；另 9 行属批次 2、8 行属批次 3（含 `sdk-app-startup` / `sdk-jsonrpc-server`）。P1 验收以「headless 最小 driver 跑通 S1–S7」+「22 行最小 profile 可启动」为准；完整 39 行回归用例在 P1 就写好但 skip，批次 3 完成后回归（AC-P1-08）。
+34. **crate 形态（D21 第 3 条）**：产品层用**单 crate 多模块**（`dsh-core`），不按 T0 12 个包拆 crate；契约稳定后再评估拆分。`Cargo.toml` 工作区新增成员时按此建。
 35. **不变的部分**：M0–M5 的已完成状态、既有 AC / 阈值 / 读数不动；内核零特化（不变式 4）不动；D1 / D2 / D9 / D19 的口径不动；需求文档 §9.3 的五条实现口径（行为对齐不移植 JS 求值器 / 不搬 JS 异步模型 / UI 与协议外壳留 TS / PTC 只留接口 / 不打包 Node）为准；v0.14 及更早的补记保留为历史记录。

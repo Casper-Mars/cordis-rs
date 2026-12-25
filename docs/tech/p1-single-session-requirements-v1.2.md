@@ -2,7 +2,7 @@
 
 # cordis-rs P1 · 单会话竖切 需求文档 v1.2
 
-- 状态：v1.2（2026-12-25）—— §11 三项待拍板已由负责人 2026-12-25 拍板（D20）：① 落 cordis-rs 仓库、roadmap 已改（v0.15）② 接受验收拆法 ③ 产品层单 crate 多模块（`dsh-core`）；v1.1 为初稿（切成 14 个需求单元）
+- 状态：v1.2（2026-12-25）—— §11 三项待拍板已由负责人 2026-12-25 拍板（D21）：① 落 cordis-rs 仓库、roadmap 已改（v0.15）② 接受验收拆法 ③ 产品层单 crate 多模块（`dsh-core`）；v1.1 为初稿（切成 14 个需求单元）
 - 作者：CTO；日期：2026-12-25
 - 来源：批次总览 issue #86 https://github.com/Casper-Mars/cordis-rs/issues/86
 - 输入：《deepseek-harness 插件全景与 Rust 重写优先级》§14 批次 1 https://www.feishu.cn/docx/IDIAdWkdMooulcxn1qJcc0WMnpg ；审计基线 `deepseek-harness v0.4.0-alpha.1`（`e018ed8`，2026-12-23，441 包）
@@ -24,7 +24,7 @@
 | 落盘 | `session-persistence-jsonl`（v4 格式，zstd/世代） | 无 | v4 JSONL 双向可读（不压缩档） |
 | 驱动 | `dsh --profile headless "<task>"` | 无 | 最小 headless driver（见 §4） |
 
-三项待拍板已拍板（§11，2026-12-25 负责人，D20）：① **落 cordis-rs 仓库**（`docs/roadmap.md` 已升 v0.15，新增 P1 里程碑、§8 边界改写）；② **接受 §5.4 的拆法**（本期 21 行 + timer = 22 行最小 profile，完整 39 行留批次 3 回归）；③ **单 crate 多模块**（`dsh-core`，不按 T0 拆 crate）。
+三项待拍板已拍板（§11，2026-12-25 负责人，D21）：① **落 cordis-rs 仓库**（`docs/roadmap.md` 已升 v0.15，新增 P1 里程碑、§8 边界改写）；② **接受 §5.4 的拆法**（本期 21 行 + timer = 22 行最小 profile，完整 39 行留批次 3 回归）；③ **单 crate 多模块**（`dsh-core`，不按 T0 拆 crate）。
 
 ## 1 问题与证据
 
@@ -267,7 +267,7 @@
 | K3 | 到点只跑通 S1/S2 且没有任何落盘/恢复能力 | 降级为「S1 单轮问答可跑」重新排期 |
 | K4 | 需要改 cordis-core / cordis-loader / cordis-runtime 的既有 API 才能承接 dsh 语义 | 停，回到 cordis-rs 层解决，不在产品层绕 |
 
-## 11 已拍板（2026-12-25，负责人 D20）
+## 11 已拍板（2026-12-25，负责人 D21）
 
 | # | 议题 | 拍板结果 | 落地动作 |
 |---|---|---|---|
@@ -279,6 +279,6 @@
 
 ## 12 变更记
 
-- v1.2（2026-12-25，CTO）：§11 三项待拍板 → 已拍板（D20，落 cordis-rs 仓库 / 接受验收拆法 / 单 crate 多模块 `dsh-core`）；§0.1 末段同步。roadmap v0.15 已改边界与里程碑（P1）。
+- v1.2（2026-12-25，CTO）：§11 三项待拍板 → 已拍板（D21，落 cordis-rs 仓库 / 接受验收拆法 / 单 crate 多模块 `dsh-core`）；§0.1 末段同步。roadmap v0.15 已改边界与里程碑（P1）。
 - v1.1（2026-12-25，CTO）：按负责人指示把批次 1 切成 **14 个独立需求单元**（§6，一单元一 issue：#88–#101），补依赖图与排期、单元验收要点；§5.1 补「单元」列；其余章节随编号顺延。
 - v1.0（2026-12-25，CTO）：初稿。来源《插件全景》§14 批次 1；补 §5.4 的 `sdk-minimal` 39 行覆盖对照（发现验收口径需拆）、§11 待拍板 3 条。
