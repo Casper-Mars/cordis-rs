@@ -22,6 +22,12 @@
 # `cargo metadata --no-deps` 交叉核对 workspace 成员集合。项目容器里跑法（容器没有 python3，也不需要）：
 #   docker exec -w /work/.worktrees/cordis-rs-<任务号> dsh-cordis-rs-dev bash scripts/check-test-shards.sh check
 #
+# 维护须知（有意的 fail-loud，不是误红）：本脚本把 ci.yml 里 test / test-shards / lint / wasm 四个 job 的
+# step 结构、job / strategy / step 的键白名单与 action 版本**整行锁死**（判据 10–13），并逐字核 `matrix`
+# 的输出（判据 9）。常规维护要改这些 job 的步结构 / action 版本（如升 actions/checkout）/ 调 job 键
+# （如给 lint 加 continue-on-error）时，**必须同步改本脚本里对应的期望行** —— 报错会点名是哪一步 / 哪条
+# 不达标，不要当成误红绕过；只改 ci.yml 而不同步脚本会直接红。
+#
 # 守卫判据（任一条不满足即红 exit 1）：
 #   1. workspace 成员：根 `Cargo.toml` 的 `[workspace].members` 必须把成员路径**写全**（出现 glob 直接红，
 #      不展开不猜）、目录里有 `Cargo.toml`、读得到 `[package].name`、成员不重复；
@@ -37,7 +43,11 @@
 #      workspace 忘了加批次 → CI 红，不静默漏测）；
 #   8. cargo metadata 交叉核对（PATH 里有 cargo 时）：`workspace_members` 的路径集合 == 根 Cargo.toml
 #      解析出的成员路径集合，不一致就红（防止 members 用 glob / 解析看漏）；
-#   9. ci.yml 的 test 接线（**整行精确匹配**，不是子串存在性）：
+#   9. matrix 产物自核：check 会跑一次 `matrix` 子命令，把输出逐项对照批次表 —— include 项数 == 批次数、
+#      每个批次的 `batch` / `label` / `packages_flag`（= `-p <按批次表拼>`）/ `extra_flags`（只允许空串或
+#      `--features wasm`）**逐字相等**，且输出里不许出现 `--no-run` / `--exclude` / `--skip` / `--lib` /
+#      `--tests` / `--doc` / `--bins`（堵住「矩阵生成侧被塞跳测试开关」的口子）；
+#   10. ci.yml 的 test 接线（**整行精确匹配**，不是子串存在性）：
 #        · test job 块（`^  test:` 到下一个同级 job）的 job 级键只允许 name / needs / runs-on / steps /
 #          strategy（多 `if:` / `continue-on-error:` 之类 → 红），strategy 只有 fail-fast: false 与
 #          matrix: ${{ fromJSON(needs.test-shards.outputs.matrix) }} 两条；
@@ -51,9 +61,10 @@
 #        · test-shards job 块：步数 2、步键在白名单、`matrix="$(bash scripts/check-test-shards.sh matrix)"` 与
 #          `echo "matrix=$matrix" >> "$GITHUB_OUTPUT"` 各恰 1 行、`matrix: ${{ steps.shards.outputs.matrix }}`
 #          恰 1 行（矩阵来自本脚本，不是写死在 workflow 里）；
-#   10. lint job 里守卫那一步：整行 `        run: bash scripts/check-test-shards.sh check` 恰 1 次，该步键只
-#       允许 name / run、代码行数恰 2（挂 `if: false` / `continue-on-error` 绕过守卫 → 红）；
-#   11. wasm job 的 cordis-wasm 覆盖（提交 fixture 的校验面不因分批收窄）：
+#   11. lint job：**job 级键只允许 name / runs-on / steps**（job 级挂 `if:` / `continue-on-error:` 会让守卫
+#       红但 job 判绿 = 绕过，判红）；守卫那一步整行 `        run: bash scripts/check-test-shards.sh check`
+#       恰 1 次、步键只允许 name / run、代码行数恰 2（挂 `if: false` / `continue-on-error` → 红）；
+#   12. wasm job 的 cordis-wasm 覆盖（提交 fixture 的校验面不因分批收窄）：
 #        · 恰 2 条整行 `        run: cargo test -p cordis-wasm` 的步：一条带
 #          `          CORDIS_WASM_FIXTURE_DIR: ${{ runner.temp }}/wasm-fixtures` +
 #          `        if: steps.target.outputs.available == 'true'`（刚构建的 guest 产物，与原 wasm job 相同），
@@ -229,6 +240,7 @@ cmd_check() {
   local b k p d n s m f seen covered missing unknown dup by why parsed_dirs meta_dirs
   local block st i nsteps members_clean globs dup_members n_run n_uncond strat ns s1 s2 s3 s4
   local tb tj lb wb kk n_two n_env n_plain_uncond has_env total_run
+  local actual_matrix n_entries entry n_entry ef tok pkgs
   local -a raw_members member_paths member_names batch_pkgs
 
   echo "# 测试分批覆盖守卫：scripts/check-test-shards.sh check（批次表 ↔ Cargo.toml workspace members ↔ ci.yml 的 job 结构）"
@@ -441,7 +453,35 @@ cmd_check() {
     echo "INFO PATH 里没有 cargo：跳过 cargo metadata 交叉核对（成员集合来自根 Cargo.toml 的 [workspace].members，不影响覆盖判定）"
   fi
 
-  # ── 9. ci.yml 的 test-shards job（矩阵由本脚本生成）──
+  # ── 9. matrix 产物自核（cmd_matrix 的输出 == 批次表拼出来的期望；堵住矩阵生成侧被塞跳测试开关）──
+  actual_matrix="$(cmd_matrix)"
+  f=""
+  n_entries="$(printf '%s\n' "$actual_matrix" | grep -o '"batch":"' | wc -l | tr -d ' ')"
+  [ "$n_entries" -eq "${#BATCH_ORDER[@]}" ] || f="$f matrix 的 include 项数不是 ${#BATCH_ORDER[@]}（实际 $n_entries）;"
+  for b in "${BATCH_ORDER[@]}"; do
+    pkgs="${BATCH_PACKAGES[$b]:-}"
+    pflag="-p ${pkgs// / -p }"
+    ef="${BATCH_FLAGS[$b]:-}"
+    case "$ef" in
+      "" | "--features wasm") ;;
+      *) f="$f 批次 $b 的 extra_flags 不在 {\"\", \"--features wasm\"} 里（实际「$ef」）;" ;;
+    esac
+    entry="{\"batch\":\"$b\",\"label\":\"${BATCH_LABELS[$b]:-}\",\"packages_flag\":\"$pflag\",\"extra_flags\":\"$ef\"}"
+    n_entry="$(printf '%s\n' "$actual_matrix" | grep -oF -- "$entry" | wc -l | tr -d ' ')"
+    [ "$n_entry" -eq 1 ] || f="$f 批次 $b 的 matrix 项不是期望值（batch / label / packages_flag「$pflag」/ extra_flags「$ef」，实际出现 $n_entry 次）;"
+  done
+  for tok in --no-run --exclude --skip --lib --tests --doc --bins; do
+    if printf '%s\n' "$actual_matrix" | grep -qF -- "$tok"; then
+      f="$f matrix 输出里出现了被禁的开关 $tok;"
+    fi
+  done
+  if [ -z "$f" ]; then
+    ok "matrix 产物自核：cmd_matrix 输出的 ${#BATCH_ORDER[@]} 个 include 项逐项等于批次表（batch / label / packages_flag / extra_flags；extra_flags 只空串或 --features wasm），无 --no-run / --exclude / --skip 等开关"
+  else
+    ng "matrix 产物不达标：$f"
+  fi
+
+  # ── 10. ci.yml 的 test-shards job（矩阵由本脚本生成）──
   tb="$(job_block test-shards)"
   if [ -z "$tb" ]; then
     ng "ci.yml 里没有 job 块 test-shards（矩阵不是由本脚本生成的）"
@@ -467,7 +507,7 @@ cmd_check() {
     fi
   fi
 
-  # ── 10. ci.yml 的 test job 结构（M1：整行精确匹配 + 键白名单）──
+  # ── 11. ci.yml 的 test job 结构（整行精确匹配 + 键白名单）──
   tj="$(job_block test)"
   if [ -z "$tj" ]; then
     ng "ci.yml 里没有 job 块 test"
@@ -508,12 +548,13 @@ cmd_check() {
     fi
   fi
 
-  # ── 11. ci.yml 的 lint job 里守卫那一步 ──
+  # ── 12. ci.yml 的 lint job（job 级键白名单 + 守卫那一步）──
   lb="$(job_block lint)"
   if [ -z "$lb" ]; then
     ng "ci.yml 里没有 job 块 lint（覆盖守卫没地方跑）"
   else
     f=""
+    [ "$(job_keys "$lb")" = "name runs-on steps " ] || f="$f lint 的 job 级键不是 name/runs-on/steps（实际：$(job_keys "$lb")；job 级挂 if / continue-on-error 会让守卫红但 job 判绿 = 绕过，不允许）;"
     n_two=0
     for ((i = 1; i <= $(job_step_count "$lb"); i++)); do
       st="$(job_step "$lb" "$i")"
@@ -527,13 +568,13 @@ cmd_check() {
     done
     [ "$n_two" -eq 1 ] || f="$f lint job 里整行「        run: bash scripts/check-test-shards.sh check」的步不是 1 个（实际 $n_two）;"
     if [ -z "$f" ]; then
-      ok "ci.yml 的 lint job 里守卫那一步：整行 run 恰 1 次、步键只有 name/run、代码行数 2（挂 if: false / continue-on-error 会红）"
+      ok "ci.yml 的 lint job：job 级键只有 name/runs-on/steps（job 级 if / continue-on-error 会红），守卫那一步整行 run 恰 1 次、步键只有 name/run、代码行数 2（步上挂 if: false / continue-on-error 也会红）"
     else
       ng "ci.yml 的 lint job 守卫步不达标：$f"
     fi
   fi
 
-  # ── 12. ci.yml 的 wasm job 对 cordis-wasm 的覆盖（提交 fixture 那遍始终跑）──
+  # ── 13. ci.yml 的 wasm job 对 cordis-wasm 的覆盖（提交 fixture 那遍始终跑）──
   wb="$(job_block wasm)"
   if [ -z "$wb" ]; then
     ng "ci.yml 里没有 job 块 wasm（cordis-wasm 的排除项没地方覆盖）"
