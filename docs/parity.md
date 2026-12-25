@@ -1,24 +1,27 @@
 # Parity Ledger：dsh Cordis V4 → cordis-rs 能力账本
 
-> 状态：v1.0（M0 交付物）· 2026-12-17
+> 状态：v1.1（M5 · 基线对齐，2026-12-25；原 v1.0（M0 交付物）2026-12-17）
 >
-> 上游基线：deepseek-harness `d87fa15ef2c744cab21b4684eb7bd3d882c36a39`，读的是 `vendor/` 下的 cordis / loader / include / group / timer / hmr / logger-console
+> 上游基线：deepseek-harness `e018ed8b99eca2bef24dcd5299146e4e9ab002c4`（dsh v0.4.0-alpha.1，2026-12-23），读的是 `vendor/` 下的 cordis / loader / include / group / timer / hmr / logger-console
+>
+> 基线口径：cordis 4.0.0-rc.12 / loader 1.0.0-rc.9（上游 pin 与 d87fa15 相比未变）；dsh fork 版本 4.2.2-alpha.3。逐包 pin 见 §1.4，d87fa15 → e018ed8 的增量对账见 §5.1。
 >
 > 关联：[roadmap.md](roadmap.md) §2 · [technical-design.md](technical-design.md) §3/§5 · [embedding-compatibility.md](embedding-compatibility.md) · [wiki/decisions.md](../wiki/decisions.md)
 >
 > 分工：本页登记「能力 → 行为 → 来源与测试 → 处置 → 里程碑」。用例级移植清单在 `docs/test-baseline.md`，内核库 API 最小契约在 `docs/embedding-contract.md`，四个关键决策的选项与代价在 `wiki/decisions.md` / `crs_m0_adr`。
-> **范围（2026-12-17 定稿）**：本账本的取数范围 = dsh `vendor/` 的七个包（cordis / loader / include / group / timer / hmr / logger-console），即本项目的目标（roadmap v0.4 §0）。dsh 产品层（agent / session / preset / profile / Host Ports / 协议 facade）不登记，见 roadmap §8。
+> **范围（2026-12-17 定稿）**：本账本的取数范围 = dsh `vendor/` 的七个包（cordis / loader / include / group / timer / hmr / logger-console），即本项目的目标（roadmap v0.4 §0）。dsh 产品层（agent / session / preset / profile / Host Ports / 协议 facade）不登记，见 roadmap §8。2026-12-25 复核：d87fa15 → e018ed8 的增量仍只取七个包（14 个文件，§5.1）；七个包之外与产品层同样不进范围、不进账本。
 
 ## 0. 结论
 
 - 能力条目 **41** 条：必须 21 · 可改形态 12 · 不适用 6 · 不要 2。没有第五类，也没有「待定」（定不了的进 §6）。
 - 行为基线集合（带标记的条目）**25** 条：生命周期 16 · effect 13 · 配置热更新 11。清单见 §4。
-- 上游本地修改日志共 **30** 条（B1–B8、U1–U4、P1–P18），逐条处置在 §5；issue #1 与仓库文档里写的「22 条本地补丁」对不上当前上游，差异也在 §5。
-- vendored 七个包**不带测试**：`vendor/{cordis,loader,include,group,timer,hmr,logger-console}` 里没有任何 `*.spec.ts`（只有 `fetch-file` 与 `im/*` 有）。行为描述的第二来源是 dsh 仓库的 18 个框架 spec、118 个用例（§8）。
+- 上游本地修改日志共 **33** 条（B1–B8、U1–U6、P1–P19），逐条处置在 §5；d87fa15 的 30 条 → 33 条是新增 U5 / U6 / P19 三条（表下「三条新增的依据」）。issue #1 与仓库文档里写的「22 条本地补丁」对不上当前上游（既不是 33 也不是 19），差异也在 §5。
+- vendored 七个包**不带测试**：`vendor/{cordis,loader,include,group,timer,hmr,logger-console}` 里没有任何 `*.spec.ts`（只有 `fetch-file` 与 `im/*` 有）。行为描述的第二来源是 dsh 仓库的 20 个框架 spec、126 个用例（§8）。
+- **M5 基线对齐（2026-12-25）**：上游基线 e018ed8（dsh v0.4.0-alpha.1；七个包的 dsh fork 版本 4.2.2-alpha.3），版本口径 cordis 4.0.0-rc.12 / loader 1.0.0-rc.9；七个包 14 个改动文件逐条有归属（§5.1），逐包 pin 见 §1.4，受影响条目回填见 §3（K1 / K2 / K8 / K12 / K13 / K15 / L4）。
 - 已知缺口 3 处：logger 服务、logger-console、entry 级 isolate/intercept 在 dsh 框架 spec 里没有直接用例（§7），这三处的基线要新写用例而不是移植。
 - D9 已定（2026-12-17，人签认）：不做配置表达式。L9 从「可改形态」改成「不要」、基线标记去掉；L8 保留解析但拒绝求值；L13 的 dump 改为输出静态组合。
 
-- 本页是对同路径旧版（提交 b1876dc，按 cordis 4.0.0-rc.7 / loader 1.0.0-rc.5 写成，来源只到文件路径、补丁按 1–22 编号）的重写：现行上游是 rc.12 / rc.9（d87fa15），处置要能按符号核对，所以按新基线重出。旧版内容仍在 git 历史里，不丢。
+- 本页是对同路径旧版（提交 b1876dc，按 cordis 4.0.0-rc.7 / loader 1.0.0-rc.5 写成，来源只到文件路径、补丁按 1–22 编号）的重写：v1.0 按 rc.12 / rc.9（d87fa15）重出，v1.1 把基线跟到 e018ed8（v0.4.0-alpha.1，仍是 rc.12 / rc.9）；rc.7 / 1–22 是旧版的历史口径，不是现行基线。旧版内容仍在 git 历史里，不丢。
 
 ## 1. 口径
 
@@ -47,6 +50,21 @@
 - “配置热更新”：候选解析、volatile 提交、entry 更新决策、patch / include 重读、配置回写。
 
 筛选方式：§2 索引表的“基线”列是逐行事实源；§4 给出同一份数据生成的编号清单（两者由同一份数据生成，必须一致）。
+
+### 1.4 逐包 pin（2026-12-25，基线 e018ed8）
+
+| 包 | 上游版本 | 上游 commit | dsh fork 版本 | 本次（d87fa15 → e018ed8）源码改动 |
+| --- | --- | --- | --- | --- |
+| cordis | 4.0.0-rc.12 | `01b3962` | 4.2.2-alpha.3 | 6 个文件（P19 ×5 + U5 + U6：context / events / reflect / registry / service / utils） |
+| loader | 1.0.0-rc.9 | `01b3962` | 1.2.2-alpha.3 | 1 个文件（config/isolate.ts，P19） |
+| include | 1.2.0 | `01b3962` | 1.2.2-alpha.3 | 无（仅 package.json） |
+| group | 1.0.0 | `01b3962` | 1.2.2-alpha.3 | 无（仅 package.json） |
+| timer | 1.1.4 | `01b3962` | 1.3.2-alpha.3 | 无（仅 package.json） |
+| hmr | 1.0.15 | `ed8a775` | 1.2.2-alpha.3 | 无（仅 package.json） |
+| logger-console | 1.0.0 | `01b3962` | 1.2.2-alpha.3 | 无（仅 package.json） |
+| http（七个包之外，P17） | 1.6.0 | `bc9fae7`（`v4.0.0-rc.13`） | 1.6.3-alpha.3 | 无（仅 package.json） |
+
+表下注：上游 pin 与 d87fa15 相比**未变**（cordis / loader / include / group / timer / logger-console @ `01b3962`；`hmr` @ `ed8a775`，1.0.15；`http` @ `bc9fae7`，1.6.0 / rc.13，见 P17）——**hmr 与 http 的上游 commit 与 rc.12 那批不同，所以单列**；变的是 dsh fork 版本号（见上表「dsh fork 版本」列，7 个 package.json 各 1 行，§5.1）。schemastery（3.18.0 @ `cf0b7e5`）与 cosmokit（1.8.1 @ `02e691c`）不在七个包、上游 pin 也未变，不登记（逐符号对照在 [parity-schema.md](parity-schema.md)）。表里的 commit 是各包上游仓库的 pin，不是本页头部的 dsh 基线 pin（dsh 基线只在头部一处）。
 
 ## 2. 账本索引（可筛）
 
@@ -121,16 +139,16 @@
 - **来源**：`vendor/cordis/src/context.ts#Context.extend`、`vendor/cordis/src/context.ts#Context.is`、`vendor/cordis/src/context.ts#Context.root`、`vendor/cordis/src/utils.ts#symbols`
 - **测试**：scripts/cordis-core-rc12.spec.ts「exposes the root context through Context.root only」
 - **处置**：可改形态——原型继承 → 显式父子链 + 共享 scope 表；对外只保留 extend / isolate / intercept / root 四个入口的等价语义。
-- **边界**：extend() 的 own 属性覆盖继承属性；isolate()/intercept() 都建在 extend 上，父上下文永不被改写。
+- **边界**：extend() 的 own 属性覆盖继承属性；isolate()/intercept() 都建在 extend 上，父上下文永不被改写；**isolate / intercept 的名字按字面**（M5 回填，P19：内核不做字符归一，`a.b` 与 `a:b` 是两个名字）。
 - **基线 / 里程碑**：— / M1
 
 #### K2 · 服务注册与隔离作用域
 
 - **dsh 行为**：ctx.provide(name, value, check) 建一个 effect 注册实现，实现按 isolate label 存在 ReflectService.store；ctx.get(name, strict) 不要求 inject，strict 时只返回提供方 fiber 为 ACTIVE 的实现；ctx.isolate(name, label) 换 label（同 label 合并作用域；新作用域无 provider 时读它直接抛错，不回退注入视图）；注册与退役经 notify() 唤醒同 scope 依赖方并 emit internal/service；退役等待 impl.dependents 清空。
-- **来源**：`vendor/cordis/src/reflect.ts#ReflectService.provide`、`vendor/cordis/src/reflect.ts#ReflectService._getImpl`、`vendor/cordis/src/reflect.ts#ReflectService.notify`、`vendor/cordis/src/reflect.ts#Impl`、`vendor/cordis/src/context.ts#Context.isolate`
+- **来源**：`vendor/cordis/src/reflect.ts#ReflectService.provide`、`vendor/cordis/src/reflect.ts#ReflectService._getImpl`、`vendor/cordis/src/reflect.ts#ReflectService.notify`、`vendor/cordis/src/reflect.ts#Impl`、`vendor/cordis/src/context.ts#Context.isolate`、`vendor/cordis/src/utils.ts#normalizeServiceName`、`vendor/README.md#U5`、`vendor/README.md#P19`（M5 补：U5 的关联名分隔符、P19 的归一入口）
 - **测试**：scripts/cordis-core-rc12.spec.ts「separates own isolated provisions from the committed injection」「does not inherit the injected view across an isolation boundary」「isolates a context pinned to its parent realm label from the injected view」
 - **处置**：必须——服务表 + 作用域表是内核契约；Rust 用 ServiceKey 与字符串动态查询并存，作用域表用 Rc 共享。
-- **边界**：同一 label 下重复注册抛错；提供方非 ACTIVE 时 strict 查询返回 undefined；provide 的 disposer 是 async，要等依赖方清理完才从 provisions 移除。
+- **边界**：同一 label 下重复注册抛错；提供方非 ACTIVE 时 strict 查询返回 undefined；provide 的 disposer 是 async，要等依赖方清理完才从 provisions 移除。**服务名是字面量**（M5 回填，U5 / P19）：`a.b` 与 `a:b` 是两个服务，不归一 / 不校验 / 不保留兼容层——上游 P19 的点号→冒号静默归一不移植，用 `a.b` 声明的依赖不会解析到只提供 `a:b` 的提供方（口径落 M5 契约 §1 第 7 条、反向断言落用例 K2-B1，均 T2 落）。
 - **基线 / 里程碑**：生命周期 / effect / M1
 
 #### K3 · 依赖注入与收敛
@@ -181,10 +199,10 @@
 #### K8 · 五种事件派发、filter 与监听归属
 
 - **dsh 行为**：emit（同步跑完所有 listener；同步异常合成一个命名事件的 AggregateError；被拒 Promise 走那个 listener 的 logger）、parallel（并发 await，共享同一个 aggregate 报错器）、serial（顺序 await，首个 bail 值即停）、bail（serial 的同步版，判据 isBailed()：非 null/false/undefined）、waterfall（末参 next，不调用即否决，next 二次调用抛错）；_resolve() 处理可选 thisArg 与 Context.filter（global 监听绕过）；dispatch() 枚举绑定回调、已 unregister 的跳过（waterfall 调 next）（U4）；on/once 是 effect、返回 disposer。
-- **来源**：`vendor/cordis/src/events.ts#EventsService.emit`、`vendor/cordis/src/events.ts#EventsService.parallel`、`vendor/cordis/src/events.ts#EventsService.serial`、`vendor/cordis/src/events.ts#EventsService.bail`、`vendor/cordis/src/events.ts#EventsService.waterfall`、`vendor/cordis/src/events.ts#EventsService.dispatch`、`vendor/cordis/src/events.ts#EventsService.on`、`vendor/cordis/src/events.ts#EventsService.once`、`vendor/cordis/src/events.ts#isBailed`、`vendor/cordis/src/events.ts#aggregate`、`vendor/cordis/src/events.ts#Hook`
+- **来源**：`vendor/cordis/src/events.ts#EventsService.emit`、`vendor/cordis/src/events.ts#EventsService.parallel`、`vendor/cordis/src/events.ts#EventsService.serial`、`vendor/cordis/src/events.ts#EventsService.bail`、`vendor/cordis/src/events.ts#EventsService.waterfall`、`vendor/cordis/src/events.ts#EventsService.dispatch`、`vendor/cordis/src/events.ts#EventsService.on`、`vendor/cordis/src/events.ts#EventsService.once`、`vendor/cordis/src/events.ts#isBailed`、`vendor/cordis/src/events.ts#aggregate`、`vendor/cordis/src/events.ts#Hook`、`vendor/README.md#U6`（M5 补：on / once 的选项形状）
 - **测试**：scripts/cordis-core-emit.spec.ts 4 条；scripts/cordis-core-events-removal.spec.ts 5 条
 - **处置**：必须——派发语义与错误聚合顺序直接决定插件可观察行为，M1 验收项。
-- **边界**：派发期间被移除的监听不再执行（U4）；internal/* 事件不触发 internal/dispatch 观察；ctx.once() 在并发 serial 派发里也只跑一次。
+- **边界**：派发期间被移除的监听不再执行（U4）；internal/* 事件不触发 internal/dispatch 观察；ctx.once() 在并发 serial 派发里也只跑一次。**监听注册的选项形状**（M5 回填，U6）：Rust 的 `on` / `once` 不带选项、`on_with` 收 `HookOptions`（`prepend` / `global`），从来没有 boolean 第三参——上游 U6 之后与 Rust 现状同形，行为由既有用例 `prepend_puts_a_hook_in_front_of_its_event`、`s_evt_04_once_runs_exactly_once` 覆盖。
 - **基线 / 里程碑**：生命周期 / effect / M1
 
 #### K9 · 内置事件契约与移除语义
@@ -220,7 +238,7 @@
 - **来源**：`vendor/cordis/src/service.ts#Service[symbols.resolveIntercept]`、`vendor/cordis/src/service.ts#Service[symbols.mergeIntercept]`、`vendor/cordis/src/context.ts#Context.intercept`、`vendor/cordis/src/registry.ts#Inject`
 - **测试**：scripts/cordis-core-rc12.spec.ts「merges injected metadata under context intercepts」「merges through an overridden mergeIntercept in increasing precedence」
 - **处置**：必须——intercept 层是「按服务的配置层」，与 isolate 一起构成作用域语义。
-- **边界**：合并顺序即优先级，不是按名字覆盖；intercept 只影响其下插件，不改父上下文。
+- **边界**：合并顺序即优先级，不是按名字覆盖；intercept 只影响其下插件，不改父上下文。**intercept 表键按字面**（M5 回填，P19）：服务名不做归一，intercept 表以原样字符串作键。
 - **基线 / 里程碑**：— / M1
 
 #### K13 · Logger 服务与 exporter
@@ -230,6 +248,7 @@
 - **测试**：无直接 spec（缺口，见 §7）；间接：packages/boot/app-boot/tests/app-boot.spec.ts「stops collecting startup diagnostics after a successful boot」（断言释放后 exporters 数量减少）
 - **处置**：可改形态——tracing + 结构化 exporter trait；保留消息字段（sn/ts/name/type/level）与阈值优先级。
 - **边界**：exporter 注册即 effect；level 缺省 INFO；内置 buffer exporter 不进入 disposal 记录（只按 overflow 裁剪）。
+- **回填（M5，AC-05）**：级别数值顺序 **error → warn → info → debug**；默认阈值 `info` 下 error / warn / info 可见、debug 被吞（阈值优先级与用例见 §9 K13-B3）。
 - **基线 / 里程碑**：effect / M3（已落）
 
 #### K14 · 访问失败错误的堆栈裁剪（U3）
@@ -247,7 +266,7 @@
 - **来源**：`vendor/cordis/src/utils.ts#getTraceable`、`vendor/cordis/src/utils.ts#createTraceable`、`vendor/cordis/src/utils.ts#withProps`、`vendor/cordis/src/utils.ts#createShadow`、`vendor/cordis/src/utils.ts#createCallable`、`vendor/cordis/src/service.ts#Service[symbols.filter]`
 - **测试**：scripts/cordis-config-access.spec.ts「uses the canonical fiber through registry wrappers and retains raw input without updating」
 - **处置**：不要——Proxy / this 绑定不复刻（design 红线 5）；Rust 用显式 ctx 参数 + ServiceKey 表达同一语义。
-- **边界**：要保留的是「服务方法拿到哪个 ctx」，不是 Proxy 机制本身。
+- **边界**：要保留的是「服务方法拿到哪个 ctx」，不是 Proxy 机制本身。**Rust 没有 associate 机制**（M5 回填，U5）：冒号只是命名约定、内核不拆分不拼接，服务名是整串（上游 U5 的关联名父子解析在 Rust 无对应面）。
 - **基线 / 里程碑**：— / —
 
 #### K16 · 公开 API 文档与生成门禁（P3）
@@ -291,10 +310,10 @@
 #### L4 · entry 级 isolate / intercept 装载
 
 - **dsh 行为**：isolate 插件（loader 自带）监听 loader/entry-init，把 entry 的 isolate / intercept 表做成原型链；loader/patch-context 里生成新 isolate 表：options.isolate[name] === true 走 LocalRealm（suffix #id），字符串走 GlobalRealm（suffix @label，只在 create 时新建），再算 implementation diff（用 delimiter symbol 判断实现是否还在原作用域），swap() 写入 Context.isolate 与 Context.intercept（后者来自 options.intercept），await next() 之后才搬运 reflect.store 里的实现并 notify()，最后清掉不再需要的 delimiter；loader/partial-dispose 回收没有其他 entry 引用的 GlobalRealm。
-- **来源**：`vendor/loader/src/config/isolate.ts#isolate`、`vendor/loader/src/config/isolate.ts#Realm.access`、`vendor/loader/src/config/isolate.ts#LocalRealm`、`vendor/loader/src/config/isolate.ts#GlobalRealm`、`vendor/loader/src/config/isolate.ts#swap`、`vendor/README.md#P7`
+- **来源**：`vendor/loader/src/config/isolate.ts#isolate`、`vendor/loader/src/config/isolate.ts#Realm.access`、`vendor/loader/src/config/isolate.ts#LocalRealm`、`vendor/loader/src/config/isolate.ts#GlobalRealm`、`vendor/loader/src/config/isolate.ts#swap`、`vendor/README.md#P7`、`vendor/loader/src/config/isolate.ts#normalizeRecord`（M5 补：P19 在 loader 的归一入口）
 - **测试**：无直接 it（缺口）；间接：packages/boot/app-boot/tests/config-reload.spec.ts「lets a booted composition share one isolate realm across a group of rows」
 - **处置**：必须——profile 用 isolate / intercept 做 provider 与消费者的作用域绑定，属 M2 配置语义。
-- **边界**：找不到 provider 只 logger.warn(expected service ... to be implemented)；搬运实现要求 delimiter 一致，否则留在原位。
+- **边界**：找不到 provider 只 logger.warn(expected service ... to be implemented)；搬运实现要求 delimiter 一致，否则留在原位。**entry 的 isolate / intercept 表键是服务名原样字符串**（M5 回填，P19）：上游 `loader/src/config/isolate.ts` 的 `normalizeRecord` 把表键里的点号静默归一成冒号——本仓库不移植；`a.b` 的表项不影响 `a:b`（反向断言落用例 L4-B1，T2 落）。
 - **基线 / 里程碑**：配置热更新 / effect / M2
 
 #### L5 · group 嵌套与子树
@@ -503,9 +522,9 @@
 - 基线用例的**移植**清单（逐条 it 到 Rust 测试）在 `docs/test-baseline.md`；本页不重复用例正文，只给集合与来源。
 - 缺口（§7）里的三处没有可移植的 dsh 用例，要在基线测试里新写：Logger 服务（K13）、logger-console（O1）、entry 级 isolate / intercept（L4）。
 
-## 5. 本地修改日志（30 条）逐条处置
+## 5. 本地修改日志（33 条）逐条处置
 
-口径说明（重要）：issue #1 正文、[roadmap.md](roadmap.md) §2、[README.md](../README.md) 规划表、[technical-design.md](technical-design.md) §1/§3/§4.2/§8 都写「22 条本地补丁」，但上游 `vendor/README.md` 的 Local modifications 当前是 **30** 条：构建 B1–B8（8 条）、上游合入 U1–U4（4 条）、本地补丁 P1–P18（18 条）。“22”既不是 30 也不是 18，对不上当前上游任何一组；本页以 30 条为准。其中与七个包有关的是 B1–B8、U1–U4、P1–P13（25 条），P14–P18 属 `http/` 与 `fetch-file/`。
+口径说明（重要）：issue #1 正文、[roadmap.md](roadmap.md) §2、[README.md](../README.md) 规划表、[technical-design.md](technical-design.md) §1/§3/§4.2/§8 都写「22 条本地补丁」，但上游 `vendor/README.md` 的 Local modifications 当前是 **33** 条：构建 B1–B8（8 条）、上游合入 U1–U6（6 条）、本地补丁 P1–P19（19 条）。“22”既不是 33 也不是 19，对不上当前上游任何一组；本页以 33 条为准。其中与七个包有关的是 B1–B8、U1–U6、P1–P13、P19（**28** 条 = 8 + 6 + 13 + 1；P19 的改动落 cordis 五个源文件 + loader 的 `config/isolate.ts`，见 §5.1），P14–P18 共 5 条属 `http/` 与 `fetch-file/`（七个包之外，见 §5.1）。
 
 「22 条」不是凭空来的：同路径上一版账本（提交 b1876dc）记的基线是 cordis 4.0.0-rc.7 @ 56b3d4f、loader 1.0.0-rc.5，那一代 README 按 1–22 编号列补丁，wiki 页里的 #6 / #15 / #22 就是这套老编号，按内容能对上现在的 P2 / P7 / P8（#8 include 持久化、#11 patch 索引、#18 disabled 表达式、#20 fiber 身份、#21 logger 释放同理）。当前上游改了编号体系，引用时以 B / U / P 编号为准。
 
@@ -519,10 +538,12 @@
 | B6 | cordis/package.json 增发 src（exports 里有 ./src/*） | 不适用 | X3 |
 | B7 | @deepseek-ai rescope（manifest 名、内部依赖、模块 specifier；不动运行时标识） | 不适用 | X3 |
 | B8 | timer/locale/{en,zh}.json 显示元数据加 package 导出 | 可改形态 | X4 |
-| U1 | loader/src/config/tree.ts 跨树移动（cordis#271） | 必须 | L2 |
-| U2 | include/src/index.ts 未解析 alias 报 BAD_ALIAS 并带位置（cordis#354） | 必须 | L8 |
-| U3 | cordis/src/reflect.ts 延迟构造 access 错误堆栈（cordis#280） | 不适用 | K14 |
-| U4 | cordis/src/events.ts 派发快照跳过已移除监听加 emit 聚合错误（cordis#242 / #396） | 必须 | K8、K9 |
+| U1 | loader/src/config/tree.ts 跨树移动（cordiverse/cordis#271） | 必须 | L2 |
+| U2 | include/src/index.ts 未解析 alias 报 BAD_ALIAS 并带位置（cordiverse/cordis#354） | 必须 | L8 |
+| U3 | cordis/src/reflect.ts 延迟构造 access 错误堆栈（cordiverse/cordis#280） | 不适用 | K14 |
+| U4 | cordis/src/events.ts 派发快照跳过已移除监听加 emit 聚合错误（cordiverse/cordis#242 / cordiverse/cordis#396） | 必须 | K8、K9 |
+| U5 | cordis/src/utils.ts 的 createTraceable 把关联名组合键改成 associate 与属性名用冒号拼接再归一；Inject.resolve / ReflectService / Service / Context.isolate / intercept 按冒号解析关联名（cordiverse/cordis#383） | 不适用 | K2、K15 |
+| U6 | cordis/src/events.ts 的 on / once 只收 EventOptions，去掉 boolean 简写（cordiverse/cordis#460） | 不适用 | K8、K9 |
 | P1 | hmr 移除 locales YAML 导入与 Config.i18n（不 vendor unyaml） | 不适用 | X6 |
 | P2 | cordis/src/fiber.ts 生命周期加固（effect owner 先注册、UNLOADING 拒注册、子 fiber 注册与失败隔离） | 必须 | K5、K6 |
 | P3 | JSDoc enrichment（公开 API 注释 → 网站参考生成，缺注释 hard-fail） | 可改形态 | K16 |
@@ -541,8 +562,42 @@
 | P16 | http ws() 传 headers entry 对象而非外部 Headers 实例 | 不适用 | X5 |
 | P17 | http/ 源码 pin 到 rc.13 并保留旧 README | 不适用 | X5 |
 | P18 | fetch-file 在 init.signal 上 abort fileTypeFromStream 嗅探 | 不适用 | X5 |
+| P19 | cordis/src/utils.ts 新增 normalizeServiceName，Core 五处（registry / reflect / service / context / createTraceable）与 loader/src/config/isolate.ts 的 normalizeRecord 把服务名里的点号静默归一成冒号（不保留兼容层：本仓库不移植） | 不要 | K2、K1、K12、L4 |
 
-按处置分布：必须 10 · 可改形态 4 · 不适用 16 · 不要 0。
+按处置分布：必须 10 · 可改形态 4 · 不适用 18 · 不要 1（合计 33）。
+
+**三条新增的依据（M5，2026-12-25；d87fa15 → e018ed8 只新增这三条，里程碑都是「—」——不适用 / 不要，不进里程碑）**：
+
+- **U5「不适用」**：上游 cordiverse/cordis#383 把关联服务名的分隔符从 `.` 改成 `:`，但 Rust 没有 JS 的 `associate` / tracker 机制（「不要 Proxy / this」已在 K15 判），服务名是整串字符串、没有父子关联解析；冒号只作命名约定（M5 契约 §1 第 7 条，T2 落），内核不解析、不拼接、不继承关联名。落 K2、K15。
+- **U6「不适用」（形态本来就不同）**：Rust 的监听入口只有 `on` / `once` / `on_with`（`HookOptions`：`prepend` / `global`），从来没有 boolean 第三参；上游 U6 之后与 Rust 现状同形，行为由既有用例 `prepend_puts_a_hook_in_front_of_its_event`、`s_evt_04_once_runs_exactly_once` 覆盖。落 K8、K9。
+- **P19「不要」（有意不复刻）**：这是 JS 侧「点号 → 冒号」的静默归一兼容垫片；已定**不保留兼容层**——`a.b` 与 `a:b` 是两个服务，不归一、不校验、旧写法不会解析到只提供 `a:b` 的提供方（口径落 M5 契约 §1 第 7 条、反向断言落 K2-B1 / L4-B1、迁移落 M5 的迁移说明，均在 T2 落盘）。落 K2、K1、K12、L4。
+
+三条都不是从既有条目里拆出来的：§2 仍 41 条（不新开、不重开）。
+
+### 5.1 增量对账：d87fa15 → e018ed8，七个包 14 个文件（+82 / −50）
+
+复跑：`git diff --stat d87fa15 e018ed8 -- vendor/cordis vendor/loader vendor/include vendor/group vendor/timer vendor/hmr vendor/logger-console`。
+
+| 文件 | diff | 改了什么 | 归属 |
+| --- | --- | --- | --- |
+| `vendor/cordis/src/context.ts` | +3 / −1 | `Context.isolate` / `Context.intercept` 入口接 `normalizeServiceName` | P19 |
+| `vendor/cordis/src/events.ts` | +8 / −12 | `on` / `once` 只收 `EventOptions`，去掉 boolean 简写；`on` 默认空选项 | U6 |
+| `vendor/cordis/src/reflect.ts` | +20 / −12 | `ReflectService` 的 get / set / has / locate / `_getImpl` / provide / notify / accessor 入口归一服务名 | P19 |
+| `vendor/cordis/src/registry.ts` | +4 / −4 | `Inject.resolve` 归一服务名 | P19 |
+| `vendor/cordis/src/service.ts` | +2 / −1 | `Service` 构造归一服务名 | P19 |
+| `vendor/cordis/src/utils.ts` | +21 / −6 | `createTraceable` 的组合键改成 associate 与属性名用冒号拼接再归一（U5 + P19）；新增 `normalizeServiceName` | U5 + P19 |
+| `vendor/loader/src/config/isolate.ts` | +17 / −7 | 新增 `normalizeRecord`，entry 的 `isolate` / `intercept` 键归一（access / 表生成 / swap / partial-dispose 4 处，6 个调用点） | P19 |
+| `vendor/cordis/package.json` | 1 行 | 4.2.1 → 4.2.2-alpha.3 | 版本号 |
+| `vendor/loader/package.json` | 1 行 | 1.2.1 → 1.2.2-alpha.3 | 版本号 |
+| `vendor/include/package.json` | 1 行 | 1.2.1 → 1.2.2-alpha.3 | 版本号 |
+| `vendor/group/package.json` | 1 行 | 1.2.1 → 1.2.2-alpha.3 | 版本号 |
+| `vendor/timer/package.json` | 1 行 | 1.3.1 → 1.3.2-alpha.3 | 版本号 |
+| `vendor/hmr/package.json` | 1 行 | 1.2.1 → 1.2.2-alpha.3 | 版本号 |
+| `vendor/logger-console/package.json` | 1 行 | 1.2.1 → 1.2.2-alpha.3 | 版本号 |
+
+14 行 = 七个包的全部改动文件（6 个 cordis/src + 1 个 loader isolate + 7 个 package.json），逐条归属到 U5 / U6 / P19 / 版本号，**14 / 14**。
+
+**范围外（不进账本）**：本次全量 diff 5088 个文件里，`vendor/` 下共 26 个——上表 14 个之外另 12 个是 `vendor/README.md`（上游补丁日志正文，U5 / U6 / P19 的出处）与 11 个**七个包之外**的 `package.json`（schemastery / cosmokit / element / fetch-file / http 各 1 份 + `im/` 的 6 份子包），只改 dsh fork 版本号；`vendor/` 以外还有 **5062** 个文件属 dsh 产品层——**产品层，不进范围**（[roadmap.md](roadmap.md) §8），不进账本，也不新开条目。
 
 ## 6. 开放问题（定不了的，写清缺什么）
 
@@ -573,25 +628,25 @@ wiki/decisions.md 的 D9–D13 已全部由人签认（2026-12-17）：D9 不做
 上游源码怎么拿：
 
 ```bash
-git clone --depth 1 https://github.com/deepseek-ai/deepseek-harness /tmp/dsh   # HEAD = d87fa15ef2c744cab21b4684eb7bd3d882c36a39
+git clone --depth 1 https://github.com/deepseek-ai/deepseek-harness /tmp/dsh   # HEAD = e018ed8（= 本页头部的基线 pin）
 git -C /tmp/dsh rev-parse HEAD
 ```
 
-读到的源码规模（`vendor/<包>/src/**/*.ts` 行数）：
+读到的源码规模（`vendor/<包>/src/**/*.ts` 行数，e018ed8 快照实测；与 d87fa15 相比 cordis +22 / loader +10 行，改动见 §5.1）：
 
 | 包 | 源码行数 | 说明 |
 | --- | --- | --- |
-| cordis | 2929 | context / events / fiber / logger / reflect / registry / service / utils |
-| loader | 1564 | index / internal / resolve / config 下 entry、group、isolate、tree、utils、diff |
+| cordis | 2951 | context / events / fiber / logger / reflect / registry / service / utils |
+| loader | 1574 | index / internal / resolve / config 下 entry、group、isolate、tree、utils、diff |
 | include | 1199 | index / journal / patch |
 | group | 3 | 只是 re-export loader 的 Group |
 | timer | 153 | TimerService |
 | hmr | 464 | index / error |
 | logger-console | 145 | shared / index / browser |
 
-本地修改日志计数（在 vendor/ 下按 B、U、P 三种条目前缀各数一次）：B 8、U 4、P 18，合计 30。
+本地修改日志计数（在 vendor/ 下按 B、U、P 三种条目前缀各数一次）：B 8、U 6、P 19，合计 33。
 
-测试来源（dsh 仓库的框架 spec，共 18 个文件、118 个 it）：
+测试来源（dsh 仓库的框架 spec，共 20 个文件、126 个 it；M5 新增 2 个 spec / 8 条，见下表最后两行）：
 
 | spec | 用例数 | 覆盖 |
 | --- | --- | --- |
@@ -613,6 +668,8 @@ git -C /tmp/dsh rev-parse HEAD
 | `scripts/loader-volatile-update.spec.ts` | 23 | 引用整体提交、非法候选保留、混更重挂、YAML 实文件回写、Group/Include 子项、通知隔离 |
 | `scripts/volatile-config.spec.ts` | 10 | volatile schema 解析、快照冻结、重复包装拒绝、比较语义、非法值报路径 |
 | `scripts/cordis-config-files.spec.ts` | 1 | 找 Loader YAML 时不把翻译记录当配置 |
+| `scripts/cordis-associate.spec.ts` | 6 | 冒号关联服务（get / set / 定义点）、mixin 目标、P19 点号静默归一的三个面（U5 / P19，M5 新增；Rust 侧按不适用 / 反向断言 K2-B1 / L4-B1 处置（用例 T2 落），见 §5） |
+| `scripts/cordis-core-event-options.spec.ts` | 2 | prepend 只走 EventOptions、once 的 boolean 第三参（U6，M5 新增；Rust 侧不适用，行为由既有用例覆盖，见 K8 边界） |
 
 配置表达式的规模（D9 的事实依据：按这一版口径要重写多少行配置）：
 
@@ -624,9 +681,9 @@ git -C /tmp/dsh rev-parse HEAD
 
 未执行：没有跑 vitest 或任何 dsh 测试；node_modules 里不找源码（已按上面的方式复核过一台机器）。
 
-## 9. M3 行为项（编号用例）
+## 9. 行为项（编号用例）
 
-> **状态（2026-12-21，T8 收尾）**：M3 的 40 条行为项**已落**（本节各表即逐条落点；§2 索引表与 §3 的里程碑列已标 `M3（已落）`）。缺项判定由 `scripts/check-parity-items.sh` 做：从本节各组的 `<组>-B<n>` 行抽出全部编号，与 `crates/` 里的 `#[test]` 用例名做差集（映射「组小写 + `_b<n>_` 前缀」），差集非空即红；**豁免规则**：处置「不适用」且用例列为 `—` 的行（本节的 O1-B5 / O1-B6）没有用例，不算缺项。脚本已接进 CI 的 `lint` job；本期结果：40 条编号 / 38 条有具名用例 / 2 条豁免 / 缺项 0。库内 smoke（AC-01 / AC-14 / AC-15）在 `crates/cordis-runtime/tests/m3_smoke.rs`。
+> **状态（2026-12-21，T8 收尾；2026-12-25 M5 / T2 追加「M5 · 服务名口径」两行）**：M3 的 40 条与 M5 的 2 条（K2-B1 / L4-B1）行为项**已落**（本节各表即逐条落点；§2 索引表与 §3 的里程碑列已标 `M3（已落）`）。缺项判定由 `scripts/check-parity-items.sh` 做：从本节各组的 `<组>-B<n>` 行抽出全部编号，与 `crates/` 里的 `#[test]` 用例名做差集（映射「组小写 + `_b<n>_` 前缀」），差集非空即红；**豁免规则**：处置「不适用」且用例列为 `—` 的行（本节的 O1-B5 / O1-B6）没有用例，不算缺项。脚本已接进 CI 的 `lint` job；本期结果：42 条编号 / 40 条有具名用例 / 2 条豁免 / 缺项 0（M3 的 40 / 38 / 2 + M5 的 2 / 2 / 0）。库内 smoke（AC-01 / AC-14 / AC-15）在 `crates/cordis-runtime/tests/m3_smoke.rs`。
 >
 > 口径（方案 §1.3.1 的 U1 判法）：把账本条目的「dsh 行为」拆成**行为项**，每条一行、每行一个处置、至少一条具名用例；用例名带编号（`k13_b3_...`），编号对不上即判缺项。处置三类：**落地** = Rust 侧给出同语义的可观察结果；**形态替换** = 语义保留、机制不同（行里写清替换成什么）；**不适用** = JS / Node / 构建期细节（行里写清原因，不静默丢弃）。本节的各小节按条目组分开维护：K13 / O1 归 T1，T1 / T2 归 T2，L13 归 T3，H1–H3 归 T6，L5 / L6 归 T4。
 
@@ -764,6 +821,15 @@ git -C /tmp/dsh rev-parse HEAD
 | L13-B3 | dsh 的 dump 原样输出 `!!js` 节点并附 `# == 来源注释` | 落地（D9） | 不做表达式：遇 `!!js` **返回 `Err`**（`ComposeError { code: config.expression_unsupported, path, location, issues }`，`location` 是 1 基行列），**不返回 `Composition`**；来源标注用 `ComposedEntry.origin`（`EntryOrigin::{File, Patch{index}, Embedded{index, key}}`），不进输出文本 | `l13_b3_expression_is_rejected_with_a_location` | AC-13：码 + `path` + `location` 行列 + 「没有产出结果」（走 `Result` 的 `Err` 支） |
 
 > 已知边界（D-M3-13）：**匿名行的 id 由导出期分配**（`ensure_ids`），与挂载期的 `AnonymousIds` 复用表不保证相同 —— 这类行进 `Composition.warnings`（`assigned at export time`），AC-12 的 fixture 只用显式 id。递归只认 `cordis:include` 这一个名字（D-M3-12：导出不调 `PluginResolver`）；include 递归成环 → `loader.compose_cycle`（M3 的加性错误码）。树侧的「一行的局部 id 撞上自己的祖先 group 行」这条拒绝条件也复刻了（`is_own_ancestor` → 挂载报 `TreeError::AlreadyExists`、导出报 `loader.entry_invalid`）；`ComposeError` 不另开 `stage` 字段，机读的 `stage` 写在 `issues` 每条前面的 `stage=read:` / `stage=parse:` / `stage=validate:`。**生效 disabled 的 `cordis:include` 行不递归**（挂载侧那条 entry 的载体插件不被装配 —— `Entry::init` 先看 `disabled()` —— 所以它不读文件、不建子树）：导出照样不读、不展开，那一行自己仍在表里且 `disabled = true`，它文件里的行一行都不在 `entries` 里、那个文件也不进 `files`、它的 `patches` 不跑（没有未命中告警）；「沿父链 disabled」（include 行挂在一个被 disable 的 group 下面）同样算。对拍的 fixture 含这一条形状（`loader:offinc`）。
+
+### M5 · 服务名口径（2 条）
+
+> 落点与判据：契约 §1 第 7 条（服务键按字面比较、不做归一、不保留兼容层，`docs/embedding-contract.md`）与迁移说明 `docs/migration.md`；上游 U5 / P19 / U6 的处置见 §5，上游 2 个 spec / 8 条用例的逐条映射见 `docs/test-baseline.md` §4.22。两行**都是「落地」**，各有一条具名用例，不进豁免。
+
+| 编号 | 账本里的 dsh 行为 | 处置 | Rust 侧的可观察结果 | 用例 | 判法 |
+| --- | --- | --- | --- | --- | --- |
+| K2-B1 | 服务名按字面比较、不归一：a.b 与 a:b 是两个服务，旧写法不解析到新名（P19 的反向） | 落地 | 注册 / 查询 / 依赖解析 / isolate / intercept 都用原样字符串作键；a.b 与 a:b 可并存；没有归一入口 | `k2_b1_service_names_are_compared_literally` | 断言并存互不解析、依赖按字面、作用域表按字面 |
+| L4-B1 | entry 的 isolate / intercept 键按字面（上游 P19 在 loader isolate 里归一） | 落地 | entry 的 isolate / intercept 表键是服务名原样字符串，a.b 的表项不影响 a:b | `l4_b1_entry_scope_keys_are_compared_literally` | 两条 entry 各提供 a.b / a:b，只 scope 自己那一份 |
 
 ## 10. Tier 2（Wasm）语义对拍
 
