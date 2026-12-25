@@ -511,6 +511,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "dsh-core"
+version = "0.1.0"
+dependencies = [
+ "cordis-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "either"
 version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
