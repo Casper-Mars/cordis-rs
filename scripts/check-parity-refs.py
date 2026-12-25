@@ -11,10 +11,10 @@
      vendor/README.md 的本地修改日志里有对应条目。
   3. **补丁 ID 双向对齐**：docs/parity.md §5 的表格首列 ID（B / U / P）与上游 vendor/README.md 的
      「**<ID> ·」条目做**双向**差集：上游有而账本 §5 没有、账本 §5 有而上游没有，两个方向都报。
-  4. **期望条数硬断言**：四个集合的条数必须等于脚本顶部常数 EXPECTED_SRC_REFS（来源引用，当前 170）/
-     EXPECTED_README_REFS（账本里的 vendor/README.md#<补丁 ID> 引用，当前 29）/
-     EXPECTED_PARITY_PATCH_IDS（账本 §5 补丁 ID，当前 30）/ EXPECTED_UPSTREAM_PATCH_IDS（上游补丁 ID，
-     当前 30）—— 集合为空或条数偏离都判红（「FAIL 期望条数不符：…」，exit 1），不许 PASS。这四个常数是
+  4. **期望条数硬断言**：四个集合的条数必须等于脚本顶部常数 EXPECTED_SRC_REFS（来源引用，当前 172）/
+     EXPECTED_README_REFS（账本里的 vendor/README.md#<补丁 ID> 引用，当前 32）/
+     EXPECTED_PARITY_PATCH_IDS（账本 §5 补丁 ID，当前 33）/ EXPECTED_UPSTREAM_PATCH_IDS（上游补丁 ID，
+     当前 33）—— 集合为空或条数偏离都判红（「FAIL 期望条数不符：…」，exit 1），不许 PASS。这四个常数是
      这组数字在仓内的**唯一判据**：本 docstring / AGENTS.md / Makefile 注释里的数字以常数为准；账本增删
      引用或加减补丁时要同步改常数（与 scripts/check-wasm-parity-items.sh 的 17 行硬断言同口径）。
 
@@ -22,15 +22,15 @@
   - 符号按 `.` 切段（Context.extend → Context / extend），**段级词法匹配**：每一段都要在**剥掉
     // 行注释与 /* */ 块注释之后**的 TS 源码里以单词边界出现 —— 注释里提到的词不算命中。
   - **不**要求带点引用的第 2 段起是 .member 形态：TS 类里成员多是 waterfall( 这种不带点的定义，
-    硬要求 .member 会把合法引用误红（当前 170 条里有一批就是这样，如 EventsService.waterfall /
+    硬要求 .member 会把合法引用误红（当前 172 条里有一批就是这样，如 EventsService.waterfall /
     Fiber.update / Loader.locate）。
   - **局限**：成员改名后旧词若仍在同一文件别处（别的类 / 字符串 / 导出名）出现，会漏报；只验每个段
     在文件里出现，不验 b 真挂在 a 上（a.b 不做成员关系解析）。更严的判定（AST / 类型信息）不在本门里做。
   - 剥注释是**简化的 TS 词法**：字符串（' " 反引号）与 // /* */ 按文本识别，**不识别正则字面量**——
     正则里的 /* 仍可能被当成块注释开头（例如 /[/*]/ 这种写法），把后面一段源码吞掉。单引号 / 双引号
     的开引号收紧为「同一行内能找到未转义的闭合引号」才算字符串（模板反引号允许跨行），这样正则里一个
-    游离引号（如 /'/）不会把后面的代码全吞成字符串、让注释剥离失效。当前快照（pin d87fa15）的 26 个
-    被引用文件实测不受影响（170 条引用剥注释后仍 0 未解析）。
+    游离引号（如 /'/）不会把后面的代码全吞成字符串、让注释剥离失效。当前快照（pin e018ed8）的 26 个
+    被引用文件实测不受影响（172 条引用剥注释后仍 0 未解析）。
 
 上游 pin 的**唯一来源**是 docs/parity.md 头部的「上游基线：deepseek-harness <40 位 commit>」（commit 用
 反引号包住）—— 脚本不硬编码第二份 commit，也**不读** .github/dsh-upstream-state.json（每日巡检会把那份
@@ -79,10 +79,10 @@ PARITY = os.path.join(ROOT, "docs", "parity.md")
 # 期望条数硬断言：这组数字在仓内的唯一判据（本 docstring / AGENTS.md / Makefile 注释都以这里为准）。
 # 账本增删引用、加减补丁时必须同步改这三项（与 scripts/check-wasm-parity-items.sh 的 17 行硬断言同口径）：
 # 条数不符 / 集合为空 → 「FAIL 期望条数不符：…」并 exit 1，不许 PASS。
-EXPECTED_SRC_REFS = 170  # docs/parity.md 的 vendor/<路径>.ts#<符号> 引用（去重）
-EXPECTED_README_REFS = 29  # docs/parity.md 的 vendor/README.md#<补丁 ID> 引用（去重）
-EXPECTED_PARITY_PATCH_IDS = 30  # docs/parity.md §5 表格首列的补丁 ID（B / U / P）
-EXPECTED_UPSTREAM_PATCH_IDS = 30  # 上游 vendor/README.md 本地修改日志的补丁 ID
+EXPECTED_SRC_REFS = 172  # docs/parity.md 的 vendor/<路径>.ts#<符号> 引用（去重）
+EXPECTED_README_REFS = 32  # docs/parity.md 的 vendor/README.md#<补丁 ID> 引用（去重）
+EXPECTED_PARITY_PATCH_IDS = 33  # docs/parity.md §5 表格首列的补丁 ID（B / U / P）
+EXPECTED_UPSTREAM_PATCH_IDS = 33  # 上游 vendor/README.md 本地修改日志的补丁 ID
 
 BT = chr(96)  # 反引号
 BACKSLASH = chr(92)

@@ -13,7 +13,7 @@ Context 树（isolate / intercept）· 依赖注入与收敛 · Fiber 生命周�
 - **#22 volatile 配置**：只变 volatile 字段不 remount，发 `loader/volatile-update`。
 - **#11 patch 索引**：`applyEntryPatches` 边插边索引。
 - 其余（#8 include 容错/持久化、#18 disabled 表达式、#20 fiber 身份、#21 logger 释放）按 M0 账本逐条归类；Node 专属补丁换形态或不适用。
-- 编号口径：当前上游改按 B（构建）/ U（上游合入）/ P（本地补丁）三类编号，共 30 条（B1–B8、U1–U4、P1–P18）；本页的 #6/#15/#22 是老编号，按内容对应 P2/P7/P8（`docs/parity.md#本地修改日志`）。
+- 编号口径：当前上游改按 B（构建）/ U（上游合入）/ P（本地补丁）三类编号，共 33 条（B1–B8、U1–U6、P1–P19；基线 dsh e018ed8）；本页的 #6/#15/#22 是老编号，按内容对应 P2/P7/P8（`docs/parity.md#本地修改日志`）。
 
 ## M0 的产出（issue #1）
 
