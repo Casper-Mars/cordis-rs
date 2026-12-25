@@ -238,8 +238,6 @@ jobs:
   test-fresh:
     name: build + test fresh fixture（${{ matrix.label }}）
     runs-on: ubuntu-latest
-    env:
-      CORDIS_WASM_FIXTURE_DIR: ${{ runner.temp }}/wasm-fixtures
     strategy:
       fail-fast: false
       matrix:
@@ -283,4 +281,6 @@ jobs:
           key: cargo-registry-${{ hashFiles('Cargo.lock') }}-v1
 
       - name: cargo test（${{ matrix.name }}）
+        env:
+          CORDIS_WASM_FIXTURE_DIR: ${{ runner.temp }}/wasm-fixtures
         run: ${{ matrix.cmd }}

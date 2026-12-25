@@ -530,7 +530,7 @@ cmd_check() {
     if [ -z "$jb" ]; then ng "ci.yml 里没有 job 块 $jname"; continue; fi
     case "$jname" in
       test) local want_jk="name runs-on steps strategy " ;;
-      test-fresh) local want_jk="env name runs-on steps strategy " ;;
+      test-fresh) local want_jk="name runs-on steps strategy " ;;
       *) local want_jk="name runs-on steps " ;;
     esac
     [ "$(job_keys "$jb")" = "$want_jk" ] || jk_bad="$jk_bad $jname={$(job_keys "$jb")}"
@@ -593,7 +593,7 @@ cmd_check() {
     ng "test job 结构不达标：$f1"
   fi
   f1=""
-  [ "$(count_line "$tf" '      CORDIS_WASM_FIXTURE_DIR: ${{ runner.temp }}/wasm-fixtures')" -eq 1 ] || f1="$f1 test-fresh 的 job 级 env 不是整行 CORDIS_WASM_FIXTURE_DIR: runner.temp/wasm-fixtures;"
+  [ "$(count_line "$tf" '          CORDIS_WASM_FIXTURE_DIR: ${{ runner.temp }}/wasm-fixtures')" -eq 1 ] || f1="$f1 test-fresh 的矩阵 test 步 env 不是整行 CORDIS_WASM_FIXTURE_DIR: runner.temp/wasm-fixtures;"
   [ "$(job_step_count "$tf")" -eq 7 ] || f1="$f1 test-fresh 步数不是 7（实际 $(job_step_count "$tf")）;"
   [ "$(count_line "$tf" '        run: ${{ matrix.cmd }}')" -eq 1 ] || f1="$f1 test-fresh 的 run 行不是整行 run: matrix.cmd;"
   [ "$(count_line "$tf" '      - name: cargo test（${{ matrix.name }}）')" -eq 1 ] || f1="$f1 test-fresh 的 cargo test 步 name 不是整行;"
@@ -601,7 +601,7 @@ cmd_check() {
   [ "$(count_line "$tf" '      fail-fast: false')" -eq 1 ] || f1="$f1 test-fresh 缺整行 fail-fast: false;"
   [ "$(count_line "$tf" '      - name: rustup target add wasm32-wasip2')" -eq 1 ] || f1="$f1 test-fresh 缺整行 target add 步;"
   if [ -z "$f1" ]; then
-    ok "test-fresh job：job 级 env 带 CORDIS_WASM_FIXTURE_DIR、7 步（checkout / toolchain / target add / guest cache / guest 构建分支 / registry cache / run matrix.cmd）"
+    ok "test-fresh job：7 步（checkout / toolchain / target add / guest cache / guest 构建分支 / registry cache / 带 env CORDIS_WASM_FIXTURE_DIR 的 run matrix.cmd）"
   else
     ng "test-fresh job 结构不达标：$f1"
   fi
