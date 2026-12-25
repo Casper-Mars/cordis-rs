@@ -1,0 +1,17 @@
+[package]
+name = "dsh-core"
+description = "dsh 产品层（P1，D21）的会话定义层：session v4 的 66 词表 / 事件信封 / 校验器 / 表面折叠与单事件派生纯函数，外加 values 与 scope 的定义"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+# 不进任何发布产物（D21：产品层单 crate，先不拆包面）。
+publish = false
+
+[dependencies]
+# 依赖面按 P1-01 方案 §9.2：只到 cordis-core + serde / serde_json（+ 传递的 proc-macro / futures-util）；
+# 不含 loader / runtime / wasm / tokio / wasmtime / notify（scripts/check-deps.sh 断言）。
+cordis-core = { path = "../cordis-core" }
+# serde derive：核心载荷与值类型的 JSON 形状（session v4 的 camelCase 键）。
+serde = { version = "1", features = ["derive"] }
+# 事件载荷 / 信封的 JSON 载体（未知字段原样保留）。
+serde_json = "1"
