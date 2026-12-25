@@ -3,6 +3,8 @@
 
 #![allow(dead_code)]
 
+pub mod runtime;
+
 use std::rc::Rc;
 
 use dsh_core::error::{DshError, ErrorCode};

@@ -32,9 +32,9 @@ pub use surface::{
 };
 pub use types::{
     build_session_header, is_inherited_seed_marker, snapshot_session_header,
-    validate_inherited_cut, validate_session_header, MessageId, SessionHeader, SessionHeaderMeta,
-    SessionId, SessionLogOffset, SessionOrigin, SessionSeq, ToolCallId, UnixMillis,
-    MAX_SAFE_INTEGER, SESSION_FORMAT_VERSION,
+    validate_inherited_cut, validate_inherited_cut_for_mode, validate_session_header,
+    ConstructionMode, MessageId, SessionHeader, SessionHeaderMeta, SessionId, SessionLogOffset,
+    SessionOrigin, SessionSeq, ToolCallId, UnixMillis, MAX_SAFE_INTEGER, SESSION_FORMAT_VERSION,
 };
 pub use validation::{
     assert_developer_header, assert_message_event_shape, assert_source_event_references,

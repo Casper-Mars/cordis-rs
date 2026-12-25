@@ -511,13 +511,39 @@ pub fn is_inherited_seed_marker(event: &SessionEvent) -> bool {
     }
 }
 
+/// 构造模式（D-P1-01-16）：`Create`（新建，含分叉的快照种子）走严格的继承切点条；
+/// `Restore`（adopted 事件）跳过「切点必须等于日志末位或切点处有标记」这一条，其余三条仍校验。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ConstructionMode {
+    /// 新建（含分叉的快照种子）：继承切点必须等于日志末位、或切点处就是带标记的 `session/end-seed`。
+    Create,
+    /// 恢复（adopted 事件）：跳过「切点等于日志末位或有标记」这一条，其余三条仍校验。
+    Restore,
+}
+
 /// 校验继承切点（§6.7 `session.inherited_cut`）：`isSeeded` 与切点一致、切点不超界、标记是最后一个；
 /// 消息里带两个数字（切点与日志长度）。
+///
+/// 等价于 [`validate_inherited_cut_for_mode`] 的 `Create` 口径（T1 已定形的签名与行为不变）。
 pub fn validate_inherited_cut(
     header: &SessionHeader,
     has_seed: bool,
     supplied: Option<SessionLogOffset>,
     log: &[SessionEvent],
+) -> Result<SessionLogOffset, DshError> {
+    validate_inherited_cut_for_mode(header, has_seed, supplied, log, ConstructionMode::Create)
+}
+
+/// 按构造模式校验继承切点（D-P1-01-16，T2 的加性口径函数）：
+/// `Create` 走严格条（与 [`validate_inherited_cut`] 逐字一致）；`Restore` 跳过「切点必须等于日志末位
+/// 或切点处有标记」这一条，其余三条仍校验。消息里带两个数字（切点与日志长度）。
+pub fn validate_inherited_cut_for_mode(
+    header: &SessionHeader,
+    has_seed: bool,
+    supplied: Option<SessionLogOffset>,
+    log: &[SessionEvent],
+    mode: ConstructionMode,
 ) -> Result<SessionLogOffset, DshError> {
     let log_len = log.len();
     let described_cut = supplied.map_or_else(|| "none".to_string(), |cut| cut.get().to_string());
@@ -549,7 +575,11 @@ pub fn validate_inherited_cut(
         )));
     }
     let marked_seed = log.get(cut_index).is_some_and(is_inherited_seed_marker);
-    if header.is_seeded && cut_index != log_len && !marked_seed {
+    if matches!(mode, ConstructionMode::Create)
+        && header.is_seeded
+        && cut_index != log_len
+        && !marked_seed
+    {
         return Err(inherited_cut_error(format!(
             "seeded session constructor seed must equal its inherited prefix or mark its inherited cut ({context})"
         )));
