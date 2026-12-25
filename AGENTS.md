@@ -10,7 +10,7 @@
 
 - 不是逐行翻译 JS Cordis，不兼容现有 JS 插件。
 - 单线程逻辑内核（tokio current_thread + LocalSet）+ 两级插件模型（Tier 1 原生 Rust / Tier 2 可选 Wasm Component）。
-- 交付形态是一个可嵌入的 Rust 内核库；**不含** dsh 产品层（agent / session / preset / Host Ports / 引擎协议 facade / 外壳）——那些不在本项目范围（见 `docs/roadmap.md` §8）。
+- 交付形态是一个可嵌入的 Rust 内核库；**内核不含** dsh 产品层概念。dsh 产品层第一批（批次 1：单会话竖切）已于 2026-12-25 立项为 **P1**（D21，见 `docs/roadmap.md` §0 / §1；需求文档 `docs/tech/p1-single-session-requirements-v1.2.md`，14 个需求单元 issue #88–#101，总览 #86），落**单 crate 多模块 `dsh-core`**，建在 M1–M5 之上、**不改内核既有 API**；P1 之外的 dsh 产品层仍不在范围（见 `docs/roadmap.md` §8）。
 - 动态插件运行时 = **里程碑 M4**（2026-12-22 由「可选扩展 A」升为目标，D18；依赖 M3，M3 已完成）—— **M4 已完成（2026-12-23）**：**K-2 首轮复核已签（2026-12-23）：可接受（未触发）**；实现与三条退出条件已具备（2026-12-23，T10 收尾；T12 补齐 `max_instances` 上限判定与 `auto_tick` ticker 线程）：`crates/cordis-wasm` + `guest/` 独立 workspace + 17 行 W 账本缺项 0 + AC-09 零特化判据；T11 资源实测与 K-2 复核材料已交并已签（`docs/tech/m4-resource-measurement.md` §7，2026-12-23）—— 见 `docs/roadmap.md` §6 / §11 与 `wiki/modules/wasm.md`）；**插件分发与市场链路 = 里程碑 M5**（2026-12-23 升为目标，D19；CLI = `rscordis`，落本仓库；**进行中（未完成）**：已合入 `feature/cordis-rs-4` 的卡 = T1 数据层 / T2 命令面与 `wkg` 适配器 / T3 宿主接线 / T4 本地生命周期 / T5 升级回滚 / T7 registry 来源 / T8 索引与检索 / T10 发布侧（`pack` / `publish` + 真实 GHCR 端到端），**未合入** = T6 `doctor`、T9 vendored 来源——见 `docs/roadmap.md` §7）。
 
 ## 2. 目录结构
@@ -27,6 +27,7 @@
 | `docs/parity-schema.md` | schema 语义对照账本（M2，v0.2）：S1–S34 的 dsh 行为 → Rust 落法；施工时就地加行 |
 | `docs/tech/m2-config-loader-design-v1.0.md` | M2 技术方案 v1.0：配置系统（schema / 两段式 / volatile）+ `cordis-loader`（§1.3 两处 CTO 约定、§6.1 schema、§7.1 契约面、附录 A 账本 / B 文档同步） |
 | `docs/tech/m5-plugin-distribution-requirements-v1.6.md` | M5 需求文档 v1.6：范围、场景、18 条验收（本期 17 条，验收 5 挂起）、指标与依赖 |
+| `docs/tech/p1-single-session-requirements-v1.2.md` | P1（dsh 产品层·批次 1 单会话竖切）需求文档 v1.2：§6 14 个需求单元（一单元一 issue #88–#101）、§5.4 `sdk-minimal` 39 行覆盖对照、§7 整体验收 AC-P1-01…08、§11 已拍板 |
 | `docs/tech/m5-plugin-distribution-design-v1.2.md` | M5 技术方案 v1.2：插件分发与市场链路（`rscordis` 宿主 home / 包格式与载荷摘要 / 命令面与退出码 / 探针 / 索引 / 离线；验收本期 17 条） |
 | `wiki/` | 知识层：改哪儿 / 别碰哪儿 / 为什么。入口 `wiki/index.md`；锚点 `路径#符号`，`make lint-wiki` 校验 |
 | `scripts/lint-wiki.sh` | wiki 自检脚本 |

@@ -127,6 +127,15 @@
 - **验证方式**：`cargo test --workspace`（两条用例绿）、`cargo test --workspace -- --list | grep -E 'k2_b1_|l4_b1_'`（列得出两条）、`bash scripts/check-parity-items.sh`（42 条编号 / 40 条有具名用例 / 2 条豁免 / 缺项 0）。
 - **影响落点**：`docs/embedding-contract.md`（§1 第 7 条 + API-2 一句 + 变更记录 v1.23）、`docs/migration.md`（新建）、`docs/parity.md` §9（标题与 M5 两行 + 计数）、`docs/test-baseline.md`（§4.22 + §4.10 计数）、`docs/roadmap.md`（两处计数）、`AGENTS.md`（编号门计数 + docs 表）、`crates/cordis-core/tests/service_names.rs`、`crates/cordis-loader/tests/scope_keys.rs`。
 - **来源**：issue #80（M5 基线同步升级）；M5 技术方案 v1.0 §7.1 / §7.2 / §7.4；需求方 2026-12-24 答复。
+## D21 dsh 产品层落入本仓库：批次 1「单会话竖切」立项为 P1（2026-12-25）
+
+- **结论**：负责人 2026-12-25 拍板（原话「1、落在cordis-rs仓库，修改roadmap。2、接受拆法。3、单crate多模块」）—— ① dsh 产品层·批次 1（单会话竖切）**落 cordis-rs 仓库**，编号 **P1**（P 系列与 M 系列分开，避免与已关闭的 M6 撞号）；`docs/roadmap.md` 升 **v0.15**，新增 P1 里程碑并改写 §8 边界；② 接受需求文档 §5.4 的**验收拆法**：`sdk-minimal` 39 行本期覆盖 21 行 + framework 已有 `timer` 1 行 = 22 行最小 profile，其余 9 行属批次 2、8 行属批次 3（完整 39 行留批次 3 回归，AC-P1-08 skip 用例）；③ 产品层为**单 crate 多模块**，名 `dsh-core`（不按 T0 12 个包拆 crate，契约稳定后再评估）。
+- **边界**：dsh 名词只允许出现在产品层 crate（`dsh-core` 起）；`cordis-core` / `cordis-loader` / `cordis-runtime` 既有 API 不得因产品层需求而改（不变式 4 / AC-P1-07）；D14 的「不是目标」收窄为「P1 之外的部分」；D1 / D2 / D9 / D19 不动。
+- **粒度**：批次 1 切 14 个独立需求单元，**一单元一 issue**（#88–#101，总览 #86）；单元可单独结单，依赖是 DAG（无依赖层：P1-01 / P1-03 / P1-07；关键路径 P1-01→P1-05→P1-06→P1-14）。时间盒 2 周，Kill criteria 见需求文档 §10。
+- **代价**：① 仓库范围从「只做 cordis-v4」扩到「cordis-v4 + 产品层第一批」，§8 边界表要维护两套归属；② 产品层与内核同仓，需靠门禁（AC-P1-07 / 零特化脚本）守住内核不被 dsh 名词污染；③ 新增对 dsh 行为（TS 源码 / session v4 样本）的依赖。
+- **可逆度**：高 —— 产品层在独立 crate、不改内核；停做只删 `dsh-core` 与 P1 相关文档，M0–M5 不受影响。
+- **影响落点**：`docs/roadmap.md` v0.15（§0 / §1 / §8 / §9 / §11 / §12 第 31–35 条）、`docs/tech/p1-single-session-requirements-v1.2.md` §11、`wiki/ops/roadmap.md`、`AGENTS.md` §1 / §2、`README.md`、issue #86 / #88–#101、PR #87。
+- **来源**：issue #86（https://github.com/Casper-Mars/cordis-rs/issues/86）；需求文档 v1.2；《deepseek-harness 插件全景与 Rust 重写优先级》§14 批次 1。
 
 ## 未决问题（Open）
 
@@ -134,8 +143,8 @@
 
 1. **上游基线跟不跟、多久跟一次**：parity 与行为基线锁在 dsh `d87fa15`（**2026-12-25 已按 issue #80 对齐到 e018ed8；跟随节奏仍未定**）；上游还在修 bug（rc.12 / rc.9 之后仍有改动）。缺：跟随策略（跟 / 不跟 / 多久跟一次、跟的时候是照抄行为还是按处置重新判）。默认：基线不动，升级时重跑差异。谁定：项目负责人。
 2. **Schemastery / cosmokit 的 schema 语义没有对照**（parity §6 的 O5）：默认值、惰性、union、transform、volatile 的语义只有 P8 的摘要，没有逐符号账本。这是 M2 配置的地基。**2026-12-18：负责人定为「起头 + 边做边补」，账本已入库（`docs/parity-schema.md` v0.2：12 条已确认 + Rust 落法列；7 条待补里 S14 / S15 / S16 / S19 已定，S13 / S17 / S18 随实现同批补齐）。** 缺：剩余 7 条的实证（错误文案、内建类型取舍、元数据去留、开关交互矩阵等）。默认：M2 施工时就地补行。谁定：负责人。
-3. **撤出项的去向**：Host Ports / 协议 facade / session / preset / dsh 集成现为「不在本项目目标」（D14），但将来接不接、在哪个仓库接，没有结论。默认：不进任何里程碑，另立项目时再谈。谁定：项目负责人。
-4. **这个内核交付给谁、怎么跑**：M3 之后只有库；CLI 与外壳都按「dsh 产品层」删了，装配与热重读的验收只能靠库内测试。缺：要不要一个最小可执行入口（那不是 cordis-v4 的东西，算新需求）。默认：不做 CLI，M3 用库内 smoke 验收。谁定：项目负责人。
+3. **撤出项的去向**：Host Ports / 协议 facade / session / preset / dsh 集成现为「不在本项目目标」（D14）；**2026-12-25（D21）：dsh 产品层第一批（批次 1 单会话竖切）已落本仓库为 P1**（`dsh-core`），其余（T3–T6、preset/profile、协议 facade）仍未定。谁定：项目负责人。
+4. **这个内核交付给谁、怎么跑**：M3 之后只有库；CLI 与外壳都按「dsh 产品层」删了，装配与热重读的验收只能靠库内测试。缺：要不要一个最小可执行入口（那不是 cordis-v4 的东西，算新需求）。默认：不做 CLI，M3 用库内 smoke 验收。**2026-12-25（D21）：P1-14 会给一个最小 headless driver（产品层，`dsh-core` 侧）；内核本身仍不做 CLI。** 谁定：项目负责人。
 5. **可选 A / B 的触发**（2026-12-23 已结）：**A 的触发已满足（2026-12-22，D18）→ 升为里程碑 M4**（已完成 2026-12-23）；**B 的触发已满足（2026-12-23，D19）→ 升为里程碑 M5**（**已完成 2026-12-24**：T1–T10 十张卡全部合入 `feature/cordis-rs-4`；`docs/roadmap.md` §7）。缺的只剩 M5 的需求 / 技术方案阶段问题（触发场景、命令面、registry、签名身份等，见 D19「仍缺的」）。谁定：项目负责人。
 6. **iOS Wasm 解释器选择**（Pulley vs wasmi）：**随 M4 技术方案定**（iOS 不能 JIT，只能解释执行）。缺：验收形态清单（iOS / 移动外壳是否在 M4 验收内）。谁定：需求侧；默认：进 M4 方案时在 Pulley / wasmi 之间选。
 7. **dsh Web UI / dsh-go 兼容层**（原 D13 的问题）：随协议面移出，问题不成立；若将来做产品层另立项目。

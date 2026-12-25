@@ -1,8 +1,8 @@
 级别：l
 
-# cordis-rs P1 · 单会话竖切 需求文档 v1.1
+# cordis-rs P1 · 单会话竖切 需求文档 v1.2
 
-- 状态：初稿 v1.1（2026-12-25），待负责人确认
+- 状态：v1.2（2026-12-25）—— §11 三项待拍板已由负责人 2026-12-25 拍板（D21）：① 落 cordis-rs 仓库、roadmap 已改（v0.15）② 接受验收拆法 ③ 产品层单 crate 多模块（`dsh-core`）；v1.1 为初稿（切成 14 个需求单元）
 - 作者：CTO；日期：2026-12-25
 - 来源：批次总览 issue #86 https://github.com/Casper-Mars/cordis-rs/issues/86
 - 输入：《deepseek-harness 插件全景与 Rust 重写优先级》§14 批次 1 https://www.feishu.cn/docx/IDIAdWkdMooulcxn1qJcc0WMnpg ；审计基线 `deepseek-harness v0.4.0-alpha.1`（`e018ed8`，2026-12-23，441 包）
@@ -24,7 +24,7 @@
 | 落盘 | `session-persistence-jsonl`（v4 格式，zstd/世代） | 无 | v4 JSONL 双向可读（不压缩档） |
 | 驱动 | `dsh --profile headless "<task>"` | 无 | 最小 headless driver（见 §4） |
 
-要拍板的点 3 条（§11）：① P1 是否落在 cordis-rs 仓库内；② 「`sdk-minimal` 39 行可跑」这个验收口径要拆（§5.4）；③ 产品层 crate 落哪、叫什么。
+三项待拍板已拍板（§11，2026-12-25 负责人，D21）：① **落 cordis-rs 仓库**（`docs/roadmap.md` 已升 v0.15，新增 P1 里程碑、§8 边界改写）；② **接受 §5.4 的拆法**（本期 21 行 + timer = 22 行最小 profile，完整 39 行留批次 3 回归）；③ **单 crate 多模块**（`dsh-core`，不按 T0 拆 crate）。
 
 ## 1 问题与证据
 
@@ -267,13 +267,18 @@
 | K3 | 到点只跑通 S1/S2 且没有任何落盘/恢复能力 | 降级为「S1 单轮问答可跑」重新排期 |
 | K4 | 需要改 cordis-core / cordis-loader / cordis-runtime 的既有 API 才能承接 dsh 语义 | 停，回到 cordis-rs 层解决，不在产品层绕 |
 
-## 11 待拍板（3 条）
+## 11 已拍板（2026-12-25，负责人 D21）
 
-1. **P1 是否落在 cordis-rs 仓库**（新 product-layer crate + 改 `docs/roadmap.md` §8 的边界）：`roadmap.md` §0 / §8 明确「dsh 产品层不在本项目里程碑」。若 P1 落本仓库需：增 P 系列里程碑、把 §8 的「dsh 产品层」行改为「由 P 系列承接」。**不落本仓库则另开仓库，本文档与 issue 需改址**。
-2. **验收口径**：接受 §5.4 的拆法（本期 22 行最小 profile + 完整 39 行留批次 3 回归），还是要求 P1 就补足 17 行（若要求则 P1 范围扩大约一倍、时间盒需重估）。
-3. **产品层 crate 命名**：如 `dsh-core` / `dsh-session` / `dsh-agent` / `dsh-tools` / `dsh-llm` 还是单 crate 多模块（推荐先单 crate `dsh-core` + 子模块，等契约稳定再拆——理由：T0 十二个包的边界是在 TS 那边长的，Rust 侧提前拆会锁死重构）。
+| # | 议题 | 拍板结果 | 落地动作 |
+|---|---|---|---|
+| 1 | P1 是否落在 cordis-rs 仓库 | **落 cordis-rs 仓库** | `docs/roadmap.md` 升 v0.15：§0 补 P1 目标面并把「不是目标」收窄为 P1 之外、§1 里程碑表加 P1 行、§8 边界表三行改归属并加边界口径（dsh 名词只在产品层 crate）、§9 映射加 P1、§11 加 P1 一行、§12 第 31–35 条；候选 crate 名取 `dsh-core`（如需改名成本极低）；总览 issue #86 |
+| 2 | 验收口径 | **接受 §5.4 的拆法** | P1 验收 = headless 最小 driver 跑通 S1–S7 + 本期 22 行最小 profile 可启动；完整 `sdk-minimal` 39 行留批次 3 回归（AC-P1-08 的 skip 用例） |
+| 3 | 产品层 crate 形态 / 命名 | **单 crate 多模块**，名 `dsh-core` | 不按 T0 12 个包拆 crate；契约稳定后再评估拆分；`Cargo.toml` 工作区新增成员按此建 |
+
+拍板日期：2026-12-25；记录人：CTO；原始指示见 issue #86 评论 / 本会话（负责人 2026-12-25 拍板「1、落在cordis-rs仓库，修改roadmap。2、接受拆法。3、单crate多模块」）。
 
 ## 12 变更记
 
+- v1.2（2026-12-25，CTO）：§11 三项待拍板 → 已拍板（D21，落 cordis-rs 仓库 / 接受验收拆法 / 单 crate 多模块 `dsh-core`）；§0.1 末段同步。roadmap v0.15 已改边界与里程碑（P1）。
 - v1.1（2026-12-25，CTO）：按负责人指示把批次 1 切成 **14 个独立需求单元**（§6，一单元一 issue：#88–#101），补依赖图与排期、单元验收要点；§5.1 补「单元」列；其余章节随编号顺延。
 - v1.0（2026-12-25，CTO）：初稿。来源《插件全景》§14 批次 1；补 §5.4 的 `sdk-minimal` 39 行覆盖对照（发现验收口径需拆）、§11 待拍板 3 条。
