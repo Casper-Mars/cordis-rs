@@ -47,6 +47,12 @@ jobs:
       - name: bash scripts/check-parity-items.sh
         run: bash scripts/check-parity-items.sh
 
+      # P1 行为项差集门（P1-01 方案 §9.3）：docs/parity-p1.md §9 的 P1xx-B<n> 编号 ↔ crates/ 里以
+      # 「组小写 + _b<n>_」开头的 #[test] 用例（当前 P101 组 29 行 / 缺项 0；豁免只走「处置不适用 + 用例 —」）。
+      # 只依赖 bash + awk + grep + sort，不需要 cargo。
+      - name: bash scripts/check-p1-parity-items.sh
+        run: bash scripts/check-p1-parity-items.sh
+
       # 账本上游引用核对门：docs/parity.md 的 `vendor/...#符号` 引用与 §5 补丁 ID 对 pin 住的上游快照
       # （文件存在 + 符号能找到，符号剥掉注释后按段级词法匹配；补丁 ID 双向无差异）。期望条数写死在
       # scripts/check-parity-refs.py 顶部常数（EXPECTED_SRC_REFS / EXPECTED_README_REFS /

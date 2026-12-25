@@ -1,4 +1,5 @@
 # wiki 索引
+| [modules/session-event-log](modules/session-event-log.md) | **P1 产品层**：会话与事件日志（`dsh-core` 的 `session` / `session_data` / `session_store`）—— 改哪儿 / 别碰哪儿 / 为什么；29 条 P101 行为项 + 差集门 | `docs/parity-p1.md#行为项` |
 
 设计知识层。回答三件事：**改哪儿、别碰哪儿、为什么**。
 事实源：当前为 `docs/` 中的权威设计文档；代码落地后以代码为准。历史在 git log。
