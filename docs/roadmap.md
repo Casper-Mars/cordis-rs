@@ -216,7 +216,7 @@
 
 ## 8 不在本项目范围（dsh 产品层）
 
-以下能力曾出现在 v0.2 的里程碑 / 契约里（`docs/embedding-contract.md`、`docs/embedding-compatibility.md` 的相应段落已标后置），**不属于「重写 cordis-v4」**，不在本仓库任何里程碑里承诺（例外两处，均见 §7 / D19：① D5 的插件市场与分发治理一行已按 D19 于 2026-12-23 升为 M5，该行保留在此只为记录原边界与变更点；② CLI / 外壳行按 D19 收窄 —— cordis 自己的插件管理 CLI（`rscordis`）归本仓库、属 M5，dsh 的 CLI 归 dsh 仓库，Web / 移动 / 桌面外壳仍不在范围）：
+以下能力曾出现在 v0.2 的里程碑 / 契约里（`docs/embedding-contract.md`、`docs/embedding-compatibility.md` 的相应段落已标后置），**不属于「重写 cordis-v4」**，默认不在本仓库承诺（下表三行标的例外按括号注明；P1 的三维边界见 §0 与本段末）：① D5 的插件市场与分发治理一行已按 D19 于 2026-12-23 升为 M5，该行保留在此只为记录原边界与变更点；② CLI / 外壳行按 D19 收窄 —— cordis 自己的插件管理 CLI（`rscordis`）归本仓库、属 M5，dsh 的 CLI 归 dsh 仓库，Web / 移动 / 桌面外壳仍不在范围；③ **dsh 产品层·批次 1「单会话竖切」已按 2026-12-25 的 D20 立项为 P1**（`dsh-core` 单 crate 多模块，建在 M1–M5 之上、不改内核既有 API）——表中 agent 循环 / Host Ports / preset-profile 三行的归属已随之改写）：
 
 | 项 | 为什么不在范围 | 归属 |
 | --- | --- | --- |
