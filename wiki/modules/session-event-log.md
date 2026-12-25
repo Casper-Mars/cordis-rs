@@ -15,7 +15,7 @@
 | `Session` 的 append / derive / request_header / request_context / tool_history、`ctx.sessions` 与 `ctx.sessionData`、生命周期（prepare → enter → announce → detach → disposed → flush）与四个 `session/*` 事件分派 | `crates/dsh-core/src/session_store/` |
 | 错误码表（`session.*`，29 个，dsh-core 自有、不进内核 `ErrorCode`） | `crates/dsh-core/src/error.rs`（新增码要回 CTO，不在卡里自造） |
 | 行为项账本（编号 → dsh 行为 → 处置 → Rust 侧可观察结果 → 用例 → 判法 → `e018ed8` 来源） | `docs/parity-p1.md` §9（P101 组 29 行；例外在 §10） |
-| 差集门（账本编号 ↔ `crates/` 的具名用例） | `scripts/check-p1-parity-items.sh`（CI 的 `lint` job 与 `make check-p1-parity` 都跑它） |
+| 差集门（账本编号 ↔ `crates/` 的具名用例） | `scripts/check-p1-parity-items.sh`（CI 的 `gates` job 与 `make check-p1-parity` 都跑它） |
 
 ## 别碰哪儿
 
@@ -31,7 +31,7 @@
 
 - **「模型可见 = 已落日志」**：可见面（`derive_messages()` 的消息集合）必须是已落日志可投影事件的子集、无重复、顺序即表面顺序；被拒的 append 不改可见面；只写日志的事件不进可见面；replace 只遮挡不删日志。这五条断言（A1–A5）由测试 support 在每次 append / replace 之后自动跑（`crates/dsh-core/tests/p101_b23_b29.rs#p101_b26_visible_subset_of_logged` 的固定种子 200 步性质用例是回归保护）。
 - **记账按行为项收口**：dsh 上游 `e018ed8` 的 `packages/core/scope` / `session` / `session-data` / `session-store` 45 个 spec 文件 / 433 个用例不逐条移植；账本把行为收成 29 条 P101 行为项，TS 用例只作「来源证据」。
-- **门禁在 CI 的 `lint` job**：`docs/parity-p1.md` §9 的 `P1xx-B<n>` 编号 ↔ `crates/` 里 test 函数名的差集；映射不白名单组名，后续 `P102` … 组按同一规则追加即进判定。当前结果：P101 组 29 行 / 有具名用例 29 / 豁免 0 / 缺项 0。
+- **门禁在 CI 的 `gates` job**：`docs/parity-p1.md` §9 的 `P1xx-B<n>` 编号 ↔ `crates/` 里 test 函数名的差集；按表头定位「编号 / 处置 / 用例 / 判法」四列，两条判据都过才算命中（编号覆盖 + 用例列逐字等于 `crates/` 里真实存在的 test 函数名且以该编号 prefix 开头）；豁免只给「处置不适用 + 用例列 `—`」且豁免行判法列必填（当前豁免 0）；`EXPECTED_TOTAL=29` / `EXPECTED_EXEMPT=0` 硬断言；映射不白名单组名，后续 `P102` … 组按同一规则追加即进判定。当前结果：P101 组 29 行 / 有具名用例 29 / 豁免 0 / 缺项 0 / 用例列名字不符 0。
 
 ## 例外（不在 §9 编号里）
 

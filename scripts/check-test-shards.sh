@@ -14,6 +14,10 @@
 #   example:<pkg>/<name>[#wasm] -> cargo build -p <pkg>[ --features wasm] --example <name>
 # 同组、同包、同 wasm 标记的选择子合成一条 cargo 命令；#wasm 只允许出现在 cordis-runtime 上。
 #
+# 批次命令的 run 外壳（判据 15）：每批 matrix cmd 不是 `&&` 短路链，而是「全部执行 + 汇总失败」——
+# 所有命令包在 `t <序号> cargo ...` 里，t() 在单条失败时累计计数并打印失败命令（不中断后续），
+# 整批跑完后计数非 0 就 exit 1（step 红）；覆盖不变（命令一条不少）。
+#
 # 用法：
 #   bash scripts/check-test-shards.sh check                       # 守卫（红则 exit 1）
 #   bash scripts/check-test-shards.sh emit-matrix test|fresh      # 输出 ci.yml 的 matrix include 行（10 空格缩进）
@@ -25,7 +29,7 @@
 #   docker exec -w /work/.worktrees/cordis-rs-<任务号> dsh-cordis-rs-dev bash scripts/check-test-shards.sh check
 #
 # 维护须知（有意的 fail-loud，不是误红）：本脚本逐字锁死 ci.yml 的 job 集合、job / strategy / step 键白名单、
-# 每条 run: 命令、matrix include 行与 cache key（判据 8-13）。常规维护要改 ci.yml 的步结构 / action 版本 /
+# 每条 run: 命令、matrix include 行、cmd 外壳与 cache key（判据 8-15）。常规维护要改 ci.yml 的步结构 / action 版本 /
 # 命令时，必须同步改本脚本的 TABLE_* 或期望行 —— 报错会点名哪条不达标；只改 ci.yml 不同步脚本会直接红。
 #
 # 守卫判据（任一条不满足即红 exit 1）：
@@ -65,6 +69,13 @@
 #      wasm_host 与 test-fresh 各自的跳过 warning（各恰 1 行），并且 test-fresh 的 `matrix.cmd` 与 wasm-host 的
 #      `cargo build … --example wasm_host` 上一行必须是 `fi`（跳过分支之后紧跟真命令，提前 exit 0 / 改坏
 #      available=true 都红）；仍不许用 YAML 的 if:（全局判据 9）。
+#  15. matrix cmd 的「全部执行 + 汇总失败」外壳（PR #111 收尾）：test / test-fresh 每批 cmd 必须以
+#      CMD_PROLOGUE 开头、以 CMD_EPILOGUE 结尾，全文不含 `&&`；正文每个命令是 `t <序号> cargo test|build ...; `，
+#      序号从 1 连续递增，命令数等于按 TABLE 选择子独立推算的应有命令数（每 (pkg#wasm) 键：lib/bin/test
+#      任一 → 1 条、doc → 1 条、每个 example → 1 条）；少命令 / 改回 `&&` 短路链会红，改 `ci.yml`
+#      去掉累计失败（破坏 CMD_PROLOGUE / CMD_EPILOGUE 形状）也会红；另有**执行级自证**（bash -e 下
+#      `t 1 false; t 2 echo AFTER;` 必须输出 AFTER 且整段 exit 非 0）——只改形状不改语义的 prologue /
+#      epilogue 会被它拦住。
 set -uo pipefail
 
 # bash 版本检查（declare -A / mapfile 要 bash 4+）：先给明确红，不等到 declare 那行才炸。
@@ -135,11 +146,20 @@ parse_selector() {
 
 selector_id() { local tok="$1"; printf '%s' "${tok%#wasm}"; }
 
+# 批次命令串的「全部执行 + 汇总失败」外壳（PR #111 收尾；判据 15 逐字锁）：
+#   - 不是 && 短路链：首条失败不会让后续命令不执行，同批其它失败也看得到；
+#   - 每条命令包在 `t <序号> cargo ...` 里：t() 在单条失败时累计计数并打印失败命令（::error::），
+#     不中断后续命令；
+#   - 全部跑完后计数非 0 就 exit 1（该 step 红），0 则正常结束。
+#   仍是一条 run / 一个 job（不拆 job、不加 step）。
+CMD_PROLOGUE='f=0; t(){ n=$1; shift; $@ || { f=$((f+1)); echo ::error::命令 $n 失败: $*; }; }; '
+CMD_EPILOGUE='if [ $f -ne 0 ]; then echo 本批有 $f 条命令失败（其余命令已全部执行）; exit 1; fi'
+
 # 由一组选择子拼出该批次的命令串（顺序确定；与 ci.yml 的 matrix cmd 逐字一致）
 build_cmd() {
   local -a toks=("$@") keys=()
   local -A has_lib=() has_doc=() bins=() tests=() exs=()
-  local t key out="" cmd flag sel b tt e pkg wasm
+  local t key out="" cmd flag sel b tt e pkg wasm n=0
   for t in "${toks[@]}"; do
     parse_selector "$t"
     wasm=0
@@ -172,18 +192,51 @@ build_cmd() {
     for tt in ${tests[$key]:-}; do sel="$sel --test $tt"; done
     if [ -n "$sel" ]; then
       cmd="cargo test -p $pkg$flag$sel"
-      out="${out:+$out && }$cmd"
+      n=$((n + 1))
+      out="${out}t $n $cmd; "
     fi
     if [ "${has_doc[$key]}" = 1 ]; then
       cmd="cargo test -p $pkg$flag --doc"
-      out="${out:+$out && }$cmd"
+      n=$((n + 1))
+      out="${out}t $n $cmd; "
     fi
     for e in ${exs[$key]:-}; do
       cmd="cargo build -p $pkg$flag --example $e"
-      out="${out:+$out && }$cmd"
+      n=$((n + 1))
+      out="${out}t $n $cmd; "
     done
   done
-  printf '%s' "$out"
+  printf '%s%s%s' "$CMD_PROLOGUE" "$out" "$CMD_EPILOGUE"
+}
+
+# 由 TABLE 选择子**独立**推算本批应有的 cargo 命令数（不调用 build_cmd，避免用同一份实现自证）：
+# 每个 (pkg#wasm) 键：有 lib/bin/test 任一 → 1 条；有 doc → 1 条；每个 example → 1 条。
+# ⚠ 改 build_cmd 的 (pkg#wasm) 分组 / 命令合成规则时，必须同步改这里（两边是同一套分组规则的镜像）。
+expected_cmd_count() {
+  local -A has_cmd=() has_doc=() n_ex=()
+  local -a keys=()
+  local t key wasm total=0
+  for t in "$@"; do
+    parse_selector "$t"
+    wasm=0
+    [ "$sk_wasm" = 1 ] && wasm=1
+    key="${sk_pkg}#$wasm"
+    if [ -z "${has_cmd[$key]+x}" ]; then
+      keys+=("$key")
+      has_cmd[$key]=0
+      has_doc[$key]=0
+      n_ex[$key]=0
+    fi
+    case "$sk_kind" in
+      lib | bin | test) has_cmd[$key]=1 ;;
+      doc) has_doc[$key]=1 ;;
+      example) n_ex[$key]=$((n_ex[$key] + 1)) ;;
+    esac
+  done
+  for key in "${keys[@]}"; do
+    total=$((total + has_cmd[$key] + has_doc[$key] + n_ex[$key]))
+  done
+  printf '%s' "$total"
 }
 
 # 输出 matrix include 行（10 空格缩进，与 ci.yml 的 include 项逐字一致）
@@ -658,6 +711,86 @@ cmd_check() {
     ok "emitted cmd 回读：test 矩阵 --lib=$f_lib / --doc=$f_doc / --test=$f_test / --bin=$f_bin / --example=$f_ex / --features wasm=$f_wasm 与 TABLE_TEST 选择子计数一致（并 = 清单数：成员 ${#member_names[@]} / tests $inv_test / bin $inv_bin / example $inv_ex）；fresh 矩阵 --lib=$f2_lib / --doc=$f2_doc / --test=$f2_test / --features wasm=$f2_wasm"
   else
     ng "emitted cmd 回读不对（生成器改坏 / 漏 flag？）：$rb_bad"
+  fi
+
+  # ── 8c. matrix cmd 的「全部执行 + 汇总失败」外壳（判据 15） ──
+  local wrap_bad="" wline wname wcmd wsel_line wexpect wbody wcount wnums wcargo wkind wl wlines
+  local -a wsels=() wsrc=()
+  for wkind in test fresh; do
+    if [ "$wkind" = test ]; then
+      wsrc=("${TABLE_TEST[@]}")
+      wlines="$actual_test"
+    else
+      wsrc=("${TABLE_FRESH[@]}")
+      wlines="$actual_fresh"
+    fi
+    while IFS= read -r wline; do
+      [ -n "$wline" ] || continue
+      wname=$(printf '%s\n' "$wline" | sed -n 's/^ *- {name: "\([^"]*\)", label: "[^"]*", cmd: "\(.*\)"}$/\1/p')
+      wcmd=$(printf '%s\n' "$wline" | sed -n 's/^ *- {name: "\([^"]*\)", label: "[^"]*", cmd: "\(.*\)"}$/\2/p')
+      if [ -z "$wname" ] || [ -z "$wcmd" ]; then
+        wrap_bad="$wrap_bad $wkind:include 行解析不出 name/cmd;"
+        continue
+      fi
+      wsel_line=""
+      for wl in "${wsrc[@]}"; do
+        [ "${wl%%|*}" = "$wname" ] && wsel_line="$wl"
+      done
+      if [ -z "$wsel_line" ]; then
+        wrap_bad="$wrap_bad $wkind:$wname 不在对应 TABLE;"
+        continue
+      fi
+      rest="${wsel_line#*|}"
+      rest="${rest#*|}"
+      read -r -a wsels <<<"$rest"
+      wexpect=$(expected_cmd_count "${wsels[@]}")
+      case "$wcmd" in
+        "$CMD_PROLOGUE"*) ;;
+        *) wrap_bad="$wrap_bad $wkind:$wname 缺「全部执行 + 汇总失败」外壳开头（CMD_PROLOGUE）;" ;;
+      esac
+      case "$wcmd" in
+        *"$CMD_EPILOGUE") ;;
+        *) wrap_bad="$wrap_bad $wkind:$wname 缺外壳结尾（非 0 退出：CMD_EPILOGUE）;" ;;
+      esac
+      case "$wcmd" in
+        *'&&'*) wrap_bad="$wrap_bad $wkind:$wname 仍含 && 短路链;" ;;
+      esac
+      wbody="${wcmd#"$CMD_PROLOGUE"}"
+      wbody="${wbody%"$CMD_EPILOGUE"}"
+      if ! [[ "$wbody" =~ ^(t[[:space:]][0-9]+[[:space:]]cargo[[:space:]](test|build)[[:space:]][^;]*;[[:space:]])+$ ]]; then
+        wrap_bad="$wrap_bad $wkind:$wname 正文不是「t <序号> cargo test|build ...; 」的命令序列;"
+        continue
+      fi
+      wcount=$(printf '%s\n' "$wbody" | grep -oE 't [0-9]+ cargo (test|build)' | wc -l | tr -d ' ')
+      wcargo=$(printf '%s' "$wbody" | grep -oE 'cargo (test|build)' | wc -l | tr -d ' ')
+      wnums=$(printf '%s\n' "$wbody" | grep -oE 't [0-9]+ cargo (test|build)' | awk '{print $2}' | tr '\n' ' ')
+      if [ "$wcount" != "$wexpect" ]; then
+        wrap_bad="$wrap_bad $wkind:$wname 命令数 $wcount ≠ 应有 $wexpect;"
+      fi
+      if [ "$wcargo" != "$wcount" ]; then
+        wrap_bad="$wrap_bad $wkind:$wname 有没包进 t() 的 cargo 命令（cargo 数 $wcargo ≠ t 数 $wcount）;"
+      fi
+      if [ "$wnums" != "$(seq 1 "$wcount" | tr '\n' ' ')" ]; then
+        wrap_bad="$wrap_bad $wkind:$wname 序号不是从 1 连续递增（$wnums）;"
+      fi
+    done <<< "$wlines"
+  done
+  if [ -z "$wrap_bad" ]; then
+    ok "matrix cmd 外壳（判据 15）：test / test-fresh 的每批 cmd 都是「全部执行 + 汇总失败」（CMD_PROLOGUE / CMD_EPILOGUE、无 && 短路链、命令包在 t <序号> 里且序号连续），批内命令数等于按 TABLE 选择子独立推算的应有数（一条不少）"
+  else
+    ng "matrix cmd 的「全部执行 + 汇总失败」外壳不对：$wrap_bad"
+  fi
+
+  # 判据 15 的执行级自证（形状对不代表语义对）：直接用 CMD_PROLOGUE / CMD_EPILOGUE 在 bash -e 下实跑
+  # 「t 1 false; t 2 echo AFTER;」——必须 ① 失败后仍跑到 t 2（输出含 AFTER），② 整段 exit 非 0。
+  # prologue 改成吞失败（`f=0; t(){ n=$1; shift; $@; }; `）或 epilogue 去掉 exit 1，这条都会红。
+  local exec_probe_out exec_probe_rc
+  exec_probe_out=$(bash -e -c "$CMD_PROLOGUE"'t 1 false; t 2 echo AFTER; '"$CMD_EPILOGUE" 2>&1)
+  exec_probe_rc=$?
+  if [ "$exec_probe_rc" -eq 0 ] || ! printf '%s\n' "$exec_probe_out" | grep -q 'AFTER'; then
+    ng "matrix cmd 外壳执行级自证失败：bash -e 下 t 1 false 之后没做到「继续跑 t 2（输出含 AFTER）且整段 exit 非 0」（rc=$exec_probe_rc，输出：$(printf '%s' "$exec_probe_out" | tr '\n' ' ')）"
+  else
+    ok "matrix cmd 外壳执行级自证：bash -e 下 t 1 false 后仍执行 t 2（输出含 AFTER）且整段 exit 非 0（rc=$exec_probe_rc）"
   fi
 
   # ── test / test-fresh job 结构（run 行整行 matrix.cmd；步结构与键已在上面核过） ──

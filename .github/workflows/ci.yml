@@ -19,10 +19,10 @@ env:
   CARGO_PROFILE_DEV_DEBUG: "0"
 
 jobs:
-  # 门禁（不含 clippy；clippy 拆成两个并行 job）：fmt / doc / lint-wiki / check-deps / 覆盖守卫 /
-  # 行为项差集 / P1 账本 / 账本上游引用核对 / W 编号差集 / AC-09。
+  # 门禁（不含 clippy；clippy 拆成两个并行 job）：fmt / lint-wiki / check-deps / 覆盖守卫 /
+  # 行为项差集 / P1 账本 / 账本上游引用核对 / W 编号差集 / AC-09；doc 在 clippy-fast 里。
   gates:
-    name: 门禁（fmt / doc / wiki / 依赖边界 / 分批覆盖 / 行为项 / P1 账本 / 账本引用 / W 编号 / AC-09）
+    name: 门禁（fmt / wiki / 依赖边界 / 分批覆盖 / 行为项 / P1 账本 / 账本引用 / W 编号 / AC-09）
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -40,10 +40,10 @@ jobs:
           path: ~/.cargo/registry
           key: cargo-registry-${{ hashFiles('Cargo.lock') }}-v1
 
-      # 先把 registry 填满再跑门禁：check-deps.sh 的 cargo tree 把 stderr 合并进判定，冷 registry 的
-      # Updating / Downloading 进度行会被 notify 反向断言当成多出来的节点误判红（实测）；
-      # cargo fetch --locked 之后 cargo tree 输出干净。
-      - name: cargo fetch --locked（先填 registry：check-deps 的 cargo tree 会合并 stderr）
+      # 预热 registry（省得各门多次冷拉）。check-deps.sh 的 cargo tree 已把 stderr 与判定分离：冷 registry
+      # 的 Updating / Downloading 进度行、并发 cargo 的 Blocking waiting for file lock 不再被当成依赖名
+      # （真实 cargo 失败仍红）；这一步只作加速与确定性，不是判定前提。
+      - name: cargo fetch --locked（预热 registry；check-deps 的 stderr 已与判定分离）
         run: cargo fetch --locked
 
       - name: cargo fmt --all -- --check
@@ -230,6 +230,8 @@ jobs:
   # 批次表是 scripts/check-test-shards.sh 顶部的 TABLE_TEST（唯一来源；下面 include 行逐字等于
   # emit-matrix test 的输出，守卫会逐字核）。每个 crate 的测试目标（lib / bin / 每个 tests/*.rs / doctest）
   # 在矩阵并集里恰好覆盖一次；cordis-runtime 的 wasm_smoke 与 wasm_host 示例带 --features wasm。
+  # 每批 cmd 是「全部执行 + 汇总失败」外壳（不是 && 短路链）：批内每条命令都会跑（单条失败不中断后续、
+  # 逐条打 ::error::），全部跑完后任一条失败则该 step 红；外壳格式由守卫判据 15 锁。
   test:
     name: build + test（${{ matrix.label }}）
     runs-on: ubuntu-latest
@@ -237,16 +239,16 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {name: "core+loader+plugins+dsh+store", label: "core+loader+plugins+dsh+store（10 个无 wasmtime 成员的所有测试目标）", cmd: "cargo test -p cordis-core --lib --test api_signatures --test config_diff --test context_seam --test derive_config --test effect_lifecycle --test events --test failure_isolation --test fiber_state --test inject_intercept --test internal_events --test liveness --test logger_exporter --test ownership --test plugin_events --test provide_named --test reentrant --test schema --test scope --test service_names --test services --test volatile_config --test waits --test wasm_error_codes && cargo test -p cordis-core --doc && cargo test -p cordis-core-macros --lib && cargo test -p cordis-core-macros --doc && cargo test -p cordis-loader --lib --test compose --test emit --test entry --test errors --test fs --test group --test include --test include_journal --test include_persist --test isolation --test loader --test loader_events --test locate --test patch --test read_bytes --test reload --test resolve --test scope_keys --test self_dispose --test tree --test value --test volatile_update --test yaml && cargo test -p cordis-loader --doc && cargo test -p cordis-plugin-logger-console --lib --test console && cargo test -p cordis-plugin-logger-console --doc && cargo test -p cordis-plugin-timer --lib --test realtime --test timer && cargo test -p cordis-plugin-timer --doc && cargo test -p cordis-plugin-group --lib --test names && cargo test -p cordis-plugin-group --doc && cargo test -p cordis-plugin-include --lib --test names && cargo test -p cordis-plugin-include --doc && cargo test -p cordis-plugin-hmr --lib --test h1 --test h2 --test h3 && cargo test -p cordis-plugin-hmr --doc && cargo test -p dsh-core --lib --test ac1_runtime --test ac2_invariant --test ac4_runtime --test ac5_lifecycle --test derive --test developer_header --test envelope --test error_readability --test fold --test header_cut --test message_shape --test p101_b16_b22 --test p101_b23_b29 --test request_header --test scope --test surface_metadata --test surface_replace --test tool_result --test unknown_types --test vocabulary --test wire_roundtrip && cargo test -p dsh-core --doc && cargo test -p cordis-plugin-store --lib --test check --test entries --test home --test index --test lock --test package --test vendor && cargo test -p cordis-plugin-store --doc"}
-          - {name: "runtime", label: "runtime（cordis-runtime：lib / 10 测试文件 / doctest / hello 示例 + wasm_smoke）", cmd: "cargo test -p cordis-runtime --lib --test api_signatures --test e2e --test exec --test file_store --test hello --test log_level_exporter --test logging --test m3_smoke --test timer_driver --test watch_driver && cargo test -p cordis-runtime --doc && cargo build -p cordis-runtime --example hello && cargo test -p cordis-runtime --features wasm --test wasm_smoke"}
-          - {name: "m5-a", label: "M5-a：rscordis（upgrade + host* / cli / error_codes / resolve / tool_env + lib / bin / doc）", cmd: "cargo test -p rscordis --lib --bin rscordis --test upgrade --test host --test host_contract --test host_signals --test cli --test error_codes --test resolve --test tool_env && cargo test -p rscordis --doc"}
-          - {name: "m5-b", label: "M5-b：rscordis（local_install）", cmd: "cargo test -p rscordis --test local_install"}
-          - {name: "m5-c", label: "M5-c：rscordis（doctor + registry_install + verify）", cmd: "cargo test -p rscordis --test doctor --test registry_install --test verify"}
-          - {name: "m5-d", label: "M5-d：rscordis（pack_publish + offline + index_search + tool）", cmd: "cargo test -p rscordis --test pack_publish --test offline --test index_search --test tool --test e2e_ghcr"}
-          - {name: "wasm-c-a", label: "cordis-wasm 提交 fixture A：failures + host + resolver", cmd: "cargo test -p cordis-wasm --lib --test failures --test host --test resolver"}
-          - {name: "wasm-c-b", label: "cordis-wasm 提交 fixture B：events + parity + timers + doctest", cmd: "cargo test -p cordis-wasm --test events --test parity --test timers && cargo test -p cordis-wasm --doc"}
-          - {name: "wasm-c-c", label: "cordis-wasm 提交 fixture C：dynamic + services", cmd: "cargo test -p cordis-wasm --test dynamic --test services"}
-          - {name: "wasm-c-d", label: "cordis-wasm 提交 fixture D：adapter + reload", cmd: "cargo test -p cordis-wasm --test adapter --test reload"}
+          - {name: "core+loader+plugins+dsh+store", label: "core+loader+plugins+dsh+store（10 个无 wasmtime 成员的所有测试目标）", cmd: "f=0; t(){ n=$1; shift; $@ || { f=$((f+1)); echo ::error::命令 $n 失败: $*; }; }; t 1 cargo test -p cordis-core --lib --test api_signatures --test config_diff --test context_seam --test derive_config --test effect_lifecycle --test events --test failure_isolation --test fiber_state --test inject_intercept --test internal_events --test liveness --test logger_exporter --test ownership --test plugin_events --test provide_named --test reentrant --test schema --test scope --test service_names --test services --test volatile_config --test waits --test wasm_error_codes; t 2 cargo test -p cordis-core --doc; t 3 cargo test -p cordis-core-macros --lib; t 4 cargo test -p cordis-core-macros --doc; t 5 cargo test -p cordis-loader --lib --test compose --test emit --test entry --test errors --test fs --test group --test include --test include_journal --test include_persist --test isolation --test loader --test loader_events --test locate --test patch --test read_bytes --test reload --test resolve --test scope_keys --test self_dispose --test tree --test value --test volatile_update --test yaml; t 6 cargo test -p cordis-loader --doc; t 7 cargo test -p cordis-plugin-logger-console --lib --test console; t 8 cargo test -p cordis-plugin-logger-console --doc; t 9 cargo test -p cordis-plugin-timer --lib --test realtime --test timer; t 10 cargo test -p cordis-plugin-timer --doc; t 11 cargo test -p cordis-plugin-group --lib --test names; t 12 cargo test -p cordis-plugin-group --doc; t 13 cargo test -p cordis-plugin-include --lib --test names; t 14 cargo test -p cordis-plugin-include --doc; t 15 cargo test -p cordis-plugin-hmr --lib --test h1 --test h2 --test h3; t 16 cargo test -p cordis-plugin-hmr --doc; t 17 cargo test -p dsh-core --lib --test ac1_runtime --test ac2_invariant --test ac4_runtime --test ac5_lifecycle --test derive --test developer_header --test envelope --test error_readability --test fold --test header_cut --test message_shape --test p101_b16_b22 --test p101_b23_b29 --test request_header --test scope --test surface_metadata --test surface_replace --test tool_result --test unknown_types --test vocabulary --test wire_roundtrip; t 18 cargo test -p dsh-core --doc; t 19 cargo test -p cordis-plugin-store --lib --test check --test entries --test home --test index --test lock --test package --test vendor; t 20 cargo test -p cordis-plugin-store --doc; if [ $f -ne 0 ]; then echo 本批有 $f 条命令失败（其余命令已全部执行）; exit 1; fi"}
+          - {name: "runtime", label: "runtime（cordis-runtime：lib / 10 测试文件 / doctest / hello 示例 + wasm_smoke）", cmd: "f=0; t(){ n=$1; shift; $@ || { f=$((f+1)); echo ::error::命令 $n 失败: $*; }; }; t 1 cargo test -p cordis-runtime --lib --test api_signatures --test e2e --test exec --test file_store --test hello --test log_level_exporter --test logging --test m3_smoke --test timer_driver --test watch_driver; t 2 cargo test -p cordis-runtime --doc; t 3 cargo build -p cordis-runtime --example hello; t 4 cargo test -p cordis-runtime --features wasm --test wasm_smoke; if [ $f -ne 0 ]; then echo 本批有 $f 条命令失败（其余命令已全部执行）; exit 1; fi"}
+          - {name: "m5-a", label: "M5-a：rscordis（upgrade + host* / cli / error_codes / resolve / tool_env + lib / bin / doc）", cmd: "f=0; t(){ n=$1; shift; $@ || { f=$((f+1)); echo ::error::命令 $n 失败: $*; }; }; t 1 cargo test -p rscordis --lib --bin rscordis --test upgrade --test host --test host_contract --test host_signals --test cli --test error_codes --test resolve --test tool_env; t 2 cargo test -p rscordis --doc; if [ $f -ne 0 ]; then echo 本批有 $f 条命令失败（其余命令已全部执行）; exit 1; fi"}
+          - {name: "m5-b", label: "M5-b：rscordis（local_install）", cmd: "f=0; t(){ n=$1; shift; $@ || { f=$((f+1)); echo ::error::命令 $n 失败: $*; }; }; t 1 cargo test -p rscordis --test local_install; if [ $f -ne 0 ]; then echo 本批有 $f 条命令失败（其余命令已全部执行）; exit 1; fi"}
+          - {name: "m5-c", label: "M5-c：rscordis（doctor + registry_install + verify）", cmd: "f=0; t(){ n=$1; shift; $@ || { f=$((f+1)); echo ::error::命令 $n 失败: $*; }; }; t 1 cargo test -p rscordis --test doctor --test registry_install --test verify; if [ $f -ne 0 ]; then echo 本批有 $f 条命令失败（其余命令已全部执行）; exit 1; fi"}
+          - {name: "m5-d", label: "M5-d：rscordis（pack_publish + offline + index_search + tool）", cmd: "f=0; t(){ n=$1; shift; $@ || { f=$((f+1)); echo ::error::命令 $n 失败: $*; }; }; t 1 cargo test -p rscordis --test pack_publish --test offline --test index_search --test tool --test e2e_ghcr; if [ $f -ne 0 ]; then echo 本批有 $f 条命令失败（其余命令已全部执行）; exit 1; fi"}
+          - {name: "wasm-c-a", label: "cordis-wasm 提交 fixture A：failures + host + resolver", cmd: "f=0; t(){ n=$1; shift; $@ || { f=$((f+1)); echo ::error::命令 $n 失败: $*; }; }; t 1 cargo test -p cordis-wasm --lib --test failures --test host --test resolver; if [ $f -ne 0 ]; then echo 本批有 $f 条命令失败（其余命令已全部执行）; exit 1; fi"}
+          - {name: "wasm-c-b", label: "cordis-wasm 提交 fixture B：events + parity + timers + doctest", cmd: "f=0; t(){ n=$1; shift; $@ || { f=$((f+1)); echo ::error::命令 $n 失败: $*; }; }; t 1 cargo test -p cordis-wasm --test events --test parity --test timers; t 2 cargo test -p cordis-wasm --doc; if [ $f -ne 0 ]; then echo 本批有 $f 条命令失败（其余命令已全部执行）; exit 1; fi"}
+          - {name: "wasm-c-c", label: "cordis-wasm 提交 fixture C：dynamic + services", cmd: "f=0; t(){ n=$1; shift; $@ || { f=$((f+1)); echo ::error::命令 $n 失败: $*; }; }; t 1 cargo test -p cordis-wasm --test dynamic --test services; if [ $f -ne 0 ]; then echo 本批有 $f 条命令失败（其余命令已全部执行）; exit 1; fi"}
+          - {name: "wasm-c-d", label: "cordis-wasm 提交 fixture D：adapter + reload", cmd: "f=0; t(){ n=$1; shift; $@ || { f=$((f+1)); echo ::error::命令 $n 失败: $*; }; }; t 1 cargo test -p cordis-wasm --test adapter --test reload; if [ $f -ne 0 ]; then echo 本批有 $f 条命令失败（其余命令已全部执行）; exit 1; fi"}
     steps:
       - uses: actions/checkout@v4
 
@@ -273,11 +275,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {name: "wasm-f-a", label: "cordis-wasm fresh fixture A：failures + timers + doctest", cmd: "cargo test -p cordis-wasm --test failures --test timers && cargo test -p cordis-wasm --doc"}
-          - {name: "wasm-f-b", label: "cordis-wasm fresh fixture B：events", cmd: "cargo test -p cordis-wasm --test events"}
-          - {name: "wasm-f-c", label: "cordis-wasm fresh fixture C：parity + lib + host + resolver", cmd: "cargo test -p cordis-wasm --lib --test parity --test host --test resolver"}
-          - {name: "wasm-f-d", label: "cordis-wasm fresh fixture D：services + dynamic", cmd: "cargo test -p cordis-wasm --test services --test dynamic"}
-          - {name: "wasm-f-e", label: "cordis-wasm fresh fixture E：adapter + reload", cmd: "cargo test -p cordis-wasm --test adapter --test reload"}
+          - {name: "wasm-f-a", label: "cordis-wasm fresh fixture A：failures + timers + doctest", cmd: "f=0; t(){ n=$1; shift; $@ || { f=$((f+1)); echo ::error::命令 $n 失败: $*; }; }; t 1 cargo test -p cordis-wasm --test failures --test timers; t 2 cargo test -p cordis-wasm --doc; if [ $f -ne 0 ]; then echo 本批有 $f 条命令失败（其余命令已全部执行）; exit 1; fi"}
+          - {name: "wasm-f-b", label: "cordis-wasm fresh fixture B：events", cmd: "f=0; t(){ n=$1; shift; $@ || { f=$((f+1)); echo ::error::命令 $n 失败: $*; }; }; t 1 cargo test -p cordis-wasm --test events; if [ $f -ne 0 ]; then echo 本批有 $f 条命令失败（其余命令已全部执行）; exit 1; fi"}
+          - {name: "wasm-f-c", label: "cordis-wasm fresh fixture C：parity + lib + host + resolver", cmd: "f=0; t(){ n=$1; shift; $@ || { f=$((f+1)); echo ::error::命令 $n 失败: $*; }; }; t 1 cargo test -p cordis-wasm --lib --test parity --test host --test resolver; if [ $f -ne 0 ]; then echo 本批有 $f 条命令失败（其余命令已全部执行）; exit 1; fi"}
+          - {name: "wasm-f-d", label: "cordis-wasm fresh fixture D：services + dynamic", cmd: "f=0; t(){ n=$1; shift; $@ || { f=$((f+1)); echo ::error::命令 $n 失败: $*; }; }; t 1 cargo test -p cordis-wasm --test services --test dynamic; if [ $f -ne 0 ]; then echo 本批有 $f 条命令失败（其余命令已全部执行）; exit 1; fi"}
+          - {name: "wasm-f-e", label: "cordis-wasm fresh fixture E：adapter + reload", cmd: "f=0; t(){ n=$1; shift; $@ || { f=$((f+1)); echo ::error::命令 $n 失败: $*; }; }; t 1 cargo test -p cordis-wasm --test adapter --test reload; if [ $f -ne 0 ]; then echo 本批有 $f 条命令失败（其余命令已全部执行）; exit 1; fi"}
     steps:
       - uses: actions/checkout@v4
 
