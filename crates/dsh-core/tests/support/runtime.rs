@@ -1,8 +1,8 @@
 //! T2 的运行期测试辅助：store 骨架（`ctx.sessionData` + `ctx.sessions`）、事件输入构造、
 //! 以及在**每次 append 之后自动调用**的 §8.2 五条断言（A1–A5）。
 //!
-//! - A1 [`assert_visible_subset_of_logged`]：可见面 ⊆ 已落日志（节点都在日志里、严格递增、是表面类型；
-//!   `derive_messages()` == 节点投影的拼接）；
+//! - A1 [`assert_visible_subset_of_logged`]：可见面 ⊆ 已落日志（节点都在日志里、无重复、是表面类型；
+//!   `derive_messages()` == 节点投影的拼接；节点是有序集合，与 seq 单调无关）；
 //! - A2 [`assert_unlogged_candidate_never_visible`]：未落日志的候选不可见（表面 / 两代计数 / 派生逐项相等）；
 //! - A3 [`assert_rejected_append_leaves_view_unchanged`]：被拒的 append 不改可见面（逐项相等）；
 //! - A4 [`assert_log_only_events_not_visible`]：仅日志事件永不入可见面；空内容的表面节点在节点表但不出消息；
@@ -585,30 +585,28 @@ fn describe(session: &Session) -> String {
 
 /// **A1**：可见面 ⊆ 已落日志。
 ///
-/// 遍历 `surface.nodes`：每个 `seq < seq()`、严格递增、对应的日志事件是 5 个表面类型之一；
+/// 遍历 `surface.nodes`：每个 `seq < seq()`、**无重复**、对应的日志事件是 5 个表面类型之一；
 /// `derive_messages()` 的每个元素都来自某个节点的投影（按节点顺序连起来逐项相等）。
 ///
-/// 说明：严格递增在「replace 只覆盖表面尾部（含节点 0 单节点）」时成立；中途插入更晚 seq 的替换会让
-/// 后面的旧节点 seq 变小，不属于本单元的 A1 口径。
+/// 说明：**节点是有序集合，与 seq 单调无关**。`fold_surface` / `apply_plan` 都是原地 splice——发生
+/// **中段** `replace` 时替换节点插到老节点中间（它的 seq 更大），后面旧节点的 seq 会比它小。所以这里
+/// 只判「⊆ 日志 + 无重复 + 顺序即表面顺序（`derive_messages()` == 按节点顺序投影的拼接）」，不判
+/// seq 递增（方案 §8.2 的 A1 口径，口径补记 2 第 3 项）。
 pub fn assert_visible_subset_of_logged(session: &Session) {
     let log_len = session.seq().get();
     let view = session.surface().expect("A1: surface view");
     let derived = session.derive_messages().expect("A1: derive messages");
-    let mut previous: Option<u64> = None;
-    for seq in &view.nodes {
+    for (index, seq) in view.nodes.iter().enumerate() {
         assert!(
             seq.get() < log_len,
             "A1: surface node seq {seq} is not below the log length {log_len} ({})",
             describe(session)
         );
-        if let Some(previous) = previous {
-            assert!(
-                seq.get() > previous,
-                "A1: surface nodes must be strictly increasing (previous {previous}, next {seq}) ({})",
-                describe(session)
-            );
-        }
-        previous = Some(seq.get());
+        assert!(
+            !view.nodes[..index].contains(seq),
+            "A1: surface nodes are an ordered set and must not repeat (seq {seq} also appears before index {index}; nodes are not required to be seq-monotonic) ({})",
+            describe(session)
+        );
         let event = session.event_at(*seq).unwrap_or_else(|| {
             panic!(
                 "A1: surface node seq {seq} is not in the log (log length {log_len}) ({})",
@@ -635,7 +633,7 @@ pub fn assert_visible_subset_of_logged(session: &Session) {
     assert_eq!(
         fingerprints(&derived),
         fingerprints(&projected),
-        "A1: derive_messages() must equal the concatenated projection of the surface nodes ({})",
+        "A1: derive_messages() must equal the concatenated projection of the surface nodes in surface order (nodes are an ordered set, not a seq-monotonic sequence) ({})",
         describe(session)
     );
 }
@@ -963,7 +961,8 @@ pub fn property_run(seed: u64, steps: usize) {
                 );
             }
             6 => {
-                // 只做尾部替换：被遮蔽节点是表面最后一个，替换后节点仍严格递增（A1 的口径）
+                // 只做尾部替换（被遮蔽节点是表面最后一个）；A1 不依赖 seq 单调，中段替换的另一条
+                // 专门用例见 `ac2_invariant.rs` 的 `p1_01_ac2_mid_log_replace_splices_surface`
                 let view = session.surface().expect("surface view");
                 if let Some(last) = view.nodes.last().copied() {
                     next_id += 1;
