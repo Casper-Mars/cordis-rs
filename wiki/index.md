@@ -1,5 +1,4 @@
 # wiki 索引
-| [modules/session-event-log](modules/session-event-log.md) | **P1 产品层**：会话与事件日志（`dsh-core` 的 `session` / `session_data` / `session_store`）—— 改哪儿 / 别碰哪儿 / 为什么；29 条 P101 行为项 + 差集门 | `docs/parity-p1.md#行为项` |
 
 设计知识层。回答三件事：**改哪儿、别碰哪儿、为什么**。
 事实源：当前为 `docs/` 中的权威设计文档；代码落地后以代码为准。历史在 git log。
@@ -13,6 +12,7 @@
 | [concepts/capabilities-parity](concepts/capabilities-parity.md) | 必须保留的 11 类 Cordis 能力；dsh 补丁 #6/#15/#22 是设计前提 | `docs/technical-design.md#必须保留的核心能力` |
 | [modules/loader-config](modules/loader-config.md) | 配置两段式（惰性求值 + volatile）+ entry/patch 语义 | `docs/technical-design.md#惰性求值` |
 | [modules/plugins](modules/plugins.md) | 五个核心插件包（group / include / timer / logger-console / hmr）+ 宿主接线九步 + 库内 smoke 与行为项差集门禁 | `crates/cordis-runtime/tests/m3_smoke.rs#ac_01_five_plugin_rows_are_active_without_module_not_found` |
+| [modules/session-event-log](modules/session-event-log.md) | **P1 产品层**：会话与事件日志（`dsh-core` 的 `session` / `session_data` / `session_store`）—— 改哪儿 / 别碰哪儿 / 为什么；29 条 P101 行为项 + 差集门 | `docs/parity-p1.md#行为项` |
 | [modules/agent-preset](modules/agent-preset.md) | **后置**：preset 是 dsh 层的 Loader 行 + 注册服务 + 会话记录；已随 D14 移出目标 | `wiki/decisions.md#D10 preset 归属` |
 | [modules/wasm-plugin-runtime](modules/wasm-plugin-runtime.md) | WIT 契约 + wasmtime 加载 + 权限/限额/热换（发布链路视角；落地页见 modules/wasm） | `docs/plugin-distribution.md#Component::from_file` |
 | [modules/wasm](modules/wasm.md) | **M4 已完成（2026-12-23）：K-2 首轮复核已签（2026-12-23）：可接受（未触发）**（实现与三条退出条件已具备（T10 收尾；T12 补齐 `max_instances` 上限判定与 `auto_tick` ticker 线程）、T11 资源实测与 K-2 复核材料已交并已签）：Wasm Component 动态插件后端（改哪儿 / 别碰哪儿 / 为什么）—— WIT 契约 + wasmtime 宿主 + guest SDK + 热换回滚 + 内核零特化 | `docs/parity.md#10. Tier 2（Wasm）语义对拍` |
