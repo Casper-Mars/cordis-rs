@@ -20,8 +20,9 @@
 //! `crates/cordis-wasm/tests/fixtures/`，`scripts/build-guest-fixtures.sh` 重生成）。
 //!
 //! 整文件带 `#![cfg(all(feature = "wasm", feature = "std-fs"))]`：要 `cordis-wasm`（optional，feature
-//! `wasm` 打开）与 `cordis-loader`（optional，默认 feature `std-fs` 打开）两个都在；默认 `cargo test
-//! --workspace` 里本文件不编（`wasm` 默认关）。跑法：
+//! `wasm` 打开）与 `cordis-loader`（optional，默认 feature `std-fs` 打开）两个都在。workspace 统一 feature
+//! 之后 `rscordis` 已经打开了 `cordis-runtime` 的 `wasm`，所以 `cargo test --workspace` 里本文件**会**编
+//! 也会跑（PR #111 的 `test` 矩阵在 `runtime` 批里另带 `--features wasm` 再跑它）。跑法：
 //! `cargo test -p cordis-runtime --features wasm --test wasm_smoke`。
 
 #![cfg(all(feature = "wasm", feature = "std-fs"))]

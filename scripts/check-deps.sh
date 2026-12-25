@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # 依赖边界门：bash scripts/check-deps.sh
 #
-# 覆盖设计里的依赖边界断言（**脚本实际 PASS 21 条**，逐条见下面 1–15 与每次运行的 PASS 行；
+# 覆盖设计里的依赖边界断言（**脚本实际 PASS 23 条**，逐条见下面 1–17 与每次运行的 PASS 行；
 # 第 15 条内部是 (a) / (b) / (c) 三条子断言、合成一行 PASS —— T2 的 `check_tree rscordis` 那条占的
-# 仍是第 15 条这一个 PASS）：
+# 仍是第 15 条这一个 PASS；P1-01 / T1 补的两条是第 16、17 条）：
 # §5.2 / §9.1 的三条 tree（core / core-macros / loader）+ M3 的插件包与薄壳 tree 断言八条（logger-console /
 # timer 只到 core；group / include 薄壳只到 loader 各两条；hmr 只到 core / loader / timer / serde_json
 # 两条）+ §9.1 的代码面 grep 一条（std::fs / std::process / std::net）+ §9.1 的 notify 反向断言一条
@@ -87,6 +87,16 @@
 #            把监听带进来）。
 #      代码面（std::fs / std::process / std::net）的白名单是第 6 条那条 grep；CLI 自己的 clap /
 #      serde_json / semver 仍不在任何禁用名单里。
+#  16. P1-01 方案 §4.4 第 3 条 + §9.3：产品层 crate `dsh-core` 的**正向依赖面** —— 正常依赖树只允许
+#      cordis-core（+ 它的传递 proc-macro 与 futures-util）、serde / serde_json 这一圈（深度 1 的直接
+#      依赖确实且只有 cordis-core / serde / serde_json），没有 cordis-loader / cordis-runtime /
+#      cordis-wasm / 五个插件包 / cordis-plugin-store / rscordis，也没有 tokio / 异步运行时 / HTTP /
+#      fs crate（同一份 FORBIDDEN 名单）；树里缺 cordis-core / serde / serde_json 任一（依赖被删空）
+#      同样判红。P1-01 方案 §9.3 明写本单元把这条补进门禁（21 → 23 的第二条）。
+#  17. P1-01 方案 §4.4 第 2 条 + §9.3：**内核不反向依赖产品层** —— cordis-core / cordis-loader /
+#      cordis-runtime / cordis-wasm 的依赖树（含开发依赖 `-e normal,dev`）里**没有** `dsh-core`
+#      （产品层只向上依赖内核；§4.4 第 2 条点名 core / loader，§9.3 的「内核三 crate」在这里取更大面，
+#      把 wasm 也一起看，同 §9.3 的口径不放松）。
 #
 #  **留给后续卡的**（M5 §9.2 第 4 条的 reqwest 那半）：T3 已把 rscordis 加进第 9 条 wasmtime
 #  反向断言的允许名单、并把第 15 条按宿主依赖面改准（宿主接线归 T3）；T7 的注册来源走外部 `wkg`
@@ -114,6 +124,12 @@
 #     第 1、3、4、5 条 tree 断言兜（reqwest / hyper 不在允许名单；ureq 只允许出现在 rscordis，
 #     由第 15 条 (b) 与 ureq 反向断言兜）。
 #
+# **stderr 与判定分离（PR #111 收尾）**：所有 cargo tree 调用统一走下面的 tree_run ——
+# stdout（依赖树）才进依赖名判定，stderr 单独落到临时文件（成功时只作为 INFO 诊断打印、不参与判定；
+# 失败时 tail -5 打印原因并判红），不用 `2>/dev/null` 静默吞。冷 registry 的 Updating / Downloading
+# 进度行、并发 cargo 的 `Blocking waiting for file lock` 不再被当成依赖名误红；cargo tree 非零退出 /
+# 取不到树 / 断言不满足仍然 exit 非 0 并说清原因。PASS 条数不变（23 条）。
+#
 # 需要 cargo（依赖树由 Cargo.lock 决定）；任一不过即非零退出。
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
@@ -127,27 +143,66 @@ ng() { printf 'FAIL %s\n' "$1"; fail=$((fail + 1)); }
 # 异步运行时 / HTTP：内核与 loader 都不跑在它们之上；fs 类 crate：文件读写走注入接口（不变式 6）。
 FORBIDDEN='tokio|async-std|async-io|smol|mio|futures-io|reqwest|hyper|ureq|notify|walkdir|tempfile|fs-err|cap-std|rustix|nix'
 
-# 拉一棵正常依赖树，输出「每行第一个词」（crate 名）；失败时返回非零并在 stderr 打尾部。
+# cargo tree 的统一出口：**stdout（依赖树）与 stderr 分开**。
+#   - stdout 存进 TREE_OUT，只有它参与「依赖名」判定；
+#   - stderr 单独落到临时文件（TREE_ERR），成功时只作为 INFO 诊断打到 stderr、不参与判定；
+#   - **不吞 stderr**（不用 2>/dev/null）：失败时调用方 tail -5 打印 TREE_ERR 并判红。
+# 返回 cargo tree 的退出码（非零 = 真实失败，调用方必须判红，不许静默跳过）。
+TREE_ERR_DIR="$(mktemp -d)" || TREE_ERR_DIR=""
+if [ -z "$TREE_ERR_DIR" ] || [ ! -d "$TREE_ERR_DIR" ]; then
+  ng "mktemp 失败（TMPDIR 不可用）：cargo tree 的 stderr 没有临时文件可落（不静默降级）"
+  echo
+  echo "# 结果：PASS $pass / FAIL $fail"
+  echo "check-deps 失败：$fail 项"
+  exit 1
+fi
+trap 'rm -rf "$TREE_ERR_DIR"' EXIT
+TREE_OUT=""
+TREE_ERR=""
+tree_run() {
+  local err rc
+  err="$TREE_ERR_DIR/tree.err"
+  TREE_OUT="$(cargo tree "$@" 2>"$err")"
+  rc=$?
+  TREE_ERR="$err"
+  if [ "$rc" -ne 0 ]; then
+    return "$rc"
+  fi
+  if [ -s "$err" ]; then
+    local total
+    total=$(wc -l < "$err" | tr -d ' ')
+    printf 'INFO cargo tree %s：stderr（不参与依赖判定，仅诊断；共 %s 行）\n' "$*" "$total" >&2
+    if [ "${CORDIS_DEPS_SHOW_STDERR:-0}" = 1 ]; then
+      cat "$err" >&2
+    else
+      head -20 "$err" >&2
+      if [ "$total" -gt 20 ]; then
+        printf 'INFO …（只显示前 20 行；要看全量设 CORDIS_DEPS_SHOW_STDERR=1）\n' >&2
+      fi
+    fi
+  fi
+  return 0
+}
+
+# 拉一棵正常依赖树，输出「每行第一个词」（crate 名）；失败时返回非零并打 stderr 尾部。
 tree_names() {
   local crate="$1"
-  local tree
-  if ! tree=$(cargo tree -p "$crate" -e normal --prefix none --locked 2>&1); then
-    printf '%s\n' "$tree" | tail -5 >&2
+  if ! tree_run -p "$crate" -e normal --prefix none --locked; then
+    tail -5 "$TREE_ERR" >&2
     return 1
   fi
-  printf '%s\n' "$tree" | awk '{print $1}'
+  printf '%s\n' "$TREE_OUT" | awk '{print $1}'
 }
 
 # 拉一棵含开发依赖的依赖树（-e normal,dev），输出「每行第一个词」（crate 名）；失败时返回非零并打尾部。
 # 只给 wasmtime 的正向缺失断言用（M4 §9.1 比原文更严的一处：连 [dev-dependencies] 一起看，与 notify 同口径）。
 tree_names_with_dev() {
   local crate="$1"
-  local tree
-  if ! tree=$(cargo tree -p "$crate" -e normal,dev --prefix none --locked 2>&1); then
-    printf '%s\n' "$tree" | tail -5 >&2
+  if ! tree_run -p "$crate" -e normal,dev --prefix none --locked; then
+    tail -5 "$TREE_ERR" >&2
     return 1
   fi
-  printf '%s\n' "$tree" | awk '{print $1}'
+  printf '%s\n' "$TREE_OUT" | awk '{print $1}'
 }
 
 check_tree() {
@@ -194,11 +249,12 @@ check_shell_tree() {
     return
   fi
   local depth1 direct
-  if ! depth1=$(cargo tree -p "$crate" -e normal --prefix none --depth 1 --locked 2>&1); then
-    printf '%s\n' "$depth1" | tail -5 >&2
+  if ! tree_run -p "$crate" -e normal --prefix none --depth 1 --locked; then
+    tail -5 "$TREE_ERR" >&2
     ng "$crate：cargo tree --depth 1 失败"
     return
   fi
+  depth1="$TREE_OUT"
   direct=$(printf '%s\n' "$depth1" | awk '{print $1}')
   if ! printf '%s\n' "$direct" | grep -qx 'cordis-loader'; then
     ng "$crate 的正常依赖里没有 cordis-loader（薄壳必须真的只到装载层，依赖被删空不算过）"
@@ -231,11 +287,12 @@ check_hmr_tree() {
     return
   fi
   local depth1 direct
-  if ! depth1=$(cargo tree -p cordis-plugin-hmr -e normal --prefix none --depth 1 --locked 2>&1); then
-    printf '%s\n' "$depth1" | tail -5 >&2
+  if ! tree_run -p cordis-plugin-hmr -e normal --prefix none --depth 1 --locked; then
+    tail -5 "$TREE_ERR" >&2
     ng "cordis-plugin-hmr：cargo tree --depth 1 失败"
     return
   fi
+  depth1="$TREE_OUT"
   direct=$(printf '%s\n' "$depth1" | awk '{print $1}')
   local allowed_direct='cordis-core|cordis-loader|cordis-plugin-timer|serde_json'
   local unexpected
@@ -287,11 +344,12 @@ check_hmr_tree() {
 # 谁再顺手加一条 notify 依赖（哪怕只进 `[dev-dependencies]`），这条立刻红。
 check_notify_reverse() {
   local out names
-  if ! out=$(cargo tree -i notify -e normal,dev --prefix none --locked 2>&1); then
-    printf '%s\n' "$out" | tail -5 >&2
+  if ! tree_run -i notify -e normal,dev --prefix none --locked; then
+    tail -5 "$TREE_ERR" >&2
     ng "notify 反向断言：cargo tree -i notify 失败（notify 依赖被删空不算过）"
     return
   fi
+  out="$TREE_OUT"
   names=$(printf '%s\n' "$out" | awk '{print $1}' | grep -vx 'notify' | sort -u || true)
   local unexpected
   unexpected=$(printf '%s\n' "$names" | grep -Evx 'cordis-runtime|rscordis' || true)
@@ -314,15 +372,16 @@ check_notify_reverse() {
 # crate 里」红；「cargo tree 因别的错失败」与「反向树成功却没有任何依赖方（断言变空）」也红。
 check_wasmtime_reverse() {
   local out
-  if ! out=$(cargo tree -i wasmtime -e normal,dev --prefix none --locked 2>&1); then
-    if printf '%s\n' "$out" | grep -q 'did not match any packages'; then
+  if ! tree_run -i wasmtime -e normal,dev --prefix none --locked; then
+    if grep -q 'did not match any packages' "$TREE_ERR"; then
       ok "wasmtime 尚未在依赖树里（cargo tree -i 报 did not match any packages：此刻没有 wasmtime，断言不空转）"
       return
     fi
-    printf '%s\n' "$out" | tail -5 >&2
+    tail -5 "$TREE_ERR" >&2
     ng "wasmtime 反向断言：cargo tree -i wasmtime 失败，且不是「尚未引入」的那条错误（判红）"
     return
   fi
+  out="$TREE_OUT"
   local names unexpected
   names=$(printf '%s\n' "$out" | awk '{print $1}' | grep -vx 'wasmtime' | sort -u || true)
   if [ -z "$names" ]; then
@@ -477,11 +536,12 @@ check_rscordis_dependency_surface() {
 # 依赖方）与「出现在别的成员里」都判红 —— 与 notify / wasmtime 的反向断言同一口径（含开发依赖）。
 check_ureq_reverse() {
   local out names unexpected
-  if ! out=$(cargo tree -i ureq -e normal,dev --prefix none --locked 2>&1); then
-    printf '%s\n' "$out" | tail -5 >&2
+  if ! tree_run -i ureq -e normal,dev --prefix none --locked; then
+    tail -5 "$TREE_ERR" >&2
     ng "ureq 反向断言：cargo tree -i ureq 失败（ureq 依赖被删空不算过）"
     return
   fi
+  out="$TREE_OUT"
   names=$(printf '%s\n' "$out" | awk '{print $1}' | grep -vx 'ureq' | sort -u || true)
   if [ -z "$names" ]; then
     ng "cargo tree -i ureq 里没有任何依赖方（ureq 在树里却没有 crate 指向它，反向断言变空不算过）"
@@ -502,6 +562,75 @@ check_ureq_reverse() {
 check_tree cordis-core
 check_macros_tree
 check_tree cordis-loader
+# P1-01 / T1（方案 §4.4 第 3 条 + §9.3，第 16 条）：产品层 crate dsh-core 的正向依赖面 ——
+# 深度 1 的直接依赖确实且只有 cordis-core / serde / serde_json；正常依赖树只允许 cordis-core（+ 它的传递
+# proc-macro 与 futures-util）、serde / serde_json 这一圈。产品层只向上依赖内核，不碰 loader / runtime /
+# wasm / 插件包 / 数据层 / CLI，也不背异步运行时 / HTTP / fs crate（不变式 1 / 6 的同一口径）。
+check_dsh_core_tree() {
+  local depth1 direct unexpected names stray
+  if ! tree_run -p dsh-core -e normal --prefix none --depth 1 --locked; then
+    tail -5 "$TREE_ERR" >&2
+    ng "dsh-core：cargo tree --depth 1 失败"
+    return
+  fi
+  depth1="$TREE_OUT"
+  direct=$(printf '%s\n' "$depth1" | awk '{print $1}')
+  unexpected=$(printf '%s\n' "$direct" | grep -vx 'dsh-core' | grep -Evx 'cordis-core|serde|serde_json' | sort -u || true)
+  if [ -n "$unexpected" ]; then
+    ng "dsh-core 的直接依赖超出 cordis-core / serde / serde_json：$(printf '%s' "$unexpected" | tr '\n' ' ')"
+    return
+  fi
+  local needed
+  for needed in cordis-core serde serde_json; do
+    if ! printf '%s\n' "$direct" | grep -qx "$needed"; then
+      ng "dsh-core 的直接依赖里缺 $needed（依赖被删空不算过）"
+      return
+    fi
+  done
+  if ! names=$(tree_names dsh-core); then
+    ng "dsh-core：cargo tree 失败"
+    return
+  fi
+  if [ -z "$names" ]; then
+    ng "dsh-core：依赖树是空的（正向依赖面断言会空转，判红）"
+    return
+  fi
+  local allowed='dsh-core|cordis-core|cordis-core-macros|serde|serde_core|serde_derive|serde_json|itoa|memchr|zmij|futures-util|futures-core|futures-task|pin-project-lite|slab|proc-macro2|quote|syn|unicode-ident'
+  stray=$(printf '%s\n' "$names" | grep -Evx "$allowed" | sort -u || true)
+  if [ -n "$stray" ]; then
+    ng "dsh-core 的正常依赖里出现允许面之外的 crate：$(printf '%s' "$stray" | tr '\n' ' ')"
+    return
+  fi
+  ok "dsh-core：直接依赖确实且只有 cordis-core / serde / serde_json，正常依赖树只到 cordis-core（+ 传递的 proc-macro / futures-util）与 serde / serde_json，无 tokio / 异步运行时 / HTTP / fs crate（P1-01 §4.4 第 3 条 + §9.3）"
+}
+
+# P1-01 / T1（方案 §4.4 第 2 条 + §9.3，第 17 条）：内核不反向依赖产品层 —— cordis-core / cordis-loader /
+# cordis-runtime / cordis-wasm 的依赖树（含开发依赖 -e normal,dev）里没有 dsh-core（产品层只向上依赖内核）。
+check_kernel_crates_do_not_depend_on_dsh_core() {
+  local crate names hits
+  local crates='cordis-core cordis-loader cordis-runtime cordis-wasm'
+  for crate in $crates; do
+    if ! names=$(tree_names_with_dev "$crate"); then
+      ng "$crate：cargo tree 失败（dsh-core 反向断言不空转，判红）"
+      return
+    fi
+    if [ -z "$names" ]; then
+      ng "$crate：依赖树是空的（dsh-core 反向断言会空转，判红）"
+      return
+    fi
+    hits=$(printf '%s\n' "$names" | grep -x 'dsh-core' || true)
+    if [ -n "$hits" ]; then
+      ng "$crate 的依赖树（含开发依赖 -e normal,dev）里出现 dsh-core（产品层只向上依赖内核，内核不得反向依赖它）"
+      return
+    fi
+  done
+  ok "cordis-core / cordis-loader / cordis-runtime / cordis-wasm 的依赖树（含开发依赖 -e normal,dev）里没有 dsh-core（P1-01 §4.4 第 2 条 + §9.3）"
+}
+
+# P1-01 / T1（方案 §4.4 第 2 / 3 条 + §9.3）：产品层 dsh-core 的两条依赖边界（正向允许面 + 内核不反向依赖）。
+check_dsh_core_tree
+check_kernel_crates_do_not_depend_on_dsh_core
+
 # M3 的插件包逐包断言（方案 §9.1：五个插件包各自的正常依赖树同口径，逐卡自带一条）：
 # timer 与 logger-console 都只到 cordis-core（+ serde_json）。
 check_tree cordis-plugin-logger-console

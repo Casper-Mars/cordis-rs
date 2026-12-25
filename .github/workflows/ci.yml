@@ -14,29 +14,40 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # 只省调试信息 / 增量（不改测试语义、不改测试集合）：编译产物更小、链接更快、缓存可复用
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
 
 jobs:
-  lint:
-    name: lint（rustfmt / clippy / doc / wiki / 依赖边界 / 行为项差集 / 账本上游引用核对 / W 编号差集 / AC-09 零特化）
+  # 门禁（不含 clippy；clippy 拆成两个并行 job）：fmt / lint-wiki / check-deps / 覆盖守卫 /
+  # 行为项差集 / P1 账本 / 账本上游引用核对 / W 编号差集 / AC-09；doc 在 clippy-fast 里。
+  gates:
+    name: 门禁（fmt / wiki / 依赖边界 / 分批覆盖 / 行为项 / P1 账本 / 账本引用 / W 编号 / AC-09）
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      # 工具链版本不写在这里：rustup 读仓库根的 rust-toolchain.toml
-      # （channel + clippy/rustfmt 组件）。缺什么装什么，已经装好时是空操作。
+      # 工具链版本不写在这里：rustup 读仓库根的 rust-toolchain.toml。
+      # 这个 job 只有 fmt 需要 rustfmt 组件；clippy 在 clippy-fast / clippy-wasm 两个 job 里各自装。
       - name: Toolchain from rust-toolchain.toml
         run: |
           rustup show active-toolchain
-          rustup component add clippy rustfmt
+          rustup component add rustfmt
+
+      - name: actions/cache（cargo registry：按 Cargo.lock）
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/registry
+          key: cargo-registry-${{ hashFiles('Cargo.lock') }}-v1
+
+      # 预热 registry（省得各门多次冷拉）。check-deps.sh 的 cargo tree 已把 stderr 与判定分离：冷 registry
+      # 的 Updating / Downloading 进度行、并发 cargo 的 Blocking waiting for file lock 不再被当成依赖名
+      # （真实 cargo 失败仍红）；这一步只作加速与确定性，不是判定前提。
+      - name: cargo fetch --locked（预热 registry；check-deps 的 stderr 已与判定分离）
+        run: cargo fetch --locked
 
       - name: cargo fmt --all -- --check
         run: cargo fmt --all -- --check
-
-      - name: cargo clippy --workspace --all-targets -- -D warnings
-        run: cargo clippy --workspace --all-targets -- -D warnings
-
-      - name: cargo doc --workspace --no-deps
-        run: cargo doc --workspace --no-deps
 
       - name: make lint-wiki
         run: make lint-wiki
@@ -44,42 +55,56 @@ jobs:
       - name: bash scripts/check-deps.sh
         run: bash scripts/check-deps.sh
 
+      # 覆盖守卫（scripts/check-test-shards.sh）：目标粒度批次表 <-> workspace 目标清单 <-> ci.yml 结构；
+      # 判据见脚本头（缺目标 / 重目标 / 矩阵被改 / 跳测试开关 / YAML if: 与 continue-on-error 都红）。
+      - name: bash scripts/check-test-shards.sh check
+        run: bash scripts/check-test-shards.sh check
+
       - name: bash scripts/check-parity-items.sh
         run: bash scripts/check-parity-items.sh
 
-      # 账本上游引用核对门：docs/parity.md 的 `vendor/...#符号` 引用与 §5 补丁 ID 对 pin 住的上游快照
-      # （文件存在 + 符号能找到，符号剥掉注释后按段级词法匹配；补丁 ID 双向无差异）。期望条数写死在
-      # scripts/check-parity-refs.py 顶部常数（EXPECTED_SRC_REFS / EXPECTED_README_REFS /
-      # EXPECTED_PARITY_PATCH_IDS / EXPECTED_UPSTREAM_PATCH_IDS，当前 172 / 32 / 33 / 33），
-      # 不符即红 —— 以脚本常数为准。
-      # pin 取账本头部「上游基线」声明，**不读** .github/dsh-upstream-state.json（每日巡检会把它推到更新的
-      # 上游 commit，拿它当 pin 会假红）。runner 上没有本地快照目录，这一步按 pin 从 raw.githubusercontent.com
-      # 取被引用的 27 个文件（26 个 .ts + README）到临时目录（跑完即清，不写仓库）；先探 vendor/README.md，
-      # 连它都 404 就报「pin 快照取不到（pin 错或上游不可达）」。token 按 check-dsh-upstream.py 的约定
-      # （GH_TOKEN / GITHUB_TOKEN 带 Bearer；与 dsh-upstream-watch.yml 同写法），没有也能匿名跑（raw 匿名可达）。
-      # 取不到上游（网络 / 非 404 的 HTTP 错误）直接红并说清原因，不静默跳过。
+      - name: bash scripts/check-p1-parity-items.sh
+        run: bash scripts/check-p1-parity-items.sh
+
+      # 账本上游引用核对门：pin 取账本头部「上游基线」声明，按 pin 缓存上游快照到 runner 临时目录
+      # （actions/cache，key 含 pin + 被引用文件集合摘要 + 快照格式版本）。缓存不进仓库；取不到上游仍红。
+      - name: 解析账本上游 pin 与被引用文件摘要（快照缓存 key 用）
+        id: pin
+        run: |
+          pin="$(python3 scripts/check-parity-refs.py --print-pin)"
+          digest="$(python3 scripts/check-parity-refs.py --print-refs-digest)"
+          echo "pin=$pin" >> "$GITHUB_OUTPUT"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "docs/parity.md 的上游 pin = $pin；被引用文件集合摘要 = $digest"
+
+      - name: actions/cache（按 pin 缓存上游快照，只落 runner 临时目录）
+        id: snapshot-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/cordis-dsh-snapshot/${{ steps.pin.outputs.pin }}
+          key: cordis-dsh-snapshot-${{ steps.pin.outputs.pin }}-v1-${{ steps.pin.outputs.digest }}
+
       - name: python3 scripts/check-parity-refs.py
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CORDIS_DSH_SNAPSHOT_CACHE_DIR: ${{ runner.temp }}/cordis-dsh-snapshot
+          CORDIS_DSH_SNAPSHOT_DIR: ${{ steps.snapshot-cache.outputs.cache-hit == 'true' && format('{0}/cordis-dsh-snapshot/{1}', runner.temp, steps.pin.outputs.pin) || '' }}
         run: python3 scripts/check-parity-refs.py
 
-      # M4 §10.1 的 W 编号差集门：docs/parity.md §10 的 17 行 ↔ crates/ 里的 W-M4 具名用例；缺项 0 才算齐。
       - name: bash scripts/check-wasm-parity-items.sh
         run: bash scripts/check-wasm-parity-items.sh
 
-      # AC-09 / W-M4-09 判据：移掉 cordis-wasm 之后 cordis-core / cordis-loader 的构建与既有测试仍绿。
-      # **lint job 的时长增量**：这一步把 workspace 拷一份到临时目录（$TMPDIR/cordis-ac09-*，退出即清）
-      # 并在**独立 target 目录**里冷编 cordis-core + cordis-loader 的测试，约 30–60s（本卡实测 30s @
-      # 共享 /target 已热的机器；CI 冷机器按一次 core / loader 测试构建估）。为什么要冷编而不是复用
-      # 主构建的 target：判据要的是「**没有任何 cordis-wasm 成员参与的图**」里 core / loader 仍绿，
-      # 复用带 wasmtime 的共享 target 证明不了这一点；独立目录也避免两份 workspace 的 path crate
-      # 构件撞同名 unit 目录。想避免每次冷编可给 CARGO_AC09_TARGET_DIR 指到 runner 的缓存目录
-      # （缓存命中时只做增量；不设则用临时目录，退出即删）。
+      # AC-09 / W-M4-09 判据：移掉 cordis-wasm 后 cordis-core / cordis-loader 的构建与既有测试仍绿
+      # （独立 target 目录冷编，约 14s；与其余门并行放在 gates 里）。
       - name: bash scripts/check-ac09-kernel-zero-specialization.sh
         run: bash scripts/check-ac09-kernel-zero-specialization.sh
 
-  test:
-    name: build + test
+  # clippy 拆两个并行 job（并集 == workspace 全部成员、互不重叠；合起来与原来的
+  # cargo clippy --workspace --all-targets -- -D warnings 同一批 crate、同样的 feature 统一）：
+  # fast 子集不含 wasmtime 闭包；wasm 子集里 rscordis 依赖 cordis-runtime 的 wasm feature，
+  # 所以 cordis-runtime 的 wasm 目标（wasm_smoke / wasm_host 示例）也被 --all-targets 检查到。
+  clippy-fast:
+    name: clippy（core / loader / 插件包 / store / dsh-core）
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -87,82 +112,224 @@ jobs:
       - name: Toolchain from rust-toolchain.toml
         run: |
           rustup show active-toolchain
-          rustup component add clippy rustfmt
+          rustup component add clippy
 
-      - name: cargo build --workspace
-        run: cargo build --workspace
+      - name: actions/cache（cargo registry：按 Cargo.lock）
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/registry
+          key: cargo-registry-${{ hashFiles('Cargo.lock') }}-v1
 
-      # M5（附录 A）：新加的两个 crate 单独点名跑一遍 —— 数据层 `cordis-plugin-store`（home / 锁 / 条目 /
-      # 包段与载荷摘要 / 结构检查 / 索引）与 CLI + 宿主 `rscordis`。它们都是 workspace 成员，
-      # `cargo test --workspace` 也会跑到（见下一步）；这里点名是为了在 CI 上能一眼看出 M5 那一层是否绿、
-      # 失败时不必翻 workspace 的汇总输出。**`#[ignore]` 的真 GHCR 端到端不在 CI 跑**
-      # （`e2e_ghcr` 要 `CORDIS_E2E_GHCR=1` + wkg 0.16.x + ghcr.io 凭据；见 docs/plugin-distribution.md §5.10）。
-      - name: cargo test -p cordis-plugin-store -p rscordis（M5 数据层 + CLI / 宿主）
-        run: cargo test -p cordis-plugin-store -p rscordis
+      - name: cargo clippy（fast 子集）
+        run: cargo clippy -p cordis-core -p cordis-core-macros -p cordis-loader -p cordis-plugin-logger-console -p cordis-plugin-timer -p cordis-plugin-group -p cordis-plugin-include -p cordis-plugin-hmr -p cordis-plugin-store -p dsh-core --all-targets -- -D warnings
 
-      - name: cargo test --workspace
-        run: cargo test --workspace
+      # 文档门（与 clippy-fast 同 job：都只读、可复用这份 target；gates 里就不用冷跑 56s 的 rustdoc）
+      - name: cargo doc --workspace --no-deps
+        run: cargo doc --workspace --no-deps
 
-  wasm:
-    name: wasm（guest 组件 + cordis-wasm 集成用例）
+  clippy-wasm:
+    name: clippy（cordis-runtime + cordis-wasm + rscordis）
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      # 工具链同上两个 job：版本由仓库根的 rust-toolchain.toml 钉住。这里只要默认组件。
+      - name: Toolchain from rust-toolchain.toml
+        run: |
+          rustup show active-toolchain
+          rustup component add clippy
+
+      - name: actions/cache（cargo registry：按 Cargo.lock）
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/registry
+          key: cargo-registry-${{ hashFiles('Cargo.lock') }}-v1
+
+      - name: cargo clippy（wasmtime 闭包）
+        run: cargo clippy -p cordis-runtime -p cordis-wasm -p rscordis --all-targets -- -D warnings
+
+  # guest 独立 workspace 的宿主侧单测（不依赖 guest 构建产物，可与构建并行）。
+  guest-sdk:
+    name: guest SDK（guest workspace 的宿主侧单测）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
       - name: Toolchain from rust-toolchain.toml
         run: |
           rustup show active-toolchain
 
-      # 方案 §9.2 第 2 条的 wasm 步骤之一。**装不上 target 不让整个 CI 常红**：按 §9.2 退成
-      # 「跳过并记录」—— 下面两步按 `target` 的输出门起来，缺 target 时只留一条 warning；
-      # 宿主 workspace 的 `test` job 照常（它不依赖 wasm target，也不依赖 guest 产物：
-      # `cargo test --workspace` 读的是仓库里提交的 fixture，见 crates/cordis-wasm/build.rs）。
-      - name: rustup target add wasm32-wasip2
-        id: target
+      - name: cargo test -p cordis-plugin-sdk（guest 独立 workspace）
+        run: |
+          cd guest
+          cargo test -p cordis-plugin-sdk
+
+  # AC-12 的终端判据：guest 独立 workspace 构建 + 示例宿主装 hello、终端出现 helloworld。
+  # guest fixture 产物按 guest/** + 构建脚本摘要缓存（命中即复用；未命中才真编）——缓存 key 变了就一定重编，
+  # 所以 guest 构建这道门不会因为缓存被绕过。
+  wasm-host:
+    name: wasm 示例宿主（guest 构建 + wasm_host 终端出现 helloworld）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain from rust-toolchain.toml
+        run: |
+          rustup show active-toolchain
+
+      # §9.2 / A-5 的降级：装不上 target 不让 CI 常红 —— 记 ::warning + 跳过并记录依赖 wasm32-wasip2 的步骤
+      # （仍不用 YAML 的 if:，用 step 输出 + shell 分支）。
+      - name: rustup target add wasm32-wasip2（装不上按 §9.2 降级：warning + 跳过并记录）
+        id: wasm-target
         run: |
           if rustup target add wasm32-wasip2; then
             echo "available=true" >> "$GITHUB_OUTPUT"
           else
             echo "available=false" >> "$GITHUB_OUTPUT"
-            echo "::warning title=wasm target unavailable::rustup target add wasm32-wasip2 失败：按方案 §9.2 跳过 guest 构建与 cordis-wasm 的组件用例（宿主 workspace 的 build + test 仍然跑，它不依赖 wasm target）"
+            echo "::warning title=wasm target unavailable::rustup target add wasm32-wasip2 失败：按方案 §9.2 跳过 guest 构建与 wasm_host 示例（提交 fixture 的 cordis-wasm 用例在 test 矩阵里照常跑）"
           fi
 
-      # guest 是独立 workspace（不进宿主 workspace 的 members）：按 wasm32-wasip2 编 hello 与
-      # fail_configure 两份组件，落成 <RUNNER_TEMP>/wasm-fixtures 下的两个插件目录。
-      - name: bash scripts/build-guest-fixtures.sh（guest 独立 workspace → wasm32-wasip2）
-        if: steps.target.outputs.available == 'true'
-        run: bash scripts/build-guest-fixtures.sh "$RUNNER_TEMP/wasm-fixtures"
+      - name: actions/cache（guest fixture 产物：key 含 guest/** 与构建脚本摘要）
+        id: guest-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/wasm-fixtures
+            guest/hello/hello.wasm
+          key: guest-fixtures-${{ hashFiles('guest/**', 'scripts/build-guest-fixtures.sh', 'rust-toolchain.toml') }}-v1
 
-      # SDK 的宿主侧单测（build.rs 的 world / 胶水生成：清单解析、能力→import、拒绝不支持的面）。
-      - name: cargo test -p cordis-plugin-sdk（guest workspace 的宿主侧单测）
-        if: steps.target.outputs.available == 'true'
+      - name: bash scripts/build-guest-fixtures.sh（target 不可用则跳过；cache 命中复用产物；未命中才真编）
         run: |
-          cd guest
-          cargo test -p cordis-plugin-sdk
+          if [ "${{ steps.wasm-target.outputs.available }}" != "true" ]; then
+            echo "wasm32-wasip2 不可用：跳过 guest 构建（§9.2 降级）"
+            exit 0
+          fi
+          if [ "${{ steps.guest-cache.outputs.cache-hit }}" = "true" ]; then
+            echo "guest fixture 缓存命中：复用刚构建过的产物（key 含 guest/** 与构建脚本摘要）"
+          else
+            bash scripts/build-guest-fixtures.sh "$RUNNER_TEMP/wasm-fixtures"
+          fi
 
-      # CORDIS_WASM_FIXTURE_DIR 指到**刚构建的产物**：此时 cordis-wasm 的集成用例（AC-01 / AC-04 /
-      # AC-10 / AC-12 与 W-03）跑的是这次的组件，不依赖提交的二进制是否与源码同步。
-      - name: cargo test -p cordis-wasm（CORDIS_WASM_FIXTURE_DIR → 刚构建的产物）
-        if: steps.target.outputs.available == 'true'
-        env:
-          CORDIS_WASM_FIXTURE_DIR: ${{ runner.temp }}/wasm-fixtures
-        run: cargo test -p cordis-wasm
+      - name: actions/cache（cargo registry：按 Cargo.lock）
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/registry
+          key: cargo-registry-${{ hashFiles('Cargo.lock') }}-v1
 
-      # §9.3 九步的库内 smoke（T10）：两条 entry 收敛 → 热换成功 / 失败装回 → 关停四类登记为 0；
-      # 输出里有第 7 步的 helloworld 与第 9 步的计数行。
-      - name: cargo test -p cordis-runtime --features wasm --test wasm_smoke（§9.3 九步 smoke）
-        if: steps.target.outputs.available == 'true'
-        run: cargo test -p cordis-runtime --features wasm --test wasm_smoke
-
-      # AC-12 的终端判据：示例宿主装 hello、终端出现 helloworld（宿主源码未改、宿主二进制没重编：
-      # 插件在 guest 独立 workspace 里编，宿主的构建图里没有它）。示例按 §9.3 的九步跑（含第 8 步热换）。
-
-      - name: cargo run -p cordis-runtime --features wasm --example wasm_host（终端出现 helloworld）
-        if: steps.target.outputs.available == 'true'
+      - name: cargo run -p cordis-runtime --features wasm --example wasm_host（终端出现 helloworld；target 不可用则按 §9.2 跳过）
         run: |
+          if [ "${{ steps.wasm-target.outputs.available }}" != "true" ]; then
+            echo "::warning title=wasm target unavailable::wasm32-wasip2 不可用 → wasm_host 示例按 §9.2 跳过并记录（提交 fixture 的 cordis-wasm 用例不受影响）"
+            exit 0
+          fi
           cargo build -p cordis-runtime --features wasm --example wasm_host
           output="$(cargo run -q -p cordis-runtime --features wasm --example wasm_host 2>&1)"
           printf '%s\n' "$output"
           printf '%s\n' "$output" | grep -q 'helloworld'
 
+  # build + test：按**测试二进制粒度**拆进矩阵（每批一个独立 runner、独立 target / 工作区，并行跑）。
+  # 批次表是 scripts/check-test-shards.sh 顶部的 TABLE_TEST（唯一来源；下面 include 行逐字等于
+  # emit-matrix test 的输出，守卫会逐字核）。每个 crate 的测试目标（lib / bin / 每个 tests/*.rs / doctest）
+  # 在矩阵并集里恰好覆盖一次；cordis-runtime 的 wasm_smoke 与 wasm_host 示例带 --features wasm。
+  # 每批 cmd 是「全部执行 + 汇总失败」外壳（不是 && 短路链）：批内每条命令都会跑（单条失败不中断后续、
+  # 逐条打 ::error::），全部跑完后任一条失败则该 step 红；外壳格式由守卫判据 15 锁。
+  test:
+    name: build + test（${{ matrix.label }}）
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: "core+loader+plugins+dsh+store", label: "core+loader+plugins+dsh+store（10 个无 wasmtime 成员的所有测试目标）", cmd: "f=0; t(){ n=$1; shift; $@ || { f=$((f+1)); echo ::error::命令 $n 失败: $*; }; }; t 1 cargo test -p cordis-core --lib --test api_signatures --test config_diff --test context_seam --test derive_config --test effect_lifecycle --test events --test failure_isolation --test fiber_state --test inject_intercept --test internal_events --test liveness --test logger_exporter --test ownership --test plugin_events --test provide_named --test reentrant --test schema --test scope --test service_names --test services --test volatile_config --test waits --test wasm_error_codes; t 2 cargo test -p cordis-core --doc; t 3 cargo test -p cordis-core-macros --lib; t 4 cargo test -p cordis-core-macros --doc; t 5 cargo test -p cordis-loader --lib --test compose --test emit --test entry --test errors --test fs --test group --test include --test include_journal --test include_persist --test isolation --test loader --test loader_events --test locate --test patch --test read_bytes --test reload --test resolve --test scope_keys --test self_dispose --test tree --test value --test volatile_update --test yaml; t 6 cargo test -p cordis-loader --doc; t 7 cargo test -p cordis-plugin-logger-console --lib --test console; t 8 cargo test -p cordis-plugin-logger-console --doc; t 9 cargo test -p cordis-plugin-timer --lib --test realtime --test timer; t 10 cargo test -p cordis-plugin-timer --doc; t 11 cargo test -p cordis-plugin-group --lib --test names; t 12 cargo test -p cordis-plugin-group --doc; t 13 cargo test -p cordis-plugin-include --lib --test names; t 14 cargo test -p cordis-plugin-include --doc; t 15 cargo test -p cordis-plugin-hmr --lib --test h1 --test h2 --test h3; t 16 cargo test -p cordis-plugin-hmr --doc; t 17 cargo test -p dsh-core --lib --test ac1_runtime --test ac2_invariant --test ac4_runtime --test ac5_lifecycle --test derive --test developer_header --test envelope --test error_readability --test fold --test header_cut --test message_shape --test p101_b16_b22 --test p101_b23_b29 --test request_header --test scope --test surface_metadata --test surface_replace --test tool_result --test unknown_types --test vocabulary --test wire_roundtrip; t 18 cargo test -p dsh-core --doc; t 19 cargo test -p cordis-plugin-store --lib --test check --test entries --test home --test index --test lock --test package --test vendor; t 20 cargo test -p cordis-plugin-store --doc; if [ $f -ne 0 ]; then echo 本批有 $f 条命令失败（其余命令已全部执行）; exit 1; fi"}
+          - {name: "runtime", label: "runtime（cordis-runtime：lib / 10 测试文件 / doctest / hello 示例 + wasm_smoke）", cmd: "f=0; t(){ n=$1; shift; $@ || { f=$((f+1)); echo ::error::命令 $n 失败: $*; }; }; t 1 cargo test -p cordis-runtime --lib --test api_signatures --test e2e --test exec --test file_store --test hello --test log_level_exporter --test logging --test m3_smoke --test timer_driver --test watch_driver; t 2 cargo test -p cordis-runtime --doc; t 3 cargo build -p cordis-runtime --example hello; t 4 cargo test -p cordis-runtime --features wasm --test wasm_smoke; if [ $f -ne 0 ]; then echo 本批有 $f 条命令失败（其余命令已全部执行）; exit 1; fi"}
+          - {name: "m5-a", label: "M5-a：rscordis（upgrade + host* / cli / error_codes / resolve / tool_env + lib / bin / doc）", cmd: "f=0; t(){ n=$1; shift; $@ || { f=$((f+1)); echo ::error::命令 $n 失败: $*; }; }; t 1 cargo test -p rscordis --lib --bin rscordis --test upgrade --test host --test host_contract --test host_signals --test cli --test error_codes --test resolve --test tool_env; t 2 cargo test -p rscordis --doc; if [ $f -ne 0 ]; then echo 本批有 $f 条命令失败（其余命令已全部执行）; exit 1; fi"}
+          - {name: "m5-b", label: "M5-b：rscordis（local_install）", cmd: "f=0; t(){ n=$1; shift; $@ || { f=$((f+1)); echo ::error::命令 $n 失败: $*; }; }; t 1 cargo test -p rscordis --test local_install; if [ $f -ne 0 ]; then echo 本批有 $f 条命令失败（其余命令已全部执行）; exit 1; fi"}
+          - {name: "m5-c", label: "M5-c：rscordis（doctor + registry_install + verify）", cmd: "f=0; t(){ n=$1; shift; $@ || { f=$((f+1)); echo ::error::命令 $n 失败: $*; }; }; t 1 cargo test -p rscordis --test doctor --test registry_install --test verify; if [ $f -ne 0 ]; then echo 本批有 $f 条命令失败（其余命令已全部执行）; exit 1; fi"}
+          - {name: "m5-d", label: "M5-d：rscordis（pack_publish + offline + index_search + tool）", cmd: "f=0; t(){ n=$1; shift; $@ || { f=$((f+1)); echo ::error::命令 $n 失败: $*; }; }; t 1 cargo test -p rscordis --test pack_publish --test offline --test index_search --test tool --test e2e_ghcr; if [ $f -ne 0 ]; then echo 本批有 $f 条命令失败（其余命令已全部执行）; exit 1; fi"}
+          - {name: "wasm-c-a", label: "cordis-wasm 提交 fixture A：failures + host + resolver", cmd: "f=0; t(){ n=$1; shift; $@ || { f=$((f+1)); echo ::error::命令 $n 失败: $*; }; }; t 1 cargo test -p cordis-wasm --lib --test failures --test host --test resolver; if [ $f -ne 0 ]; then echo 本批有 $f 条命令失败（其余命令已全部执行）; exit 1; fi"}
+          - {name: "wasm-c-b", label: "cordis-wasm 提交 fixture B：events + parity + timers + doctest", cmd: "f=0; t(){ n=$1; shift; $@ || { f=$((f+1)); echo ::error::命令 $n 失败: $*; }; }; t 1 cargo test -p cordis-wasm --test events --test parity --test timers; t 2 cargo test -p cordis-wasm --doc; if [ $f -ne 0 ]; then echo 本批有 $f 条命令失败（其余命令已全部执行）; exit 1; fi"}
+          - {name: "wasm-c-c", label: "cordis-wasm 提交 fixture C：dynamic + services", cmd: "f=0; t(){ n=$1; shift; $@ || { f=$((f+1)); echo ::error::命令 $n 失败: $*; }; }; t 1 cargo test -p cordis-wasm --test dynamic --test services; if [ $f -ne 0 ]; then echo 本批有 $f 条命令失败（其余命令已全部执行）; exit 1; fi"}
+          - {name: "wasm-c-d", label: "cordis-wasm 提交 fixture D：adapter + reload", cmd: "f=0; t(){ n=$1; shift; $@ || { f=$((f+1)); echo ::error::命令 $n 失败: $*; }; }; t 1 cargo test -p cordis-wasm --test adapter --test reload; if [ $f -ne 0 ]; then echo 本批有 $f 条命令失败（其余命令已全部执行）; exit 1; fi"}
+    steps:
+      - uses: actions/checkout@v4
+
+      # 只装 Rust 工具链（cargo 会自动读 rust-toolchain.toml）；测试 job 不需要 clippy / rustfmt 组件。
+      - name: Toolchain from rust-toolchain.toml
+        run: |
+          rustup show active-toolchain
+
+      - name: actions/cache（cargo registry：按 Cargo.lock）
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/registry
+          key: cargo-registry-${{ hashFiles('Cargo.lock') }}-v1
+
+      - name: cargo test（${{ matrix.name }}）
+        run: ${{ matrix.cmd }}
+
+  # cordis-wasm 的第二遍（CTO 口径 M2 选 A）：CORDIS_WASM_FIXTURE_DIR 指到刚构建的 guest 产物再跑一遍，
+  # 提交 fixture 那遍在 test 矩阵里（wasm-c-*）。批次表是 TABLE_FRESH（唯一来源）。
+  test-fresh:
+    name: build + test fresh fixture（${{ matrix.label }}）
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: "wasm-f-a", label: "cordis-wasm fresh fixture A：failures + timers + doctest", cmd: "f=0; t(){ n=$1; shift; $@ || { f=$((f+1)); echo ::error::命令 $n 失败: $*; }; }; t 1 cargo test -p cordis-wasm --test failures --test timers; t 2 cargo test -p cordis-wasm --doc; if [ $f -ne 0 ]; then echo 本批有 $f 条命令失败（其余命令已全部执行）; exit 1; fi"}
+          - {name: "wasm-f-b", label: "cordis-wasm fresh fixture B：events", cmd: "f=0; t(){ n=$1; shift; $@ || { f=$((f+1)); echo ::error::命令 $n 失败: $*; }; }; t 1 cargo test -p cordis-wasm --test events; if [ $f -ne 0 ]; then echo 本批有 $f 条命令失败（其余命令已全部执行）; exit 1; fi"}
+          - {name: "wasm-f-c", label: "cordis-wasm fresh fixture C：parity + lib + host + resolver", cmd: "f=0; t(){ n=$1; shift; $@ || { f=$((f+1)); echo ::error::命令 $n 失败: $*; }; }; t 1 cargo test -p cordis-wasm --lib --test parity --test host --test resolver; if [ $f -ne 0 ]; then echo 本批有 $f 条命令失败（其余命令已全部执行）; exit 1; fi"}
+          - {name: "wasm-f-d", label: "cordis-wasm fresh fixture D：services + dynamic", cmd: "f=0; t(){ n=$1; shift; $@ || { f=$((f+1)); echo ::error::命令 $n 失败: $*; }; }; t 1 cargo test -p cordis-wasm --test services --test dynamic; if [ $f -ne 0 ]; then echo 本批有 $f 条命令失败（其余命令已全部执行）; exit 1; fi"}
+          - {name: "wasm-f-e", label: "cordis-wasm fresh fixture E：adapter + reload", cmd: "f=0; t(){ n=$1; shift; $@ || { f=$((f+1)); echo ::error::命令 $n 失败: $*; }; }; t 1 cargo test -p cordis-wasm --test adapter --test reload; if [ $f -ne 0 ]; then echo 本批有 $f 条命令失败（其余命令已全部执行）; exit 1; fi"}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain from rust-toolchain.toml
+        run: |
+          rustup show active-toolchain
+
+      - name: rustup target add wasm32-wasip2（装不上按 §9.2 降级：warning + 跳过并记录）
+        id: wasm-target
+        run: |
+          if rustup target add wasm32-wasip2; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::warning title=wasm target unavailable::rustup target add wasm32-wasip2 失败：按方案 §9.2 跳过 cordis-wasm 新 fixture 那遍（提交 fixture 那遍在 test 矩阵里照常跑）"
+          fi
+
+      - name: actions/cache（guest fixture 产物：key 含 guest/** 与构建脚本摘要）
+        id: guest-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/wasm-fixtures
+            guest/hello/hello.wasm
+          key: guest-fixtures-${{ hashFiles('guest/**', 'scripts/build-guest-fixtures.sh', 'rust-toolchain.toml') }}-v1
+
+      - name: bash scripts/build-guest-fixtures.sh（target 不可用则跳过；cache 命中复用产物；未命中才真编）
+        run: |
+          if [ "${{ steps.wasm-target.outputs.available }}" != "true" ]; then
+            echo "wasm32-wasip2 不可用：跳过 guest 构建（§9.2 降级）"
+            exit 0
+          fi
+          if [ "${{ steps.guest-cache.outputs.cache-hit }}" = "true" ]; then
+            echo "guest fixture 缓存命中：复用刚构建过的产物（key 含 guest/** 与构建脚本摘要）"
+          else
+            bash scripts/build-guest-fixtures.sh "$RUNNER_TEMP/wasm-fixtures"
+          fi
+
+      - name: actions/cache（cargo registry：按 Cargo.lock）
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/registry
+          key: cargo-registry-${{ hashFiles('Cargo.lock') }}-v1
+
+      - name: cargo test（${{ matrix.name }}）
+        env:
+          CORDIS_WASM_FIXTURE_DIR: ${{ runner.temp }}/wasm-fixtures
+        run: |
+          if [ "${{ steps.wasm-target.outputs.available }}" != "true" ]; then
+            echo "::warning title=wasm target unavailable::wasm32-wasip2 不可用 → cordis-wasm 新 fixture 那遍（${{ matrix.name }}）按 §9.2 跳过并记录（提交 fixture 那遍照常）"
+            exit 0
+          fi
+          ${{ matrix.cmd }}
