@@ -37,9 +37,6 @@ jobs:
       - name: cargo fmt --all -- --check
         run: cargo fmt --all -- --check
 
-      - name: cargo doc --workspace --no-deps
-        run: cargo doc --workspace --no-deps
-
       - name: make lint-wiki
         run: make lint-wiki
 
@@ -113,6 +110,10 @@ jobs:
 
       - name: cargo clippy（fast 子集）
         run: cargo clippy -p cordis-core -p cordis-core-macros -p cordis-loader -p cordis-plugin-logger-console -p cordis-plugin-timer -p cordis-plugin-group -p cordis-plugin-include -p cordis-plugin-hmr -p cordis-plugin-store -p dsh-core --all-targets -- -D warnings
+
+      # 文档门（与 clippy-fast 同 job：都只读、可复用这份 target；gates 里就不用冷跑 56s 的 rustdoc）
+      - name: cargo doc --workspace --no-deps
+        run: cargo doc --workspace --no-deps
 
   clippy-wasm:
     name: clippy（cordis-runtime + cordis-wasm + rscordis）
@@ -207,15 +208,16 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {name: "core+loader", label: "core+loader（cordis-core + cordis-core-macros + cordis-loader）", cmd: "cargo test -p cordis-core --lib --test api_signatures --test config_diff --test context_seam --test derive_config --test effect_lifecycle --test events --test failure_isolation --test fiber_state --test inject_intercept --test internal_events --test liveness --test logger_exporter --test ownership --test plugin_events --test provide_named --test reentrant --test schema --test scope --test service_names --test services --test volatile_config --test waits --test wasm_error_codes && cargo test -p cordis-core --doc && cargo test -p cordis-core-macros --lib && cargo test -p cordis-core-macros --doc && cargo test -p cordis-loader --lib --test compose --test emit --test entry --test errors --test fs --test group --test include --test include_journal --test include_persist --test isolation --test loader --test loader_events --test locate --test patch --test read_bytes --test reload --test resolve --test scope_keys --test self_dispose --test tree --test value --test volatile_update --test yaml && cargo test -p cordis-loader --doc"}
-          - {name: "plugins+dsh+store", label: "plugins + dsh-core + store（5 个插件包 + dsh-core + cordis-plugin-store）", cmd: "cargo test -p cordis-plugin-logger-console --lib --test console && cargo test -p cordis-plugin-logger-console --doc && cargo test -p cordis-plugin-timer --lib --test realtime --test timer && cargo test -p cordis-plugin-timer --doc && cargo test -p cordis-plugin-group --lib --test names && cargo test -p cordis-plugin-group --doc && cargo test -p cordis-plugin-include --lib --test names && cargo test -p cordis-plugin-include --doc && cargo test -p cordis-plugin-hmr --lib --test h1 --test h2 --test h3 && cargo test -p cordis-plugin-hmr --doc && cargo test -p dsh-core --lib --test ac1_runtime --test ac2_invariant --test ac4_runtime --test ac5_lifecycle --test derive --test developer_header --test envelope --test error_readability --test fold --test header_cut --test message_shape --test p101_b16_b22 --test p101_b23_b29 --test request_header --test scope --test surface_metadata --test surface_replace --test tool_result --test unknown_types --test vocabulary --test wire_roundtrip && cargo test -p dsh-core --doc && cargo test -p cordis-plugin-store --lib --test check --test entries --test home --test index --test lock --test package --test vendor && cargo test -p cordis-plugin-store --doc"}
+          - {name: "core+loader+plugins+dsh+store", label: "core+loader+plugins+dsh+store（10 个无 wasmtime 成员的所有测试目标）", cmd: "cargo test -p cordis-core --lib --test api_signatures --test config_diff --test context_seam --test derive_config --test effect_lifecycle --test events --test failure_isolation --test fiber_state --test inject_intercept --test internal_events --test liveness --test logger_exporter --test ownership --test plugin_events --test provide_named --test reentrant --test schema --test scope --test service_names --test services --test volatile_config --test waits --test wasm_error_codes && cargo test -p cordis-core --doc && cargo test -p cordis-core-macros --lib && cargo test -p cordis-core-macros --doc && cargo test -p cordis-loader --lib --test compose --test emit --test entry --test errors --test fs --test group --test include --test include_journal --test include_persist --test isolation --test loader --test loader_events --test locate --test patch --test read_bytes --test reload --test resolve --test scope_keys --test self_dispose --test tree --test value --test volatile_update --test yaml && cargo test -p cordis-loader --doc && cargo test -p cordis-plugin-logger-console --lib --test console && cargo test -p cordis-plugin-logger-console --doc && cargo test -p cordis-plugin-timer --lib --test realtime --test timer && cargo test -p cordis-plugin-timer --doc && cargo test -p cordis-plugin-group --lib --test names && cargo test -p cordis-plugin-group --doc && cargo test -p cordis-plugin-include --lib --test names && cargo test -p cordis-plugin-include --doc && cargo test -p cordis-plugin-hmr --lib --test h1 --test h2 --test h3 && cargo test -p cordis-plugin-hmr --doc && cargo test -p dsh-core --lib --test ac1_runtime --test ac2_invariant --test ac4_runtime --test ac5_lifecycle --test derive --test developer_header --test envelope --test error_readability --test fold --test header_cut --test message_shape --test p101_b16_b22 --test p101_b23_b29 --test request_header --test scope --test surface_metadata --test surface_replace --test tool_result --test unknown_types --test vocabulary --test wire_roundtrip && cargo test -p dsh-core --doc && cargo test -p cordis-plugin-store --lib --test check --test entries --test home --test index --test lock --test package --test vendor && cargo test -p cordis-plugin-store --doc"}
           - {name: "runtime", label: "runtime（cordis-runtime：lib / 10 测试文件 / doctest / hello 示例 + wasm_smoke）", cmd: "cargo test -p cordis-runtime --lib --test api_signatures --test e2e --test exec --test file_store --test hello --test log_level_exporter --test logging --test m3_smoke --test timer_driver --test watch_driver && cargo test -p cordis-runtime --doc && cargo build -p cordis-runtime --example hello && cargo test -p cordis-runtime --features wasm --test wasm_smoke"}
           - {name: "m5-a", label: "M5-a：rscordis（upgrade + host* / cli / error_codes / resolve / tool_env + lib / bin / doc）", cmd: "cargo test -p rscordis --lib --bin rscordis --test upgrade --test host --test host_contract --test host_signals --test cli --test error_codes --test resolve --test tool_env && cargo test -p rscordis --doc"}
-          - {name: "m5-b", label: "M5-b：rscordis（local_install + offline + index_search + tool）", cmd: "cargo test -p rscordis --test local_install --test offline --test index_search --test tool"}
-          - {name: "m5-c", label: "M5-c：rscordis（doctor + pack_publish + registry_install + verify + e2e_ghcr）", cmd: "cargo test -p rscordis --test doctor --test e2e_ghcr --test pack_publish --test registry_install --test verify"}
-          - {name: "wasm-c-a", label: "cordis-wasm 提交 fixture A：failures + services", cmd: "cargo test -p cordis-wasm --test failures --test services"}
+          - {name: "m5-b", label: "M5-b：rscordis（local_install）", cmd: "cargo test -p rscordis --test local_install"}
+          - {name: "m5-c", label: "M5-c：rscordis（doctor + registry_install + verify）", cmd: "cargo test -p rscordis --test doctor --test registry_install --test verify"}
+          - {name: "m5-d", label: "M5-d：rscordis（pack_publish + offline + index_search + tool）", cmd: "cargo test -p rscordis --test pack_publish --test offline --test index_search --test tool --test e2e_ghcr"}
+          - {name: "wasm-c-a", label: "cordis-wasm 提交 fixture A：failures + host + resolver", cmd: "cargo test -p cordis-wasm --lib --test failures --test host --test resolver"}
           - {name: "wasm-c-b", label: "cordis-wasm 提交 fixture B：events + parity + timers + doctest", cmd: "cargo test -p cordis-wasm --test events --test parity --test timers && cargo test -p cordis-wasm --doc"}
-          - {name: "wasm-c-c", label: "cordis-wasm 提交 fixture C：lib + dynamic + adapter + reload + host + resolver", cmd: "cargo test -p cordis-wasm --lib --test adapter --test dynamic --test host --test reload --test resolver"}
+          - {name: "wasm-c-c", label: "cordis-wasm 提交 fixture C：dynamic + services", cmd: "cargo test -p cordis-wasm --test dynamic --test services"}
+          - {name: "wasm-c-d", label: "cordis-wasm 提交 fixture D：adapter + reload", cmd: "cargo test -p cordis-wasm --test adapter --test reload"}
     steps:
       - uses: actions/checkout@v4
 
@@ -242,11 +244,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {name: "wasm-f-a", label: "cordis-wasm fresh fixture A：failures", cmd: "cargo test -p cordis-wasm --test failures"}
-          - {name: "wasm-f-b", label: "cordis-wasm fresh fixture B：events + services", cmd: "cargo test -p cordis-wasm --test events --test services"}
-          - {name: "wasm-f-c", label: "cordis-wasm fresh fixture C：parity + timers + doctest", cmd: "cargo test -p cordis-wasm --test parity --test timers && cargo test -p cordis-wasm --doc"}
-          - {name: "wasm-f-d", label: "cordis-wasm fresh fixture D：dynamic + adapter", cmd: "cargo test -p cordis-wasm --test dynamic --test adapter"}
-          - {name: "wasm-f-e", label: "cordis-wasm fresh fixture E：lib + reload + host + resolver", cmd: "cargo test -p cordis-wasm --lib --test reload --test host --test resolver"}
+          - {name: "wasm-f-a", label: "cordis-wasm fresh fixture A：failures + timers + doctest", cmd: "cargo test -p cordis-wasm --test failures --test timers && cargo test -p cordis-wasm --doc"}
+          - {name: "wasm-f-b", label: "cordis-wasm fresh fixture B：events", cmd: "cargo test -p cordis-wasm --test events"}
+          - {name: "wasm-f-c", label: "cordis-wasm fresh fixture C：parity + lib + host + resolver", cmd: "cargo test -p cordis-wasm --lib --test parity --test host --test resolver"}
+          - {name: "wasm-f-d", label: "cordis-wasm fresh fixture D：services + dynamic", cmd: "cargo test -p cordis-wasm --test services --test dynamic"}
+          - {name: "wasm-f-e", label: "cordis-wasm fresh fixture E：adapter + reload", cmd: "cargo test -p cordis-wasm --test adapter --test reload"}
     steps:
       - uses: actions/checkout@v4
 
