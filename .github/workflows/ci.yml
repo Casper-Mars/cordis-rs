@@ -46,10 +46,14 @@ jobs:
 
       # 测试分批覆盖守卫（scripts/check-test-shards.sh）：test job 的分批矩阵批次表（脚本顶部 BATCH_* 表，
       # 唯一来源）必须把 workspace 全部成员的测试分完 —— 批次并集 ∪「已由别的 job 覆盖」的排除项
-      # （cordis-wasm ← wasm job，写了 covered_by + reason）== 根 Cargo.toml 的 [workspace].members
-      # （CI 上 PATH 里有 cargo，再做一次 `cargo metadata --no-deps` 的 workspace_members 交叉核对）。
-      # 缺成员（新 crate 进 workspace 忘了加批次）/ 重包 / 未知包 / 排除项没写理由或它的 covered_by
-      # job 不在 / ci.yml 的 test 批命令被塞 `--no-run` `--lib` `--exclude` 之类跳测试的开关，都判红。
+      # （cordis-wasm ← wasm job：两条 `cargo test -p cordis-wasm` 步 —— 提交 fixture 那条不挂 if、始终跑，
+      # 新产物那条 `CORDIS_WASM_FIXTURE_DIR` + available == true；写了 covered_by + reason）
+      # == 根 Cargo.toml 的 [workspace].members（CI 上 PATH 里有 cargo，再做一次 `cargo metadata --no-deps`
+      # 的 workspace_members 交叉核对）。
+      # 缺成员（新 crate 进 workspace 忘了加批次）/ 重包 / 未知包 / members 写 glob 或重复 / 排除项没写理由
+      # 或它的 covered_by job 块里没有整行 `cargo test -p <包>` 步（或挂了 if）/ test job 结构不**整行精确**
+      # 命中（追加 `--no-run` `--exclude` `-- --skip` 或步上挂 `if: false` `continue-on-error: true` 都红）/
+      # lint 守卫步被挂 if / wasm job 少了任一条 cordis-wasm 步，都判红。
       - name: bash scripts/check-test-shards.sh check
         run: bash scripts/check-test-shards.sh check
 
@@ -146,18 +150,25 @@ jobs:
   # build + test：按 crate 组分批，**每批一个独立 runner**（独立 checkout / 独立 target / 独立工作区，
   # 互不共享、也没有共享缓存卷，批次之间不会互相污染），矩阵批次并发跑。
   #
-  # 覆盖与原 `cargo build --workspace` + `cargo test -p cordis-plugin-store -p rscordis` +
-  # `cargo test --workspace` 等价（2026-12-25 分批改写）：
-  #   · 原 M5 点名步与 `cargo test --workspace` 重叠的那两个 crate（cordis-plugin-store / rscordis）
-  #     现在只在 M5 批里跑**一遍**，不再重复（原来这一对用例在两个 step 里各跑一次）；
-  #   · `cordis-wasm` 不进这张矩阵：它由 wasm job 的 `cargo test -p cordis-wasm` 覆盖
-  #     （CORDIS_WASM_FIXTURE_DIR 指到刚构建的 guest 产物，比仓库提交的 fixture 更新）；wasm target
-  #     装不上时 wasm job 有降级步用仓库提交的 fixture 跑同一条命令 —— 排除项与理由写在
-  #     scripts/check-test-shards.sh 顶部，覆盖守卫会核「批次并集 ∪ 排除项 == workspace members」
-  #     且 ci.yml 里真有覆盖它的命令；
+  # 与原 CI（`cargo build --workspace` + `cargo test -p cordis-plugin-store -p rscordis` +
+  # `cargo test --workspace`）的覆盖关系（2026-12-25 分批改写）：
+  #   · 每个 crate 的测试在 test 矩阵里**只归一个批次**：core+loader（core / core-macros / loader）、
+  #     dsh-core、plugins（logger-console / timer / group / include / hmr）、runtime、m5（store + rscordis）；
+  #     原来 M5 点名步与 `cargo test --workspace` 对 `cordis-plugin-store` / `rscordis` 的**重复**已消除
+  #     （那对 crate 只在 M5 批跑一遍；其余 crate 原来在 workspace 步也只跑一遍，没变）；
+  #   · `cordis-wasm` 不进这张矩阵：它的两条 `cargo test -p cordis-wasm` 都在 wasm job ——
+  #     一条**不设** CORDIS_WASM_FIXTURE_DIR（仓库提交的 fixture，**始终跑**，等价于原 test job 的
+  #     `cargo test --workspace` 用提交 fixture 跑的那遍），一条设 CORDIS_WASM_FIXTURE_DIR（刚构建的
+  #     guest 产物，target 可用时跑，与原 wasm job 相同）。所以提交 fixture 那层校验面没有收窄；
+  #     排除项与理由写在 scripts/check-test-shards.sh 顶部，覆盖守卫会核「批次并集 ∪ 排除项 ==
+  #     workspace members」且 wasm job 里两条步都在（缺一条就红）；
+  #   · 没有做到「每个用例在整条 CI 里只跑一次」：`cordis-wasm` 在 target 可用时跑两遍（提交 fixture +
+  #     新产物）、`cordis-runtime` 的 `tests/wasm_smoke.rs` 在 runtime 批与 wasm job 各跑一遍 —— 这两处
+  #     与原 CI 完全一致（不是本次引入的重复）。本次消掉的是 M5 那对 crate 的重复；
   #   · `cordis-runtime` 批带 `--features wasm`：原 `cargo test --workspace` 里 rscordis 依赖
-  #     cordis-runtime 的 wasm feature，workspace 级 feature 统一让 `tests/wasm_smoke.rs`（2 条，
-  #     required-features = ["wasm"]）也编也跑；批次独立构建后没有这层统一，所以显式开回来；
+  #     cordis-runtime 的 wasm feature，workspace 级 feature 统一让它也开 wasm；文件内的门是
+  #     `crates/cordis-runtime/tests/wasm_smoke.rs` 的 `#![cfg(all(feature = "wasm", feature = "std-fs"))]`
+  #     （不是 Cargo 的 required-features；2 条用例）。批次独立构建后没有这层统一，所以显式开回来；
   #   · 每批都是 `cargo build -p ...` + `cargo test -p ...`（不带 --lib / --tests / --doc / --no-run /
   #     --exclude 之类），单测 + 集成测试 + doctest 一起跑；`#[ignore]` 现状不变（`e2e_ghcr` 仍不跑，
   #     要 CORDIS_E2E_GHCR=1 + wkg 0.16.x + ghcr.io 凭据；见 docs/plugin-distribution.md §5.10）。
@@ -195,10 +206,11 @@ jobs:
           rustup show active-toolchain
 
       # 方案 §9.2 第 2 条的 wasm 步骤之一。**装不上 target 不让整个 CI 常红**：按 §9.2 退成
-      # 「跳过并记录」—— 下面基于新产物的几步按 `target` 的输出门起来，缺 target 时只留一条 warning；
+      # 「跳过并记录」—— 基于新产物的几步按 `target` 的输出门起来，缺 target 时只留一条 warning；
       # 宿主 workspace 的 `test` job 照常（它不依赖 wasm target，也不依赖 guest 产物：分批矩阵里它
-      # 不跑 cordis-wasm，见 scripts/check-test-shards.sh 的排除项；cordis-wasm 的用例由本 job 覆盖，
-      # 缺 target 时下面那条降级步用仓库里提交的 fixture 跑同一条命令，见 crates/cordis-wasm/build.rs）。
+      # 不跑 cordis-wasm，见 scripts/check-test-shards.sh 的排除项）；cordis-wasm 的用例由本 job 覆盖：
+      # 用**仓库提交的 fixture** 那遍不挂 `if`、始终跑（等价于原 `cargo test --workspace` 的那遍，
+      # 缺 target 时它就是唯一的一遍），用刚构建 guest 产物的那遍只在 target 可用时跑。
       - name: rustup target add wasm32-wasip2
         id: target
         run: |
@@ -206,7 +218,7 @@ jobs:
             echo "available=true" >> "$GITHUB_OUTPUT"
           else
             echo "available=false" >> "$GITHUB_OUTPUT"
-            echo "::warning title=wasm target unavailable::rustup target add wasm32-wasip2 失败：按方案 §9.2 跳过 guest 构建与基于新产物的 cordis-wasm 用例（宿主 workspace 的 test 分批矩阵照常跑，它不依赖 wasm target；cordis-wasm 的用例由下面的降级步用仓库提交的 fixture 跑，不静默漏测）"
+            echo "::warning title=wasm target unavailable::rustup target add wasm32-wasip2 失败：按方案 §9.2 跳过 guest 构建与基于新产物的 cordis-wasm 用例（宿主 workspace 的 test 分批矩阵照常跑，它不依赖 wasm target；cordis-wasm 的仓库提交-fixture 那遍不挂 if 会照常跑，不静默漏测）"
           fi
 
       # guest 是独立 workspace（不进宿主 workspace 的 members）：按 wasm32-wasip2 编 hello 与
@@ -222,20 +234,20 @@ jobs:
           cd guest
           cargo test -p cordis-plugin-sdk
 
+      # **仓库提交的 fixture 那遍（始终跑、不挂 `if`）**：原 test job 的 `cargo test --workspace` 用仓库
+      # 提交的 fixture 跑过 cordis-wasm；test 分批矩阵不再跑它，这一遍挪到这里（不设
+      # CORDIS_WASM_FIXTURE_DIR，crates/cordis-wasm/build.rs 默认指 tests/fixtures/）——提交 fixture
+      # 这层校验面不因分批收窄；wasm target 装不上时它也是唯一的一遍（与原来靠 workspace 步兜底同口径）。
+      - name: cargo test -p cordis-wasm（仓库提交的 fixture：原 cargo test --workspace 那遍，始终跑）
+        run: cargo test -p cordis-wasm
+
       # CORDIS_WASM_FIXTURE_DIR 指到**刚构建的产物**：此时 cordis-wasm 的集成用例（AC-01 / AC-04 /
-      # AC-10 / AC-12 与 W-03）跑的是这次的组件，不依赖提交的二进制是否与源码同步。
+      # AC-10 / AC-12 与 W-03）跑的是这次的组件，不依赖提交的二进制是否与源码同步（上面那条提交-fixture
+      # 步之后再加跑这一遍，与原 CI 的「提交 fixture 一遍 + 新产物一遍」一致）。
       - name: cargo test -p cordis-wasm（CORDIS_WASM_FIXTURE_DIR → 刚构建的产物）
         if: steps.target.outputs.available == 'true'
         env:
           CORDIS_WASM_FIXTURE_DIR: ${{ runner.temp }}/wasm-fixtures
-        run: cargo test -p cordis-wasm
-
-      # 降级路径（wasm target 装不上时）：cordis-wasm 的用例原本由 test job 的 `cargo test --workspace`
-      # 用仓库提交的 fixture 兜着跑；test 的分批矩阵不再重复跑它（排除项见 scripts/check-test-shards.sh），
-      # 这条降级步在这里把同一组用例用仓库提交的 fixture 跑掉（不设 CORDIS_WASM_FIXTURE_DIR，
-      # crates/cordis-wasm/build.rs 默认指 tests/fixtures/），保证任何情况下 cordis-wasm 的用例都有人跑。
-      - name: cargo test -p cordis-wasm（降级：wasm target 不可用时用仓库提交的 fixture）
-        if: steps.target.outputs.available != 'true'
         run: cargo test -p cordis-wasm
 
       # §9.3 九步的库内 smoke（T10）：两条 entry 收敛 → 热换成功 / 失败装回 → 关停四类登记为 0；
