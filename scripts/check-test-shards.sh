@@ -72,7 +72,10 @@
 #  15. matrix cmd 的「全部执行 + 汇总失败」外壳（PR #111 收尾）：test / test-fresh 每批 cmd 必须以
 #      CMD_PROLOGUE 开头、以 CMD_EPILOGUE 结尾，全文不含 `&&`；正文每个命令是 `t <序号> cargo test|build ...; `，
 #      序号从 1 连续递增，命令数等于按 TABLE 选择子独立推算的应有命令数（每 (pkg#wasm) 键：lib/bin/test
-#      任一 → 1 条、doc → 1 条、每个 example → 1 条）；少命令 / 改回 `&&` 短路链 / 去掉累计失败都会红。
+#      任一 → 1 条、doc → 1 条、每个 example → 1 条）；少命令 / 改回 `&&` 短路链会红，改 `ci.yml`
+#      去掉累计失败（破坏 CMD_PROLOGUE / CMD_EPILOGUE 形状）也会红；另有**执行级自证**（bash -e 下
+#      `t 1 false; t 2 echo AFTER;` 必须输出 AFTER 且整段 exit 非 0）——只改形状不改语义的 prologue /
+#      epilogue 会被它拦住。
 set -uo pipefail
 
 # bash 版本检查（declare -A / mapfile 要 bash 4+）：先给明确红，不等到 declare 那行才炸。
@@ -208,6 +211,7 @@ build_cmd() {
 
 # 由 TABLE 选择子**独立**推算本批应有的 cargo 命令数（不调用 build_cmd，避免用同一份实现自证）：
 # 每个 (pkg#wasm) 键：有 lib/bin/test 任一 → 1 条；有 doc → 1 条；每个 example → 1 条。
+# ⚠ 改 build_cmd 的 (pkg#wasm) 分组 / 命令合成规则时，必须同步改这里（两边是同一套分组规则的镜像）。
 expected_cmd_count() {
   local -A has_cmd=() has_doc=() n_ex=()
   local -a keys=()
@@ -775,6 +779,18 @@ cmd_check() {
     ok "matrix cmd 外壳（判据 15）：test / test-fresh 的每批 cmd 都是「全部执行 + 汇总失败」（CMD_PROLOGUE / CMD_EPILOGUE、无 && 短路链、命令包在 t <序号> 里且序号连续），批内命令数等于按 TABLE 选择子独立推算的应有数（一条不少）"
   else
     ng "matrix cmd 的「全部执行 + 汇总失败」外壳不对：$wrap_bad"
+  fi
+
+  # 判据 15 的执行级自证（形状对不代表语义对）：直接用 CMD_PROLOGUE / CMD_EPILOGUE 在 bash -e 下实跑
+  # 「t 1 false; t 2 echo AFTER;」——必须 ① 失败后仍跑到 t 2（输出含 AFTER），② 整段 exit 非 0。
+  # prologue 改成吞失败（`f=0; t(){ n=$1; shift; $@; }; `）或 epilogue 去掉 exit 1，这条都会红。
+  local exec_probe_out exec_probe_rc
+  exec_probe_out=$(bash -e -c "$CMD_PROLOGUE"'t 1 false; t 2 echo AFTER; '"$CMD_EPILOGUE" 2>&1)
+  exec_probe_rc=$?
+  if [ "$exec_probe_rc" -eq 0 ] || ! printf '%s\n' "$exec_probe_out" | grep -q 'AFTER'; then
+    ng "matrix cmd 外壳执行级自证失败：bash -e 下 t 1 false 之后没做到「继续跑 t 2（输出含 AFTER）且整段 exit 非 0」（rc=$exec_probe_rc，输出：$(printf '%s' "$exec_probe_out" | tr '\n' ' ')）"
+  else
+    ok "matrix cmd 外壳执行级自证：bash -e 下 t 1 false 后仍执行 t 2（输出含 AFTER）且整段 exit 非 0（rc=$exec_probe_rc）"
   fi
 
   # ── test / test-fresh job 结构（run 行整行 matrix.cmd；步结构与键已在上面核过） ──

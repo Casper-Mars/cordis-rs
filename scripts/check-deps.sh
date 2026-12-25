@@ -148,7 +148,14 @@ FORBIDDEN='tokio|async-std|async-io|smol|mio|futures-io|reqwest|hyper|ureq|notif
 #   - stderr 单独落到临时文件（TREE_ERR），成功时只作为 INFO 诊断打到 stderr、不参与判定；
 #   - **不吞 stderr**（不用 2>/dev/null）：失败时调用方 tail -5 打印 TREE_ERR 并判红。
 # 返回 cargo tree 的退出码（非零 = 真实失败，调用方必须判红，不许静默跳过）。
-TREE_ERR_DIR="$(mktemp -d)"
+TREE_ERR_DIR="$(mktemp -d)" || TREE_ERR_DIR=""
+if [ -z "$TREE_ERR_DIR" ] || [ ! -d "$TREE_ERR_DIR" ]; then
+  ng "mktemp 失败（TMPDIR 不可用）：cargo tree 的 stderr 没有临时文件可落（不静默降级）"
+  echo
+  echo "# 结果：PASS $pass / FAIL $fail"
+  echo "check-deps 失败：$fail 项"
+  exit 1
+fi
 trap 'rm -rf "$TREE_ERR_DIR"' EXIT
 TREE_OUT=""
 TREE_ERR=""
@@ -162,8 +169,17 @@ tree_run() {
     return "$rc"
   fi
   if [ -s "$err" ]; then
-    printf 'INFO cargo tree %s：stderr（不参与依赖判定，仅诊断）\n' "$*" >&2
-    cat "$err" >&2
+    local total
+    total=$(wc -l < "$err" | tr -d ' ')
+    printf 'INFO cargo tree %s：stderr（不参与依赖判定，仅诊断；共 %s 行）\n' "$*" "$total" >&2
+    if [ "${CORDIS_DEPS_SHOW_STDERR:-0}" = 1 ]; then
+      cat "$err" >&2
+    else
+      head -20 "$err" >&2
+      if [ "$total" -gt 20 ]; then
+        printf 'INFO …（只显示前 20 行；要看全量设 CORDIS_DEPS_SHOW_STDERR=1）\n' >&2
+      fi
+    fi
   fi
   return 0
 }
