@@ -22,16 +22,20 @@
 #                    指按 pin 缓存的根目录（<root>/<pin> 缓存命中即离线跑，miss 取完写回））
 #   make check-wasm-parity M4 的 W 编号差集门（docs/parity.md §10 的 17 行 ↔ crates/ 里的 W-M4 具名用例；缺项 0）
 #   make check-ac09  AC-09 / W-M4-09 判据：移掉 cordis-wasm 后 cordis-core / cordis-loader 的构建与测试仍绿
+#   make check-test-shards 测试分批覆盖守卫（CI test job 的分批矩阵批次表 ↔ workspace 成员；缺成员 / 重包 /
+#                    未知包 / 排除项没写理由或 covered_by job 不在 / ci.yml 的 test 批命令被塞跳测试的开关都判红；
+#                    批次表唯一来源在 scripts/check-test-shards.sh 顶部；需要 bash + awk + grep + sort，PATH 里有
+#                    cargo 时再做一次 cargo metadata 交叉核对；本地 `make test` 仍跑全量 cargo test --workspace）
 #   make build / test / fmt / fmt-check / clippy / doc
 #   make lint        静态门合集：wiki + rustfmt + clippy + doc
 #   make ci          与 .github/workflows/ci.yml 的 lint job 同一组门：lint（wiki / fmt / clippy / doc）
-#                    + check-deps + check-parity + check-p1-parity + check-parity-refs + check-wasm-parity + check-ac09，
-#                    之后 build + test
+#                    + check-deps + check-parity + check-p1-parity + check-parity-refs + check-wasm-parity + check-ac09
+#                    + check-test-shards，之后 build + test
 #
 # 有 cargo 的环境都能用（工具链版本由 rust-toolchain.toml 固定）。要换 cargo 可覆盖 CARGO。
 CARGO ?= cargo
 
-.PHONY: build test fmt fmt-check clippy doc lint ci lint-wiki check-deps check-parity check-p1-parity check-parity-refs check-wasm-parity check-ac09
+.PHONY: build test fmt fmt-check clippy doc lint ci lint-wiki check-deps check-parity check-p1-parity check-parity-refs check-wasm-parity check-ac09 check-test-shards
 
 ## build: 构建 workspace
 build:
@@ -85,8 +89,12 @@ check-wasm-parity:
 check-ac09:
 	bash scripts/check-ac09-kernel-zero-specialization.sh
 
+## check-test-shards: 测试分批覆盖守卫（CI test job 的分批矩阵批次表 ↔ workspace 成员：批次并集 ∪ 由别的 job 覆盖的排除项 == 根 Cargo.toml members；缺成员 / 重包 / 未知包 / 排除项没写理由或 covered_by job 不在 / ci.yml 的 test 批命令被塞跳测试的开关都判红。批次表唯一来源是 scripts/check-test-shards.sh 顶部的 BATCH_* 表；这个守卫只管 CI 分批的覆盖，本地 `make test` 仍跑全量 cargo test --workspace）
+check-test-shards:
+	bash scripts/check-test-shards.sh check
+
 ## lint: 静态门合集（wiki + rustfmt + clippy + doc）
 lint: lint-wiki fmt-check clippy doc
 
-## ci: 与 .github/workflows/ci.yml 的 lint job 同一组门（lint + check-deps + check-parity + check-parity-refs + check-wasm-parity + check-ac09 之后再 build + test）
-ci: lint check-deps check-parity check-p1-parity check-parity-refs check-wasm-parity check-ac09 build test
+## ci: 与 .github/workflows/ci.yml 的 lint job 同一组门（lint + check-deps + check-parity + check-parity-refs + check-wasm-parity + check-ac09 + check-test-shards 之后再 build + test；build / test 仍是全量 workspace）
+ci: lint check-deps check-parity check-p1-parity check-parity-refs check-wasm-parity check-ac09 check-test-shards build test

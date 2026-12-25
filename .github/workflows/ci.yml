@@ -17,7 +17,7 @@ env:
 
 jobs:
   lint:
-    name: lint（rustfmt / clippy / doc / wiki / 依赖边界 / 行为项差集 / 账本上游引用核对 / W 编号差集 / AC-09 零特化）
+    name: lint（rustfmt / clippy / doc / wiki / 依赖边界 / 测试分批覆盖 / 行为项差集 / 账本上游引用核对 / W 编号差集 / AC-09 零特化）
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -43,6 +43,15 @@ jobs:
 
       - name: bash scripts/check-deps.sh
         run: bash scripts/check-deps.sh
+
+      # 测试分批覆盖守卫（scripts/check-test-shards.sh）：test job 的分批矩阵批次表（脚本顶部 BATCH_* 表，
+      # 唯一来源）必须把 workspace 全部成员的测试分完 —— 批次并集 ∪「已由别的 job 覆盖」的排除项
+      # （cordis-wasm ← wasm job，写了 covered_by + reason）== 根 Cargo.toml 的 [workspace].members
+      # （CI 上 PATH 里有 cargo，再做一次 `cargo metadata --no-deps` 的 workspace_members 交叉核对）。
+      # 缺成员（新 crate 进 workspace 忘了加批次）/ 重包 / 未知包 / 排除项没写理由或它的 covered_by
+      # job 不在 / ci.yml 的 test 批命令被塞 `--no-run` `--lib` `--exclude` 之类跳测试的开关，都判红。
+      - name: bash scripts/check-test-shards.sh check
+        run: bash scripts/check-test-shards.sh check
 
       - name: bash scripts/check-parity-items.sh
         run: bash scripts/check-parity-items.sh
@@ -116,9 +125,50 @@ jobs:
       - name: bash scripts/check-ac09-kernel-zero-specialization.sh
         run: bash scripts/check-ac09-kernel-zero-specialization.sh
 
-  test:
-    name: build + test
+  # test 的分批矩阵由 scripts/check-test-shards.sh 生成（批次表 = 该脚本顶部 BATCH_* 表，唯一来源；
+  # 覆盖守卫 `check` 在 lint job 里跑）。这一步只把批次表输出成 GitHub Actions 的 strategy.matrix，
+  # 不跑 cargo。
+  test-shards:
+    name: test 分批矩阵（bash scripts/check-test-shards.sh matrix）
     runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.shards.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: bash scripts/check-test-shards.sh matrix
+        id: shards
+        run: |
+          matrix="$(bash scripts/check-test-shards.sh matrix)"
+          printf '%s\n' "$matrix"
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+
+  # build + test：按 crate 组分批，**每批一个独立 runner**（独立 checkout / 独立 target / 独立工作区，
+  # 互不共享、也没有共享缓存卷，批次之间不会互相污染），矩阵批次并发跑。
+  #
+  # 覆盖与原 `cargo build --workspace` + `cargo test -p cordis-plugin-store -p rscordis` +
+  # `cargo test --workspace` 等价（2026-12-25 分批改写）：
+  #   · 原 M5 点名步与 `cargo test --workspace` 重叠的那两个 crate（cordis-plugin-store / rscordis）
+  #     现在只在 M5 批里跑**一遍**，不再重复（原来这一对用例在两个 step 里各跑一次）；
+  #   · `cordis-wasm` 不进这张矩阵：它由 wasm job 的 `cargo test -p cordis-wasm` 覆盖
+  #     （CORDIS_WASM_FIXTURE_DIR 指到刚构建的 guest 产物，比仓库提交的 fixture 更新）；wasm target
+  #     装不上时 wasm job 有降级步用仓库提交的 fixture 跑同一条命令 —— 排除项与理由写在
+  #     scripts/check-test-shards.sh 顶部，覆盖守卫会核「批次并集 ∪ 排除项 == workspace members」
+  #     且 ci.yml 里真有覆盖它的命令；
+  #   · `cordis-runtime` 批带 `--features wasm`：原 `cargo test --workspace` 里 rscordis 依赖
+  #     cordis-runtime 的 wasm feature，workspace 级 feature 统一让 `tests/wasm_smoke.rs`（2 条，
+  #     required-features = ["wasm"]）也编也跑；批次独立构建后没有这层统一，所以显式开回来；
+  #   · 每批都是 `cargo build -p ...` + `cargo test -p ...`（不带 --lib / --tests / --doc / --no-run /
+  #     --exclude 之类），单测 + 集成测试 + doctest 一起跑；`#[ignore]` 现状不变（`e2e_ghcr` 仍不跑，
+  #     要 CORDIS_E2E_GHCR=1 + wkg 0.16.x + ghcr.io 凭据；见 docs/plugin-distribution.md §5.10）。
+  # 任一批红 → 整个 workflow 红（PR 红）；fail-fast: false 只是让其它批次把结果也报出来，不放宽判定。
+  test:
+    name: build + test（${{ matrix.label }}）
+    runs-on: ubuntu-latest
+    needs: test-shards
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.test-shards.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v4
 
@@ -127,19 +177,11 @@ jobs:
           rustup show active-toolchain
           rustup component add clippy rustfmt
 
-      - name: cargo build --workspace
-        run: cargo build --workspace
+      - name: cargo build ${{ matrix.packages_flag }} ${{ matrix.extra_flags }}
+        run: cargo build ${{ matrix.packages_flag }} ${{ matrix.extra_flags }}
 
-      # M5（附录 A）：新加的两个 crate 单独点名跑一遍 —— 数据层 `cordis-plugin-store`（home / 锁 / 条目 /
-      # 包段与载荷摘要 / 结构检查 / 索引）与 CLI + 宿主 `rscordis`。它们都是 workspace 成员，
-      # `cargo test --workspace` 也会跑到（见下一步）；这里点名是为了在 CI 上能一眼看出 M5 那一层是否绿、
-      # 失败时不必翻 workspace 的汇总输出。**`#[ignore]` 的真 GHCR 端到端不在 CI 跑**
-      # （`e2e_ghcr` 要 `CORDIS_E2E_GHCR=1` + wkg 0.16.x + ghcr.io 凭据；见 docs/plugin-distribution.md §5.10）。
-      - name: cargo test -p cordis-plugin-store -p rscordis（M5 数据层 + CLI / 宿主）
-        run: cargo test -p cordis-plugin-store -p rscordis
-
-      - name: cargo test --workspace
-        run: cargo test --workspace
+      - name: cargo test ${{ matrix.packages_flag }} ${{ matrix.extra_flags }}
+        run: cargo test ${{ matrix.packages_flag }} ${{ matrix.extra_flags }}
 
   wasm:
     name: wasm（guest 组件 + cordis-wasm 集成用例）
@@ -153,9 +195,10 @@ jobs:
           rustup show active-toolchain
 
       # 方案 §9.2 第 2 条的 wasm 步骤之一。**装不上 target 不让整个 CI 常红**：按 §9.2 退成
-      # 「跳过并记录」—— 下面两步按 `target` 的输出门起来，缺 target 时只留一条 warning；
-      # 宿主 workspace 的 `test` job 照常（它不依赖 wasm target，也不依赖 guest 产物：
-      # `cargo test --workspace` 读的是仓库里提交的 fixture，见 crates/cordis-wasm/build.rs）。
+      # 「跳过并记录」—— 下面基于新产物的几步按 `target` 的输出门起来，缺 target 时只留一条 warning；
+      # 宿主 workspace 的 `test` job 照常（它不依赖 wasm target，也不依赖 guest 产物：分批矩阵里它
+      # 不跑 cordis-wasm，见 scripts/check-test-shards.sh 的排除项；cordis-wasm 的用例由本 job 覆盖，
+      # 缺 target 时下面那条降级步用仓库里提交的 fixture 跑同一条命令，见 crates/cordis-wasm/build.rs）。
       - name: rustup target add wasm32-wasip2
         id: target
         run: |
@@ -163,7 +206,7 @@ jobs:
             echo "available=true" >> "$GITHUB_OUTPUT"
           else
             echo "available=false" >> "$GITHUB_OUTPUT"
-            echo "::warning title=wasm target unavailable::rustup target add wasm32-wasip2 失败：按方案 §9.2 跳过 guest 构建与 cordis-wasm 的组件用例（宿主 workspace 的 build + test 仍然跑，它不依赖 wasm target）"
+            echo "::warning title=wasm target unavailable::rustup target add wasm32-wasip2 失败：按方案 §9.2 跳过 guest 构建与基于新产物的 cordis-wasm 用例（宿主 workspace 的 test 分批矩阵照常跑，它不依赖 wasm target；cordis-wasm 的用例由下面的降级步用仓库提交的 fixture 跑，不静默漏测）"
           fi
 
       # guest 是独立 workspace（不进宿主 workspace 的 members）：按 wasm32-wasip2 编 hello 与
@@ -185,6 +228,14 @@ jobs:
         if: steps.target.outputs.available == 'true'
         env:
           CORDIS_WASM_FIXTURE_DIR: ${{ runner.temp }}/wasm-fixtures
+        run: cargo test -p cordis-wasm
+
+      # 降级路径（wasm target 装不上时）：cordis-wasm 的用例原本由 test job 的 `cargo test --workspace`
+      # 用仓库提交的 fixture 兜着跑；test 的分批矩阵不再重复跑它（排除项见 scripts/check-test-shards.sh），
+      # 这条降级步在这里把同一组用例用仓库提交的 fixture 跑掉（不设 CORDIS_WASM_FIXTURE_DIR，
+      # crates/cordis-wasm/build.rs 默认指 tests/fixtures/），保证任何情况下 cordis-wasm 的用例都有人跑。
+      - name: cargo test -p cordis-wasm（降级：wasm target 不可用时用仓库提交的 fixture）
+        if: steps.target.outputs.available != 'true'
         run: cargo test -p cordis-wasm
 
       # §9.3 九步的库内 smoke（T10）：两条 entry 收敛 → 热换成功 / 失败装回 → 关停四类登记为 0；
