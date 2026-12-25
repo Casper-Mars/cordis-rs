@@ -28,6 +28,8 @@
 pub mod error;
 pub mod scope;
 pub mod session;
+pub mod session_data;
+pub mod session_store;
 pub mod values;
 
 pub use error::{DshError, ErrorCode};
