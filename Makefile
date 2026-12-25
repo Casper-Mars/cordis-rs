@@ -22,12 +22,10 @@
 #                    指按 pin 缓存的根目录（<root>/<pin> 缓存命中即离线跑，miss 取完写回））
 #   make check-wasm-parity M4 的 W 编号差集门（docs/parity.md §10 的 17 行 ↔ crates/ 里的 W-M4 具名用例；缺项 0）
 #   make check-ac09  AC-09 / W-M4-09 判据：移掉 cordis-wasm 后 cordis-core / cordis-loader 的构建与测试仍绿
-#   make check-test-shards 测试分批覆盖守卫（CI test job 的分批矩阵批次表 ↔ workspace 成员；缺成员 / 重包 /
-#                    未知包 / glob / 重复成员 / 排除项没写理由或 covered_by job 块里没那条步（或挂了 if）/ ci.yml 的
-#                    test job 结构不整行精确命中（追加 --no-run --exclude --skip 或步上挂 if: false / continue-on-error）/
-#                    wasm job 少了任一条 cordis-wasm 步都判红；批次表唯一来源在 scripts/check-test-shards.sh 顶部；
-#                    依赖 bash 4+ 与 coreutils（awk / grep / sort / sed / tr / diff），PATH 里有 cargo 时再做一次
-#                    cargo metadata 交叉核对；本地 `make test` 仍跑全量 cargo test --workspace）
+#   make check-test-shards 测试目标覆盖守卫（TABLE_TEST / TABLE_FRESH 目标粒度批次表 <-> workspace 目标清单 <-> ci.yml
+#                    矩阵 include 行与 job 结构；漏目标 / 重目标 / 未知目标 / 矩阵被改 / YAML if: 与 continue-on-error /
+#                    --no-run --skip --exclude 都判红；依赖 bash 4+ 与 coreutils，PATH 里有 cargo 时再核 cargo metadata；
+#                    批次表唯一来源在 scripts/check-test-shards.sh 顶部；本地 `make test` 仍跑全量 cargo test --workspace）
 #   make build / test / fmt / fmt-check / clippy / doc
 #   make lint        静态门合集：wiki + rustfmt + clippy + doc
 #   make ci          与 .github/workflows/ci.yml 的 lint job 同一组门：lint（wiki / fmt / clippy / doc）
@@ -91,7 +89,7 @@ check-wasm-parity:
 check-ac09:
 	bash scripts/check-ac09-kernel-zero-specialization.sh
 
-## check-test-shards: 测试分批覆盖守卫（CI test job 的分批矩阵批次表 ↔ workspace 成员：批次并集 ∪ 由别的 job 覆盖的排除项 == 根 Cargo.toml members；缺成员 / 重包 / 未知包 / 成员路径写成 glob / members 重复 / 排除项没写理由或 covered_by job 块里没有整行 cargo test -p <包> 步或那条步挂了 if / ci.yml 的 test job 结构不整行精确命中（追加 --no-run --exclude --skip 或步上挂 if: false / continue-on-error）/ lint 守卫步被挂 if / wasm job 少了任一条 cordis-wasm 步都判红。依赖 bash 4+ 与 coreutils（awk / grep / sort / sed / tr / diff）。批次表唯一来源是 scripts/check-test-shards.sh 顶部的 BATCH_* 表；这个守卫只管 CI 分批的覆盖，本地 `make test` 仍跑全量 cargo test --workspace）
+## check-test-shards: 测试目标覆盖守卫（TABLE_TEST / TABLE_FRESH 目标粒度批次表 <-> workspace 目标清单（lib / doc / 每个 tests/*.rs / bin / example）<-> ci.yml 的矩阵 include 行（逐字相等）与 job 结构；漏目标 / 重目标 / 未知目标 / 矩阵被改 / YAML if: 与 continue-on-error / --no-run --skip --exclude 都判红。批次表唯一来源是 scripts/check-test-shards.sh 顶部；本地 `make test` 仍跑全量 cargo test --workspace）
 check-test-shards:
 	bash scripts/check-test-shards.sh check
 
