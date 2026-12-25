@@ -1,7 +1,7 @@
 # 运维页：卡收尾清单
 
 > 每张卡**验收之后 / 交付之前**过一遍。两条都是本轮实际踩到的（不是假想项）：① 容器里的 `/target` 还留着上一张卡的陈旧指纹目录与 `incremental`；② PR 正文里的汇总数字与脚本实际输出差一条（写 `PASS 5`、实际 `PASS 6`）。
-> 门禁命令表见 `AGENTS.md` 的命令列表（`bash scripts/lint-wiki.sh` / `check-deps.sh` / `check-parity-items.sh` / `check-wasm-parity-items.sh`）；容器口径（`CARGO_TARGET_DIR=/target`、`CARGO_INCREMENTAL=0`）见 `docs/test-baseline.md` §4.19 / §4.20。
+> 门禁命令表见 `AGENTS.md` 的命令列表（`bash scripts/lint-wiki.sh` / `check-deps.sh` / `check-parity-items.sh` / `check-p1-parity-items.sh` / `check-wasm-parity-items.sh`；不全，以 `AGENTS.md` 的命令列表为准）；容器口径（`CARGO_TARGET_DIR=/target`、`CARGO_INCREMENTAL=0`）见 `docs/test-baseline.md` §4.19 / §4.20。
 
 ## 1 每卡验收后清 `/target` 的陈旧指纹目录与 `incremental`
 
@@ -13,6 +13,6 @@
 ## 2 PR 正文与账本数字一致性检查
 
 - **什么时候**：push 之前、开 PR / 改 PR 正文之前。
-- **查什么**：PR 正文里出现的**每一个汇总数字** —— 门禁脚本的 `PASS <n> / FAIL <n>`（`bash scripts/lint-wiki.sh`、`bash scripts/check-deps.sh`、`bash scripts/check-parity-items.sh`、`bash scripts/check-wasm-parity-items.sh`）、缺项数、用例条数、`cargo test` 的 `N passed` —— 都要跟**同一次运行**的实际输出逐条对上。
+- **查什么**：PR 正文里出现的**每一个汇总数字** —— 门禁脚本的 `PASS <n> / FAIL <n>`（`bash scripts/lint-wiki.sh`、`bash scripts/check-deps.sh`、`bash scripts/check-parity-items.sh`、`bash scripts/check-p1-parity-items.sh`、`bash scripts/check-wasm-parity-items.sh`）、缺项数、用例条数、`cargo test` 的 `N passed` —— 都要跟**同一次运行**的实际输出逐条对上。
 - **为什么**：本轮出现过 PR 正文写 `PASS 5`、脚本实际输出 `PASS 6` 的情况。差一条不只是难看：这些数字是下一张卡与 Tester 复跑的基线，错一个会把「缺项 0」「用例数」这类判据一起写歪。
 - **怎么算过**：先跑脚本拿实际输出 → 再写 / 改 PR 正文 → 回头复核一遍；若脚本输出变了（脚本没改、环境或页数变了导致 `PASS` 条数变），同批更新 PR 正文与仓库内账本，别只改一边。
