@@ -1,6 +1,6 @@
 # 模块页：核心插件（五个插件包）+ 库内 smoke
 
-> M3 收尾（2026-12-21，T8）：五个插件包 + 库级组合导出 + 库内 smoke 全部已落。行为项 40 条缺项 0（`scripts/check-parity-items.sh`，已接进 CI 的 `lint` job）；逐条映射在 `docs/test-baseline.md` §4.10，行为项表在 `docs/parity.md#M3 行为项（编号用例）`。
+> M3 收尾（2026-12-21，T8）：五个插件包 + 库级组合导出 + 库内 smoke 全部已落。行为项 40 条缺项 0（`scripts/check-parity-items.sh`，已接进 CI 的 `lint` job）；逐条映射在 `docs/test-baseline.md` §4.10，行为项表在 `docs/parity.md#行为项（编号用例）`。
 
 ## 五个插件包与规范名字（数据契约，API-31）
 
@@ -62,5 +62,5 @@
 ## 相关
 
 - 设计：`docs/tech/m2-config-loader-design-v1.0.md`（loader 侧）；M3 方案 §8.6 / §9.2 / §9.4（外部文档）。
-- 账本：`docs/parity.md#M3 行为项（编号用例）`；测试清单：`docs/test-baseline.md` §4.10（smoke / 40 条映射）与 §4.9（T7 真驱动用例）；契约：`docs/embedding-contract.md`（API-25–API-32）。
+- 账本：`docs/parity.md#行为项（编号用例）`；测试清单：`docs/test-baseline.md` §4.10（smoke / 40 条映射）与 §4.9（T7 真驱动用例）；契约：`docs/embedding-contract.md`（API-25–API-32）。
 - 相邻页：[modules/loader-config](loader-config.md)（配置两段式 / entry / patch / Include）。
