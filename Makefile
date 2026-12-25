@@ -16,7 +16,10 @@
 #   make check-parity-refs 账本上游引用核对门（docs/parity.md 的 vendor/...#符号 引用 ↔ pin 住的上游快照；
 #                    期望条数见脚本顶部常数 EXPECTED_SRC_REFS / EXPECTED_README_REFS /
 #                    EXPECTED_PARITY_PATCH_IDS / EXPECTED_UPSTREAM_PATCH_IDS（当前 172 / 32 / 33 / 33，
-#                    不符即红）；没有本地快照时按 pin 从上游取，离线可给 CORDIS_DSH_SNAPSHOT_DIR 指本地快照目录）
+#                    不符即红）；没有本地快照时按 pin 从上游取（429 / 5xx / 网络错误重试 4 次，退避
+#                    2 / 6 / 15 秒；404 不重试、仍按文件缺失判红；取不到上游仍 exit 非 0，判据不放宽），
+#                    离线可给 CORDIS_DSH_SNAPSHOT_DIR 指本地快照目录，或给 CORDIS_DSH_SNAPSHOT_CACHE_DIR
+#                    指按 pin 缓存的根目录（<root>/<pin> 缓存命中即离线跑，miss 取完写回））
 #   make check-wasm-parity M4 的 W 编号差集门（docs/parity.md §10 的 17 行 ↔ crates/ 里的 W-M4 具名用例；缺项 0）
 #   make check-ac09  AC-09 / W-M4-09 判据：移掉 cordis-wasm 后 cordis-core / cordis-loader 的构建与测试仍绿
 #   make build / test / fmt / fmt-check / clippy / doc
@@ -70,7 +73,7 @@ check-parity:
 check-p1-parity:
 	bash scripts/check-p1-parity-items.sh
 
-## check-parity-refs: 账本上游引用核对门（docs/parity.md 的 vendor/...#符号 引用 ↔ pin 住的上游快照：文件存在 + 符号能找到（剥掉注释后段级词法匹配）；§5 补丁 ID ↔ 上游 vendor/README.md 本地修改日志双向对齐；期望条数以脚本顶部常数 EXPECTED_SRC_REFS / EXPECTED_README_REFS / EXPECTED_PARITY_PATCH_IDS / EXPECTED_UPSTREAM_PATCH_IDS 为唯一判据——当前 172 / 32 / 33 / 33，不符即红；pin 取账本头部「上游基线」声明；没有本地快照时按 pin 从上游取，离线可给 CORDIS_DSH_SNAPSHOT_DIR 指本地快照目录）
+## check-parity-refs: 账本上游引用核对门（docs/parity.md 的 vendor/...#符号 引用 ↔ pin 住的上游快照：文件存在 + 符号能找到（剥掉注释后段级词法匹配）；§5 补丁 ID ↔ 上游 vendor/README.md 本地修改日志双向对齐；期望条数以脚本顶部常数 EXPECTED_SRC_REFS / EXPECTED_README_REFS / EXPECTED_PARITY_PATCH_IDS / EXPECTED_UPSTREAM_PATCH_IDS 为唯一判据——当前 172 / 32 / 33 / 33，不符即红；pin 取账本头部「上游基线」声明；没有本地快照时按 pin 从上游取（429 / 5xx / 网络错误重试 4 次、退避 2 / 6 / 15 秒，404 不重试仍判文件缺失，取不到上游仍 exit 非 0，判据不放宽），离线可给 CORDIS_DSH_SNAPSHOT_DIR 指本地快照目录，或给 CORDIS_DSH_SNAPSHOT_CACHE_DIR 指按 pin 缓存的根目录——<root>/<pin> 命中即离线跑，miss 取完写回）
 check-parity-refs:
 	python3 scripts/check-parity-refs.py
 

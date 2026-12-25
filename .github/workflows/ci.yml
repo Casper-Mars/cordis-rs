@@ -59,14 +59,46 @@ jobs:
       # EXPECTED_PARITY_PATCH_IDS / EXPECTED_UPSTREAM_PATCH_IDS，当前 172 / 32 / 33 / 33），
       # 不符即红 —— 以脚本常数为准。
       # pin 取账本头部「上游基线」声明，**不读** .github/dsh-upstream-state.json（每日巡检会把它推到更新的
-      # 上游 commit，拿它当 pin 会假红）。runner 上没有本地快照目录，这一步按 pin 从 raw.githubusercontent.com
-      # 取被引用的 27 个文件（26 个 .ts + README）到临时目录（跑完即清，不写仓库）；先探 vendor/README.md，
-      # 连它都 404 就报「pin 快照取不到（pin 错或上游不可达）」。token 按 check-dsh-upstream.py 的约定
-      # （GH_TOKEN / GITHUB_TOKEN 带 Bearer；与 dsh-upstream-watch.yml 同写法），没有也能匿名跑（raw 匿名可达）。
-      # 取不到上游（网络 / 非 404 的 HTTP 错误）直接红并说清原因，不静默跳过。
+      # 上游 commit，拿它当 pin 会假红）。token 按 check-dsh-upstream.py 的约定（GH_TOKEN / GITHUB_TOKEN
+      # 带 Bearer，与 dsh-upstream-watch.yml 同写法），没有也能匿名跑（raw 匿名可达）。
+      # **引用仍须真核（判据一个字不放宽）**：文件存在 + 符号在（剥注释后段级词法）+ 补丁 ID 双向对齐 +
+      # 顶部四个 EXPECTED_* 常数硬断言（172 / 32 / 33 / 33）都在脚本里一字未改；取不到上游仍然 exit 非 0，
+      # 404 仍按「文件缺失」判红（不重试、不当网络错误），**不降级成 warning / skip / 跳过本步**。
+      # 本节只为「取数更稳」：① 429 / 5xx / 网络错误重试 2 → 4 次、退避 2s / 6s / 15s（最多等 23s，加
+      # 4×30s 超时，在 lint job 的时长预算内）；② 按 pin 缓存的上游快照：快照目录是 runner 临时目录下的
+      # $RUNNER_TEMP/cordis-dsh-snapshot/<pin>（按 pin 命名），actions/cache 的 key 含 pin + 快照格式
+      # 版本号 v1（与脚本 SNAPSHOT_CACHE_FORMAT_VERSION 同口径，布局变了两边一起升）+ **被引用文件集合
+      # 摘要**（脚本 --print-refs-digest）：同一 pin 下账本加 / 减被引用文件 → key 就变 → 重新取快照，
+      # 不拿旧集合的缓存假红；脚本侧命中前还会再核一遍「本次要核的文件都在缓存里」，缺了回落取数补齐、
+      # 写回缓存（缺文件不算命中）。命中 → 用 CORDIS_DSH_SNAPSHOT_DIR 指过去**离线**跑（日志打印
+      # 「快照来自缓存（pin = …）」）；未命中 → 脚本按 pin 取、成功后把取到的文件写回该目录（只覆盖带
+      # 本脚本元数据的旧快照，**不删**非本脚本目录；写回失败只打印原因、不影响判定），由 actions/cache
+      # 在 job 结束时保存。缓存只落 runner 缓存 / 临时目录，**绝不进仓库**（缓存根落在仓库内脚本直接
+      # 判红）。缓存 step 必须在这步之前（命中才有目录可指）。
+      - name: 解析账本上游 pin 与被引用文件摘要（快照缓存 key 用）
+        id: pin
+        run: |
+          pin="$(python3 scripts/check-parity-refs.py --print-pin)"
+          digest="$(python3 scripts/check-parity-refs.py --print-refs-digest)"
+          echo "pin=$pin" >> "$GITHUB_OUTPUT"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "docs/parity.md 的上游 pin = $pin；被引用文件集合摘要 = $digest"
+
+      - name: actions/cache（按 pin 缓存上游快照，只落 runner 临时目录）
+        id: snapshot-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/cordis-dsh-snapshot/${{ steps.pin.outputs.pin }}
+          key: cordis-dsh-snapshot-${{ steps.pin.outputs.pin }}-v1-${{ steps.pin.outputs.digest }}
+
       - name: python3 scripts/check-parity-refs.py
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # 命中 → CORDIS_DSH_SNAPSHOT_DIR 指到按 pin 命名的快照目录离线跑（脚本还会校验本次要核的文件
+          # 齐全，缺了回落补齐重取，不假红）；未命中 → 留空，脚本按 pin 取并把取到的文件写回
+          # CORDIS_DSH_SNAPSHOT_CACHE_DIR/<pin>。
+          CORDIS_DSH_SNAPSHOT_CACHE_DIR: ${{ runner.temp }}/cordis-dsh-snapshot
+          CORDIS_DSH_SNAPSHOT_DIR: ${{ steps.snapshot-cache.outputs.cache-hit == 'true' && format('{0}/cordis-dsh-snapshot/{1}', runner.temp, steps.pin.outputs.pin) || '' }}
         run: python3 scripts/check-parity-refs.py
 
       # M4 §10.1 的 W 编号差集门：docs/parity.md §10 的 17 行 ↔ crates/ 里的 W-M4 具名用例；缺项 0 才算齐。
