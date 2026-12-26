@@ -1,4 +1,4 @@
-//! 世代与版本的拒绝面（方案 §5.8 / §5.12 的第 1–4 步）：只看会话目录的目录项与文件名，不读内容。
+//! 世代与版本的拒绝面（方案 §5.8 / §5.12 的第 1–5 步）：只看会话目录的目录项与文件名，不读内容。
 //!
 //! 拒绝顺序固定（§5.12，与上游 `e018ed8` 的 `resolveGenerationInDirectory` / `latestGeneration` 同口径）：
 //! 1. 目录里有**另一个物理编码**的**任一**规范世代文件 → `session.format_unsupported`（点名那个文件）；
@@ -38,6 +38,9 @@ pub struct GenerationSelection {
     /// 世代文件的路径。
     pub path: PathBuf,
     /// 该文件的物理编码（后缀）。
+    ///
+    /// 不变式：分类只在**配置的编码**里取最高（另一编码有任一规范世代就先拒），所以它恒等于后端配置的
+    /// `compression`；`backend.rs` 按它落盘（写 / 追加选编码）与配置一致，不是另一份配置。
     pub compression: JsonlCompression,
 }
 

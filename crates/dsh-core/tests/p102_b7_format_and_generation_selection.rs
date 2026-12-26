@@ -303,6 +303,9 @@ fn no_recognisable_generation_is_not_found() {
 
 /// `stat` / `list` / 读打开同口径：同一个混合编码目录，三者都在世代分类这一步拒（点名那个文件）；
 /// 配置与盘上编码一致的干净目录，三者都正常。
+///
+/// 每条拒绝断言里**只有一个**会被拒的会话目录（不同情形各给一个根）：`list` 撞到哪个被拒目录报哪个，
+/// 多个候选时由 `read_dir` 的顺序决定，不承诺、断言也不依赖它。
 fn stat_and_list_share_the_same_opposite_encoding_refusal() {
     let root = support::jsonl::temp_root("b7-opposite-stat-list");
     let header = fixed_header("s-b7", Some("/dsh/workspace"), false);
@@ -332,37 +335,34 @@ fn stat_and_list_share_the_same_opposite_encoding_refusal() {
     drop(zstd_backend);
 
     // 历史世代在另一个编码里：stat / list 也拒（不是跳过、不是 migration-required）。
-    let v3 = support::jsonl::write_raw(
-        &root,
+    //
+    // 单独一个根（根里只有这一个会话目录）：`list` 报的是它**先碰到**的那个被拒目录，多个被拒目录时
+    // 点哪个由 `read_dir` 的顺序决定（surface.rs 明文「调用方不得依赖顺序」），所以断言只在单目录上
+    // 点名文件 —— 同一个根里同时放「opposite 当前世代」与「opposite 历史世代」两个目录时，overlayfs 与
+    // tmpfs 给的消息不一定相同。单目录下 stat / list 两条的点名与顺序无关。
+    let v3_root = support::jsonl::temp_root("b7-opposite-v3-stat-list");
+    support::jsonl::write_raw(
+        &v3_root,
         "s-b7-v3",
         Some("/dsh/workspace"),
         "session.v3.jsonl",
         b"{}",
     );
-    let zstd_backend = JsonlSessionPersistence::new(JsonlConfig::new(&root).with_compression(ZSTD));
+    let v3_backend =
+        JsonlSessionPersistence::new(JsonlConfig::new(&v3_root).with_compression(ZSTD));
     let v3_id = SessionId::new("s-b7-v3").expect("session id");
-    let err = block_on(zstd_backend.stat(&v3_id, None)).expect_err("stat refuses the opposite v3");
-    expect_error(
-        &err,
-        ErrorCode::FormatUnsupported,
-        &[
-            "generation v3",
-            "other physical encoding",
-            "session.v3.jsonl",
-        ],
-    );
-    let err = block_on(zstd_backend.list(None)).expect_err("list refuses the opposite v3");
-    expect_error(
-        &err,
-        ErrorCode::FormatUnsupported,
-        &[
-            "generation v3",
-            "other physical encoding",
-            "session.v3.jsonl",
-        ],
-    );
-    drop(zstd_backend);
-    std::fs::remove_file(&v3).expect("drop the v3 raw file");
+    let v3_fragments = [
+        "generation v3",
+        "other physical encoding",
+        "only one physical encoding",
+        "session.v3.jsonl",
+    ];
+    let err = block_on(v3_backend.stat(&v3_id, None)).expect_err("stat refuses the opposite v3");
+    expect_error(&err, ErrorCode::FormatUnsupported, &v3_fragments);
+    let err = block_on(v3_backend.list(None)).expect_err("list refuses the opposite v3");
+    expect_error(&err, ErrorCode::FormatUnsupported, &v3_fragments);
+    drop(v3_backend);
+    std::fs::remove_dir_all(&v3_root).expect("clean the v3 temp root");
 
     // 配置与盘上编码一致 → stat / list / open 都正常（干净目录正例）。
     let plain_backend =
