@@ -18,6 +18,14 @@ use std::path::{Path, PathBuf};
 use crate::error::DshError;
 use crate::session::UnixMillis;
 
+/// T2 起的落点：不改本模块已定形的接缝形状，只在自己的文件里加读回面（§5.1 / §5.6 / §5.8 / §5.10）。
+pub mod generation;
+pub mod layout;
+pub mod relationships;
+pub mod row;
+pub mod scan;
+pub mod seq_ranges;
+
 /// 文件身份（`dev` / `ino` / `size` / `mtime`）：`revision` 与「迁移期间源文件身份变了」的判据
 /// （§5.8 / D-P1-02-15）。`mtime` 用 Unix 毫秒（与 [`UnixMillis`] 同口径）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
