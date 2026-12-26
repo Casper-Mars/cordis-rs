@@ -91,17 +91,11 @@ pub fn format_unsupported(path: &Path, version_or_encoding: &str, direction: &st
 /// `session.cancelled`：取消令牌已触发（调用点知道操作名与会话 id 时用它）。
 ///
 /// 消息含 **操作名 + id + reason**（§6.6），reason 另外进 `context`（§6.1）。
+///
+/// 正文只有一份：构造走 `crate::cancel::cancelled_error`（`CancelToken::check` 也调它，
+/// 那边给无上下文的最小形态），两条句式逐字一致。
 pub fn cancelled(operation: &str, id: &SessionId, reason: &CancelReason) -> DshError {
-    DshError::new(
-        ErrorCode::Cancelled,
-        format!(
-            "session \"{id}\" {operation} was not started: the cancel token was already triggered (reason: {reason}); no storage access was made"
-        ),
-    )
-    .with_context(DshError::new(
-        ErrorCode::Cancelled,
-        format!("cancel reason: {reason}"),
-    ))
+    crate::cancel::cancelled_error(&format!("session \"{id}\" {operation}"), reason)
 }
 
 /// 取消边界检查（§6.1）：`None` / 未触发 → `Ok`；已触发 → `session.cancelled`（含操作名 + id + reason）。

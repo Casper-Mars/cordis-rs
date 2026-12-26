@@ -69,8 +69,14 @@ pub struct FileIdentity {
 
 /// 独占文件锁的持有凭证（§5.9 的 `session.lock`）：锁随凭证存活，**Drop 即释放**。
 ///
+/// **丢不得**：`#[must_use]` 是给写所有权加的一道编译期提醒 —— 丢掉凭证等于**立刻放锁**
+/// （Drop 即解锁），另一个写方随即能抢走 `session.lock`，所以 `let _ = store.open_lock(..)`
+/// 或忽略返回值会让 rustc 报 `unused_must_use`。凭证要活到写完为止
+/// （`SessionWriteLease` 就是这么持有它的）。
+///
 /// 凭证只包住 store 自己的锁句柄（`StdJsonlFileStore` 放 `std::fs::File`，测试替身放占位）；
 /// 取锁 / 放锁的实现与锁文件「从不删除」的口径归 T4 的 store 实现。锁文件本身不由凭证删除。
+#[must_use = "dropping a LockGuard releases the write lease immediately (Drop unlocks); keep it alive while you write"]
 pub struct LockGuard {
     handle: Option<Box<dyn Any>>,
 }

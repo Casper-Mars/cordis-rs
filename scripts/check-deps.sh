@@ -590,10 +590,12 @@ check_ureq_reverse() {
 check_tree cordis-core
 check_macros_tree
 check_tree cordis-loader
-# P1-01 / T1（方案 §4.4 第 3 条 + §9.3，第 16 条）：产品层 crate dsh-core 的正向依赖面 ——
-# 深度 1 的直接依赖确实且只有 cordis-core / serde / serde_json；正常依赖树只允许 cordis-core（+ 它的传递
-# proc-macro 与 futures-util）、serde / serde_json 这一圈。产品层只向上依赖内核，不碰 loader / runtime /
-# wasm / 插件包 / 数据层 / CLI，也不背异步运行时 / HTTP / fs crate（不变式 1 / 6 的同一口径）。
+# P1-01 / T1（方案 §4.4 第 3 条 + §9.3，第 16 条）+ P1-02 / T3（方案 §10.2 ②）：产品层 crate dsh-core 的
+# 正向依赖面 —— 深度 1 的直接依赖确实且只有 cordis-core / serde / serde_json / zstd（zstd 是 P1-02 / T3 加
+# 的压缩依赖，按 §10.2 ② 只加这一个）；正常依赖树只允许 cordis-core（+ 它的传递 proc-macro 与
+# futures-util）、serde / serde_json 与 zstd 一圈（zstd-safe / zstd-sys）—— 构建期依赖（cc / jobserver /
+# pkg-config）不在 -e normal 树里，由 Cargo.toml / Cargo.lock 看住。产品层只向上依赖内核，不碰 loader /
+# runtime / wasm / 插件包 / 数据层 / CLI，也不背异步运行时 / HTTP / fs crate（不变式 1 / 6 的同一口径）。
 check_dsh_core_tree() {
   local depth1 direct unexpected names stray
   if ! tree_run -p dsh-core -e normal --prefix none --depth 1 --locked; then

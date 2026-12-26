@@ -3,7 +3,7 @@
 //! - [`data`]：[`PersistedSessionData`]（句柄绑定、未落盘后缀的 `flush` / `close`、只读快照；
 //!   `fork`（经 `sessionData.create` 带 `parentSource`））；
 //! - [`closers`]：崩溃修复 closer（`interrupted_turn_closers` / `open_turn_closers`，照 TS `repair.ts`）；
-//! - [`fork`]：fork 子日志的数据层准备（校验 / 补继承标记 / 表面回放；`fork` 与
+//! - `fork`（模块，私有）：fork 子日志的数据层准备（校验 / 补继承标记 / 表面回放；`fork` 与
 //!   `create_with_options(parent_source)` 共用 `validate_fork_log`）；
 //! - [`plugin`]：[`PersistedSessionDataPlugin`]（`sessionPersistence` 在场时提供带后端的 `ctx.sessionData`）。
 //!
@@ -14,7 +14,7 @@
 //!   可写数据（句柄绑在里面，`stored_count` = 已落盘条数）；
 //! - 任一步失败都先 `handle.close()` 再上抛原错；**等写句柄期间被取消 → 迟到的写句柄也要关掉**
 //!   （不泄漏写所有权，AC9）；
-//! - `create`：带 `parentSource` 时**先**跑 [`fork`] 的三步（校验 / 补继承标记 / 表面回放，全程在
+//! - `create`：带 `parentSource` 时**先**跑 `fork` 的三步（校验 / 补继承标记 / 表面回放，全程在
 //!   `persistence.create` 之前，不过就不落字节）→ `persistence.create(header, options)` → 读回合法前缀
 //!   （普通新会话是空的；fork 子会话是父前缀 + continuation）→ 可写数据；
 //! - `fork`（§7.6）：边界校验 → 子日志（父前缀 + `session/end-seed{inherited:true}` + forked closers）→

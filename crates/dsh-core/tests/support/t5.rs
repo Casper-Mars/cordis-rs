@@ -115,6 +115,8 @@ pub struct T5Store {
     calls: RefCell<Vec<&'static str>>,
     /// `append` 注入失败（写路径的「写失败 → 回滚 / 失败闩」）。
     fail_append: Cell<bool>,
+    /// `truncate` 注入失败（写失败之后的回滚也失败：原错仍是主错、回滚挂 context + 一条 warn）。
+    fail_truncate: Cell<bool>,
     /// `sync` 注入失败（flush 的 fsync 失败）。
     fail_sync: Cell<bool>,
     /// 只让第 `nth` 次 `sync` 失败一次（m6 的「物化已发布、会话目录 fsync 失败」）。
@@ -160,6 +162,11 @@ impl T5Store {
         self.fail_append.set(fail);
     }
 
+    /// 打开 / 关掉 `truncate` 的失败注入（回滚失败那一档）。
+    pub fn set_fail_truncate(&self, fail: bool) {
+        self.fail_truncate.set(fail);
+    }
+
     /// 打开 / 关掉 `sync` 的失败注入。
     pub fn set_fail_sync(&self, fail: bool) {
         self.fail_sync.set(fail);
@@ -201,6 +208,9 @@ impl JsonlFileStore for T5Store {
 
     fn truncate(&self, path: &Path, len: u64) -> Result<(), DshError> {
         self.record("truncate");
+        if self.fail_truncate.get() {
+            return Err(injected("truncate", path));
+        }
         self.inner.truncate(path, len)
     }
 
