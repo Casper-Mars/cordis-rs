@@ -29,8 +29,10 @@
 #   6. §9.1 的代码面断言：std::fs / std::process / std::net 只命中 crates/cordis-runtime/，外加
 #      M5 §9.2 第 2 条的白名单 —— crates/cordis-plugin-store/ 只放行 std::fs（process / net 仍只在
 #      crates/cordis-runtime/）；crates/rscordis/ 三者都允许（工具适配器要 std::process、自己的落盘
-#      要 std::fs，std::net 是留给后续卡的默认拒绝面）。三处之外的任何命中，以及 store 里的
-#      process / net，都判 FAIL。
+#      要 std::fs，std::net 是留给后续卡的默认拒绝面）；P1-02 §10.2 ① / D-P1-02-02 的白名单 ——
+#      crates/dsh-core/src/session_persistence_jsonl/ 与 crates/dsh-core/tests/ 只放行 std::fs
+#      （JSONL 后端的 std store 与它的用例要碰文件系统；process / net 仍不许进 dsh-core）。四处之外
+#      的任何命中，以及 store / dsh-core 里的 process / net，都判 FAIL。
 #   7. §9.1 / §5.2 的 hmr 插件包 tree 断言（工作项 4，M3 的最后一条正向断言）：cordis-plugin-hmr 的正常
 #      依赖只到 cordis-core / cordis-loader / cordis-plugin-timer / serde_json 这个范围 —— 深度 1 的直接
 #      依赖确实且只有这四个，整棵正常依赖树里没有别的 cordis-* 成员（不含 runtime / 其它插件），无
@@ -115,6 +117,11 @@
 #  wasm / tokio signal）引进 rscordis 之后，第 8 / 9 / 15 条按 T2 的 rscordis 形态写死的名单会误报
 #  红的（notify / wasmtime 反向树多出 rscordis、第 15 条把 tokio / mio / rustix 当禁止项）。以方案为准、
 #  在 T3 改准这三处（其余断言一条未动）；与 §4 第 6 条的冲突登记在任务 PR 正文，留给 CTO 复核。
+#
+# **P1-02 / T1 这次改动（方案 §10.2 ① 的 fs 白名单）**：只放行
+# crates/dsh-core/src/session_persistence_jsonl/ 与 crates/dsh-core/tests/ 的 std::fs（JSONL 后端的
+# 文件访问走注入接缝 JsonlFileStore，StdJsonlFileStore 是唯一 std::fs 实现），std::process / std::net
+# 仍不许进 dsh-core。**只改第 6 条那条 grep 的口径与注释，PASS 条数不变（仍 23 条）**；其余断言一条未动。
 #
 # 第 6 条（代码面 grep）的匹配与已知盲区：
 #   - 匹配 std::fs / std::process / std::net 的任意出现，以及同一行内的花括号写法
@@ -658,17 +665,22 @@ check_ureq_reverse
 
 # 代码面：std::fs / std::process / std::net 只允许出现在 crates/cordis-runtime/（不变式 6），
 # 外加 M5 §9.2 第 2 条的白名单：crates/cordis-plugin-store/ 只放行 std::fs（process / net 仍只在
-# runtime），crates/rscordis/ 三者都允许（工具适配器要 std::process、自己的落盘要 std::fs）。
+# runtime），crates/rscordis/ 三者都允许（工具适配器要 std::process、自己的落盘要 std::fs）；
+# 再加 P1-02 §10.2 ① / D-P1-02-02 的白名单：crates/dsh-core/src/session_persistence_jsonl/ 与
+# crates/dsh-core/tests/ 只放行 std::fs（JSONL 后端的 std store 与用例；process / net 仍不许进 dsh-core）。
 PATTERN='std::(fs|process|net)|std::\{[^}]*\b(fs|process|net)\b'
+FORBIDDEN_KIND='std::(process|net)|std::\{[^}]*\b(process|net)\b'
 hits=$(grep -rnE "$PATTERN" crates/ || true)
 others=$(printf '%s\n' "$hits" | grep -v '^crates/cordis-runtime/' | grep -v '^$' || true)
-store_forbidden=$(printf '%s\n' "$others" | grep '^crates/cordis-plugin-store/' | grep -E 'std::(process|net)|std::\{[^}]*\b(process|net)\b' || true)
-others=$(printf '%s\n' "$others" | grep -v '^crates/cordis-plugin-store/' | grep -v '^crates/rscordis/' || true)
-if [ -n "$others" ] || [ -n "$store_forbidden" ]; then
-  ng "std::fs / std::process / std::net 出现在白名单之外（runtime 全部；store 只放行 std::fs；rscordis 三者都放行）："
-  printf '%s\n' "$others" "$store_forbidden" | grep -v '^$' || true
+store_forbidden=$(printf '%s\n' "$others" | grep '^crates/cordis-plugin-store/' | grep -E "$FORBIDDEN_KIND" || true)
+dsh_core_forbidden=$(printf '%s\n' "$others" | grep -E '^crates/dsh-core/(src/session_persistence_jsonl/|tests/)' | grep -E "$FORBIDDEN_KIND" || true)
+others=$(printf '%s\n' "$others" | grep -v '^crates/cordis-plugin-store/' | grep -v '^crates/rscordis/' \
+  | grep -v '^crates/dsh-core/src/session_persistence_jsonl/' | grep -v '^crates/dsh-core/tests/' || true)
+if [ -n "$others" ] || [ -n "$store_forbidden" ] || [ -n "$dsh_core_forbidden" ]; then
+  ng "std::fs / std::process / std::net 出现在白名单之外（runtime 全部；store 只放行 std::fs；dsh-core 的 session_persistence_jsonl/ 与 tests/ 只放行 std::fs；rscordis 三者都放行）："
+  printf '%s\n' "$others" "$store_forbidden" "$dsh_core_forbidden" | grep -v '^$' || true
 else
-  ok "std::fs 只命中 crates/cordis-runtime/、crates/cordis-plugin-store/ 与 crates/rscordis/；std::process / std::net 只在 crates/cordis-runtime/ 与 crates/rscordis/（不变式 6 + M5 §9.2 第 2 条）"
+  ok "std::fs 只命中 crates/cordis-runtime/、crates/cordis-plugin-store/、crates/rscordis/ 与 crates/dsh-core/{src/session_persistence_jsonl,tests}/；std::process / std::net 只在 crates/cordis-runtime/ 与 crates/rscordis/（不变式 6 + M5 §9.2 第 2 条 + P1-02 §10.2 ①）"
 fi
 
 echo
