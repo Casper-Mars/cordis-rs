@@ -63,6 +63,27 @@ impl fmt::Display for CancelReason {
     }
 }
 
+/// `session.cancelled` 的**唯一**构造路径（方案 §6.1 / §6.6）：带操作名 + 会话 id 的那条
+/// （`session_persistence::errors::cancelled`，被 `session_persistence::check_cancel` 等调用点用）
+/// 与无上下文的最小形态（[`CancelToken::check`]）都调它。
+///
+/// 两条的句式逐字一致（`{subject} was not started: the cancel token was already triggered
+/// (reason: {reason}); no storage access was made`），只是 `subject` 不同：带上下文时是
+/// `session "<id>" <operation>`，无上下文时是 `the cancelled operation`。码恒为
+/// `session.cancelled`；reason 同时进消息与 `context`（方案 §6.1「reason 放 context」）。
+pub(crate) fn cancelled_error(subject: &str, reason: &CancelReason) -> DshError {
+    DshError::new(
+        ErrorCode::Cancelled,
+        format!(
+            "{subject} was not started: the cancel token was already triggered (reason: {reason}); no storage access was made"
+        ),
+    )
+    .with_context(DshError::new(
+        ErrorCode::Cancelled,
+        format!("cancel reason: {reason}"),
+    ))
+}
+
 /// 取消令牌（方案 §6.1）：`clone` 出来的句柄共享同一个取消槽。
 #[derive(Clone, Default)]
 pub struct CancelToken {
@@ -99,7 +120,9 @@ impl CancelToken {
     ///
     /// 本方法不知道操作名与会话 id（这两样由调用点经
     /// `session_persistence::errors::cancelled` / `session_persistence::check_cancel` 补进消息）；
-    /// 它自己返回的这条消息也带 reason，`context` 里再带一份（方案 §6.1「reason 放 context」）。
+    /// 它返回的是**无上下文的最小形态**：与带操作名 + id 的那条走同一条构造路径
+    /// （`crate::cancel::cancelled_error`），句式逐字一致，只少开头那一截 `session "<id>" <operation>`。
+    /// `context` 里再带一份 reason（方案 §6.1「reason 放 context」）。
     ///
     /// # Errors
     ///
@@ -108,16 +131,7 @@ impl CancelToken {
         let Some(reason) = self.reason() else {
             return Ok(());
         };
-        Err(DshError::new(
-            ErrorCode::Cancelled,
-            format!(
-                "operation was not started: the cancel token is already triggered (reason: {reason}); the cancelled operation must not touch storage"
-            ),
-        )
-        .with_context(DshError::new(
-            ErrorCode::Cancelled,
-            format!("cancel reason: {reason}"),
-        )))
+        Err(cancelled_error("the cancelled operation", &reason))
     }
 }
 

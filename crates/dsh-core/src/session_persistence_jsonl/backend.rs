@@ -1333,6 +1333,8 @@ impl JsonlSessionHandle {
         let compression = self.compression.get();
         // 落盘的快照按值取（上游 materializeAppendBatch 同义：之后内存里再改不影响已发起的写）。
         let plain: Vec<SessionEvent> = batch.iter().map(|event| (**event).clone()).collect();
+        // 追加失败后回滚也失败时的那条 warn 走句柄的日志门面（没挂 logger 就只挂 context）。
+        let logger = state.logger();
         if !self.materialized.get() {
             return match self.materialize_session(&plain) {
                 MaterializeOutcome::Done => Ok(()),
@@ -1376,7 +1378,7 @@ impl JsonlSessionHandle {
             let recovered: Option<Vec<SessionEvent>> = self.recovered_tail.borrow().clone();
             if let Some(tail) = recovered {
                 if !tail.is_empty() {
-                    write::append_batch(&*state.store, &path, compression, &tail)?;
+                    write::append_batch(&*state.store, logger.as_ref(), &path, compression, &tail)?;
                     self.info(format!(
                         "session \"{}\": recovered {} records from a torn {} frame",
                         self.id,
@@ -1386,7 +1388,7 @@ impl JsonlSessionHandle {
                 }
                 self.recovered_tail.replace(None);
             }
-            write::append_batch(&*state.store, &path, compression, &plain)?;
+            write::append_batch(&*state.store, logger.as_ref(), &path, compression, &plain)?;
             Ok(())
         })();
         match outcome {

@@ -244,7 +244,7 @@ fn cancelled_backend_reads_touch_no_storage() {
     expect_error(
         &error,
         ErrorCode::Cancelled,
-        &["cancel token is already triggered", "reason: disposed"],
+        &["cancel token was already triggered", "reason: disposed"],
     );
     expect_refused(
         block_on(backend.create(

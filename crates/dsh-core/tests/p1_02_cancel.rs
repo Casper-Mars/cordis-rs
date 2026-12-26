@@ -102,6 +102,33 @@ fn p1_02_check_cancel_boundary() {
         ErrorCode::Cancelled,
         &["s-boundary", "append was not started", "reason: disposed"],
     );
+
+    // 两条构造路径共用**同一句正文**（§6.1）：带操作名 + id 的这条与 `check()` 的最小形态
+    // 只差开头那一截 `session "<id>" <operation>` / `the cancelled operation`。
+    let shared = "was not started: the cancel token was already triggered (reason: disposed); no storage access was made";
+    let minimal = token.check().expect_err("the token itself refuses too");
+    assert_eq!(
+        err.code(),
+        minimal.code(),
+        "both paths return session.cancelled"
+    );
+    assert_eq!(minimal.code(), ErrorCode::Cancelled);
+    assert!(
+        err.message()
+            .contains(&format!("session \"{id}\" append {shared}")),
+        "the boundary form names the operation and the id in front of the shared sentence: {}",
+        err.message()
+    );
+    assert!(
+        minimal.message().contains(shared),
+        "the minimal form carries the very same sentence: {}",
+        minimal.message()
+    );
+    assert!(
+        !minimal.message().contains(&id.to_string()),
+        "the minimal form has no session id in it: {}",
+        minimal.message()
+    );
 }
 
 /// 已取消的 `create` 不碰存储：spy 接缝一次调用都没有，回 `session.cancelled`（id + 操作名 + reason）。

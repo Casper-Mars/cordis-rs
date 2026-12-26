@@ -591,3 +591,109 @@ fn p102_b15_published_without_dir_fsync_is_retryable() {
     block_on(handle.close()).expect("close");
     std::fs::remove_dir_all(&root).expect("clean the temp root");
 }
+/// 回滚自己也失败：**原错仍是主错**（`session.persistence_io`，码与消息不变），回滚错挂进 `context`，
+/// 并记一次 warn（带路径 + 原错 + 回滚错）—— 落盘面不能因为「收拾残局也失败」把「为什么写失败」盖掉。
+#[test]
+fn p102_b15_rollback_failure_keeps_the_original_error() {
+    let root = temp_root("b15-rollback");
+    let store = Rc::new(T5Store::new());
+    let backend = JsonlSessionPersistence::with_store(
+        JsonlConfig::new(&root).with_compression(JsonlCompression::None),
+        Rc::clone(&store) as Rc<dyn JsonlFileStore>,
+    );
+    let log_ctx = cordis_core::Context::root();
+    backend.attach_logger(log_ctx.logger("p102_b15_rollback"));
+    let header = fixed_header("s-rollback", Some("/work/demo"), false);
+    let path = log_path(&root, &header, JsonlCompression::None);
+    let handle = block_on(backend.create(header, SessionPersistenceCreateOptions::default()))
+        .expect("create");
+    block_on(handle.append(vec![user_message_event(0, "hello")], None))
+        .expect("the first append materializes the session");
+    assert_eq!(line_count(&path), 2, "header line + 1 event line");
+    // 正例不空转：成功的追加不记回滚 warn。
+    assert_eq!(
+        log_ctx
+            .logger_service()
+            .history(100)
+            .iter()
+            .filter(|message| message
+                .content
+                .contains("rollback after a failed append also failed"))
+            .count(),
+        0,
+        "a successful append logs no rollback warning"
+    );
+
+    // 追加失败 + 回滚（截断）也失败。
+    store.set_fail_append(true);
+    store.set_fail_truncate(true);
+    let error = block_on(handle.append(vec![user_message_event(1, "again")], None))
+        .expect_err("the injected append failure propagates");
+    expect_error(
+        &error,
+        ErrorCode::PersistenceIo,
+        &["\"append\" failed", "injected store failure"],
+    );
+    assert!(
+        !error.message().contains("truncate"),
+        "the original error stays the headline: {}",
+        error.message()
+    );
+    let context = error
+        .context()
+        .expect("the rollback failure rides along as context");
+    assert_eq!(
+        context.code(),
+        ErrorCode::PersistenceIo,
+        "the rollback error keeps the same code"
+    );
+    assert!(
+        context.message().contains("\"truncate\" failed")
+            && context.message().contains(&path.display().to_string()),
+        "the context names the rollback operation and the path: {}",
+        context.message()
+    );
+    assert_eq!(
+        store.count("truncate"),
+        1,
+        "the rollback was attempted once"
+    );
+
+    // 一次 warn：路径 + 原错 + 回滚错。
+    let logs = log_ctx.logger_service().history(100);
+    let warning = logs
+        .iter()
+        .find(|message| {
+            message
+                .content
+                .contains("rollback after a failed append also failed")
+        })
+        .expect("the rollback failure is warned about");
+    assert!(
+        warning.content.contains(&path.display().to_string()),
+        "the warning names the path: {}",
+        warning.content
+    );
+    assert!(
+        warning.content.contains("injected store failure"),
+        "the warning carries the original error: {}",
+        warning.content
+    );
+    assert!(
+        warning.content.contains("\"truncate\" failed"),
+        "the warning carries the rollback error: {}",
+        warning.content
+    );
+
+    // 恢复之后重试照常：半批字节被截回去了（正例不空转）。
+    store.set_fail_append(false);
+    store.set_fail_truncate(false);
+    block_on(handle.flush(None)).expect("the retry succeeds once the store recovers");
+    assert_eq!(
+        line_count(&path),
+        3,
+        "header line + 2 event lines after the retry"
+    );
+    block_on(handle.close()).expect("close");
+    std::fs::remove_dir_all(&root).expect("clean the temp root");
+}

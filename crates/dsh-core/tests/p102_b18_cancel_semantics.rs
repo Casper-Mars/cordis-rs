@@ -116,9 +116,10 @@ fn p102_b18_cancel_semantics() {
         &error,
         ErrorCode::Cancelled,
         &[
-            "cancel token is already triggered",
+            "the cancelled operation was not started",
+            "cancel token was already triggered",
             "reason: unload",
-            "must not touch storage",
+            "no storage access was made",
         ],
     );
     let error = match block_on(backend.reserve_deletion(&id, Some(&unloading))) {
@@ -212,7 +213,7 @@ fn p102_b18_cancel_semantics() {
     expect_error(
         &error,
         ErrorCode::Cancelled,
-        &["cancel token is already triggered"],
+        &["cancel token was already triggered"],
     );
     assert_eq!(
         list_store.count("list_dir"),

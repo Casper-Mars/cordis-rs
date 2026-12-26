@@ -11,10 +11,16 @@
 //! 追加的失败语义（§7.2 第 8 步，TS 的 `rollbackAppend`）：追加失败时把文件截回写入前的长度并 fsync，
 //! 否则半批字节会和重试的批次拼出重复 `seq`。追加本身**不 fsync**（D-P1-02-12：逐事件 live 写；`flush`
 //! 才 fsync）。
+//!
+//! 回滚自己失败不换主错：**原错仍是主错**（`session.persistence_io`，码与消息不变），回滚的错挂进
+//! `with_context`，并记一次 warn（消息带路径、原错、回滚错）—— 落盘面不能因为「收拾残局也失败了」
+//! 就把「为什么写失败」盖掉。
 
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+use cordis_core::Logger;
 
 use crate::error::{DshError, ErrorCode};
 use crate::session::{SessionEvent, SessionHeader};
@@ -189,11 +195,15 @@ pub fn materialize(
 
 /// 追加一批事件（§7.2 第 7–8 步）：一次 append；失败回滚到写入前的文件长度。
 ///
+/// 回滚（TS 的 `rollbackAppend`）自己失败时**不换主错**：原错照原样上抛（码与消息不变），
+/// 回滚失败挂进 `with_context`，并记一次 warn（`logger` = 句柄的日志门面，没挂就只挂 context）。
+///
 /// # Errors
 ///
-/// `session.persistence_io`：写失败（已回滚）；zstd 编码失败。
+/// `session.persistence_io`：写失败（已回滚；回滚也失败时错误带 context）；zstd 编码失败。
 pub fn append_batch(
     store: &dyn JsonlFileStore,
+    logger: Option<&Logger>,
     path: &Path,
     compression: JsonlCompression,
     events: &[SessionEvent],
@@ -205,9 +215,29 @@ pub fn append_batch(
     let before = store.size(path)?.unwrap_or(0);
     if let Err(error) = store.append(path, &bytes) {
         // 回滚（TS rollbackAppend）：半批字节会与重试的批次拼出重复 seq。
-        let _ = store.truncate(path, before);
-        let _ = store.sync(path);
-        return Err(error);
+        return match rollback_append(store, path, before) {
+            Ok(()) => Err(error),
+            Err(rollback) => {
+                if let Some(logger) = logger {
+                    logger.warn(format!(
+                        "session log \"{}\": rollback after a failed append also failed (append error: {}; rollback error: {}); the half-written batch may still be on disk",
+                        path.display(),
+                        error.message(),
+                        rollback.message()
+                    ));
+                }
+                Err(error.with_context(rollback))
+            }
+        };
     }
     Ok(())
+}
+
+/// 追加失败后的回滚：截回写入前的长度并 fsync（TS 的 `rollbackAppend`）。
+///
+/// 两步都走 store 接缝；截断失败就不再 fsync（文件长度还没回到写入前，fsync 没有意义），
+/// 报的是**第一条**回滚错（调用方把它挂成上下文）。
+fn rollback_append(store: &dyn JsonlFileStore, path: &Path, before: u64) -> Result<(), DshError> {
+    store.truncate(path, before)?;
+    store.sync(path)
 }

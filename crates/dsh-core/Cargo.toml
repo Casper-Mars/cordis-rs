@@ -9,7 +9,8 @@ publish = false
 
 [dependencies]
 # 依赖面按 P1-01 方案 §9.2 + P1-02 §10.2 ②：只到 cordis-core + serde / serde_json / zstd（+ 传递的 proc-macro / futures-util 与 zstd-safe / zstd-sys）；
-# 不含 loader / runtime / wasm / tokio / wasmtime / notify（scripts/check-deps.sh 断言）。
+# 不含 loader / runtime / wasm / tokio / wasmtime / notify（scripts/check-deps.sh 的 dsh-core 两条断言看住：
+# 正直接依赖面一条 + 压缩依赖面一条；构建期依赖 cc / jobserver / pkg-config 不在 -e normal 树里，由 Cargo.lock 看住）。
 cordis-core = { path = "../cordis-core" }
 # serde derive：核心载荷与值类型的 JSON 形状（session v4 的 camelCase 键）。
 serde = { version = "1", features = ["derive"] }

@@ -18,6 +18,10 @@
 //!
 //! 帧扫描的错误是 `session.log_corrupt`（消息带路径 + 出错的字节偏移，§6.6 的「路径 + 规则 + 期望值」）；
 //! 行扫描的码原样传播（与不压缩档同一套拒）。
+//!
+//! 解压**有内存上限**（[`MAX_FRAME_PLAINTEXT_BYTES`] = 64 MiB / 帧）：这是加固项、不是对齐缺口
+//! （上游 `zstdDecompress` 不看输出大小）。超限的完整帧判 `session.log_corrupt`（消息带路径 +
+//! 帧偏移 + 上限值）；撕裂帧同样受限，但只丢那一段恢复出来的明文，前面的完整帧照读。
 
 use std::fmt;
 use std::io::Write;
@@ -32,6 +36,16 @@ use super::scan::scan_plain_log;
 
 /// zstd 帧魔数（`0xFD2FB528`，小端落盘成 `28 B5 2F FD`）。
 pub const ZSTD_MAGIC: u32 = 0xFD2F_B528;
+
+/// 每帧明文上限（64 MiB，P1-02 加固项）：一帧解出来的明文字节数超过它就拒帧。
+///
+/// **不是对齐缺口**：上游 `e018ed8` 的 `zstdDecompress` 没有输出上限（不传 `maxOutputLength`），
+/// 一个捏造的小帧能把解码方的内存吃光。我们给自己的解码器加一道闸：
+///
+/// - **完整帧**超限 → `session.log_corrupt`（消息带路径 + 帧偏移 + 本上限值）；
+/// - **撕裂帧**（[`decompress_prefix`]）同样受限，超限只丢那一段恢复出来的明文 —— 前面的完整帧
+///   各自独立解码，不因此判坏。
+pub const MAX_FRAME_PLAINTEXT_BYTES: usize = 64 * 1024 * 1024;
 
 /// 一个结构完整的 zstd 帧在字节串里的区间（`start` 含、`end` 不含）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -297,6 +311,9 @@ fn decode_one_frame(frame: &[u8]) -> Result<Vec<u8>, String> {
 ///
 /// 只给**已知不完整的帧**用（调用方先由 [`scan_zstd_frames`] 定下 `torn_start`）。解码器报错时
 /// 整段丢弃（与 TS 的 `catch` → 空明文同口径）：前面的完整帧仍然可读。
+///
+/// 明文超过 [`MAX_FRAME_PLAINTEXT_BYTES`] 时同样整段丢弃（返回空明文）：撕裂帧这一段不可信，
+/// 但**前面的完整帧不因此判坏** —— 它们各自独立解码，结果不受这里影响。
 pub fn decompress_prefix(bytes: &[u8]) -> Vec<u8> {
     match stream_decompress(bytes) {
         Ok((plaintext, _, _)) => plaintext,
@@ -308,6 +325,9 @@ pub fn decompress_prefix(bytes: &[u8]) -> Vec<u8> {
 ///
 /// 输入耗尽而帧没走完（撕裂帧）不算错 —— 这正是「解到 flush 点为止」那一档；解码器自己报错
 /// （校验和不符 / 帧结构非法 / 无进展）才是 `Err`。
+///
+/// 明文累加到 [`MAX_FRAME_PLAINTEXT_BYTES`] 就停手：超限是 `Err`（调用点按 `session.log_corrupt`
+/// 包上路径 + 帧偏移），上限之外的字节不会被加进 `Vec`。
 fn stream_decompress(input: &[u8]) -> Result<(Vec<u8>, bool, usize), String> {
     let mut dctx = zstd_safe::DCtx::create();
     let mut in_buffer = zstd_safe::InBuffer::around(input);
@@ -320,6 +340,11 @@ fn stream_decompress(input: &[u8]) -> Result<(Vec<u8>, bool, usize), String> {
             .decompress_stream(&mut out_buffer, &mut in_buffer)
             .map_err(|code| format!("zstd decoder error: {}", zstd_safe::get_error_name(code)))?;
         let produced = out_buffer.pos();
+        if plaintext.len() + produced > MAX_FRAME_PLAINTEXT_BYTES {
+            return Err(format!(
+                "frame plaintext exceeds the {MAX_FRAME_PLAINTEXT_BYTES}-byte (64 MiB) per-frame limit"
+            ));
+        }
         plaintext.extend_from_slice(&chunk[..produced]);
         if hint == 0 {
             return Ok((plaintext, true, in_buffer.pos));

@@ -1,16 +1,24 @@
 # 给人用的 Makefile：agent 直接跑 cargo（项目开发容器里没有 make，也不需要它）。
 #
 #   make lint-wiki   wiki 自检（与仓库原有门一致）
-#   make check-deps  依赖边界门（实际 PASS 24 条）：core / core-macros / loader 的三条 tree（core /
-#                    loader 的正常依赖无 tokio 与 fs crate；macros 只有编译期依赖）+ 插件包 tree：
-#                    cordis-plugin-logger-console / cordis-plugin-timer 只到 core；cordis-plugin-group /
-#                    cordis-plugin-include 薄壳只到 cordis-loader 且 loader 不反向依赖；cordis-plugin-hmr
-#                    只到 core / loader / timer / serde_json 且三个下层不反向依赖它
-#                    + §9.1 的 std::fs / std::process / std::net 只在 runtime
-#                    + §9.1 的 notify 反向断言（T7 / API-32：cargo tree -i notify -e normal,dev 只列出
-#                    cordis-runtime —— 连开发依赖一起看）
-#                    + M4 §9.1 的 wasmtime 两条（反向只到 cordis-wasm 以及开了 wasm feature 的
-#                    cordis-runtime；core / loader 的依赖树含开发依赖里 grep 不到 wasmtime）
+#   make check-deps  依赖边界门（脚本实跑 PASS 24 条 = 3 + 8 + 5 + 1 + 1 + 2 + 3 + 1，逐条与 check-deps.sh 的输出一一对应）：
+#                    ① core / core-macros / loader 的三条 tree（core / loader 的正常依赖无 tokio 与 fs crate；
+#                       macros 只有编译期依赖）= 3
+#                    ② 插件包与薄壳 tree 八条（logger-console 1 / timer 1 / group 2 / include 2 / hmr 2：
+#                       logger-console / timer 只到 core；group / include 薄壳只到 cordis-loader 且 loader 不反向
+#                       依赖；hmr 只到 core / loader / timer / serde_json 且三个下层不反向依赖它）= 8
+#                    ③ M5 五条（cordis-plugin-store 正常依赖无 tokio / 异步运行时 / HTTP / fs crate 一条；
+#                       它的树（含开发依赖 -e normal,dev）无 tokio / wasmtime / ureq / clap 一条；内核四 crate /
+#                       五个插件包 / plugin-store 的树里没有 cordis-plugin-store 一条；同理没有 rscordis 一条；
+#                       rscordis 自己的依赖面一条）= 5
+#                    ④ §9.2 第 4 条的 ureq 反向断言（只到 rscordis，含开发依赖）= 1
+#                    ⑤ §9.1 的 notify 反向断言（T7 / API-32：cargo tree -i notify -e normal,dev 只列出
+#                       cordis-runtime —— 连开发依赖一起看）= 1
+#                    ⑥ M4 §9.1 的 wasmtime 两条（反向只到 cordis-wasm 以及开了 wasm feature 的 cordis-runtime；
+#                       core / loader 的依赖树含开发依赖里 grep 不到 wasmtime）= 2
+#                    ⑦ P1 三条（dsh-core 的正向直接依赖面一条（只到 cordis-core + serde / serde_json / zstd）；
+#                       它的压缩依赖面只加 zstd 一条；内核四 crate 的树含开发依赖里没有 dsh-core 一条）= 3
+#                    ⑧ §9.1 的 std::fs / std::process / std::net 代码面 grep 一条（放行面含 dsh-core 的两处）= 1
 #   make check-parity 行为项差集门（docs/parity.md §9 的行为项编号 ↔ crates/ 里的编号用例；本期 40 条编号 / 缺项 0）
 #   make check-p1-parity P1 行为项差集门（docs/parity-p1.md §9 的 P1xx-B<n> 编号 ↔ crates/ 里的 p1xx_b<n>_ 前缀用例；本期 P101 组 29 行 / 缺项 0）
 #   make check-parity-refs 账本上游引用核对门（docs/parity.md 的 vendor/...#符号 引用 ↔ pin 住的上游快照；
@@ -67,7 +75,7 @@ doc:
 lint-wiki:
 	bash scripts/lint-wiki.sh
 
-## check-deps: 依赖边界断言（脚本实际 PASS 24 条：core / core-macros / loader 三条 tree + 插件包与薄壳 tree 断言八条（logger-console 1 / timer 1 / group 2 / include 2 / hmr 2）+ §9.1 的 std::fs/std::process/std::net grep 一条 + §9.1 的 notify 反向断言一条（T7 / API-32：cargo tree -i notify -e normal,dev 只列出 cordis-runtime，含开发依赖）+ M4 §9.1 的 wasmtime 两条（反向只到 cordis-wasm / 开了 wasm feature 的 cordis-runtime；core / loader 的树里没有它）+ P1-01 / T1 的两条（dsh-core 的正向依赖面只到 cordis-core + serde / serde_json / zstd；内核四 crate 的树含开发依赖里没有 dsh-core）= 24；逐条见 scripts/check-deps.sh 头部）
+## check-deps: 依赖边界断言（脚本实跑 PASS 24 条 = core / core-macros / loader 三条 tree + 插件包与薄壳 tree 八条（logger-console 1 / timer 1 / group 2 / include 2 / hmr 2）+ M5 五条（cordis-plugin-store 正常依赖无 tokio 等一条 / 它的树含开发依赖无 tokio·wasmtime·ureq·clap 一条 / 各树里没有 cordis-plugin-store 一条 / 各树里没有 rscordis 一条 / rscordis 依赖面一条）+ §9.2 第 4 条 ureq 反向断言一条 + §9.1 的 notify 反向断言一条（T7 / API-32：cargo tree -i notify -e normal,dev 只列出 cordis-runtime，含开发依赖）+ M4 §9.1 的 wasmtime 两条（反向只到 cordis-wasm / 开了 wasm feature 的 cordis-runtime；core / loader 的树里没有它）+ P1 三条（dsh-core 的正向直接依赖面只到 cordis-core + serde / serde_json / zstd / 压缩依赖面只加 zstd / 内核四 crate 的树含开发依赖里没有 dsh-core）+ §9.1 的 std::fs·std::process·std::net 代码面 grep 一条 = 24；逐条见 scripts/check-deps.sh 头部与该脚本的输出）
 check-deps:
 	bash scripts/check-deps.sh
 

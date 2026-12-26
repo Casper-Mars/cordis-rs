@@ -351,6 +351,95 @@ fn the_shared_reader_rules_apply_through_the_frames() {
     assert_eq!(scan.events.len(), plain_scan.events.len());
 }
 
+/// 解压上限（`MAX_FRAME_PLAINTEXT_BYTES` = 64 MiB / 帧，P1-02 的加固项）：超限的**完整帧** →
+/// `session.log_corrupt`（消息带路径 + 帧偏移 + 上限值）；**撕裂帧**同样受限，但只丢那一段恢复出来的
+/// 明文 —— 前面的完整帧照读，不因超限判坏。
+fn a_frame_over_the_per_frame_plaintext_limit_is_refused() {
+    use dsh_core::session_persistence_jsonl::zstd::{decompress_prefix, MAX_FRAME_PLAINTEXT_BYTES};
+
+    let header = fixed_header("s-zstd", Some("/dsh/workspace"), false);
+    let header_frame = compress_frame(header_line(&header).as_bytes()).expect("a header frame");
+    let event_frame =
+        compress_frame(event_lines(&events()[..1]).as_bytes()).expect("an event frame");
+
+    // 上限是「超过才拒」：恰好 64 MiB 的一帧照常解出来（正例不空转）。
+    let exact = vec![b'x'; MAX_FRAME_PLAINTEXT_BYTES];
+    let exact_frame = compress_frame(&exact).expect("a frame at the limit");
+    assert!(
+        exact_frame.len() < 64 * 1024,
+        "the fixture is a real decompression bomb: {} bytes of frame, {} bytes of plaintext",
+        exact_frame.len(),
+        MAX_FRAME_PLAINTEXT_BYTES
+    );
+    assert_eq!(
+        decompress_frame(&exact_frame, path()).expect("a frame exactly at the limit still decodes"),
+        exact,
+        "the limit only refuses frames that exceed it"
+    );
+    drop(exact);
+
+    // 超上限 1 字节的完整帧 → 拒帧：`session.log_corrupt`，消息带路径 + 帧偏移 + 上限值。
+    let over = vec![b'x'; MAX_FRAME_PLAINTEXT_BYTES + 1];
+    let over_frame = compress_frame(&over).expect("a frame over the limit");
+    drop(over);
+    let err = decompress_frame(&over_frame, path()).expect_err("an over-limit frame is refused");
+    expect_error(
+        &err,
+        ErrorCode::LogCorrupt,
+        &[
+            "does not decode",
+            &format!("{MAX_FRAME_PLAINTEXT_BYTES}-byte (64 MiB) per-frame limit"),
+        ],
+    );
+    let mut bytes = header_frame.clone();
+    bytes.extend_from_slice(&event_frame);
+    bytes.extend_from_slice(&over_frame);
+    let err = read_zstd_log(&bytes, path()).expect_err("the read path refuses an over-limit frame");
+    expect_error(
+        &err,
+        ErrorCode::LogCorrupt,
+        &[
+            "session.v4.jsonl.zstd",
+            &format!(
+                "frame at byte {} does not decode",
+                header_frame.len() + event_frame.len()
+            ),
+            &format!("{MAX_FRAME_PLAINTEXT_BYTES}"),
+            "per-frame limit",
+        ],
+    );
+
+    // 撕裂帧：解出的前缀超限 → 那一段整段丢弃（`decompress_prefix` 回空），但**前面的完整帧不判坏**。
+    let bomb = vec![b'x'; MAX_FRAME_PLAINTEXT_BYTES * 2];
+    let bomb_frame = compress_frame(&bomb).expect("a bigger decompression bomb");
+    drop(bomb);
+    let torn_at = bomb_frame.len() * 7 / 10;
+    let torn = &bomb_frame[..torn_at];
+    assert!(
+        decompress_prefix(torn).is_empty(),
+        "a torn frame whose prefix decodes past the limit is dropped whole"
+    );
+    let mut bytes = header_frame.clone();
+    bytes.extend_from_slice(&event_frame);
+    bytes.extend_from_slice(torn);
+    let scan = read_zstd_log(&bytes, path())
+        .expect("the complete frames before the torn one still read back");
+    assert_eq!(
+        scan.events.len(),
+        1,
+        "the event in the complete frame before the torn one survives"
+    );
+    assert_eq!(
+        scan.truncate_to,
+        Some((header_frame.len() + event_frame.len()) as u64),
+        "the write path truncates at the torn frame, not at the header"
+    );
+    assert!(
+        scan.recovered_tail.is_empty(),
+        "nothing was recovered from a dropped prefix"
+    );
+}
+
 /// P102-B9 的具名用例（docs/parity-p1.md §9 的 P102 组编号）：逐条跑本文件的分项断言
 /// （分项函数留着，红了能直接点名是哪一段）。
 #[test]
@@ -360,4 +449,5 @@ fn p102_b9_zstd_roundtrip() {
     compression_defaults_to_zstd();
     both_suffixes_naming_the_current_generation_are_refused();
     the_shared_reader_rules_apply_through_the_frames();
+    a_frame_over_the_per_frame_plaintext_limit_is_refused();
 }

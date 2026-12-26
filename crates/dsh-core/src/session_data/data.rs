@@ -268,6 +268,11 @@ impl SessionDataService {
     ///
     /// 返回的实例与 `self` 共享同一张状态表、带上调用当时的过期标记（先 `with_persistence` 再装插件挂
     /// lifetime，过期由新实例自己的 `expire()` 驱动）；不装后端时行为与 P1-01 完全一致。
+    ///
+    /// **丢不得**：`#[must_use]` 是给「装了后端」这件事加的一道编译期提醒 —— 丢掉返回的实例等于
+    /// 白装后端（拿回去用的仍是没装后端的内存 provider，写盘静默不发生），所以必须
+    /// `let service = SessionDataService::new().with_persistence(..)` 这样接住它。
+    #[must_use = "the returned service is the only one with the persistence backend installed; dropping it silently falls back to the in-memory provider"]
     pub fn with_persistence(self, persistence: Rc<dyn SessionPersistence>) -> Self {
         Self {
             inner: Rc::new(SessionDataServiceInner {
