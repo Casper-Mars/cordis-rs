@@ -1,0 +1,14 @@
+[package]
+name = "dsh-provider-echo"
+description = "P1-03 扩展点验收的样例 provider（第三方自建 provider 的样例：不是产品面、不进最小 profile、不进发布产物）"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+# 样例夹具：不是产品面，永远不发布（依赖面由 scripts/check-deps.sh 第 19 条断言）。
+publish = false
+
+[dependencies]
+# 只依赖 dsh-core 与 cordis-core 的公开面（+ serde_json）：dsh-core 一行不为它改。
+dsh-core = { path = "../dsh-core" }
+cordis-core = { path = "../cordis-core" }
+serde_json = "1"
