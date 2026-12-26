@@ -1603,6 +1603,59 @@ fn p1_03_ac1_checkpoint_gate_fail_closed() {
     assert!(sink.chunks.is_empty());
     block_on(checkpoint_fiber2.dispose());
     block_on(llm_fiber2.dispose());
+
+    // ---- 带 session_id 但 `ctx.sessions` 服务没挂 ⇒ 拒绝（fail-closed，不静默放行） ----
+    let bare_root = Context::root();
+    let llm_fiber3 = bare_root
+        .plugin(LlmServicePlugin, Value::Null)
+        .expect("mount llm");
+    block_on(llm_fiber3.await_settled()).expect("llm active");
+    let checkpoint_fiber3 = bare_root
+        .plugin(LlmCheckpointPlugin, Value::Null)
+        .expect("mount llm-checkpoint");
+    block_on(checkpoint_fiber3.await_settled()).expect("llm-checkpoint active");
+    let llm3 = bare_root.get(&LLM).expect("llm service");
+    let calls3 = Rc::new(Cell::new(0usize));
+    llm3.register_adapter(
+        vec!["demo".to_string()],
+        Rc::new(TestAdapter::new(&calls3, Behavior::FinishStop)),
+    )
+    .expect("register adapter");
+    let mut orphan = request("demo", "m-1");
+    orphan.session_id = Some(SessionId::new("s-no-sessions-service").expect("session id"));
+    let mut sink = RecordingSink::default();
+    let err = llm3
+        .stream(&orphan, &mut sink)
+        .expect_err("a session-bound request is refused when the sessions service is missing");
+    assert_eq!(
+        err.code(),
+        &LlmFailureCode::Custom("session.data_unavailable".to_string()),
+        "the gate fails closed with the dsh code name when sessions is not mounted"
+    );
+    assert!(
+        err.message().contains("session.data_unavailable"),
+        "the message keeps the dsh code name: {}",
+        err.message()
+    );
+    assert!(
+        err.message().contains("sessions"),
+        "the message names the missing sessions service: {}",
+        err.message()
+    );
+    assert_eq!(
+        calls3.get(),
+        0,
+        "the adapter is never called when the sessions service is missing"
+    );
+    assert!(sink.chunks.is_empty());
+    // 没有会话身份：不受影响（放行）。
+    let mut sink = RecordingSink::default();
+    llm3.stream(&request("demo", "m-1"), &mut sink)
+        .expect("a sessionless request still passes without the sessions service");
+    assert_eq!(calls3.get(), 1);
+    assert_eq!(sink.finish_count(), 1);
+    block_on(checkpoint_fiber3.dispose());
+    block_on(llm_fiber3.dispose());
     block_on(llm_fiber.dispose());
     block_on(policy_fiber.dispose());
 }
@@ -1625,6 +1678,18 @@ fn p1_03_ac1_retry_policy_resolution() {
     assert_eq!(default.backoff().jitter_ratio, 0.1);
     assert!(default.is_retryable(&LlmFailureCode::RateLimit));
     assert!(!default.is_retryable(&LlmFailureCode::Auth));
+
+    // 缺 `mode` 取缺省 `normal`（方案 §5.4）：`{"maxRetries": 3}` 能解析成 normal。
+    let no_mode = RetryPolicyConfig::from_json(&json!({"maxRetries": 3}))
+        .expect("a config without mode defaults to normal");
+    let no_mode_resolved = resolve_retry_policy(Some(&no_mode)).expect("resolve");
+    assert_eq!(no_mode_resolved.mode_str(), "normal");
+    assert_eq!(no_mode_resolved.max_retries(), Some(3));
+    assert_eq!(
+        no_mode_resolved.retryable_codes().expect("codes"),
+        DEFAULT_RETRYABLE_CODES.map(str::to_string).as_slice()
+    );
+    assert_eq!(no_mode_resolved.backoff().initial_delay_ms, 500.0);
 
     // always 模式：无界、每个码都可重试。
     let always_config = RetryPolicyConfig::from_json(&json!({"mode": "always"}))
@@ -1675,6 +1740,7 @@ fn p1_03_ac1_retry_policy_resolution() {
     // 拒绝面（码恒 INVALID_CONFIG）。
     let bad_json = [
         json!({"mode": "normal", "surprise": 1}),
+        json!({"mode": 3}),
         json!({"mode": "sometimes"}),
         json!({"mode": "normal", "maxRetries": -1}),
         json!({"mode": "normal", "maxRetries": 1.5}),

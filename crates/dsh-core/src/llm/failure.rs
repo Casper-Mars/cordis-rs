@@ -158,6 +158,9 @@ impl LlmFailureCode {
             "UNSUPPORTED_CONTENT" => LlmFailureCode::UnsupportedContent,
             "UNSUPPORTED_REASONING_EFFORT" => LlmFailureCode::UnsupportedReasoningEffort,
             "DUPLICATE_ADAPTER" => LlmFailureCode::DuplicateAdapter,
+            // `HTTP_<n>` 的合成照上游 `HTTP_${number}`：**解析不校验 100–599**（这一侧是「读回 /
+            // 透传」——日志里读到的码要原样往返，不把外来码改写成 `Custom`）；`with_status` 是
+            // 构造侧，只收 100–599。
             other => match other.strip_prefix("HTTP_") {
                 Some(digits)
                     if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) =>
@@ -355,11 +358,6 @@ impl LlmError {
     /// 用码与消息造一个错误（最小捷径）。
     pub fn with_code(code: impl Into<LlmFailureCode>, message: impl Into<String>) -> Self {
         LlmError::new(LlmFailure::new(message, code))
-    }
-
-    /// 从失败事实造（同 `new`；对齐上游的 `fromFailure` 形状）。
-    pub fn from_failure(failure: LlmFailure) -> Self {
-        LlmError::new(failure)
     }
 
     /// 挂上原始原因。

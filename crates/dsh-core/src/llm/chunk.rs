@@ -111,6 +111,7 @@ pub struct ReplayEnvelope {
 /// （由消费方映射成 `MALFORMED_RESPONSE`）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
+#[non_exhaustive]
 pub enum FinishReason {
     /// `stop`：正常结束。
     Stop,

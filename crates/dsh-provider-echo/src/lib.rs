@@ -180,12 +180,14 @@ impl fmt::Debug for EchoAdapter {
 impl LlmAdapter for EchoAdapter {
     /// 覆盖 `provider_retry_policy`：本样例路由的策略是 `normal`、2 次、两个码。
     fn provider_retry_policy(&self, _provider: &str) -> Option<ResolvedRetryPolicy> {
-        resolve_retry_policy(Some(&RetryPolicyConfig::Normal {
-            max_retries: Some(2),
-            retryable_codes: Some(vec!["RATE_LIMIT".to_string(), "TRANSPORT".to_string()]),
-            backoff: None,
-        }))
-        .ok()
+        Some(
+            resolve_retry_policy(Some(&RetryPolicyConfig::Normal {
+                max_retries: Some(2),
+                retryable_codes: Some(vec!["RATE_LIMIT".to_string(), "TRANSPORT".to_string()]),
+                backoff: None,
+            }))
+            .expect("the echo retry policy is a fixed valid invariant: normal / 2 retries / RATE_LIMIT + TRANSPORT"),
+        )
     }
 
     /// 覆盖 `resolve_model`：两个样例模型 + 推理档位 + 缺省输出上限。

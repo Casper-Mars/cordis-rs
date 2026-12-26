@@ -210,15 +210,21 @@ impl RuntimeInner {
     }
 
     /// 走完「闸门 → 适配器 → 归一」：闸门拒原样回 `Err`；适配器失败归一成终态 `finish` 后回 `Ok`。
-    fn stream_with(
+    ///
+    /// `dispatch` 是这一次的分派入口（普通 `stream` 直接走适配器；prepared call 走捕获的那次绑定），
+    /// 两处共用这一条归一化路径，不再各拼一遍闭包。
+    fn stream_with<F>(
         &self,
-        adapter_call: &PreparedAdapterCall,
         request: &GenerateRequest,
         sink: &mut dyn ChunkSink,
-    ) -> Result<(), LlmError> {
+        dispatch: F,
+    ) -> Result<(), LlmError>
+    where
+        F: FnOnce(&GenerateRequest, &mut dyn ChunkSink) -> Result<(), LlmError>,
+    {
         self.run_preflight(request)?;
         let mut normalized = NormalizingSink::new(sink);
-        let outcome = adapter_call.stream(request, &mut normalized);
+        let outcome = dispatch(request, &mut normalized);
         if let Some(sink_error) = normalized.sink_error.clone() {
             // 下游自己失败：不再往它写 chunk，原错交回调用方。
             return Err(sink_error);
@@ -318,7 +324,9 @@ impl PreparedCallFactory {
         let dispatch: AdapterStreamFn = {
             let inner = Rc::clone(inner);
             Rc::new(move |request: &GenerateRequest, sink: &mut dyn ChunkSink| {
-                inner.stream_with(&adapter_call, request, sink)
+                inner.stream_with(request, sink, |request, sink| {
+                    adapter_call.stream(request, sink)
+                })
             })
         };
         Ok(PreparedCall::new(
@@ -592,18 +600,9 @@ impl LlmRuntime {
         sink: &mut dyn ChunkSink,
     ) -> Result<(), LlmError> {
         let route = self.inner.route(&request.provider)?;
-        let adapter_call = PreparedAdapterCall::new(
-            ResolvedModelInfo::minimal(&request.provider, &request.model),
-            {
-                let adapter = Rc::clone(&route.adapter);
-                let dispatch: AdapterStreamFn =
-                    Rc::new(move |request: &GenerateRequest, sink: &mut dyn ChunkSink| {
-                        adapter.stream(request, sink)
-                    });
-                dispatch
-            },
-        );
-        self.inner.stream_with(&adapter_call, request, sink)
+        self.inner.stream_with(request, sink, move |request, sink| {
+            route.adapter.stream(request, sink)
+        })
     }
 
     /// 把一条请求前闸门挂到链尾（按注册顺序跑）；返回摘除句柄。

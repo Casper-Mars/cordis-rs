@@ -101,8 +101,8 @@ impl RetryPolicyConfig {
         RetryPolicyConfig::Always { backoff: None }
     }
 
-    /// 从 JSON 解析（拒绝未知键；`always` 模式保留但忽略 `maxRetries` / `retryableCodes`，
-    /// 与上游「切模式后配置残留的旧字段被忽略」同口径）。
+    /// 从 JSON 解析（拒绝未知键；缺 `mode` 取缺省 `normal`；`always` 模式保留但忽略
+    /// `maxRetries` / `retryableCodes`，与上游「切模式后配置残留的旧字段被忽略」同口径）。
     pub fn from_json(value: &JsonValue) -> Result<Self, LlmError> {
         let Some(object) = value.as_object() else {
             return Err(policy_error("retry policy must be a JSON object"));
@@ -115,8 +115,11 @@ impl RetryPolicyConfig {
                 return Err(policy_error(format!("unknown key \"{key}\"")));
             }
         }
-        let Some(mode) = object.get("mode").and_then(JsonValue::as_str) else {
-            return Err(policy_error("mode must be \"normal\" or \"always\""));
+        // 缺 `mode` ⇒ 缺省 `normal`（方案 §5.4 的缺省）；给了但不是字符串、或不是那两个值 ⇒ 拒。
+        let mode = match object.get("mode") {
+            None => "normal",
+            Some(JsonValue::String(mode)) => mode.as_str(),
+            Some(_) => return Err(policy_error("mode must be \"normal\" or \"always\"")),
         };
         let backoff = match object.get("backoff") {
             None => None,
