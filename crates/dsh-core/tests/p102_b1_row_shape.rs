@@ -186,6 +186,29 @@ fn header_row_refuses_a_foreign_version_before_structural_validation() {
         ErrorCode::FormatUnsupported,
         &["version 5", "upgrade the harness", "session.v4.jsonl"],
     );
+
+    // `{"version":4.0}`：数值上**等于**当前版本（TS 的 4.0 === 4），所以不是「外来版本 → 升级」，
+    // 而是走结构校验那条 `session.log_corrupt`（版本字段必须是整数 4）。消息里不能出现升级方向的话。
+    let float_version = json!({
+        "type": "session",
+        "version": 4.0,
+        "id": "s-1",
+        "createdAt": 1_700_000_000_000u64,
+        "isSeeded": false,
+        "delegationDepth": 0,
+    });
+    let err = row::decode_header_row(&float_version.to_string(), path())
+        .expect_err("a float version is a structural refusal, not an upgrade");
+    expect_error(
+        &err,
+        ErrorCode::LogCorrupt,
+        &["fails the session header rules", "must be 4", "4.0"],
+    );
+    assert!(
+        !err.message().contains("upgrade the harness"),
+        "a float version must not be reported as an upgrade refusal: {}",
+        err.message()
+    );
 }
 
 /// 事件行：7 个键的信封形状（`ignorable` 只在 true 时写出）+ `seq` 连续（`seq` ≠ 下标 → `seq_gap`）。

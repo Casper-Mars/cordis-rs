@@ -24,8 +24,19 @@ pub const NO_CWD_PROJECT_DIR: &str = "_no-cwd";
 pub enum JsonlCompression {
     /// 不压缩档。
     None,
-    /// zstd 档（TS 的默认档；帧结构与编解码归 T3）。
+    /// zstd 档（TS 的默认档；帧结构与编解码见 [`super::zstd`]）。
     Zstd,
+}
+
+/// 缺省的物理编码（TS 的 `DEFAULT_COMPRESSION`）：**Zstd**（§6.3；配置成 `None` 时只写 `.jsonl`，
+/// 读时仍按 §5.8 选世代 —— 配置不同不拒绝读另一档的当前世代）。
+pub const DEFAULT_COMPRESSION: JsonlCompression = JsonlCompression::Zstd;
+
+impl Default for JsonlCompression {
+    /// 缺省 = [`JsonlCompression::Zstd`]（与 TS 的 `DEFAULT_COMPRESSION` 同口径）。
+    fn default() -> Self {
+        DEFAULT_COMPRESSION
+    }
 }
 
 impl JsonlCompression {
