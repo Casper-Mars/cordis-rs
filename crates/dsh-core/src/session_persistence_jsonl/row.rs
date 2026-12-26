@@ -157,7 +157,12 @@ fn refuse_foreign_version(
     let Some(JsonValue::Number(version)) = object.get("version") else {
         return Ok(());
     };
-    if version.as_u64() == Some(u64::from(SESSION_FORMAT_VERSION)) {
+    // 当期版本按**数值**判（TS 的 4.0 === 4）：`{"version":4.0}` 归到结构校验那条（`log_corrupt`），
+    // 不能被报成「外来版本 → 升级方向」——那是给更新的 harness 写的日志才有的结论。
+    let current = u64::from(SESSION_FORMAT_VERSION);
+    let is_current = version.as_u64() == Some(current)
+        || version.as_f64().is_some_and(|raw| raw == current as f64);
+    if is_current {
         return Ok(());
     }
     let id = object
@@ -270,26 +275,28 @@ pub fn decode_event_row(line: &str, index: usize) -> Result<SessionEvent, DshErr
 ///
 /// 同 [`decode_event_row`]。
 pub fn decode_event_value(value: &JsonValue, index: usize) -> Result<SessionEvent, DshError> {
-    let normalized = normalize_source_event_seqs(value);
+    let normalized = normalize_source_event_seqs(value, index)?;
     SessionEvent::from_json(&normalized, index)
 }
 
 /// 落盘的 `sourceEventSeqs` 是 RLE；`SessionEvent::from_json` 吃的是展平形式，所以这里先解开。
 ///
-/// `seq` 不可用时原样交给 `from_json`（它会先报 `seq` 的形状 / 连续性错误，与 TS 的判序一致）。
-fn normalize_source_event_seqs(value: &JsonValue) -> JsonValue {
+/// **展开的上界绑在行下标上**（§5.3 的 `seq == 行下标`）：`max_entries` 取 `index`，不取行里那个
+/// 还没校验的 `seq`——否则一条 `{"seq":9007199254740991,...}` 的坏行就能换到无界展开（OOM）。
+/// `seq` 与行下标不一致 / 不是整数时**不展开**，原样交给 `from_json`（它先报 `seq_gap` / 信封形状错）；
+/// `seq` 一致时把 RLE 自己的拒绝（`session.event_envelope`，§5.5）原样抛出去。
+fn normalize_source_event_seqs(value: &JsonValue, index: usize) -> Result<JsonValue, DshError> {
     let Some(object) = value.as_object() else {
-        return value.clone();
+        return Ok(value.clone());
     };
     let Some(raw) = object.get("sourceEventSeqs") else {
-        return value.clone();
+        return Ok(value.clone());
     };
-    let Some(seq) = object.get("seq").and_then(JsonValue::as_u64) else {
-        return value.clone();
-    };
-    let Ok(decoded) = decode_seq_ranges(raw, seq) else {
-        return value.clone();
-    };
+    let max_entries = index as u64;
+    if object.get("seq").and_then(JsonValue::as_u64) != Some(max_entries) {
+        return Ok(value.clone());
+    }
+    let decoded = decode_seq_ranges(raw, max_entries)?;
     let mut normalized = object.clone();
     normalized.insert(
         "sourceEventSeqs".into(),
@@ -300,7 +307,7 @@ fn normalize_source_event_seqs(value: &JsonValue) -> JsonValue {
                 .collect(),
         ),
     );
-    JsonValue::Object(normalized)
+    Ok(JsonValue::Object(normalized))
 }
 
 /// 一条事件的落盘 JSON 形状（`sourceEventSeqs` 编回 RLE；其余键同 `SessionEvent::to_json`）。

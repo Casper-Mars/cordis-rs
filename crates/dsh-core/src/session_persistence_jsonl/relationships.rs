@@ -11,6 +11,7 @@
 //!   本模块的自有拒绝一律 `session.log_corrupt` + 消息前缀 `v4 relationship ledger:`。
 
 use std::collections::BTreeSet;
+use std::path::Path;
 
 use serde_json::{Map as JsonMap, Value as JsonValue};
 
@@ -123,6 +124,44 @@ fn earlier(value: Option<&JsonValue>, seq: u64, subject: &str) -> Result<u64, Ds
     Ok(coordinate)
 }
 
+/// JSON 数字与期望值按**值**相等（TS 的 !== 口径：1.0 === 1；非数字一律不等）。
+fn json_number_equals(value: Option<&JsonValue>, expected: u64) -> bool {
+    match value {
+        Some(JsonValue::Number(number)) => {
+            number.as_u64() == Some(expected)
+                || number.as_f64().is_some_and(|raw| raw == expected as f64)
+        }
+        _ => false,
+    }
+}
+
+/// 给账本的拒绝补上位置（§6.6 的消息三要素：路径 + 事件 seq + 规则）：`log_corrupt` 走前缀形，
+/// 别的码（developer/message 沿用 P1-01 的 `session.developer_header`）在后面补一句位置。
+fn locate(error: DshError, path: &Path, seq: u64) -> DshError {
+    let message = error.message().to_string();
+    if error.code() == ErrorCode::LogCorrupt {
+        let detail = message
+            .strip_prefix("v4 relationship ledger: ")
+            .unwrap_or(message.as_str())
+            .to_string();
+        DshError::new(
+            ErrorCode::LogCorrupt,
+            format!(
+                "v4 relationship ledger: {}: seq {seq}: {detail}",
+                path.display()
+            ),
+        )
+    } else {
+        DshError::new(
+            error.code(),
+            format!(
+                "{message} (v4 relationship ledger: {}: seq {seq})",
+                path.display()
+            ),
+        )
+    }
+}
+
 fn is_append(event: &SessionEvent) -> bool {
     matches!(&event.surface, Some(meta) if matches!(meta.op, SurfaceOp::Append))
 }
@@ -175,6 +214,8 @@ struct ScheduledRetry {
 /// 一次读回的关系账本状态机（无状态跨读复用；每次读从零开始）。
 struct Ledger<'a> {
     events: &'a [SessionEvent],
+    /// 账本拒绝消息里的位置（§6.6：路径 + 事件 seq + 规则）。
+    path: &'a Path,
     turn: Option<u64>,
     step: Option<u64>,
     next_turn: u64,
@@ -198,7 +239,7 @@ fn value_key(value: Option<&JsonValue>) -> Option<String> {
 }
 
 impl<'a> Ledger<'a> {
-    fn new(events: &'a [SessionEvent]) -> Self {
+    fn new(events: &'a [SessionEvent], path: &'a Path) -> Self {
         let mut orphan_compactions = Vec::new();
         let mut open: Option<u64> = None;
         for event in events {
@@ -219,6 +260,7 @@ impl<'a> Ledger<'a> {
         }
         Self {
             events,
+            path,
             turn: None,
             step: None,
             next_turn: 1,
@@ -703,7 +745,13 @@ impl<'a> Ledger<'a> {
             }
             return Ok(());
         }
-        if data.get("turn").and_then(JsonValue::as_u64) != current.turn {
+        // TS 是 data['turn'] !== current.turn：严格按 JSON 值比。turn 为 null 开着的 compaction
+        // 只认字面的 null（不是「缺字段」，更不是 "x" 这类别的值）。
+        let turn_matches = match current.turn {
+            Some(turn) => json_number_equals(data.get("turn"), turn),
+            None => matches!(data.get("turn"), Some(JsonValue::Null)),
+        };
+        if !turn_matches {
             return Err(ledger_error("compaction/end changes its owner turn"));
         }
         if data.get("error").is_none() && !current.summarized {
@@ -715,7 +763,15 @@ impl<'a> Ledger<'a> {
         Ok(())
     }
 
+    /// 状态机的一步；拒绝一律补上「路径 + 事件 seq」（§6.6）。
     fn accept(&mut self, index: usize, event: &SessionEvent) -> Result<(), DshError> {
+        let path = self.path;
+        let seq = event.seq.get();
+        self.accept_event(index, event)
+            .map_err(|error| locate(error, path, seq))
+    }
+
+    fn accept_event(&mut self, index: usize, event: &SessionEvent) -> Result<(), DshError> {
         let type_name = event.type_name();
         if !is_known_event_type(type_name) || !RELATIONSHIP_TYPES.contains(&type_name) {
             return Ok(());
@@ -966,31 +1022,48 @@ fn title_sources(
 
 /// v4 关系账本（§5.10）：逐条过状态机；「不完整的尾」（开着的 turn / step / compaction）不判错。
 ///
+/// 两遍（与 TS 的报错先后一致）：先跑 catalog 子会话去重那一遍，再进 lifecycle 状态机。
+///
 /// # Errors
 ///
-/// 关系违例一律 `session.log_corrupt`（消息前缀 `v4 relationship ledger:`），`developer/message` 的
-/// `headerSeq` 规则沿用 P1-01 的 `session.developer_header`。
-pub fn assert_released_v4_relationships(events: &[SessionEvent]) -> Result<(), DshError> {
+/// 关系违例一律 `session.log_corrupt`（消息前缀 `v4 relationship ledger:`，并带「路径 + 事件 seq」），
+/// `developer/message` 的 `headerSeq` 规则沿用 P1-01 的 `session.developer_header`（同样补一句位置）。
+pub fn assert_released_v4_relationships(
+    events: &[SessionEvent],
+    path: &Path,
+) -> Result<(), DshError> {
     let cut = inherited_cut_of(events);
     let mut child_ids: Vec<String> = Vec::new();
     let mut child_names: Vec<String> = Vec::new();
-    let mut ledger = Ledger::new(events);
-    for (index, event) in events.iter().enumerate() {
-        if event.type_name() == "subagent/catalog" && event.seq.get() >= cut {
-            let data = event_data(event)?;
-            if let Some(JsonValue::String(child_id)) = data.get("childId") {
-                if child_ids.contains(child_id) {
-                    return Err(ledger_error(format!("duplicate catalog child {child_id}")));
-                }
-                child_ids.push(child_id.clone());
-            }
-            if let Some(JsonValue::String(name)) = data.get("name") {
-                if child_names.contains(name) {
-                    return Err(ledger_error(format!("duplicate catalog child name {name}")));
-                }
-                child_names.push(name.clone());
-            }
+    for event in events {
+        if event.type_name() != "subagent/catalog" || event.seq.get() < cut {
+            continue;
         }
+        let seq = event.seq.get();
+        let data = event_data(event).map_err(|error| locate(error, path, seq))?;
+        if let Some(JsonValue::String(child_id)) = data.get("childId") {
+            if child_ids.contains(child_id) {
+                return Err(locate(
+                    ledger_error(format!("duplicate catalog child {child_id}")),
+                    path,
+                    seq,
+                ));
+            }
+            child_ids.push(child_id.clone());
+        }
+        if let Some(JsonValue::String(name)) = data.get("name") {
+            if child_names.contains(name) {
+                return Err(locate(
+                    ledger_error(format!("duplicate catalog child name {name}")),
+                    path,
+                    seq,
+                ));
+            }
+            child_names.push(name.clone());
+        }
+    }
+    let mut ledger = Ledger::new(events, path);
+    for (index, event) in events.iter().enumerate() {
         ledger.accept(index, event)?;
     }
     Ok(())

@@ -6,6 +6,9 @@
 //!
 //! 扫描完成的顺序（§5.6 / §5.10）：事件解码 → **传播检查**（撕裂尾 / 中段损坏）→ 继承切点 →
 //! 关系账本（`session_persistence_jsonl::relationships`）。
+//!
+//! 消息里的 `at line N` 是**文件行号**（header 是第 1 行；上游 TS 报的是事件行序号 = 行号 - 1）。
+//! 本卡保持文件行号：读者按编辑器 / `sed -n Np` 直接定位；与 TS 的逐字对拍归 T8 之前的脚本，届时再定。
 
 use std::path::Path;
 
@@ -133,7 +136,7 @@ pub fn scan_plain_log(bytes: &[u8], path: &Path) -> Result<PlainLogScan, DshErro
     let file_len = bytes.len() as u64;
     let truncate_to = (committed < file_len).then_some(committed);
     let inherited_event_count = inherited_cut(&header, &events, path)?;
-    assert_released_v4_relationships(&events)?;
+    assert_released_v4_relationships(&events, path)?;
     Ok(PlainLogScan {
         header,
         events,

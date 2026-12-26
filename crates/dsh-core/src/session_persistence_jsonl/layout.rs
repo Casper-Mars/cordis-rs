@@ -94,13 +94,10 @@ pub fn encode_segment_raw(raw: &str) -> Result<String, DshError> {
     Ok(out)
 }
 
-/// `encodeSegment` 的 `SessionId` 入口（id 已在构造时判过非空）。
+/// `encodeSegment` 的 `SessionId` 入口（`SessionId::new` 已保证非空，所以编码不会失败；
+/// 失败即不可达，按 fail-loud 写 `expect`，不静默给出一条错路径）。
 pub fn encode_segment(id: &SessionId) -> String {
-    encode_segment_raw(id.as_str()).unwrap_or_else(|_| escape_all(id.as_str()))
-}
-
-fn escape_all(raw: &str) -> String {
-    raw.encode_utf16().map(escape_unit).collect()
+    encode_segment_raw(id.as_str()).expect("a SessionId is never empty, so it always encodes")
 }
 
 /// `projectKey`：把 cwd 变成可读的项目目录名（`--` 括起来的 slug，§5.1）。

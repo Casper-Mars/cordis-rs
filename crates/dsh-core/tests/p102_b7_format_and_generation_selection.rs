@@ -15,7 +15,6 @@ use dsh_core::session_persistence_jsonl::generation::{
 };
 use dsh_core::session_persistence_jsonl::layout::JsonlCompression;
 use dsh_core::session_persistence_jsonl::scan::scan_plain_log;
-use serde_json::json;
 use support::expect_error;
 use support::p102::fixed_header;
 
@@ -189,7 +188,6 @@ fn a_v4_filename_with_a_foreign_header_version_refuses_to_upgrade() {
             "session.v4.jsonl",
         ],
     );
-    let _ = json!({});
 }
 
 /// P102-B7 的具名用例（docs/parity-p1.md §9 的 P102 组编号）：逐条跑本文件的分项断言

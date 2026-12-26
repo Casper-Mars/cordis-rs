@@ -6,6 +6,7 @@
 mod support;
 
 use dsh_core::error::ErrorCode;
+use dsh_core::session_persistence_jsonl::row;
 use dsh_core::session_persistence_jsonl::seq_ranges::{decode_seq_ranges, encode_seq_ranges};
 use serde_json::{json, Value};
 use support::expect_error;
@@ -91,6 +92,60 @@ fn seq_ranges_decode_six_vectors() {
     );
 }
 
+/// 行读回里的 RLE（§5.3 / §5.5）：合法行按 RLE 展开、编回落盘形状；非法的区间 → `event_envelope`；
+/// **展开上界绑行下标**——坏行写一个巨大的 `seq`（或巨大区间）先被拒，不做无界展开。
+fn source_event_seqs_rows_go_through_the_row_reader() {
+    let data = support::user_data("m-2", "hi");
+    let row = json!({
+        "type": "user/message",
+        "seq": 3,
+        "time": 1_766_534_400_000u64,
+        "data": data,
+        "surfaceOp": "append",
+        "sourceEventSeqs": [[0, 2]],
+    });
+    let event = row::decode_event_row(&row.to_string(), 3).expect("a valid RLE row decodes");
+    let sources: Vec<u64> = event
+        .surface
+        .as_ref()
+        .expect("surface metadata")
+        .source_event_seqs
+        .iter()
+        .map(|seq| seq.get())
+        .collect();
+    assert_eq!(sources, vec![0, 1, 2], "[[0, 2]] expands to 0, 1 and 2");
+    assert_eq!(
+        row::encode_event_row_json(&event)["sourceEventSeqs"],
+        json!([[0, 2]]),
+        "the on-disk shape is the RLE form (a run of 3 becomes [start, end])"
+    );
+
+    let mut bad = row.clone();
+    bad["sourceEventSeqs"] = json!([[1, 2, 3]]);
+    let err = row::decode_event_row(&bad.to_string(), 3).expect_err("a malformed range is refused");
+    expect_error(
+        &err,
+        ErrorCode::EventEnvelope,
+        &["range must be a [start, end] pair"],
+    );
+
+    let mut beyond = row.clone();
+    beyond["sourceEventSeqs"] = json!([[0, 4_000_000_000u64]]);
+    let err =
+        row::decode_event_row(&beyond.to_string(), 3).expect_err("a range past the seq is refused");
+    expect_error(&err, ErrorCode::EventEnvelope, &["exceeds the event seq"]);
+
+    let mut huge_seq = row.clone();
+    huge_seq["seq"] = json!(9_007_199_254_740_991u64);
+    huge_seq["sourceEventSeqs"] = json!([[0, 4_000_000_000u64]]);
+    let err =
+        row::decode_event_row(&huge_seq.to_string(), 1).expect_err("the seq gap is refused first");
+    expect_error(
+        &err,
+        ErrorCode::SeqGap,
+        &["has seq 9007199254740991", "expected 1"],
+    );
+}
 /// 往返：`decode(encode(values)) == values`（含不严格递增那条）。
 fn seq_ranges_round_trip() {
     let cases: [(&[u64], u64); 5] = [
@@ -114,4 +169,5 @@ fn p102_b2_seq_ranges() {
     seq_ranges_encode_six_vectors();
     seq_ranges_decode_six_vectors();
     seq_ranges_round_trip();
+    source_event_seqs_rows_go_through_the_row_reader();
 }

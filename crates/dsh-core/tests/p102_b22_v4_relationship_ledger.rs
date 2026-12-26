@@ -10,16 +10,35 @@ use dsh_core::error::{DshError, ErrorCode};
 use dsh_core::session::SessionEvent;
 use dsh_core::session_persistence_jsonl::relationships::assert_released_v4_relationships;
 use serde_json::{json, Value};
-use support::{append_event, envelope, expect_error, parse_log};
+use std::path::Path;
+use support::{append_event, envelope, parse_log};
+
+/// 账本拒绝消息里的位置（§6.6 的三要素：路径 + 事件 seq + 规则）。
+const LEDGER_PATH: &str = "/var/lib/dsh/sessions/--dsh-workspace--/s-ledger/session.v4.jsonl";
 
 fn accept(log: &[Value]) -> Result<(), DshError> {
     let events: Vec<SessionEvent> = parse_log(log);
-    assert_released_v4_relationships(&events)
+    assert_released_v4_relationships(&events, Path::new(LEDGER_PATH))
 }
 
+/// 账本负例的统一断言：码 + 路径 + 违规事件的 seq + 规则片段。
+///
+/// 本文件的负例都把「触发拒绝的那条事件」放在日志末尾，所以期望的 seq 恒等于 `日志长度 - 1`；
+/// 消息里必须是它（缺位置或位置指错都红）。
 fn expects_refusal(log: &[Value], code: ErrorCode, fragments: &[&str]) {
     let err = accept(log).expect_err("the ledger must refuse this log");
-    expect_error(&err, code, fragments);
+    assert_eq!(err.code(), code, "wrong error code for: {err}");
+    let seq = log.len().saturating_sub(1);
+    let mut expected: Vec<String> = vec![LEDGER_PATH.to_string(), format!("seq {seq}")];
+    expected.extend(fragments.iter().map(|fragment| fragment.to_string()));
+    for fragment in &expected {
+        assert!(
+            err.message().contains(fragment.as_str()),
+            "error message {:?} must contain {:?}",
+            err.message(),
+            fragment
+        );
+    }
 }
 
 fn expects_ledger_refusal(log: &[Value], fragments: &[&str]) {
@@ -325,9 +344,9 @@ fn developer_header_relationships_are_refused() {
         ],
         ErrorCode::DeveloperHeader,
         &[
+            "developer/message at seq 2",
             "must reference an earlier request/header",
             "turn/start",
-            "seq 0",
         ],
     );
     // 正例：`headerSeq` 指向真正的 `request/header`，且工具定义完整。
@@ -538,6 +557,48 @@ fn compaction_relationships_are_refused() {
         ],
         &["turn/end crosses an open compaction"],
     );
+    // 负例（strict turn 归属）：`turn: null` 开着的 compaction 只认字面的 `null`；
+    // `"x"` 这类别的值 / 缺字段都必须拒（TS 的 `data['turn'] !== current.turn`）。
+    let null_compaction = |seq: u64, kind: &str, turn: Value| {
+        envelope(
+            kind,
+            seq,
+            json!({
+                "compactionId": "c-1", "sourceCommandId": "cmd-1", "turn": turn,
+                "shadowedRange": { "start": 0, "end": 0 }, "shadowedSeqs": [0]
+            }),
+        )
+    };
+    expects_ledger_refusal(
+        &[
+            user(0, "m-0"),
+            null_compaction(1, "compaction/start", json!(null)),
+            null_compaction(2, "compaction/summary", json!(null)),
+            null_compaction(3, "compaction/end", json!("x")),
+        ],
+        &["compaction/end changes its owner turn"],
+    );
+    expects_ledger_refusal(
+        &[
+            user(0, "m-0"),
+            null_compaction(1, "compaction/start", json!(null)),
+            null_compaction(2, "compaction/summary", json!(null)),
+            envelope(
+                "compaction/end",
+                3,
+                json!({ "compactionId": "c-1", "sourceCommandId": "cmd-1" }),
+            ),
+        ],
+        &["compaction/end changes its owner turn"],
+    );
+    // 正例：`turn: null` 的 compaction 一路写 `null`（turn 外开着的 compaction 形态）。
+    assert!(accept(&[
+        user(0, "m-0"),
+        null_compaction(1, "compaction/start", json!(null)),
+        null_compaction(2, "compaction/summary", json!(null)),
+        null_compaction(3, "compaction/end", json!(null)),
+    ])
+    .is_ok());
     // 正例：开始 → summary → 成功 end。
     assert!(accept(&[
         user(0, "m-0"),

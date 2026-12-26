@@ -14,10 +14,9 @@ fn path() -> &'static Path {
     Path::new("/var/lib/dsh/sessions/--dsh-workspace--/s-mid/session.v4.jsonl")
 }
 
-fn row(value: &Value, index: usize) -> String {
+fn row(value: &Value) -> String {
     let mut line = value.to_string();
     line.push('\n');
-    let _ = index;
     line
 }
 
@@ -29,13 +28,12 @@ fn turn_start() -> Value {
 fn corruption_before_a_turn_end_is_refused() {
     let header = fixed_header("s-mid", Some("/dsh/workspace"), false);
     let mut bytes = header_line(&header).into_bytes();
-    bytes.extend_from_slice(row(&turn_start(), 0).as_bytes());
+    bytes.extend_from_slice(row(&turn_start()).as_bytes());
     bytes.extend_from_slice(b"{\"type\":\"step/start\",\"seq\":1,\"time\":\n"); // 坏行：不合法 JSON
     bytes.extend_from_slice(
         row(
             &json!({ "type": "turn/end", "seq": 1, "time": 1_766_534_400_001u64,
                 "data": { "turn": 1, "reason": { "kind": "completed" } } }),
-            2,
         )
         .as_bytes(),
     );
@@ -52,13 +50,12 @@ fn corruption_before_a_turn_end_is_refused() {
 fn a_structurally_bad_row_before_a_turn_end_is_refused() {
     let header = fixed_header("s-mid", Some("/dsh/workspace"), false);
     let mut bytes = header_line(&header).into_bytes();
-    bytes.extend_from_slice(row(&turn_start(), 0).as_bytes());
+    bytes.extend_from_slice(row(&turn_start()).as_bytes());
     bytes.extend_from_slice(b"{\"type\":\"step/start\",\"seq\":1,\"time\":1766534400001}\n");
     bytes.extend_from_slice(
         row(
             &json!({ "type": "turn/end", "seq": 1, "time": 1_766_534_400_002u64,
                 "data": { "turn": 1, "reason": { "kind": "completed" } } }),
-            2,
         )
         .as_bytes(),
     );
@@ -73,14 +70,13 @@ fn corruption_without_a_turn_end_truncates_the_prefix() {
     let header = fixed_header("s-mid", Some("/dsh/workspace"), false);
     let mut bytes = header_line(&header).into_bytes();
     let prefix_len_before_bad = bytes.len();
-    bytes.extend_from_slice(row(&turn_start(), 0).as_bytes());
+    bytes.extend_from_slice(row(&turn_start()).as_bytes());
     let prefix_len = bytes.len();
     bytes.extend_from_slice(b"{\"type\":\"step/start\",\"seq\":1,\"time\":\n"); // 坏行
     bytes.extend_from_slice(
         row(
             &json!({ "type": "step/start", "seq": 1, "time": 1_766_534_400_001u64,
                 "data": { "turn": 1, "step": 1 } }),
-            2,
         )
         .as_bytes(),
     );
@@ -101,13 +97,12 @@ fn corruption_without_a_turn_end_truncates_the_prefix() {
 fn a_seq_gap_in_the_tail_truncates_instead_of_reporting() {
     let header = fixed_header("s-mid", Some("/dsh/workspace"), false);
     let mut bytes = header_line(&header).into_bytes();
-    bytes.extend_from_slice(row(&turn_start(), 0).as_bytes());
+    bytes.extend_from_slice(row(&turn_start()).as_bytes());
     let prefix_len = bytes.len();
     bytes.extend_from_slice(
         row(
             &json!({ "type": "step/start", "seq": 5, "time": 1_766_534_400_001u64,
                 "data": { "turn": 1, "step": 1 } }),
-            1,
         )
         .as_bytes(),
     );
