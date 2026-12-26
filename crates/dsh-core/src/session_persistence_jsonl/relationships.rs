@@ -904,6 +904,131 @@ fn is_canonical_count(suffix: &str) -> bool {
         .is_ok_and(|raw| raw <= MAX_SAFE_INTEGER)
 }
 
+/// `tool/result` 的 `forked-tool-result-*` 形状（TS `session-format-v3-to-v4/src/fork-result.ts` 的
+/// `assertV4ForkResult`，T2 留下的那半边在 T6 补齐）：只对 `data.error.code == "TOOL_NOT_STARTED"` 且
+/// `message.id` 以 `forked-tool-result-` 开头的 `tool/result` 生效；形状坏 → `session.log_corrupt`
+/// （账本拒绝，消息带 id 与规则）。其它事件 / 其它 id 前缀原样放过（不是这一条管的）。
+///
+/// 两条身份口径（TS 同款）：append 的 fork 结果 `id` 后缀必须等于自己的 `seq`（不能带 `sourceEventSeqs`、
+/// `surfaceOp` 必须是 `append`）；replace 的 fork 结果保留更早的身份（后缀 `< seq`），`sourceEventSeqs`
+/// 必须恰好 `[后缀]`。
+fn assert_v4_fork_result(event: &SessionEvent) -> Result<(), DshError> {
+    if event.type_name() != "tool/result" {
+        return Ok(());
+    }
+    let data = event_data(event)?;
+    let Some(JsonValue::Object(error)) = data.get("error") else {
+        return Ok(());
+    };
+    if error.get("code").and_then(JsonValue::as_str) != Some("TOOL_NOT_STARTED") {
+        return Ok(());
+    }
+    let Some(JsonValue::Object(message)) = data.get("message") else {
+        return Ok(());
+    };
+    let Some(JsonValue::String(id)) = message.get("id") else {
+        return Ok(());
+    };
+    if !id.starts_with("forked-tool-result-") {
+        return Ok(());
+    }
+    let invalid =
+        |detail: String| ledger_error(format!("invalid V4 not-started fork result: {detail}"));
+    let Some(JsonValue::Object(source)) = message.get("source") else {
+        return Err(invalid(format!(
+            "tool/result message \"{id}\" needs a source object"
+        )));
+    };
+    let Some(JsonValue::String(call_id)) = source.get("callId") else {
+        return Err(invalid(format!(
+            "tool/result message \"{id}\" needs a string source.callId"
+        )));
+    };
+    let prefix = format!("forked-tool-result-{call_id}-");
+    let Some(suffix) = id.strip_prefix(&prefix) else {
+        return Err(invalid(format!(
+            "message id \"{id}\" must start with \"{prefix}\""
+        )));
+    };
+    if !is_canonical_count(suffix) {
+        return Err(invalid(format!(
+            "message id \"{id}\" suffix \"{suffix}\" must be a canonical non-negative integer"
+        )));
+    }
+    let sequence = suffix.parse::<u64>().unwrap_or(u64::MAX);
+    let replacement = matches!(
+        &event.surface,
+        Some(meta) if matches!(meta.op, SurfaceOp::Replace { .. })
+    );
+    if replacement {
+        if sequence >= event.seq.get() {
+            return Err(invalid(format!(
+                "a replacement fork result \"{id}\" must retain an earlier identity (sequence {sequence}, seq {})",
+                event.seq.get()
+            )));
+        }
+    } else if sequence != event.seq.get() {
+        return Err(invalid(format!(
+            "an append fork result \"{id}\" must carry its own seq (sequence {sequence}, seq {})",
+            event.seq.get()
+        )));
+    }
+    if error.get("name").and_then(JsonValue::as_str) != Some("ToolNotStartedError") {
+        return Err(invalid(format!(
+            "tool/result message \"{id}\" needs error.name ToolNotStartedError"
+        )));
+    }
+    let sources: Vec<u64> = event
+        .surface
+        .as_ref()
+        .map(|meta| meta.source_event_seqs.iter().map(|seq| seq.get()).collect())
+        .unwrap_or_default();
+    if replacement {
+        if sources != [sequence] {
+            return Err(invalid(format!(
+                "a replacement fork result \"{id}\" must cite exactly sourceEventSeqs [{sequence}]"
+            )));
+        }
+    } else {
+        if !sources.is_empty() {
+            return Err(invalid(format!(
+                "an append fork result \"{id}\" must not carry sourceEventSeqs"
+            )));
+        }
+        if !is_append(event) {
+            return Err(invalid(format!(
+                "an append fork result \"{id}\" needs surfaceOp \"append\""
+            )));
+        }
+    }
+    if message.get("role").and_then(JsonValue::as_str) != Some("tool")
+        || message.get("isError").and_then(JsonValue::as_bool) != Some(true)
+        || message.get("toolCallId").and_then(JsonValue::as_str) != Some(call_id.as_str())
+    {
+        return Err(invalid(format!(
+            "tool/result message \"{id}\" must be a tool error for call {call_id}"
+        )));
+    }
+    if source.get("kind").and_then(JsonValue::as_str) != Some("tool") {
+        return Err(invalid(format!(
+            "tool/result message \"{id}\" needs source.kind \"tool\""
+        )));
+    }
+    let content = message.get("content").and_then(JsonValue::as_array);
+    let text_ok = matches!(
+        content.map(|items| items.as_slice()),
+        Some([JsonValue::Object(block)])
+            if block.get("type").and_then(JsonValue::as_str) == Some("text")
+                && block.get("text").and_then(JsonValue::as_str).is_some()
+    );
+    if !text_ok {
+        return Err(invalid(format!(
+            "tool/result message \"{id}\" must hold exactly one text content block"
+        )));
+    }
+    Ok(())
+}
+
 /// `tool/result` 是不是那条精确的 TOOL_NOT_STARTED 修补（TS 的 `notStartedRepair`）。
 fn not_started_repair(
     event: &SessionEvent,
@@ -1064,6 +1189,8 @@ pub fn assert_released_v4_relationships(
     }
     let mut ledger = Ledger::new(events, path);
     for (index, event) in events.iter().enumerate() {
+        // fork-result 形状（TS 的 assertV4ForkResult 在关系账本之前跑）：形状坏即拒，不靠关系账本放行前缀。
+        assert_v4_fork_result(event).map_err(|error| locate(error, path, event.seq.get()))?;
         ledger.accept(index, event)?;
     }
     Ok(())

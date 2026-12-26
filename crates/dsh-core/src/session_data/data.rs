@@ -11,9 +11,9 @@
 //!   P1-01 完全一致。
 //!
 //! 本单元**没有自己的持久化后端实现**：`MemorySessionDataService` 只提供内存数据，`flush` 是空操作、
-//! `fork` 一律拒（分叉种子与持久化后端都属 P1-02 的后续卡）；装后端之后，句柄绑定（append / flush /
-//! close 走句柄、未落盘后缀、closers、等写句柄的取消）由 `session_data_persisted` 接在 `open` / `create`
-//! 后面。
+//! `fork` 一律拒（分叉种子在持久化数据层）；装后端之后，句柄绑定（append / flush / close 走句柄、
+//! 未落盘后缀、closers、等写句柄的取消）与 `fork`（经 `create` 带 `parentSource`）由
+//! `session_data_persisted` 接在 `open` / `create` 后面。
 
 use std::cell::Cell;
 use std::fmt;
@@ -316,6 +316,7 @@ impl SessionDataService {
         meta: Option<SessionHeaderMeta>,
         options: SessionDataCreateOptions,
     ) -> LocalBoxFuture<'static, Result<Rc<dyn SessionData>, DshError>> {
+        let service = self.clone();
         let inner = self.inner.clone();
         let id = id.clone();
         let meta = meta.unwrap_or_default();
@@ -345,6 +346,7 @@ impl SessionDataService {
                 .await?;
             // 句柄绑进持久数据（T5）：种子 / 继承标记经数据层的 flush 送进句柄，live 事件走后端监听。
             crate::session_data_persisted::bind_created(
+                &service,
                 handle,
                 options.cancel.as_ref(),
                 inner.table.clone(),
@@ -409,6 +411,7 @@ impl SessionDataService {
         id: &SessionId,
         options: SessionDataOpenOptions,
     ) -> LocalBoxFuture<'static, Result<Rc<dyn SessionData>, DshError>> {
+        let service = self.clone();
         let inner = self.inner.clone();
         let id = id.clone();
         Box::pin(async move {
@@ -428,6 +431,7 @@ impl SessionDataService {
             match options.mode {
                 OpenMode::Read => {
                     crate::session_data_persisted::open_read(
+                        &service,
                         &persistence,
                         &id,
                         options.cancel.as_ref(),
@@ -436,6 +440,7 @@ impl SessionDataService {
                 }
                 OpenMode::Write => {
                     crate::session_data_persisted::open_write(
+                        &service,
                         &persistence,
                         &id,
                         options.cancel.as_ref(),

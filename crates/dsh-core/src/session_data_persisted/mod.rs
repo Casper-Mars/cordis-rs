@@ -1,6 +1,7 @@
 //! 持久 SessionData（P1-02 方案 §6.4 / §7.3 / §4.1）：对应 TS `@deepseek-ai/dsh-session-data-persisted`。
 //!
-//! - [`data`]：[`PersistedSessionData`]（句柄绑定、未落盘后缀的 `flush` / `close`、只读快照）；
+//! - [`data`]：[`PersistedSessionData`]（句柄绑定、未落盘后缀的 `flush` / `close`、只读快照；
+//!   `fork`（经 `sessionData.create` 带 `parentSource`））；
 //! - [`closers`]：崩溃修复 closer（`interrupted_turn_closers` / `open_turn_closers`，照 TS `repair.ts`）；
 //! - [`plugin`]：[`PersistedSessionDataPlugin`]（`sessionPersistence` 在场时提供带后端的 `ctx.sessionData`）。
 //!
@@ -11,7 +12,10 @@
 //!   可写数据（句柄绑在里面，`stored_count` = 已落盘条数）；
 //! - 任一步失败都先 `handle.close()` 再上抛原错；**等写句柄期间被取消 → 迟到的写句柄也要关掉**
 //!   （不泄漏写所有权，AC9）；
-//! - `create`：`persistence.create(header, options)` → 读回合法前缀（新会话是空的）→ 可写数据。
+//! - `create`：`persistence.create(header, options)` → 读回合法前缀（新会话是空的；fork 子会话是父前缀 +
+//!   continuation）→ 可写数据；
+//! - `fork`（§7.6）：边界校验 → 子日志（父前缀 + `session/end-seed{inherited:true}` + forked closers）→
+//!   **先表面回放**（P1-01 的 Restore 口径）→ 父的未落盘后缀 flush → `create_with_options(parent_source)`。
 
 pub mod closers;
 pub mod data;
@@ -23,7 +27,7 @@ use crate::cancel::CancelToken;
 use crate::error::DshError;
 use crate::session::{SessionEvent, SessionId, SessionLogOffset};
 use crate::session_data::state::StateTable;
-use crate::session_data::SessionData;
+use crate::session_data::{SessionData, SessionDataService};
 use crate::session_persistence::errors::{self, check_cancel};
 use crate::session_persistence::{
     SessionAccess, SessionHandle, SessionPersistence, SessionPersistenceOpenOptions,
@@ -51,6 +55,7 @@ fn cancelled(operation: &str, id: &SessionId, cancel: Option<&CancelToken>) -> O
 ///
 /// 句柄读回失败（原错上抛；先把句柄关掉）。
 pub(crate) async fn bind_created(
+    service: &SessionDataService,
     handle: Rc<dyn SessionHandle>,
     cancel: Option<&CancelToken>,
     table: Rc<StateTable>,
@@ -62,13 +67,17 @@ pub(crate) async fn bind_created(
             return Err(error);
         }
     };
+    // `stored_count` = 句柄已经落过的条数：普通 create 是 0；**fork 建出来的子会话在创建时就把整份
+    // 子日志写下去了**（§7.6 第 2 步），所以是读回来的条数 —— 之后 live 事件与数据层 flush 都从它之后接。
+    let stored_count = events.len() as u64;
     let data = PersistedSessionData::writable(
+        service.clone(),
         handle.header().clone(),
         handle.inherited_event_count(),
         events,
         table,
         handle,
-        0,
+        stored_count,
     );
     Ok(Rc::new(data) as Rc<dyn SessionData>)
 }
@@ -79,6 +88,7 @@ pub(crate) async fn bind_created(
 ///
 /// `session.cancelled`（开始前已取消 / 读回期间被取消）、后端上抛的码；失败前先把句柄关掉。
 pub(crate) async fn open_read(
+    service: &SessionDataService,
     persistence: &Rc<dyn SessionPersistence>,
     id: &SessionId,
     cancel: Option<&CancelToken>,
@@ -111,6 +121,7 @@ pub(crate) async fn open_read(
     let mut all = events;
     all.extend(closers.into_iter().map(Rc::new));
     let data = PersistedSessionData::readonly(
+        service.clone(),
         handle.header().clone(),
         handle.inherited_event_count(),
         all,
@@ -127,6 +138,7 @@ pub(crate) async fn open_read(
 ///
 /// `session.cancelled`、后端上抛的码、closer 落盘失败；失败前先把句柄关掉。
 pub(crate) async fn open_write(
+    service: &SessionDataService,
     persistence: &Rc<dyn SessionPersistence>,
     id: &SessionId,
     cancel: Option<&CancelToken>,
@@ -147,7 +159,7 @@ pub(crate) async fn open_write(
         let _ = handle.close().await;
         return Err(error);
     }
-    match repair_write(&handle, id, cancel, table).await {
+    match repair_write(service, &handle, id, cancel, table).await {
         Ok(data) => Ok(data),
         Err(error) => {
             let _ = handle.close().await;
@@ -158,6 +170,7 @@ pub(crate) async fn open_write(
 
 /// `open(Write)` 拿到句柄之后的那一段：读回 → closer → 落盘 → 绑成可写数据。
 async fn repair_write(
+    service: &SessionDataService,
     handle: &Rc<dyn SessionHandle>,
     id: &SessionId,
     cancel: Option<&CancelToken>,
@@ -178,6 +191,7 @@ async fn repair_write(
     }
     let stored_count = events.len() as u64;
     let data = PersistedSessionData::writable(
+        service.clone(),
         handle.header().clone(),
         handle.inherited_event_count(),
         events,
