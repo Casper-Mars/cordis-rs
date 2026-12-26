@@ -12,7 +12,7 @@ use std::path::Path;
 use std::rc::Rc;
 
 use dsh_core::error::ErrorCode;
-use dsh_core::session::{SessionId, SessionLogOffset};
+use dsh_core::session::SessionId;
 use dsh_core::session_persistence::{
     SessionAccess, SessionDeletionReservation, SessionPersistence, SessionPersistenceOpenOptions,
 };
@@ -176,6 +176,5 @@ fn p102_b14_deletion_reservation() {
         !doomed_dir.join("session.lock").exists(),
         "the lease file went with the deleted session directory"
     );
-    let _ = SessionLogOffset::new(0);
     std::fs::remove_dir_all(&root).expect("clean the temp root");
 }

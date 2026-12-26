@@ -1,6 +1,6 @@
 # P1 行为账本：dsh 产品层 · 批次 1「单会话竖切」
 
-> 状态：v1.0（2026-12-25，P1-01 / T3 建页）
+> 状态：v1.1（2026-12-25，P1-01 / T3 建页；2026-12-26 P1-02 / T8 加 P102 组 22 行 + §10 的 P1-02 例外，`EXPECTED_TOTAL` 29 → 51）
 >
 > 口径头：**P1 产品层行为账本** · **上游基线 `e018ed8`**（deepseek-harness `e018ed8b99eca2bef24dcd5299146e4e9ab002c4`，dsh v0.4.0-alpha.1，2026-12-23）· 与 `docs/parity.md` 的**范围分工**：`docs/parity.md` 的取数范围是 dsh `vendor/` 的七个包（cordis / loader / include / group / timer / hmr / logger-console），它的范围声明写明**不登记产品层**；本页只登记 dsh 产品层（P1）的行为项，两页互不替代、不交叉登记。`docs/parity.md` 的既有内容与范围声明本页建页时**不动**。
 >
@@ -11,11 +11,11 @@
 | 页 | 取数范围 | 门禁 |
 | --- | --- | --- |
 | `docs/parity.md` | dsh `vendor/` 七个包（内核与核心插件层）；范围声明写明不登记 dsh 产品层 | `scripts/check-parity-items.sh`（42 条编号） |
-| `docs/parity-p1.md`（本页） | dsh 产品层 · 批次 1「单会话竖切」（P1，issue #86 总览；一单元一 issue #88–#101），组号 `P101` 起 | `scripts/check-p1-parity-items.sh`（P101 组 29 行） |
+| `docs/parity-p1.md`（本页） | dsh 产品层 · 批次 1「单会话竖切」（P1，issue #86 总览；一单元一 issue #88–#101），组号 `P101` 起 | `scripts/check-p1-parity-items.sh`（P101 组 29 行 + P102 组 22 行 = 51 行） |
 
 **已知差异（老门 vs 本页门）**：老门 `scripts/check-parity-items.sh`（M 侧 42 条编号）**没有** `EXPECTED_TOTAL` 硬断言（删一行账本它不会红）；本次不动老门 —— 它是 M1–M5 已结单的验收面，改它要单独核对那 42 条里的 2 条豁免（`O1-B5` / `O1-B6`）。本页的 `scripts/check-p1-parity-items.sh` 已有 `EXPECTED_TOTAL=29` / `EXPECTED_EXEMPT=0` 两个硬断言（技术方案 §12.3 第 2 行）。
 
-本页的组是「一个需求单元一组」：`P101` = issue #88「会话数据模型与事件日志」（P1-01，技术方案附录 D 的 29 行）；后续单元（`P102` …）各自往本页 §9 加一节，编号规则与判据不变。
+本页的组是「一个需求单元一组」：`P101` = issue #88「会话数据模型与事件日志」（P1-01，技术方案附录 D 的 29 行）；`P102` = issue #89「会话持久化 v4（JSONL）」（P1-02，技术方案附录 A 的 25 行里**本轮落 22 行**：B1–B9、B13–B25；B10–B12 随迁移卡）；后续单元（`P103` …）各自往本页 §9 加一节，编号规则与判据不变。
 
 ## 2. 口径
 
@@ -23,8 +23,8 @@
 - **列序**与 `docs/parity.md` §9 一致：编号 / 账本里的 dsh 行为 / 处置 / Rust 侧的可观察结果 / 用例 / 判法；末尾另加一列 **来源（`e018ed8`）**，标上游的文件与符号（不写行号）。
 - **处置**三类：**落地** = Rust 侧给出同语义的可观察结果；**形态替换** = 语义保留、机制不同（行里写清替换成什么）；**不适用** = JS / Node / 构建期细节（行里写清原因）。
 - **用例映射**：编号 → 用例名前缀 = **组小写 + `_b<n>_`**（`P101-B4` → `p101_b4_`；一个编号两条用例算命中，同编号多行按一个编号算）。另有**用例列逐字判据**（口径补记 3）：用例列反引号里的每个名字必须**逐字等于** `crates/` 里真实存在的 `#[test]` 函数名（不是前缀匹配）**且以该编号的前缀开头**（归属同一编号，不许张冠李戴）；两条都过才算命中，红时分清「编号没覆盖」与「用例列的名字不存在」。
-- **豁免规则**（按行内容判，不按编号硬编码）：只有**处置列写「不适用」且用例列是 `—`** 的行才没有用例、不算缺项；豁免行的**判法列必须非空**（写明为什么不适用），空则红。当前 P101 组**豁免 0 行**（29 行全部落地，全部有具名用例），由 `EXPECTED_EXEMPT=0` 盯着（想豁免一行就要同时改常数，在 PR diff 里显形）。
-- **门禁**：`bash scripts/check-p1-parity-items.sh`（已接进 CI 的 `lint` job 与 `make check-p1-parity`）：读本页 §9 的 `P1xx-B<n>` 表格行 ↔ `crates/` 里 `#[test]` 函数的用例名，差集非空即红；另加两道期望条数硬断言 `EXPECTED_TOTAL=29` / `EXPECTED_EXEMPT=0`（`-eq` 比较，不符即红并打印期望 vs 实际）。抽取范围（只读 §9 的表格行、`#[test]` 后抽不到 `fn` 显式失败、空集显式失败）与当前条数（29 行 / 缺项 0 / 豁免 0）写在脚本头注释；账本增删行时要同步脚本顶部常数与本页「当前结果」。
+- **豁免规则**（按行内容判，不按编号硬编码）：只有**处置列写「不适用」且用例列是 `—`** 的行才没有用例、不算缺项；豁免行的**判法列必须非空**（写明为什么不适用），空则红。当前 P101 组 29 行 + P102 组 22 行 = 51 行**豁免 0 行**（全部落地，全部有具名用例），由 `EXPECTED_EXEMPT=0` 盯着（想豁免一行就要同时改常数，在 PR diff 里显形）。
+- **门禁**：`bash scripts/check-p1-parity-items.sh`（已接进 CI 的 `gates` job 与 `make check-p1-parity`）：读本页 §9 的 `P1xx-B<n>` 表格行 ↔ `crates/` 里 `#[test]` 函数的用例名，差集非空即红；另加两道期望条数硬断言 `EXPECTED_TOTAL=51` / `EXPECTED_EXEMPT=0`（`-eq` 比较，不符即红并打印期望 vs 实际）。抽取范围（只读 §9 的表格行、`#[test]` 后抽不到 `fn` 显式失败、空集显式失败）与当前条数（51 行 / 缺项 0 / 豁免 0）写在脚本头注释；账本增删行时要同步脚本顶部常数与本页「当前结果」。
 
 ## 3. 上游对照基线（`e018ed8`，技术方案附录 E 的口径）
 
@@ -38,7 +38,11 @@
 
 口径（技术方案附录 E，口径补记 3）：**文件数只数 `*.spec.ts`**（`git ls-tree -r --name-only e018ed8 -- packages/core/<pkg>/tests` 过滤），**不含 `*.type-test.ts`、`tests/support/` 与 fixtures**；用例按行首 `it(` / `test(` 计数、`each` 展开前，合计 433（`git show` 拼接后 `grep -cE '^\s*(it|test)(\.each\([^)]*\))?\('`）；**另有 2 个 `*.type-test.ts`**（session / session-store 各 1）是类型测试，不进用例数。**不要求逐条移植**：账本按行为项收口（§9 下表 = 技术方案附录 D），TS 用例是「这条行为项的来源证据」。
 
-## 9. 行为项：P101 · 会话数据模型与事件日志（29 行）
+## 9. 行为项（P101 组 29 行 + P102 组 22 行 = 51 行）
+
+每个需求单元一组：`P101` = issue #88「会话数据模型与事件日志」（P1-01）；`P102` = issue #89「会话持久化 v4（JSONL）」（P1-02，**本轮落 22 行**：B1–B9、B13–B25；B10–B12 随迁移卡后补）。列序 / 编号 / 判据 / 豁免规则同 §2。
+
+### 9.1 P101 · 会话数据模型与事件日志（29 行）
 
 | 编号 | 账本里的 dsh 行为 | 处置 | Rust 侧的可观察结果 | 用例 | 判法 | 来源（`e018ed8`） |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -72,12 +76,56 @@
 | P101-B28 | 消息投影缝：缺投影即拒、投影改内容不改节点、卸载后拒读 | 落地 | 消息投影缝（`SessionMessageProjection`）：日志里有投影事件而没注册投影 → `session.projection_missing` 拒；投影只改消息内容不改节点表；注册被卸载之后读派生 → `session.projection_removed`；重复注册同 id → `session.projection_duplicate` | `p101_b28_message_projection_seam` | 缺投影 / 卸载后 / 重复注册各一条负例断言码；投影改内容段断言节点表不动、消息内容按投影变 | `packages/core/session-store/tests/message-projections.spec.ts` |
 | P101-B29 | 状态表生命周期 + 转移失败停在原位（每键一次 warn） | 落地 | 状态表（`session_data` 的 state map）：`register_state` 注册进 effect、卸载即摘；转移函数抛错时键停在原状态并记 warn（每键一次），错误不打断后续键；未注册读 → `session.state_unregistered`，类型不符 → `session.state_type_mismatch`，版本冲突 → `session.state_version_conflict` | `p101_b29_state_map_lifecycle` | 注册 / 推进 / 卸载各一段断言状态值；转移失败断言停在原位 + 码；未注册 / 类型 / 版本三条负例各断言码 | `packages/core/session-data/tests/state.spec.ts` / `packages/core/session-data/tests/state-map.spec.ts` |
 
-**当前结果**：29 行 / 落地 29 / 不适用豁免 0 / 缺项 0（`bash scripts/check-p1-parity-items.sh` 输出「29 行 / 缺项 0」并 exit 0；`EXPECTED_TOTAL=29` / `EXPECTED_EXEMPT=0` 硬断言与用例列逐字判据同在该脚本；已接进 CI 的 `lint` job 与 `make check-p1-parity`）。
+**当前结果（P101 组）**：29 行 / 落地 29 / 不适用豁免 0 / 缺项 0（`bash scripts/check-p1-parity-items.sh` 输出「51 行 / 缺项 0」并 exit 0；`EXPECTED_TOTAL=51` / `EXPECTED_EXEMPT=0` 硬断言与用例列逐字判据同在该脚本；已接进 CI 的 `gates` job 与 `make check-p1-parity`）。
+
+### 9.2 P102 · 会话持久化 v4 JSONL（22 行：B1–B9、B13–B25）
+
+| 编号 | 账本里的 dsh 行为 | 处置 | Rust 侧的可观察结果 | 用例 | 判法 | 来源（`e018ed8`） |
+| --- | --- | --- | --- | --- | --- | --- |
+| P102-B1 | v4 行型与序列化：header 10 键 + 事件 7 键、键白名单、`seq == 行下标` | 落地 | `session_persistence_jsonl::row`（`encode_header_row_json` / `encode_header_row_line` / `encode_event_row_json` / `encode_event_row_line` / `decode_header_row` / `decode_event_row`）：header 严格 10 键（未知字段 / 缺键 / 退休字段各拒，`session.header_invalid` / `session.log_corrupt`）、事件信封 7 键、`seq` 必须等于行下标（`session.seq_gap`）；上游样本 S1 的 212 行逐行读回 211 条 | `p102_b1_row_shape` | 正例：10 键 header / 7 键事件往返；负例各一条断言码 + 消息片段；S1 逐条 `to_json` 与源行解析值相等 | `session-persistence-jsonl/src/format.ts#toHeaderLine` / `#eventLine`；`session-format-v1-to-v2/src/codec.ts#releasedV2SessionFormatCodec` |
+| P102-B2 | `sourceEventSeqs` 的 RLE 编解码（连续段 ≥3 写 `[start, end]`、不严格递增原样写） | 落地 | `session_persistence_jsonl::seq_ranges`（`encode_seq_ranges` / `decode_seq_ranges`）+ `row::encode_event_row_json` / `normalize_source_event_seqs`：落盘形状 ↔ 展平形态互转；区间越界 / 重复 / 非递增 / 展开超上界 → `session.event_envelope`；展开上界绑在行下标（不拿行里未校验的 `seq`） | `p102_b2_seq_ranges` | 双向各 6 条向量 + 往返；每条负例断言 `EventEnvelope` 与消息片段 | `session-format-v1-to-v2/src/codec.ts#encodeSeqRanges` / `#decodeSeqRanges` |
+| P102-B3 | 路径布局：`projectKey` / `encodeSegment` / 251 截断 / `_no-cwd` / 两种后缀 | 落地 | `session_persistence_jsonl::layout`（`project_key` / `project_dir` / `session_dir` / `encode_segment` / `encode_segment_raw` / `generation_log_filename` / `parse_generation_log_filename` / `current_log_path` / `generation_log_path`）：`--<cwd>--` 项目目录、非法字符 `~XXXX` 转义、段长 251 截断、无 `cwd` → `_no-cwd`；`.jsonl` / `.jsonl.zstd` 两后缀与世代号解析 | `p102_b3_path_layout` | 三组向量（ASCII + 上游夹具路径 / 中文 / emoji）逐字比路径；非规范名忽略、世代解析正反例 | `session-persistence-jsonl/src/format.ts#projectKey` / `#encodeSegment` / `#generationLogFilename` |
+| P102-B4 | 不压缩档的撕裂尾：末尾残片不返回、写前截断 | 落地 | `session_persistence_jsonl::scan::scan_plain_log`：`truncate_to` = 物理合法前缀字节数，撕裂尾不进 `events`；半行 / 半 header / 半 UTF-8 三种都不进前缀；写打开先 `truncate` 到该偏移 | `p102_b4_torn_tail` | 三种撕裂尾各一条（事件数 / `truncate_to` / `committed_bytes`）；半 header → `log_corrupt` | `session-persistence-jsonl/src/format.ts#SessionLogScanner` |
+| P102-B5 | 中段损坏：坏行之后有 `turn/end` → 拒；没有 → 截断 | 落地 | `scan_plain_log`：坏行 / `seq` 跳号先记下继续扫，遇到 `turn/end` 就把第一个错原码上抛；没有 `turn/end` 时截断到坏行前且不报错 | `p102_b5_mid_log_corruption` | 两个方向各一条：有 `turn/end` 断言码 + 消息片段；无 `turn/end` 断言前缀条数 / `truncate_to` | `session-persistence-jsonl/src/format.ts#SessionLogScanner` |
+| P102-B6 | 继承切点：`isSeeded` 与 `session/end-seed` 互斥；切点 = 最后一个标记的 `seq` | 落地 | `scan_plain_log` 的 `inherited_event_count`；seeded 无标记 / 非 seeded 有标记 → `session.inherited_cut`；多个标记取最后一个；zstd 档同一口径 | `p102_b6_inherited_cut` | 四种组合各一条（seeded 无标记 / 非 seeded 有标记 / 标记在中间 / 多个标记取最后一个） | `session-format-v1-to-v2/src/codec.ts#createDecoder`；`session-format-v3-to-v4/src/validation.ts#restoreReleasedV4Artifact` |
+| P102-B7 | 版本 / 编码 / 世代的拒绝顺序与 `formatStatus` | 落地 | `session_persistence_jsonl::generation`（`classify_generation` / `resolve_open_generation`）+ `row::decode_header_row`：同后缀取最高 → 最高 > 4 `format_unsupported`（升级）→ 两后缀都叫当前世代 `format_unsupported`（点名两个文件）→ 最高 < 4 `format_status = MigrationRequired`（打开照拒，消息点明迁移待另立）→ 无世代 `persistence_not_found`；header `version` ≠ 4 先于结构校验给 `format_unsupported` | `p102_b7_format_and_generation_selection` | 五步各一条正反例断言码 + 方向文案；`formatStatus` 两值断言 | `session-persistence-jsonl/src/format.ts#parseGenerationLogFilename`；`session-persistence-jsonl/src/generation.ts#prepareJsonlMigration` |
+| P102-B8 | zstd 帧结构扫描（magic / 描述符 / 块头 / 校验和）+ 撕裂帧 | 落地 | `session_persistence_jsonl::zstd`（`scan_zstd_frames`）：纯字节走帧结构，四类缺陷各一（magic 错 / 描述符保留位非 0 / 保留块类型 3 结构拒；校验和错只有解码器判）；EOF 断在帧中 → `torn_start`（前面的帧照用）；第一帧必须正好是一行 header；完整帧明文必须停在记录边界 | `p102_b8_zstd_frame_scan` | 四条负例各断言 `session.log_corrupt` + 偏移 / 原因；两条读回边界各断言 | `session-persistence-jsonl/src/zstd.ts#scanZstdFrames` |
+| P102-B9 | zstd 读写往返 + 校验和 + 两档缺省 | 落地 | `compress_frame`（`ZSTD_c_checksumFlag = 1`）/ `decompress_frame` / `read_zstd_log`：帧串解回的事件与不压缩档逐条相等（同一套行扫描规则）；压缩缺省 `Zstd`（`JsonlCompression::default()` = `Zstd`），两后缀互斥拒 | `p102_b9_zstd_roundtrip` | 两档逐条比 `to_json`；帧描述符 bit 2 断言校验和；缺省档与两后缀互斥各一条 | `session-persistence-jsonl/src/zstd.ts#compressZstdFrame` / `#decompressZstdFrame` |
+| P102-B13 | 写租约：`session.lock`、进程死释放、同进程写句柄表 | 落地 | `session_persistence_jsonl::lease`（`SessionWriteLease`）+ `backend` 的写句柄表：`open(Write)` 第二个写方 → `session.persistence_owned`（同进程点明 in-process write handle、跨进程点明锁文件路径）；锁用 `File::try_lock`、锁文件从不删除；子进程被杀后锁由内核释放 | `p102_b13_write_lease` | 同进程 / 跨进程 / 真子进程 kill 后抢锁三条；关闭即放与锁文件仍在断言 | `session-persistence-jsonl/src/lease.ts#SessionWriteLease` |
+| P102-B14 | 删除预约：`reserveDeletion` / `delete` / `release` / `capabilities.delete` | 落地 | `session_persistence_jsonl::deletion` + `backend`：`reserve_deletion` 取 claim + 锁（拿不到 → `persistence_owned`）；`delete` 把目录改名到一边再递归删，之后 `stat` 无 / `list` 不含 / `open` → `persistence_not_found`；`release` 幂等、`delete` 之后是空操作；`~deleting-` 残渣下次 `list` 清掉且从不列出；`capabilities().delete == true` | `p102_b14_deletion_reservation` | 逐面断言（预约 / 删除 / 释放 / 残渣 / 能力位）；预约期间写方被拒 | `session-persistence-jsonl/src/deletion.ts#JsonlSessionDeletionReservation` |
+| P102-B15 | 写入面：惰性落盘 / 首次物化 / 追加两档 / 回滚 / fsync / 失败闩 | 落地 | `session_persistence_jsonl::write`（`encode_materialization` / `materialize` / `append_batch`）+ `backend`：`create` 不落盘（pending）；首次写用临时文件 + fsync + `hard_link` 发布（已存在 → `store_duplicate_id`）；追加按批一个帧（zstd）/ 行字节（plain），失败回滚到写前长度并 fsync；`flush` 才 fsync；失败闩住后下一次显式 flush 报 `persistence_io`；恢复后成功；空会话的 flush 物化 header | `p102_b15_write_path` | 逐段断言：文件行 / 帧数、失败注入（append / sync）后的回滚与闩、恢复路径、被丢弃句柄不占写方名额 | `session-persistence-jsonl/src/storage.ts#JsonlSessionHandle`；`session-persistence-jsonl/src/index.ts#JsonlSessionPersistence` |
+| P102-B16 | live 路由三监听（`session/event` / `session/flush` / `session/disposed`） | 落地 | `session_persistence_jsonl::plugin` 挂三个监听（事件 → `append` 不 fsync；flush → 排空 + fsync 并参与计数；disposed → 排空 + close）+ 卸载时先摘监听再关句柄；live 写失败：事件保留、每会话 warn 一次、闩住不再自动重试；没有持久化监听时 `ctx.sessions.flush` 仍返回 `false` | `p102_b16_live_routing` | 三监听各一段断言（行 / 帧数、参与计数、关闭后拒绝）；写失败 → 闩 → 显式 flush 报错 → 恢复 | `session-persistence-jsonl/src/index.ts#apply`；`session-data-persisted/src/index.ts` |
+| P102-B17 | 崩溃修复 closers（顺序 / id / 码 / 幂等 / 读不写） | 落地 | `session_persistence_jsonl::backend` 的 `open(Write)` 修复：开着的 tool 调用 → 错误 `tool/result`（`TOOL_NOT_STARTED` / `TOOL_OUTCOME_UNKNOWN`，id `interrupted-tool-result-<callId>-<seq>`，`sourceEventSeqs: [callSeq]`）→ `step/end` → `turn/end`；`time` 复用最后一条真实事件、`seq` 连续；读打开不写、写打开追加、再开幂等；写出去的 closer 过关系账本 | `p102_b17_interrupted_closers` | 顺序 / id / 码 / `time` / `seq` 各一条；读打开不写、再开幂等、再读能过各一条 | `core/session/src/repair.ts#interruptedTurnClosers` / `#openTurnClosers` |
+| P102-B18 | 取消语义（不碰存储 / 等写句柄 / 迟到句柄关闭 / 理由传播 / 不回滚） | 落地 | `cancel::CancelToken` + 各 IO 面开始前 `check_cancel`（已取消 → `session.cancelled`，一次存储访问都不发生）；`append` 的取消在写开始前观察、不回滚已写；`flush` 的取消不碰存储；reason 原样进消息与 context；`list` 在每个目录边界复查；等写句柄期间取消 + 迟到句柄被 `close` | `p102_b18_cancel_semantics` | spy store 调用数为 0 的断言（create / open / stat / list / reserve_deletion / append / flush）；迟到句柄 `close` 被调；reason 传播 | `session-data/src/data.ts#waitForWriter`；`session-persistence-jsonl/src/index.ts` |
+| P102-B19 | `fork` 与 `parentSource`（继承前缀 / `end-seed` / 计数一致） | 落地 | `session_data_persisted::fork`（`prepare_fork_create` / `validate_fork_log` / `read_parent_prefix`）+ `backend::create_session` 的 `checkForkSource`：子日志 = 父前 `endSeq` 条 + `continuation`，`inherited_event_count == endSeq`，`isSeeded` 与标记互为充要；continuation 不连续 → `seq_gap`、计数不一致 → `inherited_cut`、父前缀不足 → `format_unsupported`、父不存在 → `persistence_not_found`；父有活跃写句柄时先等父落盘（服务级 `flush`）；`forked-tool-result-*` 形状按 `fork-result.ts` 补齐 | `p102_b19_fork_parent_source` | 正例（子日志条数 / 切点 / 标记）+ 五条拒绝面各断言码；父活跃写句柄段；fork-result 形状正反例 | `core/session/src/fork.ts`；`session-format-v3-to-v4/src/fork-result.ts` |
+| P102-B20 | pending 可见性 + `stat` / `list` / `revision` / 四字段 | 落地 | `backend` 的 pending 表与 `stat` / `list`：`create` 出来未物化的会话本进程 `stat` / `list` / `open(Read)` 可见（`memory:` revision、无产物），句柄关 / 进程退即不存在；四字段 `revision`（同实例可比）/ `formatStatus` / `sizeBytes` / `location`；`eventCount` 恒 `None` | `p102_b20_pending_stat_list` | pending 可见 + 真子进程判「进程死即无」；四字段逐字段断言（有产物 / 无产物两档） | `session-persistence-jsonl/src/index.ts#stat` / `#list`；`session-persistence/src/revision.ts` |
+| P102-B21 | 持久 SessionData（create / open(Read) / open(Write) / flush / close） | 落地 | `session_data_persisted`：`create` 绑定写句柄（未落盘后缀靠 flush）、`open(Write)` 绑定写句柄并写回、`open(Read)` 只读快照（没有句柄）、`flush` 幂等（未落盘后缀）、`close` 先 flush 再关句柄（幂等、放写所有权） | `p102_b21_persisted_data_lifecycle` | 五段各一条断言（句柄绑定、只读拒绝、幂等、放所有权） | `session-data-persisted/src/data.ts#PersistedSessionData` / `#ReadonlyPersistedSessionData` |
+| P102-B22 | 关系账本（v4 全量：turn/step、tool、表面、developer、PTC、retry、compaction、command、title） | 落地 | `session_persistence_jsonl::relationships::assert_released_v4_relationships`：逐类违例一律 `session.log_corrupt`（消息前缀 `v4 relationship ledger:`）；`developer/message` 的 `headerSeq` 沿用 P1-01；开着的 turn / step / compaction 不判错 | `p102_b22_v4_relationship_ledger` | 逐类违例各一条负例（十类）+ 开着的不完整尾正例；fork-result 形状先于账本 | `session-format-v3-to-v4/src/relationships.ts#assertReleasedV4Relationships` / `#assertV4LifecycleRelationships` |
+| P102-B23 | 投影接缝（注册 / 快照 / meta / 卸载后拒读） | 落地 | `session_projection`（`SESSION_PROJECTIONS` + `SessionProjectionRegistry`）：注册挂 effect（同键活注册再注册 → `projection_duplicate`）；`snapshot` 给 `as_of_seq` + 每键值 + `StateMeta`（seq / state_version / registered / error）；卸载后读 `projection_removed`、快照不含该键；零内置定义；`wire` / `summary` 只保形不消费 | `p102_b23_projection_registry` | 零内置定义 / 重复注册 / 三种卸载路径 / 一致快照读 / 未注册读 `None` 各一段 | `session-projection/src/index.ts#SessionProjectionRegistry` |
+| P102-B24 | checkpoint 三个边界 + fail-closed | 落地 | `session_checkpoint_policy`（`before_model_request` / `before_tool_dispatch` / `before_step` = 取消检查 → `ctx.sessions.flush` → 取消复查 → 计数）：flush 失败 / 已取消 / 服务没挂 → 一律 `Err`（边界体由调用方在 `Ok` 之后才进入）；`CheckpointDiagnostics` 记 `calls` / `failures` / `last_error`；空载 flush 不算失败 | `p102_b24_checkpoint_boundaries` | 三边界各断言放行时刻文件已含全部已提交事件；fail-closed 四条（fsync 失败 / 写失败闩 / 取消 / 服务没挂）各断言入口回 `Err`（边界体由调用方在 `Ok` 之后才进入）+ 计数断言 | `session-checkpoint-policy/src/index.ts#apply` |
+| P102-B25 | 句柄拒绝面（关闭后 / 只读句柄 / 独占写 / 不存在 / 重复 id） | 落地 | `session_persistence_jsonl::backend` 的句柄状态机：关闭后 `read` / `append` / `flush` → `session.persistence_closed`（`close` 幂等）；读句柄 `append` / `flush` → `session.data_readonly`；同 id 第二个写方 → `session.persistence_owned`；`open` 不存在的会话 → `session.persistence_not_found`；`create` 复用已有 id → `session.store_duplicate_id` | `p102_b25_handle_refusals` | 五条负例各断言码 + 消息片段；`close` 幂等与读句柄可读断言 | `session-persistence/src/handle.ts`；`session-persistence-jsonl/src/storage.ts#JsonlSessionHandle` |
+
+**当前结果（P102 组）**：22 行 / 落地 22 / 不适用豁免 0 / 缺项 0（P102-B10–B12 随迁移卡，本轮不进账本；`EXPECTED_TOTAL=51` 是 P101 29 + P102 22 的和，不是含迁移三行的 54）。
+
+**当前结果（本页合计）**：51 行 / 落地 51 / 不适用豁免 0 / 缺项 0 / 用例列名字不符 0（`bash scripts/check-p1-parity-items.sh` 输出「51 行 / 缺项 0」并 exit 0）。
 
 ## 10. 例外与差异（§9 之外）
 
-不在行为项编号里、但需要记账的一处口径差异（技术方案 §12.1 口径补记 1；P1-02 不要求修）：
+不在行为项编号里、但需要记账的口径差异：P1-01 的一条（技术方案 §12.1 口径补记 1；P1-02 不要求修）+ P1-02 的一组（方案 §5.11 的实现手段差异 + 各实现卡登记到 T8 的差异项，T8 收口时逐条固化）。这些是**实现手段差异 / 已拍板的不做**，不是漏做：Rust 侧的可观察结果与 TS 的差处都写在口径列里。
 
 | 例外 | 口径 | 依据 |
 | --- | --- | --- |
 | 未知 `ignorable` 事件的表面元数据不保真 | 未知类型且带 `ignorable` 的事件保留进日志并跳过重放；但它的表面元数据**不保真**（丢 `surfaceOp` / `sourceEventSeqs`），与 TS 读入语义一致；P1-02 不要求保真 | 技术方案 §12.1（口径补记 1）/ P1-02 |
+| 客户端 `wire` / `summary` 不做 | 投影注册时的 `wire` / `summary` 只**保形**（原样记进 `diagnostics().registrations[i]`），读面从不解释它们（`read` / `snapshot` 返回的是状态值，不是 wire 视图）；TS 的客户端投影通道本单元不做 | 方案 §5.11 / §6.5 / D-P1-02-10（评审定：没有消费者，协议单元补） |
+| worker / win32 / Promise 队列为实现手段差异 | Node worker 线程做迁移校验 → 同步执行（单线程 crate，长循环给让出点）；`flock` / Win32 信号量 → `std::fs::File::try_lock`（进程死由内核释放，无 Win32 专用分支）；`link()` + `unlink()` 发布（Win32 另走 `publishNewFileWin32`）→ `hard_link` + 删临时文件；`Promise` 串行队列 → 顺序执行；`listLimit` 并发限流 → 顺序列目录；JSON 键序 TS 插入序 → `serde_json` 字母序（跨语言比值不比字节；Rust 自己写出的字节是确定的，期望输出由 sha 看住） | 方案 §5.11 |
+| 数据层父前缀用服务级 flush（TS 是 per-session `settleWriter`） | `prepare_fork_create` 读父前 `endSeq` 条；条数不够先 `persistence.flush`（**服务级**屏障，排空所有活跃写句柄）再读一次。TS 的 `settleWriter` 只排空父会话那一个写队列 —— 结果相同，Rust 侧多排空别的活跃写句柄 | T6（`session_data_persisted/fork.rs`） |
+| fork 路径校验 / 回放做两遍 | 数据层 `prepare_fork_create`（`validate_fork_log` + 表面回放 + 补继承标记）先做一遍，后端 `create_session` 的 `checkForkSource` + `read_parent_prefix` 再做一遍（TS 只在前端 `createData` 做一次）。两遍结论一致；多一次读盘 | T6（`session_data_persisted/fork.rs` / `session_persistence_jsonl/backend.rs`） |
+| `INVALID_BOUNDARY` 复用 `session.inherited_cut` | fork 边界不合法（`create` 的 `isSeeded` / `inheritedEventCount` 组合）与「继承切点 / 计数不一致」共用 `session.inherited_cut`（37 码表归 T1 定形，T6 / T8 不动 `error.rs`）；消息里写清是哪一支（「isSeeded but create carried no inheritedEventCount」等） | T6 m4（`session_data_persisted/data.rs` / `mod.rs`） |
+| 投影「同键活注册即拒」（TS 多注册共享 refs） | 同键在活注册期间再注册 → `session.projection_duplicate`；TS 是多个注册共享同一个 unit（refs 计数）。本单元零内置定义；下游（P1-03 / P1-05 / P1-06）若要跨会话共用键，按「一个键一份定义」的用法（状态表按 key 计代、多数据视图共享单元格） | T7（`session_projection/registry.rs`） |
+| `ServiceKey<Rc<...>>` 外层多一层 Rc | TS 的 `ctx.sessionPersistence` / `ctx.sessionProjections` 是服务对象本身；Rust 的服务键是 `ServiceKey<Rc<...>>`，取服务多一层 `Rc` 包装（`Rc::clone` 共享同一实例）。行为相同，类型面多一次解引用 | T1 / T7（`session_persistence` / `session_projection` 的服务键） |
+| header 的 `delegationDepth` 读写不对称 | 写缺省写 0（读回 `Some(0)`）、读时必须存在；因此「刚构造的 header」（`delegation_depth: None`）与「读回的 header」（`Some(0)`）在这一点上不相等 —— 用例按字段断言，不整头比 | T2（`session_persistence_jsonl/row.rs`） |
+| 关系账本两处口径 | ① `provider` / `policyKey` 的链键按 JSON **值**相等（TS 用 `===` 身份；实际取值都是字符串，同结果）；② `developer/message` 的 `headerSeq` 规则复用 P1-01 的 `assert_developer_header`（码 `session.developer_header`），其余拒绝是 `session.log_corrupt` + `v4 relationship ledger:` 前缀 | T2（`relationships.rs` 文件头） |
+| zstd 档的坏行归类与边界 | ① 「完整帧拼起来的明文停在半条记录上」才判 `log_corrupt`（TS 聚合边界 vs Rust 逐帧解码后拼接，未自行加严）；② 不压缩档「坏行无 `turn/end` → 截到坏行前」在 zstd 档变成 `log_corrupt`（坏行落在完整帧里，同 TS 的 `committedBytes !== inputBytes` 那条） | T3（`zstd.rs`） |
+| pass-through 断言口径 | `p1_02_create_options_pass_through_to_backend` 判的是「`create` 的选项原样传给 backend」（T6 给 `create_with_options` 加 `parent_source` 后改的这一条），不是行为等价断言 | T6（`crates/dsh-core/tests/p1_02_session_data_persistence.rs`） |
+| `check-test-shards.sh check` 的 PASS 数口径 | agent 容器（PATH 里没有 cargo）输出 `PASS 22`（跳过 cargo metadata 交叉核对那一项）；项目容器（有 cargo）输出 `PASS 23`；两个都是 exit 0、判据相同 | 拆解计划 v1.2 §5 第 5 条 + T8 实测 |
+| 历史世代照拒、迁移链不在本轮 | 只看文件名与 header 的 `version` 判 `formatStatus = migration-required`，打开给 `session.format_unsupported`（消息点明「迁移待另立」）；不写、不发布、不删历史世代；AC-P1-02-AC7 无卡（未覆盖），账本 P102-B10–B12 随迁移卡 | 方案 §14 / 拆解计划 v1.2 §6 |

@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # 依赖边界门：bash scripts/check-deps.sh
 #
+# 取数比对一律用 here-string（`grep -qx … <<< "$var"`），不用 `printf … | grep -q`：脚本头是
+# set -uo pipefail，grep 命中提前退出会把 printf 打成 SIGPIPE、把「名字存在」误判成不存在
+# （P1-02 / T8 顺手收的同型管道，语义 / 输出不变）。
+#
 # 覆盖设计里的依赖边界断言（**脚本实际 PASS 24 条**，逐条见下面 1–18 与每次运行的 PASS 行；
 # 第 15 条内部是 (a) / (b) / (c) 三条子断言、合成一行 PASS —— T2 的 `check_tree rscordis` 那条占的
 # 仍是第 15 条这一个 PASS；P1-01 / T1 补的两条是第 16、17 条）：
@@ -280,7 +284,7 @@ check_shell_tree() {
   fi
   depth1="$TREE_OUT"
   direct=$(printf '%s\n' "$depth1" | awk '{print $1}')
-  if ! printf '%s\n' "$direct" | grep -qx 'cordis-loader'; then
+  if ! grep -qx 'cordis-loader' <<< "$direct"; then
     ng "$crate 的正常依赖里没有 cordis-loader（薄壳必须真的只到装载层，依赖被删空不算过）"
     return
   fi
@@ -295,7 +299,7 @@ check_shell_tree() {
     ng "$crate：cargo tree -p cordis-loader 失败"
     return
   fi
-  if printf '%s\n' "$loader_names" | grep -qx "$crate"; then
+  if grep -qx "$crate" <<< "$loader_names"; then
     ng "cordis-loader 反向依赖了 $crate（插件包 → loader 是单向边，反向会成环）"
     return
   fi
@@ -326,7 +330,7 @@ check_hmr_tree() {
     return
   fi
   for needed in cordis-core cordis-loader cordis-plugin-timer serde_json; do
-    if ! printf '%s\n' "$direct" | grep -qx "$needed"; then
+    if ! grep -qx "$needed" <<< "$direct"; then
       ng "cordis-plugin-hmr 的直接依赖里缺 $needed（依赖被删空不算过）"
       return
     fi
@@ -350,7 +354,7 @@ check_hmr_tree() {
       ng "cordis-plugin-hmr：cargo tree -p $dep 失败"
       return
     fi
-    if printf '%s\n' "$dep_names" | grep -qx 'cordis-plugin-hmr'; then
+    if grep -qx 'cordis-plugin-hmr' <<< "$dep_names"; then
       ng "$dep 反向依赖了 cordis-plugin-hmr（插件包 → 下层是单向边，反向会成环）"
       return
     fi
@@ -381,7 +385,7 @@ check_notify_reverse() {
     ng "notify 只允许 cordis-runtime（直接依赖方）与宿主 rscordis（经 cordis-runtime）依赖，但反向树里还列出：$(printf '%s' "$unexpected" | tr '\n' ' ')"
     return
   fi
-  if ! printf '%s\n' "$names" | grep -qx 'cordis-runtime'; then
+  if ! grep -qx 'cordis-runtime' <<< "$names"; then
     ng "cargo tree -i notify 里没有 cordis-runtime（StdWatchDriver 的 notify 依赖被删空不算过）"
     return
   fi
@@ -417,7 +421,7 @@ check_wasmtime_reverse() {
     ng "wasmtime 只允许 cordis-wasm（以及开了 wasm feature 的 cordis-runtime 与宿主 rscordis）依赖，但反向树里还列出：$(printf '%s' "$unexpected" | tr '\n' ' ')"
     return
   fi
-  if ! printf '%s\n' "$names" | grep -qx 'cordis-wasm'; then
+  if ! grep -qx 'cordis-wasm' <<< "$names"; then
     ng "cargo tree -i wasmtime 里没有 cordis-wasm（wasmtime 只能经 cordis-wasm 引入）"
     return
   fi
@@ -576,7 +580,7 @@ check_ureq_reverse() {
     ng "ureq 只允许 rscordis（索引抓取的唯一入口）依赖，但反向树里还列出：$(printf '%s' "$unexpected" | tr '\n' ' ')"
     return
   fi
-  if ! printf '%s\n' "$names" | grep -qx 'rscordis'; then
+  if ! grep -qx 'rscordis' <<< "$names"; then
     ng "cargo tree -i ureq 里没有 rscordis（索引抓取的 ureq 依赖被删空不算过）"
     return
   fi
@@ -606,7 +610,7 @@ check_dsh_core_tree() {
   fi
   local needed
   for needed in cordis-core serde serde_json; do
-    if ! printf '%s\n' "$direct" | grep -qx "$needed"; then
+    if ! grep -qx "$needed" <<< "$direct"; then
       ng "dsh-core 的直接依赖里缺 $needed（依赖被删空不算过）"
       return
     fi
@@ -647,7 +651,7 @@ check_dsh_core_compression_surface() {
   fi
   missing=""
   for needed in zstd zstd-safe zstd-sys; do
-    if ! printf '%s\n' "$names" | grep -qx "$needed"; then
+    if ! grep -qx "$needed" <<< "$names"; then
       missing="$missing $needed"
     fi
   done

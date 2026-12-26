@@ -402,5 +402,6 @@ fn p102_b23_projection_registry() {
 
     block_on(harness.sessions_fiber.dispose());
     block_on(harness.data_fiber.dispose());
-    let _ = (again, ids, boom, zero);
+    // 三个句柄与「再注册」的那一个在这里显式放掉（卸载与释放都是幂等的）。
+    drop((again, ids, boom, zero));
 }

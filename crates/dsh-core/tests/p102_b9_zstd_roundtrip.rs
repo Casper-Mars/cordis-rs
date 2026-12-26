@@ -183,7 +183,10 @@ fn compression_defaults_to_zstd() {
 ///
 /// 这一条走的是**真目录**：把两个文件落盘、列出目录项、再交给世代分类（与实现里的调用顺序一致）。
 fn both_suffixes_naming_the_current_generation_are_refused() {
-    let dir = std::env::temp_dir().join("dsh-core-p102-b9-both-suffixes");
+    let dir = std::env::temp_dir().join(format!(
+        "dsh-core-p102-b9-both-suffixes-{}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("the temp session directory");
     let plain = dir.join("session.v4.jsonl");

@@ -4,6 +4,8 @@
 //! size；type 3 保留 → 拒）→ 校验和（4 字节，若标志位）。EOF 断在帧中 → 该帧起点记 `torn_start`。
 //! 四条负例各一条：magic 错 / 描述符保留位非 0 / 保留块类型 3 / 内容校验和错（最后一条只有解码器能判）。
 //! 另加两条读回边界：第一帧必须正好是一行 header；完整帧的明文必须以记录边界结束。
+//! 一律带一条 RLE 块（type 1）的确定帧：块头里的 size 是解出后的长度、负载恒 1 字节（类型 1 的分支
+//! 不能只靠 zstd 编码器碰巧不产出 RLE 块来「没测到」）。
 
 mod support;
 
@@ -444,11 +446,63 @@ fn complete_frames_must_end_on_a_record_boundary() {
     assert_eq!(scan.committed_bytes, good.len() as u64);
 }
 
+/// RLE 块（块类型 1）的确定用例：块头里的 size 是**解出后的长度**、负载恒 1 字节 —— 手写一个只有 RLE 块的
+/// 帧（不经过 crate 的编码器，编码器可能根本不产出 RLE 块），结构扫描与解码都必须走得通。
+///
+/// 帧字节：magic(4) + 描述符 0x00（无校验和 / 非 single-segment / 无 FCS 标志）+ 窗口描述符 1 字节 +
+/// 块头 3 字节（last=1 · type=1 · size=3）+ 负载 1 字节 = 10 字节。块负载是字节 0x41 重复 3 次（"AAA"）。
+fn rle_blocks_are_walked_deterministically() {
+    let block_header: u32 = 1 | (1 << 1) | (3 << 3);
+    let mut frame = vec![0x28, 0xB5, 0x2F, 0xFD, 0x00, 0x00];
+    frame.push((block_header & 0xFF) as u8);
+    frame.push(((block_header >> 8) & 0xFF) as u8);
+    frame.push(((block_header >> 16) & 0xFF) as u8);
+    frame.push(b'A');
+    assert_eq!(
+        frame.len(),
+        10,
+        "magic + descriptor + window + block header + one RLE payload byte"
+    );
+
+    let scan = scan_zstd_frames(&frame).expect("an RLE block frame is structurally valid");
+    assert_eq!(
+        scan.frames,
+        vec![ZstdFrameRange { start: 0, end: 10 }],
+        "the RLE payload costs exactly one byte (not the block's decoded size)"
+    );
+    assert_eq!(scan.torn_start, None);
+
+    // 解出来是「size 个重复字节」，不是 1 个字节。
+    assert_eq!(
+        decompress_frame(&frame, path()).expect("an RLE block decodes"),
+        b"AAA".to_vec(),
+        "block size 3 with an RLE payload of one byte decodes to three copies"
+    );
+
+    // 截掉那一个负载字节（只剩 9 字节）→ 撕裂帧，不是结构缺陷。
+    let scan = scan_zstd_frames(&frame[..9]).expect("a torn RLE frame is torn, not a defect");
+    assert!(scan.frames.is_empty());
+    assert_eq!(scan.torn_start, Some(0));
+
+    // 两个 RLE 帧背靠背：各自 10 字节，区间连续。
+    let mut two = frame.clone();
+    two.extend_from_slice(&frame);
+    let scan = scan_zstd_frames(&two).expect("two RLE frames");
+    assert_eq!(
+        scan.frames,
+        vec![
+            ZstdFrameRange { start: 0, end: 10 },
+            ZstdFrameRange { start: 10, end: 20 },
+        ]
+    );
+}
+
 /// P102-B8 的具名用例（docs/parity-p1.md §9 的 P102 组编号）：逐条跑本文件的分项断言
 /// （分项函数留着，红了能直接点名是哪一段）。
 #[test]
 fn p102_b8_zstd_frame_scan() {
     frame_ranges_follow_the_frame_structure();
+    rle_blocks_are_walked_deterministically();
     eof_inside_a_frame_names_its_torn_start();
     an_invalid_magic_is_refused();
     a_reserved_frame_header_bit_is_refused();
