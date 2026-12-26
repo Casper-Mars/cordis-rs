@@ -3,6 +3,7 @@
 
 #![allow(dead_code)]
 
+pub mod persistence;
 pub mod runtime;
 
 use std::rc::Rc;
