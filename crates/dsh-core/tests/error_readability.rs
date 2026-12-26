@@ -433,12 +433,17 @@ fn p1_01_ac4_error_messages_readable() {
         );
     }
 
-    // 码表完整：29 个码、互不重复、都以 `session.` 开头、有可读名字（§6.7 全表）。
-    assert_eq!(ErrorCode::ALL.len(), 29, "§6.7 的码表是 29 个");
+    // 码表完整：37 个码（P1-01 的 29 个 + P1-02 §6.6 的 8 个）、互不重复、都以 `session.` 开头、
+    // 有可读名字。P1-02 / T1 按 §6.6 把 `ALL` 从 29 扩到 37：这里只改期望条数，其余判据一条不松。
+    assert_eq!(
+        ErrorCode::ALL.len(),
+        37,
+        "§6.7 的码表是 37 个（P1-01 的 29 个 + P1-02 的 8 个）"
+    );
     let mut names: Vec<&str> = ErrorCode::ALL.iter().map(|code| code.as_str()).collect();
     names.sort_unstable();
     names.dedup();
-    assert_eq!(names.len(), 29, "错误码不能重复");
+    assert_eq!(names.len(), 37, "错误码不能重复");
     for name in &names {
         assert!(
             name.starts_with("session."),

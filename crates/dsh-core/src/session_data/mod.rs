@@ -7,7 +7,10 @@
 //! 服务键 [`SESSION_DATA`] 由 [`SessionDataPlugin`] 用 `ctx.provide` 提供（§6.1）；插件卸载后
 //! 服务从服务表消失（`ctx.service("sessionData")` 读不到）并把所有活代冻结。
 //!
-//! **本单元没有任何持久化后端**：`open` / `fork` 一律拒（`session.data_unavailable`，消息点名 P1-02）。
+//! **本单元没有自己的持久化后端实现**：没装后端时 `open` 一律拒（`session.data_unavailable`，
+//! 消息点名 P1-02），内存数据的 `fork` 也一律拒（分叉种子在持久化数据层）；装后端走
+//! [`SessionDataService::with_persistence`]（P1-02 / T1 的加性改造），`create` / `open` 的取消与选项走
+//! [`SessionDataCreateOptions`] / [`SessionDataOpenOptions`]。
 
 pub mod array;
 pub mod data;
@@ -21,7 +24,7 @@ use serde_json::Value;
 pub use array::ArraySessionData;
 pub use data::{
     read_state, MemorySessionDataService, OpenMode, ReadonlySessionData, SessionData,
-    SessionDataService, SESSION_DATA,
+    SessionDataCreateOptions, SessionDataOpenOptions, SessionDataService, SESSION_DATA,
 };
 pub use state::{
     SessionStateDefinition, StateEntry, StateFailure, StateHandle, StateMeta, StateSnapshot,

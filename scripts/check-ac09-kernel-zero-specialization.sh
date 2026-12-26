@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+# AC-09 / W-M4-09 判据脚本：内核零特化
+#
+# 取数比对一律用 here-string（`grep -qx … <<< "$var"`），不用 `printf … | grep -q`：脚本头是
+# set -uo pipefail，grep 命中提前退出会把 printf 打成 SIGPIPE、把「名字存在」误判成不存在
+# （P1-02 / T8 顺手收的同型管道，语义 / 输出不变）。
 # AC-09 / W-M4-09 判据脚本：内核零特化（「移掉 wasm 后端后，内核与既有测试仍绿」）
 # bash scripts/check-ac09-kernel-zero-specialization.sh
 #
@@ -113,7 +118,7 @@ for crate in cordis-core cordis-loader; do
     core_tree_ok=0
     continue
   fi
-  if printf '%s\n' "$tree" | grep -qE '^(wasmtime|cordis-wasm) '; then
+  if grep -qE '^(wasmtime|cordis-wasm) ' <<< "$tree"; then
     ng "临时副本：$crate 的依赖树里仍有 wasmtime / cordis-wasm"
     core_tree_ok=0
   fi

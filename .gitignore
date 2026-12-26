@@ -1,2 +1,5 @@
 # cargo 构建产物（容器里用 CARGO_TARGET_DIR=/target 重定向，这里是兜底）
 /target
+
+# P1-02 三向交换的离线 TS 快照与 npm 依赖（按 pin 取，不进仓库）
+/scripts/p1/ts-exchange/.p1-ts-snapshot/

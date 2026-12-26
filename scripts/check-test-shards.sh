@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+# 测试覆盖守卫 + CI 矩阵产物生成：bash scripts/check-test-shards.sh
+#
+# 取数比对一律用 here-string（`grep -qx … <<< "$var"`），不用 `printf … | grep -q`：脚本头是
+# set -uo pipefail，grep 命中提前退出会把 printf 打成 SIGPIPE、把「名字存在」误判成不存在
+# （P1-02 / T8 顺手收的同型管道，语义 / 输出不变）。
 # 测试覆盖守卫 + CI 矩阵产物生成：bash scripts/check-test-shards.sh [check|emit-matrix test|emit-matrix fresh|emit-clippy fast|emit-clippy wasm]
 #
 # 背景：CI 的 test 把 workspace 全部测试目标（lib / bin / 每个 tests/*.rs / doctest）按测试二进制粒度拆进
@@ -53,7 +58,7 @@
 #      --exclude / --release / --ignored 开关；每个 job 的 job 级键与每个 step 的键都在白名单里；
 #  10. job 集合恰为 gates / clippy-fast / clippy-wasm / guest-sdk / wasm-host / test / test-fresh；
 #      每道 lint 门（fmt / doc / lint-wiki / check-deps / check-test-shards / check-parity-items /
-#      check-p1-parity-items / check-parity-refs / check-wasm-parity-items / check-ac09）各恰一条整行 run；
+#      check-p1-parity-items / check-p1-02-fixtures / check-parity-refs / check-wasm-parity-items / check-ac09）各恰一条整行 run；
 #      两个 clippy job 的 -p 列表合起来恰好覆盖全部 workspace 成员一次（emit-clippy 与 ci.yml 逐字核）；
 #  11. guest-sdk job：cd guest + cargo test -p cordis-plugin-sdk 各恰 1 行；
 #  12. wasm-host job：guest 构建（cache 命中复用 / 未命中才真编）+ cargo build --example wasm_host +
@@ -91,7 +96,7 @@ ci='.github/workflows/ci.yml'
 # 每行：group_name|label|selector selector ...
 # TABLE_TEST：提交 fixture 一遍，覆盖 workspace 全部测试目标恰好一次
 TABLE_TEST=(
-  "core+loader+plugins+dsh+store|core+loader+plugins+dsh+store（10 个无 wasmtime 成员的所有测试目标）|lib:cordis-core doc:cordis-core test:cordis-core/api_signatures test:cordis-core/config_diff test:cordis-core/context_seam test:cordis-core/derive_config test:cordis-core/effect_lifecycle test:cordis-core/events test:cordis-core/failure_isolation test:cordis-core/fiber_state test:cordis-core/inject_intercept test:cordis-core/internal_events test:cordis-core/liveness test:cordis-core/logger_exporter test:cordis-core/ownership test:cordis-core/plugin_events test:cordis-core/provide_named test:cordis-core/reentrant test:cordis-core/schema test:cordis-core/scope test:cordis-core/service_names test:cordis-core/services test:cordis-core/volatile_config test:cordis-core/waits test:cordis-core/wasm_error_codes lib:cordis-core-macros doc:cordis-core-macros lib:cordis-loader doc:cordis-loader test:cordis-loader/compose test:cordis-loader/emit test:cordis-loader/entry test:cordis-loader/errors test:cordis-loader/fs test:cordis-loader/group test:cordis-loader/include test:cordis-loader/include_journal test:cordis-loader/include_persist test:cordis-loader/isolation test:cordis-loader/loader test:cordis-loader/loader_events test:cordis-loader/locate test:cordis-loader/patch test:cordis-loader/read_bytes test:cordis-loader/reload test:cordis-loader/resolve test:cordis-loader/scope_keys test:cordis-loader/self_dispose test:cordis-loader/tree test:cordis-loader/value test:cordis-loader/volatile_update test:cordis-loader/yaml lib:cordis-plugin-logger-console doc:cordis-plugin-logger-console test:cordis-plugin-logger-console/console lib:cordis-plugin-timer doc:cordis-plugin-timer test:cordis-plugin-timer/realtime test:cordis-plugin-timer/timer lib:cordis-plugin-group doc:cordis-plugin-group test:cordis-plugin-group/names lib:cordis-plugin-include doc:cordis-plugin-include test:cordis-plugin-include/names lib:cordis-plugin-hmr doc:cordis-plugin-hmr test:cordis-plugin-hmr/h1 test:cordis-plugin-hmr/h2 test:cordis-plugin-hmr/h3 lib:dsh-core doc:dsh-core test:dsh-core/ac1_runtime test:dsh-core/ac2_invariant test:dsh-core/ac4_runtime test:dsh-core/ac5_lifecycle test:dsh-core/derive test:dsh-core/developer_header test:dsh-core/envelope test:dsh-core/error_readability test:dsh-core/fold test:dsh-core/header_cut test:dsh-core/message_shape test:dsh-core/p101_b16_b22 test:dsh-core/p101_b23_b29 test:dsh-core/request_header test:dsh-core/scope test:dsh-core/surface_metadata test:dsh-core/surface_replace test:dsh-core/tool_result test:dsh-core/unknown_types test:dsh-core/vocabulary test:dsh-core/wire_roundtrip lib:cordis-plugin-store doc:cordis-plugin-store test:cordis-plugin-store/check test:cordis-plugin-store/entries test:cordis-plugin-store/home test:cordis-plugin-store/index test:cordis-plugin-store/lock test:cordis-plugin-store/package test:cordis-plugin-store/vendor"
+  "core+loader+plugins+dsh+store|core+loader+plugins+dsh+store（10 个无 wasmtime 成员的所有测试目标）|lib:cordis-core doc:cordis-core test:cordis-core/api_signatures test:cordis-core/config_diff test:cordis-core/context_seam test:cordis-core/derive_config test:cordis-core/effect_lifecycle test:cordis-core/events test:cordis-core/failure_isolation test:cordis-core/fiber_state test:cordis-core/inject_intercept test:cordis-core/internal_events test:cordis-core/liveness test:cordis-core/logger_exporter test:cordis-core/ownership test:cordis-core/plugin_events test:cordis-core/provide_named test:cordis-core/reentrant test:cordis-core/schema test:cordis-core/scope test:cordis-core/service_names test:cordis-core/services test:cordis-core/volatile_config test:cordis-core/waits test:cordis-core/wasm_error_codes lib:cordis-core-macros doc:cordis-core-macros lib:cordis-loader doc:cordis-loader test:cordis-loader/compose test:cordis-loader/emit test:cordis-loader/entry test:cordis-loader/errors test:cordis-loader/fs test:cordis-loader/group test:cordis-loader/include test:cordis-loader/include_journal test:cordis-loader/include_persist test:cordis-loader/isolation test:cordis-loader/loader test:cordis-loader/loader_events test:cordis-loader/locate test:cordis-loader/patch test:cordis-loader/read_bytes test:cordis-loader/reload test:cordis-loader/resolve test:cordis-loader/scope_keys test:cordis-loader/self_dispose test:cordis-loader/tree test:cordis-loader/value test:cordis-loader/volatile_update test:cordis-loader/yaml lib:cordis-plugin-logger-console doc:cordis-plugin-logger-console test:cordis-plugin-logger-console/console lib:cordis-plugin-timer doc:cordis-plugin-timer test:cordis-plugin-timer/realtime test:cordis-plugin-timer/timer lib:cordis-plugin-group doc:cordis-plugin-group test:cordis-plugin-group/names lib:cordis-plugin-include doc:cordis-plugin-include test:cordis-plugin-include/names lib:cordis-plugin-hmr doc:cordis-plugin-hmr test:cordis-plugin-hmr/h1 test:cordis-plugin-hmr/h2 test:cordis-plugin-hmr/h3 lib:dsh-core doc:dsh-core test:dsh-core/ac1_runtime test:dsh-core/ac2_invariant test:dsh-core/ac4_runtime test:dsh-core/ac5_lifecycle test:dsh-core/derive test:dsh-core/developer_header test:dsh-core/envelope test:dsh-core/error_readability test:dsh-core/fold test:dsh-core/header_cut test:dsh-core/message_shape test:dsh-core/p101_b16_b22 test:dsh-core/p101_b23_b29 test:dsh-core/p1_02_ac10_fork_parent_source test:dsh-core/p1_02_ac1_reopen test:dsh-core/p1_02_ac2_ts_write_rust_read_append test:dsh-core/p1_02_ac3_rust_write_ts_read test:dsh-core/p1_02_ac4_checkpoint_before_model_request test:dsh-core/p1_02_ac4_projection_matches_log_replay test:dsh-core/p1_02_ac5_golden_samples test:dsh-core/p1_02_ac6_torn_frame_repair test:dsh-core/p1_02_ac6_zstd_roundtrip test:dsh-core/p1_02_ac8_reserve_deletion test:dsh-core/p1_02_ac8_write_lease_exclusion test:dsh-core/p1_02_ac9_cancel_semantics test:dsh-core/p1_02_cancel test:dsh-core/p1_02_codes test:dsh-core/p1_02_session_data_persistence test:dsh-core/p1_02_u5_state_handles test:dsh-core/p102_b13_write_lease test:dsh-core/p102_b14_deletion_reservation test:dsh-core/p102_b15_write_path test:dsh-core/p102_b16_live_routing test:dsh-core/p102_b17_interrupted_closers test:dsh-core/p102_b18_cancel_semantics test:dsh-core/p102_b19_fork_parent_source test:dsh-core/p102_b1_row_shape test:dsh-core/p102_b20_pending_stat_list test:dsh-core/p102_b21_persisted_data_lifecycle test:dsh-core/p102_b22_v4_relationship_ledger test:dsh-core/p102_b23_projection_registry test:dsh-core/p102_b24_checkpoint_boundaries test:dsh-core/p102_b25_handle_refusals test:dsh-core/p102_b2_seq_ranges test:dsh-core/p102_b3_path_layout test:dsh-core/p102_b4_torn_tail test:dsh-core/p102_b5_mid_log_corruption test:dsh-core/p102_b6_inherited_cut test:dsh-core/p102_b7_format_and_generation_selection test:dsh-core/p102_b8_zstd_frame_scan test:dsh-core/p102_b9_zstd_roundtrip test:dsh-core/request_header test:dsh-core/scope test:dsh-core/surface_metadata test:dsh-core/surface_replace test:dsh-core/tool_result test:dsh-core/unknown_types test:dsh-core/vocabulary test:dsh-core/wire_roundtrip lib:cordis-plugin-store doc:cordis-plugin-store test:cordis-plugin-store/check test:cordis-plugin-store/entries test:cordis-plugin-store/home test:cordis-plugin-store/index test:cordis-plugin-store/lock test:cordis-plugin-store/package test:cordis-plugin-store/vendor"
   "runtime|runtime（cordis-runtime：lib / 10 测试文件 / doctest / hello 示例 + wasm_smoke）|lib:cordis-runtime doc:cordis-runtime test:cordis-runtime/api_signatures test:cordis-runtime/e2e test:cordis-runtime/exec test:cordis-runtime/file_store test:cordis-runtime/hello test:cordis-runtime/log_level_exporter test:cordis-runtime/logging test:cordis-runtime/m3_smoke test:cordis-runtime/timer_driver test:cordis-runtime/watch_driver example:cordis-runtime/hello test:cordis-runtime/wasm_smoke#wasm"
   "m5-a|M5-a：rscordis（upgrade + host* / cli / error_codes / resolve / tool_env + lib / bin / doc）|lib:rscordis bin:rscordis/rscordis doc:rscordis test:rscordis/upgrade test:rscordis/host test:rscordis/host_contract test:rscordis/host_signals test:rscordis/cli test:rscordis/error_codes test:rscordis/resolve test:rscordis/tool_env"
   "m5-b|M5-b：rscordis（local_install）|test:rscordis/local_install"
@@ -611,7 +616,7 @@ cmd_check() {
     esac
     [ "$(job_keys "$jb")" = "$want_jk" ] || jk_bad="$jk_bad $jname 键={$(job_keys "$jb")}"
     case "$jname" in
-      gates) want_n=15 ;;
+      gates) want_n=16 ;;
       clippy-fast) want_n=5 ;;
       clippy-wasm) want_n=4 ;;
       guest-sdk) want_n=3 ;;
@@ -631,7 +636,7 @@ cmd_check() {
     done
   done
   if [ -z "$jk_bad" ]; then
-    ok "job 级键与步数白名单：job 级键只有 name / runs-on / steps（test 与 test-fresh 另加 strategy；test-fresh 的 CORDIS_WASM_FIXTURE_DIR 在矩阵 test 步的 env 上），步数固定（gates 15 / clippy-fast 5 / clippy-wasm 4 / guest-sdk 3 / wasm-host 7 / test 4 / test-fresh 7）—— job 级 if / continue-on-error / 加步都红"
+    ok "job 级键与步数白名单：job 级键只有 name / runs-on / steps（test 与 test-fresh 另加 strategy；test-fresh 的 CORDIS_WASM_FIXTURE_DIR 在矩阵 test 步的 env 上），步数固定（gates 16 / clippy-fast 5 / clippy-wasm 4 / guest-sdk 3 / wasm-host 7 / test 4 / test-fresh 7）—— job 级 if / continue-on-error / 加步都红"
   else
     ng "job 级键不在白名单：$jk_bad"
   fi
@@ -787,7 +792,7 @@ cmd_check() {
   local exec_probe_out exec_probe_rc
   exec_probe_out=$(bash -e -c "$CMD_PROLOGUE"'t 1 false; t 2 echo AFTER; '"$CMD_EPILOGUE" 2>&1)
   exec_probe_rc=$?
-  if [ "$exec_probe_rc" -eq 0 ] || ! printf '%s\n' "$exec_probe_out" | grep -q 'AFTER'; then
+  if [ "$exec_probe_rc" -eq 0 ] || ! grep -q 'AFTER' <<< "$exec_probe_out"; then
     ng "matrix cmd 外壳执行级自证失败：bash -e 下 t 1 false 之后没做到「继续跑 t 2（输出含 AFTER）且整段 exit 非 0」（rc=$exec_probe_rc，输出：$(printf '%s' "$exec_probe_out" | tr '\n' ' ')）"
   else
     ok "matrix cmd 外壳执行级自证：bash -e 下 t 1 false 后仍执行 t 2（输出含 AFTER）且整段 exit 非 0（rc=$exec_probe_rc）"
@@ -850,6 +855,7 @@ cmd_check() {
   req_check '        run: bash scripts/check-test-shards.sh check' '守卫 check'
   req_check '        run: bash scripts/check-parity-items.sh' 'parity-items'
   req_check '        run: bash scripts/check-p1-parity-items.sh' 'p1-parity-items'
+  req_check '        run: bash scripts/check-p1-02-fixtures.sh' 'p1-02-fixtures（黄金样本 sha 门）'
   req_check '        run: python3 scripts/check-parity-refs.py' 'parity-refs'
   req_check '        run: bash scripts/check-wasm-parity-items.sh' 'wasm-parity-items'
   req_check '        run: bash scripts/check-ac09-kernel-zero-specialization.sh' 'ac09'

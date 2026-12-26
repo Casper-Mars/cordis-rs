@@ -8,10 +8,15 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
-# 依赖面按 P1-01 方案 §9.2：只到 cordis-core + serde / serde_json（+ 传递的 proc-macro / futures-util）；
-# 不含 loader / runtime / wasm / tokio / wasmtime / notify（scripts/check-deps.sh 断言）。
+# 依赖面按 P1-01 方案 §9.2 + P1-02 §10.2 ②：只到 cordis-core + serde / serde_json / zstd（+ 传递的 proc-macro / futures-util 与 zstd-safe / zstd-sys）；
+# 不含 loader / runtime / wasm / tokio / wasmtime / notify（scripts/check-deps.sh 的 dsh-core 两条断言看住：
+# 正直接依赖面一条 + 压缩依赖面一条；构建期依赖 cc / jobserver / pkg-config 不在 -e normal 树里，由 Cargo.lock 看住）。
 cordis-core = { path = "../cordis-core" }
 # serde derive：核心载荷与值类型的 JSON 形状（session v4 的 camelCase 键）。
 serde = { version = "1", features = ["derive"] }
 # 事件载荷 / 信封的 JSON 载体（未知字段原样保留）。
 serde_json = "1"
+# zstd 档（P1-02 §5.7 / T3）：独立的 zstd 帧编解码（每帧独立可解码 + 内容校验和）。
+# 帧结构扫描器是自己写的（session_persistence_jsonl::zstd::scan_zstd_frames），不靠这个 crate 解帧头；
+# 依赖面按 §10.2 ② 只加这一个：没有 tokio / 异步运行时 / HTTP / fs crate（scripts/check-deps.sh 断言）。
+zstd = "0.13"

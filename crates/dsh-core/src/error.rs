@@ -70,11 +70,28 @@ pub enum ErrorCode {
     StateVersionConflict,
     /// `session.log_corrupt`：读入的日志整体不合法（表面回放失败等）。
     LogCorrupt,
+    /// `session.persistence_not_found`：`open` / `stat` 找不到会话（目录 / 文件不存在）。
+    PersistenceNotFound,
+    /// `session.persistence_owned`：同进程已有写句柄，或跨进程的文件锁被占（`session.lock`）。
+    PersistenceOwned,
+    /// `session.persistence_closed`：已关闭的句柄上做任何操作（`close` 自身幂等、不报错）。
+    PersistenceClosed,
+    /// `session.persistence_io`：读写 / 建目录 / fsync / 截断 / link / 删失败（消息带操作名 + 路径 + 原错）。
+    PersistenceIo,
+    /// `session.format_unsupported`：世代 > 当前、两种后缀都叫当前世代、`version` ≠ 4、迁移段拒
+    /// （已退休形状）、已退休的 `request/header.reason == "fallback"`。
+    FormatUnsupported,
+    /// `session.cancelled`：取消令牌已触发（取消原语与所有 IO 面共用；reason 在 context）。
+    Cancelled,
+    /// `session.migration_source_changed`：迁移期间源文件身份变了，或 v3→v4 的父会话子集合变了。
+    MigrationSourceChanged,
+    /// `session.migration_conflict`：发布时目标世代已存在（另一个进程先发布）。
+    MigrationConflict,
 }
 
 impl ErrorCode {
-    /// 全部码（§6.7 的 29 个），供诊断 / 自检用。
-    pub const ALL: [ErrorCode; 29] = [
+    /// 全部码（§6.7 的 37 个 = P1-01 的 29 个 + P1-02 新增的 8 个），供诊断 / 自检用。
+    pub const ALL: [ErrorCode; 37] = [
         ErrorCode::EventEnvelope,
         ErrorCode::SeqGap,
         ErrorCode::NotJson,
@@ -104,6 +121,14 @@ impl ErrorCode {
         ErrorCode::StateTypeMismatch,
         ErrorCode::StateVersionConflict,
         ErrorCode::LogCorrupt,
+        ErrorCode::PersistenceNotFound,
+        ErrorCode::PersistenceOwned,
+        ErrorCode::PersistenceClosed,
+        ErrorCode::PersistenceIo,
+        ErrorCode::FormatUnsupported,
+        ErrorCode::Cancelled,
+        ErrorCode::MigrationSourceChanged,
+        ErrorCode::MigrationConflict,
     ];
 
     /// 落盘 / 断言用的稳定字符串（`session.<reason>`）。
@@ -138,6 +163,14 @@ impl ErrorCode {
             ErrorCode::StateTypeMismatch => "session.state_type_mismatch",
             ErrorCode::StateVersionConflict => "session.state_version_conflict",
             ErrorCode::LogCorrupt => "session.log_corrupt",
+            ErrorCode::PersistenceNotFound => "session.persistence_not_found",
+            ErrorCode::PersistenceOwned => "session.persistence_owned",
+            ErrorCode::PersistenceClosed => "session.persistence_closed",
+            ErrorCode::PersistenceIo => "session.persistence_io",
+            ErrorCode::FormatUnsupported => "session.format_unsupported",
+            ErrorCode::Cancelled => "session.cancelled",
+            ErrorCode::MigrationSourceChanged => "session.migration_source_changed",
+            ErrorCode::MigrationConflict => "session.migration_conflict",
         }
     }
 }
