@@ -268,7 +268,8 @@ fn p1_02_ac4_projection_matches_log_replay() {
         .read::<u64>(&*view, "userCount")
         .expect_err("a removed projection refuses");
     expect_error(&err, ErrorCode::ProjectionRemoved, &["userCount"]);
-    let _ = (last, late);
+    // 两个句柄在 fiber 卸载之前显式放掉（dispose 幂等）。
+    drop((last, late));
 
     block_on(proj_fiber.dispose());
     block_on(harness.sessions_fiber.dispose());

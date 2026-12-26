@@ -13,19 +13,20 @@
 //! | [`session_store`] | `Session` 的 append / derive / request_header / request_context / tool_history、`ctx.sessions` 与生命周期 + 四个 `session/*` 事件 |
 //! | [`cancel`] | 取消原语：`CancelToken` / `CancelReason`（P1-02 §6.1；全 crate 唯一的一份） |
 //! | [`session_persistence`] | 持久化接缝（P1-02 §6.2）：`sessionPersistence` 服务键、`SessionPersistence` / `SessionHandle` / `SessionDeletionReservation` 全接口面、选项（带取消）与 8 个新码的拒绝面构造 |
-//! | [`session_persistence_jsonl`] | JSONL 后端的注入接缝 `JsonlFileStore`（只定形状，D-P1-02-02；后端实现从 T2 起） |
-//! | [`session_data_persisted`] | 持久 SessionData（模块声明占位；实现归 P1-02 / T5） |
-//! | [`session_projection`] | 投影接缝（模块声明占位；实现归 P1-02 / T7） |
-//! | [`session_checkpoint_policy`] | 检查点三个边界入口（模块声明占位；实现归 P1-02 / T7） |
+//! | [`session_persistence_jsonl`] | JSONL 后端（P1-02 T2–T6）：文件访问注入接缝 `JsonlFileStore`（`StdJsonlFileStore` 是全 crate 唯一直接碰文件系统的实现）、行型与 RLE、路径布局与世代拒绝序、不压缩 / zstd 两档扫描与帧结构、关系账本、写租约与删除预约、会话面（`stat` / `list` / pending）、写入面（惰性落盘 / 追加 / 失败回滚与失败闩 / fsync）与 live 路由插件；历史世代照拒（迁移另立卡） |
+//! | [`session_data_persisted`] | 持久 SessionData（P1-02 T5 / T6）：`create` / `open(Read)` 与 `open(Write)` / `flush` / `close` 句柄绑定、live 收尾的 closers 与 fork（`parentSource` 的前缀读取 + 表面回放先于落字节） |
+//! | [`session_projection`] | 投影接缝（P1-02 T7）：服务端注册表 `sessionProjections`（注册挂 effect、一致快照读 `as_of_seq` + 每键 `StateMeta`、卸载后读拒、**零内置定义**；`wire` / `summary` 只保形不消费） |
+//! | [`session_checkpoint_policy`] | 检查点策略（P1-02 T7）：三个边界入口 `before_model_request` / `before_tool_dispatch` / `before_step`（= 取消检查 → `ctx.sessions.flush` → 取消复查 → 计数，fail-closed）与服务 `sessionCheckpointPolicy`；三处接线点留给 P1-03 / P1-05 / P1-06 |
 //!
 //! ## 边界
 //!
 //! - **依赖方向**：只向上依赖 `cordis-core`（+ `serde` / `serde_json`）；不含 `cordis-loader` /
 //!   `cordis-runtime` / `cordis-wasm` / tokio / wasmtime / notify（`scripts/check-deps.sh` 断言）。
-//! - **本单元不落**：持久化后端的实现（P1-02 的后续卡：JSONL 读回 / 压缩 / 租约 / 写入 / fork / 迁移）、
+//! - **本单元不落**：世代与迁移链（v0→v4，另立卡：历史世代照拒 `session.format_unsupported`）、
 //!   消息投影的内置定义（批次 2）、客户端 `wire` / `summary`（评审定不做）。
-//! - **服务名**：`sessions` / `sessionData` / `sessionPersistence` 三个服务键分别由 `session_store` /
-//!   `session_data` / `session_persistence` 定形（§6.1 / §6.2）；`sessionProjections` 归 P1-02 / T7。
+//! - **服务名**：`sessions` / `sessionData` / `sessionPersistence` / `sessionProjections` /
+//!   `sessionCheckpointPolicy` 五个服务键分别在 `session_store` / `session_data` / `session_persistence` /
+//!   `session_projection` / `session_checkpoint_policy` 定形（§6.1 / §6.2 / §6.5）。
 //! - 模块与骨架由 P1-01 / T1 定形（D-P1-01-14）：后来者只加模块、不改已有模块的对外导出。
 
 #![deny(missing_docs)]

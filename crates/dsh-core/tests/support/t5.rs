@@ -170,11 +170,6 @@ impl T5Store {
         self.fail_sync_at.set(Some(nth));
     }
 
-    /// 到现在为止 `sync` 被调了几次。
-    pub fn sync_calls(&self) -> usize {
-        self.sync_calls.get()
-    }
-
     /// 下一次（以及之后每一次）`list_dir` 都触发这个令牌（测「列目录的每个边界复查取消」）。
     pub fn cancel_on_list_dir(&self, token: CancelToken) {
         *self.cancel_on_list_dir.borrow_mut() = Some(token);

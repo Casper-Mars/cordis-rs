@@ -9,7 +9,6 @@
 
 mod support;
 
-use std::cell::Cell;
 use std::rc::Rc;
 
 use cordis_core::{Context, LocalBoxFuture};
@@ -109,38 +108,34 @@ fn p102_b24_checkpoint_boundaries() {
             "{name}: the live route lands every append before the boundary"
         );
         let syncs_before = store.count("sync");
-        let body_ran = Cell::new(false);
         let outcome = block_on(entry(&stack.root, &session, None));
-        if outcome.is_ok() {
-            // 「边界体」开始：这一刻文件里必须已经躺着全部已提交事件（逐条 seq 连续）
-            body_ran.set(true);
-            assert_eq!(
-                line_count(&path),
-                1 + committed,
-                "{name}: the artifact holds every committed event before the body starts"
-            );
-            let reader = block_on(stack.backend.open(
-                &id,
-                SessionAccess::Read,
-                SessionPersistenceOpenOptions::default(),
-            ))
-            .expect("open(Read) at the boundary");
-            let events = block_on(reader.read(SessionLogOffset::new(0), None, None))
-                .expect("read at the boundary");
-            assert_eq!(
-                events.len(),
-                committed,
-                "{name}: every committed event is durable at the boundary"
-            );
-            for (position, event) in events.iter().enumerate() {
-                assert_eq!(event.seq.get(), position as u64, "{name}: contiguous seqs");
-            }
-            block_on(reader.close()).expect("close the reader");
-        }
         if let Err(err) = outcome {
             panic!("{name} must pass: {err}");
         }
-        assert!(body_ran.get(), "{name}: the boundary body runs");
+        // 「边界体」开始：这一刻文件里必须已经躺着全部已提交事件（逐条 seq 连续）。
+        // 边界体的位置就是「入口回 Ok 之后」：这里全部是外部观察（文件行数 / 独立读句柄的事件表）。
+        assert_eq!(
+            line_count(&path),
+            1 + committed,
+            "{name}: the artifact holds every committed event before the body starts"
+        );
+        let reader = block_on(stack.backend.open(
+            &id,
+            SessionAccess::Read,
+            SessionPersistenceOpenOptions::default(),
+        ))
+        .expect("open(Read) at the boundary");
+        let events = block_on(reader.read(SessionLogOffset::new(0), None, None))
+            .expect("read at the boundary");
+        assert_eq!(
+            events.len(),
+            committed,
+            "{name}: every committed event is durable at the boundary"
+        );
+        for (position, event) in events.iter().enumerate() {
+            assert_eq!(event.seq.get(), position as u64, "{name}: contiguous seqs");
+        }
+        block_on(reader.close()).expect("close the reader");
         assert_eq!(
             store.count("sync"),
             syncs_before + 1,
@@ -157,14 +152,11 @@ fn p102_b24_checkpoint_boundaries() {
     session
         .append(user_input("m-fsync", "written but not synced"))
         .expect("the live append survives a failing fsync");
-    let body_ran = Cell::new(false);
     let err = block_on(before_model_request(&stack.root, &session, None))
         .expect_err("a failed flush must fail the checkpoint");
     expect_error(&err, ErrorCode::PersistenceIo, &["fsync"]);
-    assert!(
-        !body_ran.get(),
-        "fail-closed: the boundary body is not called"
-    );
+    // fail-closed 的契约就是「入口回 Err」：调用方只在 Ok 之后才进边界体（本文件的三条入口都是
+    // 自由函数，边界体不存在于这里；外面用 expect_err + 计数断言）。
     let diag = policy.diagnostics();
     assert_eq!(diag.calls, 4);
     assert_eq!(diag.failures, 1);

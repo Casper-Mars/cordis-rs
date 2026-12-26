@@ -232,9 +232,13 @@ async fn read_parent_prefix(
         events = read_parent_log(persistence, parent_id, cancel).await?;
     }
     if (events.len() as u64) < end_seq.get() {
+        // 这里的 path 只作错误消息的定位信息：stat 失败（IO / 取消）**不得**盖掉主码
+        // `session.format_unsupported`（前缀不足才是这条分支要报的事）。
         let path = persistence
             .stat(parent_id, cancel)
-            .await?
+            .await
+            .ok()
+            .flatten()
             .and_then(|snapshot| snapshot.location)
             .map(|location| location.path)
             .unwrap_or_else(|| PathBuf::from(format!("<session {parent_id}>")));

@@ -258,6 +258,9 @@ impl<S: 'static> ProjectionHandle<S> {
     ///
     /// 先把键标成已卸载并放掉状态注册（就地生效），再驱动 effect 清理把节点从 fiber 的 effect 表上摘掉
     /// （清理链是同步的，第一次 poll 就完成；驱动不成功也不影响上面的释放）。
+    ///
+    /// 驱动上限是 **16 次 poll**：同步清理链一遍就走完，到上限还没完说明清理链里有依赖 waker 的悬挂
+    /// 步骤 —— 这时放弃驱动（该节点留在 fiber 的 effect 表里，等 fiber 卸载时再清一次），不把注册方卡死。
     pub fn dispose(&self) {
         self.entry.live.set(false);
         (self.entry.dispose_state)();
@@ -411,18 +414,16 @@ impl SessionProjectionRegistry {
                 ));
             }
         };
-        let state = state_slot.borrow_mut().take().ok_or_else(|| {
-            DshError::new(
-                ErrorCode::DataUnavailable,
-                format!("session projection \"{key}\" registered without a state handle"),
-            )
-        })?;
-        let entry = entry_slot.borrow_mut().take().ok_or_else(|| {
-            DshError::new(
-                ErrorCode::DataUnavailable,
-                format!("session projection \"{key}\" registered without a registry entry"),
-            )
-        })?;
+        // `ctx.effect` 回 Ok 时 init 闭包一定已经把两个 slot 填上（它是同步跑的，且填完才回 Ok）——
+        // 走到这里还空就是内部不变量破了，直接点名，不留一条不可达的错误分支。
+        let state = state_slot
+            .borrow_mut()
+            .take()
+            .expect("the effect init stores the state handle before it returns Ok");
+        let entry = entry_slot
+            .borrow_mut()
+            .take()
+            .expect("the effect init stores the registry entry before it returns Ok");
         Ok(ProjectionHandle {
             key,
             state,
@@ -499,6 +500,10 @@ impl SessionProjectionRegistry {
     ///
     /// `keys = None` 读全部活键；给了选键列表就只算选中的那些（不在表里的键不出现，与 TS 同形）。
     /// 已释放（卸载）的键**不出现**在快照里；值取的是状态表的一致性切面（同一个日志位置）。
+    ///
+    /// **整表卸载**（`sessionProjections` 插件卸载 → 所有键转已卸载）之后：快照**不报错**，列出 0 个键
+    /// （`values` / `meta` 都空、`error` 是 `None`），`as_of_seq` 仍按状态表给；要判「这个键没了」用 `read`
+    /// （`session.projection_removed`）。
     pub fn snapshot(
         &self,
         data: &dyn ReadonlySessionData,
