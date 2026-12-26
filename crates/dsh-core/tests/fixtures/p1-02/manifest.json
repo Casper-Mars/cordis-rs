@@ -1,0 +1,67 @@
+{
+  "schema": "p1-02-fixtures-v1",
+  "upstream": {
+    "baseline": "e018ed8b99eca2bef24dcd5299146e4e9ab002c4",
+    "codec": "@deepseek-ai/dsh-session-format-v3-to-v4#releasedV4SessionFormatCodec",
+    "zstd": "node:zlib zstdCompressSync（ZSTD_c_checksumFlag = 1，header 首帧 + 每条事件一个帧）"
+  },
+  "verdict": "ts-verdict.json",
+  "rewriting": "三份一起重写：改样本必须重跑 scripts/p1/ts-exchange/run.sh 重写 ts-verdict.json；manifest 变而 verdict 不变 → 评审驳回（本清单的 sha256 是 check-p1-02-fixtures.sh 的唯一判据）。",
+  "samples": [
+    {
+      "name": "ts-v4-plain",
+      "path": "ts-v4-plain/session.v4.jsonl",
+      "encoding": "none",
+      "provenance": "upstream-fixture",
+      "source": "deepseek-harness@e018ed8:packages/experimental/webworker-runtime/tests/fixtures/vfs-example/home/sessions/--dsh-workspace--/preview-showcase/session.v4.jsonl（上游夹具原件，212 行 = header + 211 事件）",
+      "sha256": "84052257bca32de079f0a67fba83ac3d1488817fa3a0adab705033f3d6975b19",
+      "bytes": 65042,
+      "events": 211,
+      "headerId": "preview-showcase"
+    },
+    {
+      "name": "ts-v4-zstd",
+      "path": "ts-v4-zstd/session.v4.jsonl.zstd",
+      "encoding": "zstd",
+      "provenance": "ts-codec",
+      "source": "ts-v4-plain 经 pin 的 codec 往返（逐字节相等）后由 node:zlib zstd 压帧（header 首帧 + 每条事件一个帧，每帧带内容校验和）",
+      "sha256": "72a9d26f0a3dfd43c22da9d8a03c83833ea5295e8d4119f0cd28abb118ec509f",
+      "bytes": 35949,
+      "events": 211,
+      "headerId": "preview-showcase"
+    },
+    {
+      "name": "ts-approval",
+      "path": "ts-approval/session.v4.jsonl",
+      "encoding": "none",
+      "provenance": "ts-codec",
+      "source": "全合成（pin 里带 approval 的 v4 文件都在 snapshots/** 下：是模板替换过（{{session:1}} / {{cwd}} 等占位）的 e2e 归一化快照、行里没有 seq / time，不是落盘形状，不适合做字节底本）：turn/start · request/header · step/start · user/message · assistant/message · tool/call · approval/asked · approval/decided · tool/result · step/end · turn/end，由 codec 的 encodeHeader / encodeEvent 编出",
+      "sha256": "4c638ef65fd95806908b4518ac936062fd43c8938fdfc9c0427a08f33c93257f",
+      "bytes": 1623,
+      "events": 11,
+      "headerId": "ts-approval"
+    },
+    {
+      "name": "rust-v4-plain",
+      "path": "rust-v4-plain/session.v4.jsonl",
+      "encoding": "none",
+      "provenance": "rust-writer",
+      "source": "ts-v4-plain + Rust 写面追加 2 条（turn/start turn 30 · user/message preview-user-30）；由 p1_02_ac2_ts_write_rust_read_append 重算（P1_02_FREEZE=1 冻结）",
+      "sha256": "0295ae4ede20d8509503b7c7a78867d32922303ecd999bb4901f34a148f9700b",
+      "bytes": 65321,
+      "events": 213,
+      "headerId": "preview-showcase"
+    },
+    {
+      "name": "rust-v4-zstd",
+      "path": "rust-v4-zstd/session.v4.jsonl.zstd",
+      "encoding": "zstd",
+      "provenance": "rust-writer",
+      "source": "ts-v4-zstd 的 212 个帧 + Rust 写面把同 2 条事件压成的 1 个批次帧；由 p1_02_ac2_ts_write_rust_read_append 重算（P1_02_FREEZE=1 冻结）",
+      "sha256": "f6a92f6f16df34cc926132f3482961e9ad1ac6b085c18c13cf6a520b2c44a06a",
+      "bytes": 36140,
+      "events": 213,
+      "headerId": "preview-showcase"
+    }
+  ]
+}

@@ -1,23 +1,32 @@
 //! # dsh-core
 //!
-//! dsh 产品层（P1，D21）的**会话定义层**：单 crate 多模块，建在 M1–M5 的内核之上、**不改内核既有 API**
-//! （P1-01 方案 §4.1 / §4.4 / §5 / §6.7 / 附录 A·B·C.1·C.2）。
+//! dsh 产品层（P1，D21）的会话定义层：单 crate 多模块，建在 M1–M5 的内核之上、**不改内核既有 API**
+//! （P1-01 方案 §4.1 / §4.4 / §5 / §6.7 附录 A·B·C.1·C.2；P1-02 方案 §4.1 / §6）。
 //!
 //! | 模块 | 职责 |
 //! |---|---|
-//! | [`error`] | 统一错误类型 [`DshError`] 与 `session.<reason>` 错误码表（§6.7 全表） |
+//! | [`error`] | 统一错误类型 [`DshError`] 与 `session.<reason>` 错误码表（§6.7 全表，37 个码） |
 //! | [`values`] | 值类型：`Message` / `ContentBlock` / `MessageSource` / `ToolSchema` / `TokenUsage` / `CallConfig` / `EpochHeader` / `AssistantStreamRecord` |
 //! | [`scope`] | 作用域键与父链、`scope_of` / `create_scope`、路由准入谓词（无业务字段） |
 //! | [`session`] | 会话的纯定义：66 词表、`SessionId` / `SessionSeq` / `SessionLogOffset`、会话头与继承切点、事件信封、14 个核心 payload、校验器、表面折叠（`fold_surface`）与单事件派生（`derive_event_message`）、消息投影缝 |
+//! | [`session_data`] | 只读 / 可写数据视图、状态表、`ctx.sessionData` 的内存 provider（P1-02 的 `with_persistence` 与选项 / 取消是加性入口） |
+//! | [`session_store`] | `Session` 的 append / derive / request_header / request_context / tool_history、`ctx.sessions` 与生命周期 + 四个 `session/*` 事件 |
+//! | [`cancel`] | 取消原语：`CancelToken` / `CancelReason`（P1-02 §6.1；全 crate 唯一的一份） |
+//! | [`session_persistence`] | 持久化接缝（P1-02 §6.2）：`sessionPersistence` 服务键、`SessionPersistence` / `SessionHandle` / `SessionDeletionReservation` 全接口面、选项（带取消）与 8 个新码的拒绝面构造 |
+//! | [`session_persistence_jsonl`] | JSONL 后端（P1-02 T2–T6）：文件访问注入接缝 `JsonlFileStore`（`StdJsonlFileStore` 是全 crate 唯一直接碰文件系统的实现）、行型与 RLE、路径布局与世代拒绝序、不压缩 / zstd 两档扫描与帧结构、关系账本、写租约与删除预约、会话面（`stat` / `list` / pending）、写入面（惰性落盘 / 追加 / 失败回滚与失败闩 / fsync）与 live 路由插件；历史世代照拒（迁移另立卡） |
+//! | [`session_data_persisted`] | 持久 SessionData（P1-02 T5 / T6）：`create` / `open(Read)` 与 `open(Write)` / `flush` / `close` 句柄绑定、live 收尾的 closers 与 fork（`parentSource` 的前缀读取 + 表面回放先于落字节） |
+//! | [`session_projection`] | 投影接缝（P1-02 T7）：服务端注册表 `sessionProjections`（注册挂 effect、一致快照读 `as_of_seq` + 每键 `StateMeta`、卸载后读拒、**零内置定义**；`wire` / `summary` 只保形不消费） |
+//! | [`session_checkpoint_policy`] | 检查点策略（P1-02 T7）：三个边界入口 `before_model_request` / `before_tool_dispatch` / `before_step`（= 取消检查 → `ctx.sessions.flush` → 取消复查 → 计数，fail-closed）与服务 `sessionCheckpointPolicy`；三处接线点留给 P1-03 / P1-05 / P1-06 |
 //!
 //! ## 边界
 //!
-//! - **依赖方向**：只向上依赖 `cordis-core`（+ `serde` / `serde_json`）；不含 `cordis-loader` /
+//! - **依赖方向**：只向上依赖 `cordis-core`（+ `serde` / `serde_json` / `zstd`）；不含 `cordis-loader` /
 //!   `cordis-runtime` / `cordis-wasm` / tokio / wasmtime / notify（`scripts/check-deps.sh` 断言）。
-//! - **本单元不落**：持久化后端（P1-02）、`session-data` / `session-store` 模块（T2）、消息投影的内置
-//!   定义（批次 2）、`fork` / 崩溃尾修复 / `seq-ranges`（P1-02）。
-//! - **服务名**：`sessions` / `sessionData` 两个服务键由 `session_store` / `session_data` 模块提供
-//!   （§6.1；本单元不建这两个模块，不留空壳）。
+//! - **本单元不落**：世代与迁移链（v0→v4，另立卡：历史世代照拒 `session.format_unsupported`）、
+//!   消息投影的内置定义（批次 2）、客户端 `wire` / `summary`（评审定不做）。
+//! - **服务名**：`sessions` / `sessionData` / `sessionPersistence` / `sessionProjections` /
+//!   `sessionCheckpointPolicy` 五个服务键分别在 `session_store` / `session_data` / `session_persistence` /
+//!   `session_projection` / `session_checkpoint_policy` 定形（§6.1 / §6.2 / §6.5）。
 //! - 模块与骨架由 P1-01 / T1 定形（D-P1-01-14）：后来者只加模块、不改已有模块的对外导出。
 
 #![deny(missing_docs)]
@@ -25,10 +34,16 @@
 #![deny(rustdoc::broken_intra_doc_links)]
 #![forbid(unsafe_code)]
 
+pub mod cancel;
 pub mod error;
 pub mod scope;
 pub mod session;
+pub mod session_checkpoint_policy;
 pub mod session_data;
+pub mod session_data_persisted;
+pub mod session_persistence;
+pub mod session_persistence_jsonl;
+pub mod session_projection;
 pub mod session_store;
 pub mod values;
 

@@ -573,15 +573,27 @@ impl Plugin for SessionsPlugin {
             // （fiber 正在卸载 / 已 dispose）时 init 根本不跑，不会出现「句柄拿到手、清理挂不上」
             // 导致该代永不冻结的泄漏。init 是 FnOnce，`ctx` 不会被清理闭包强持。
             ctx.effect("session-store.state-definitions", move |_scope| {
+                // U5（P1-01 返工项）：三个注册里只要有一个失败，前面已经拿到的句柄必须在同一个 init 里
+                // 释放掉 —— 否则那条 generation 的 refs 永远停在 1（既不被推进也不冻结），下一次同键
+                // 不同 stateVersion 的注册还会被它判成冲突。逐级接住失败、逆序释放已得句柄再上抛。
                 let header = data
                     .register_state(request_header_state_definition())
                     .map_err(to_cordis)?;
-                let context = data
-                    .register_state(request_context_state_definition())
-                    .map_err(to_cordis)?;
-                let tool = data
-                    .register_state(tool_history_state_definition())
-                    .map_err(to_cordis)?;
+                let context = match data.register_state(request_context_state_definition()) {
+                    Ok(handle) => handle,
+                    Err(err) => {
+                        header.dispose();
+                        return Err(to_cordis(err));
+                    }
+                };
+                let tool = match data.register_state(tool_history_state_definition()) {
+                    Ok(handle) => handle,
+                    Err(err) => {
+                        header.dispose();
+                        context.dispose();
+                        return Err(to_cordis(err));
+                    }
+                };
                 Ok(Disposer::from_fn(move || {
                     header.dispose();
                     context.dispose();

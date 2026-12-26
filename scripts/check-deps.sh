@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 # 依赖边界门：bash scripts/check-deps.sh
 #
-# 覆盖设计里的依赖边界断言（**脚本实际 PASS 23 条**，逐条见下面 1–17 与每次运行的 PASS 行；
+# 取数比对一律用 here-string（`grep -qx … <<< "$var"`），不用 `printf … | grep -q`：脚本头是
+# set -uo pipefail，grep 命中提前退出会把 printf 打成 SIGPIPE、把「名字存在」误判成不存在
+# （P1-02 / T8 顺手收的同型管道，语义 / 输出不变）。
+#
+# 覆盖设计里的依赖边界断言（**脚本实际 PASS 24 条**，逐条见下面 1–18 与每次运行的 PASS 行；
 # 第 15 条内部是 (a) / (b) / (c) 三条子断言、合成一行 PASS —— T2 的 `check_tree rscordis` 那条占的
 # 仍是第 15 条这一个 PASS；P1-01 / T1 补的两条是第 16、17 条）：
 # §5.2 / §9.1 的三条 tree（core / core-macros / loader）+ M3 的插件包与薄壳 tree 断言八条（logger-console /
@@ -29,8 +33,11 @@
 #   6. §9.1 的代码面断言：std::fs / std::process / std::net 只命中 crates/cordis-runtime/，外加
 #      M5 §9.2 第 2 条的白名单 —— crates/cordis-plugin-store/ 只放行 std::fs（process / net 仍只在
 #      crates/cordis-runtime/）；crates/rscordis/ 三者都允许（工具适配器要 std::process、自己的落盘
-#      要 std::fs，std::net 是留给后续卡的默认拒绝面）。三处之外的任何命中，以及 store 里的
-#      process / net，都判 FAIL。
+#      要 std::fs，std::net 是留给后续卡的默认拒绝面）；P1-02 §10.2 ① / D-P1-02-02 的白名单 ——
+#      crates/dsh-core/src/session_persistence_jsonl/ 只放行 std::fs（JSONL 后端的 std store 要碰文件
+#      系统；process / net 仍不许进）；crates/dsh-core/tests/ 放行 std::fs + std::process（真实跨进程
+#      用例要起子进程：P1-02 / T4，2026-12-26 用户签的 A 口径；std::net 仍禁）。四处之外的任何命中，
+#      以及 store 里的 process / net、dsh-core 用例里的 net，都判 FAIL。
 #   7. §9.1 / §5.2 的 hmr 插件包 tree 断言（工作项 4，M3 的最后一条正向断言）：cordis-plugin-hmr 的正常
 #      依赖只到 cordis-core / cordis-loader / cordis-plugin-timer / serde_json 这个范围 —— 深度 1 的直接
 #      依赖确实且只有这四个，整棵正常依赖树里没有别的 cordis-* 成员（不含 runtime / 其它插件），无
@@ -89,10 +96,15 @@
 #      serde_json / semver 仍不在任何禁用名单里。
 #  16. P1-01 方案 §4.4 第 3 条 + §9.3：产品层 crate `dsh-core` 的**正向依赖面** —— 正常依赖树只允许
 #      cordis-core（+ 它的传递 proc-macro 与 futures-util）、serde / serde_json 这一圈（深度 1 的直接
-#      依赖确实且只有 cordis-core / serde / serde_json），没有 cordis-loader / cordis-runtime /
+#      依赖确实且只有 cordis-core / serde / serde_json / zstd），没有 cordis-loader / cordis-runtime /
 #      cordis-wasm / 五个插件包 / cordis-plugin-store / rscordis，也没有 tokio / 异步运行时 / HTTP /
 #      fs crate（同一份 FORBIDDEN 名单）；树里缺 cordis-core / serde / serde_json 任一（依赖被删空）
 #      同样判红。P1-01 方案 §9.3 明写本单元把这条补进门禁（21 → 23 的第二条）。
+#  18. P1-02 方案 §10.2 ② + §5.7（T3 加，**PASS 23 → 24 的那一条**）：`dsh-core` 的**压缩依赖面** ——
+#      正向只加 `zstd` 一个（正常依赖树里必须有 zstd + 它的传递 zstd-safe / zstd-sys），反向仍禁
+#      tokio / 异步运行时 / wasmtime / notify / HTTP / 别的 fs crate（同一份 FORBIDDEN + wasmtime）。
+#      第 16 条那条只把允许面放宽到 zstd 一圈（它不要求 zstd 在树里），这一条才是「zstd 档要的那一个
+#      依赖面」自己的断言：删掉 zstd 或把它换成别的 crate 都会被这一条点名。
 #  17. P1-01 方案 §4.4 第 2 条 + §9.3：**内核不反向依赖产品层** —— cordis-core / cordis-loader /
 #      cordis-runtime / cordis-wasm 的依赖树（含开发依赖 `-e normal,dev`）里**没有** `dsh-core`
 #      （产品层只向上依赖内核；§4.4 第 2 条点名 core / loader，§9.3 的「内核三 crate」在这里取更大面，
@@ -115,6 +127,22 @@
 #  wasm / tokio signal）引进 rscordis 之后，第 8 / 9 / 15 条按 T2 的 rscordis 形态写死的名单会误报
 #  红的（notify / wasmtime 反向树多出 rscordis、第 15 条把 tokio / mio / rustix 当禁止项）。以方案为准、
 #  在 T3 改准这三处（其余断言一条未动）；与 §4 第 6 条的冲突登记在任务 PR 正文，留给 CTO 复核。
+#
+# **P1-02 / T3 这次改动（方案 §10.2 ② 的压缩依赖面）**：`dsh-core` 的正向依赖面加 `zstd` 一个（连同它的传递
+# `zstd-safe` / `zstd-sys`）—— 第 16 条的允许面放宽到 zstd 一圈（改口径，不增条数），并新增第 18 条
+# 断言这个压缩依赖面（**PASS 23 → 24，本卡只加这 1 条**）；其余禁项（tokio / 异步运行时 / wasmtime /
+# notify / HTTP / 别的 fs crate）与 fs 白名单口径一条未动。
+#
+# **P1-02 / T4 这次改动（fs 白名单的 A 口径，2026-12-26 用户签）**：`crates/dsh-core/tests/` 从「只放行
+# std::fs」放宽到「放行 std::fs + std::process」—— 写租约 / pending 两条判据要**真起第二个进程**（`std::process`
+# 只在用例里，`crates/dsh-core/src/session_persistence_jsonl/` 仍只放行 std::fs），`std::net` 在 dsh-core 里
+# 仍全禁。**只改第 6 条那条 grep 的 dsh-core tests/ 口径与对应注释 / ok 文案，PASS 条数不变（仍 24 条）**；
+# 其它断言一条未动。
+#
+# **P1-02 / T1 这次改动（方案 §10.2 ① 的 fs 白名单）**：只放行
+# crates/dsh-core/src/session_persistence_jsonl/ 与 crates/dsh-core/tests/ 的 std::fs（JSONL 后端的
+# 文件访问走注入接缝 JsonlFileStore，StdJsonlFileStore 是唯一 std::fs 实现），std::process / std::net
+# 仍不许进 dsh-core。**只改第 6 条那条 grep 的口径与注释，PASS 条数不变（仍 23 条）**；其余断言一条未动。
 #
 # 第 6 条（代码面 grep）的匹配与已知盲区：
 #   - 匹配 std::fs / std::process / std::net 的任意出现，以及同一行内的花括号写法
@@ -256,7 +284,7 @@ check_shell_tree() {
   fi
   depth1="$TREE_OUT"
   direct=$(printf '%s\n' "$depth1" | awk '{print $1}')
-  if ! printf '%s\n' "$direct" | grep -qx 'cordis-loader'; then
+  if ! grep -qx 'cordis-loader' <<< "$direct"; then
     ng "$crate 的正常依赖里没有 cordis-loader（薄壳必须真的只到装载层，依赖被删空不算过）"
     return
   fi
@@ -271,7 +299,7 @@ check_shell_tree() {
     ng "$crate：cargo tree -p cordis-loader 失败"
     return
   fi
-  if printf '%s\n' "$loader_names" | grep -qx "$crate"; then
+  if grep -qx "$crate" <<< "$loader_names"; then
     ng "cordis-loader 反向依赖了 $crate（插件包 → loader 是单向边，反向会成环）"
     return
   fi
@@ -302,7 +330,7 @@ check_hmr_tree() {
     return
   fi
   for needed in cordis-core cordis-loader cordis-plugin-timer serde_json; do
-    if ! printf '%s\n' "$direct" | grep -qx "$needed"; then
+    if ! grep -qx "$needed" <<< "$direct"; then
       ng "cordis-plugin-hmr 的直接依赖里缺 $needed（依赖被删空不算过）"
       return
     fi
@@ -326,7 +354,7 @@ check_hmr_tree() {
       ng "cordis-plugin-hmr：cargo tree -p $dep 失败"
       return
     fi
-    if printf '%s\n' "$dep_names" | grep -qx 'cordis-plugin-hmr'; then
+    if grep -qx 'cordis-plugin-hmr' <<< "$dep_names"; then
       ng "$dep 反向依赖了 cordis-plugin-hmr（插件包 → 下层是单向边，反向会成环）"
       return
     fi
@@ -357,7 +385,7 @@ check_notify_reverse() {
     ng "notify 只允许 cordis-runtime（直接依赖方）与宿主 rscordis（经 cordis-runtime）依赖，但反向树里还列出：$(printf '%s' "$unexpected" | tr '\n' ' ')"
     return
   fi
-  if ! printf '%s\n' "$names" | grep -qx 'cordis-runtime'; then
+  if ! grep -qx 'cordis-runtime' <<< "$names"; then
     ng "cargo tree -i notify 里没有 cordis-runtime（StdWatchDriver 的 notify 依赖被删空不算过）"
     return
   fi
@@ -393,7 +421,7 @@ check_wasmtime_reverse() {
     ng "wasmtime 只允许 cordis-wasm（以及开了 wasm feature 的 cordis-runtime 与宿主 rscordis）依赖，但反向树里还列出：$(printf '%s' "$unexpected" | tr '\n' ' ')"
     return
   fi
-  if ! printf '%s\n' "$names" | grep -qx 'cordis-wasm'; then
+  if ! grep -qx 'cordis-wasm' <<< "$names"; then
     ng "cargo tree -i wasmtime 里没有 cordis-wasm（wasmtime 只能经 cordis-wasm 引入）"
     return
   fi
@@ -552,7 +580,7 @@ check_ureq_reverse() {
     ng "ureq 只允许 rscordis（索引抓取的唯一入口）依赖，但反向树里还列出：$(printf '%s' "$unexpected" | tr '\n' ' ')"
     return
   fi
-  if ! printf '%s\n' "$names" | grep -qx 'rscordis'; then
+  if ! grep -qx 'rscordis' <<< "$names"; then
     ng "cargo tree -i ureq 里没有 rscordis（索引抓取的 ureq 依赖被删空不算过）"
     return
   fi
@@ -562,10 +590,12 @@ check_ureq_reverse() {
 check_tree cordis-core
 check_macros_tree
 check_tree cordis-loader
-# P1-01 / T1（方案 §4.4 第 3 条 + §9.3，第 16 条）：产品层 crate dsh-core 的正向依赖面 ——
-# 深度 1 的直接依赖确实且只有 cordis-core / serde / serde_json；正常依赖树只允许 cordis-core（+ 它的传递
-# proc-macro 与 futures-util）、serde / serde_json 这一圈。产品层只向上依赖内核，不碰 loader / runtime /
-# wasm / 插件包 / 数据层 / CLI，也不背异步运行时 / HTTP / fs crate（不变式 1 / 6 的同一口径）。
+# P1-01 / T1（方案 §4.4 第 3 条 + §9.3，第 16 条）+ P1-02 / T3（方案 §10.2 ②）：产品层 crate dsh-core 的
+# 正向依赖面 —— 深度 1 的直接依赖确实且只有 cordis-core / serde / serde_json / zstd（zstd 是 P1-02 / T3 加
+# 的压缩依赖，按 §10.2 ② 只加这一个）；正常依赖树只允许 cordis-core（+ 它的传递 proc-macro 与
+# futures-util）、serde / serde_json 与 zstd 一圈（zstd-safe / zstd-sys）—— 构建期依赖（cc / jobserver /
+# pkg-config）不在 -e normal 树里，由 Cargo.toml / Cargo.lock 看住。产品层只向上依赖内核，不碰 loader /
+# runtime / wasm / 插件包 / 数据层 / CLI，也不背异步运行时 / HTTP / fs crate（不变式 1 / 6 的同一口径）。
 check_dsh_core_tree() {
   local depth1 direct unexpected names stray
   if ! tree_run -p dsh-core -e normal --prefix none --depth 1 --locked; then
@@ -575,14 +605,14 @@ check_dsh_core_tree() {
   fi
   depth1="$TREE_OUT"
   direct=$(printf '%s\n' "$depth1" | awk '{print $1}')
-  unexpected=$(printf '%s\n' "$direct" | grep -vx 'dsh-core' | grep -Evx 'cordis-core|serde|serde_json' | sort -u || true)
+  unexpected=$(printf '%s\n' "$direct" | grep -vx 'dsh-core' | grep -Evx 'cordis-core|serde|serde_json|zstd' | sort -u || true)
   if [ -n "$unexpected" ]; then
-    ng "dsh-core 的直接依赖超出 cordis-core / serde / serde_json：$(printf '%s' "$unexpected" | tr '\n' ' ')"
+    ng "dsh-core 的直接依赖超出 cordis-core / serde / serde_json / zstd：$(printf '%s' "$unexpected" | tr '\n' ' ')"
     return
   fi
   local needed
   for needed in cordis-core serde serde_json; do
-    if ! printf '%s\n' "$direct" | grep -qx "$needed"; then
+    if ! grep -qx "$needed" <<< "$direct"; then
       ng "dsh-core 的直接依赖里缺 $needed（依赖被删空不算过）"
       return
     fi
@@ -595,13 +625,48 @@ check_dsh_core_tree() {
     ng "dsh-core：依赖树是空的（正向依赖面断言会空转，判红）"
     return
   fi
-  local allowed='dsh-core|cordis-core|cordis-core-macros|serde|serde_core|serde_derive|serde_json|itoa|memchr|zmij|futures-util|futures-core|futures-task|pin-project-lite|slab|proc-macro2|quote|syn|unicode-ident'
+  # P1-02 / T3（方案 §10.2 ②）：允许面加 `zstd` 一个（连同它的传递 `zstd-safe` / `zstd-sys`），其余口径不动。
+  local allowed='dsh-core|cordis-core|cordis-core-macros|serde|serde_core|serde_derive|serde_json|itoa|memchr|zmij|futures-util|futures-core|futures-task|pin-project-lite|slab|proc-macro2|quote|syn|unicode-ident|zstd|zstd-safe|zstd-sys'
   stray=$(printf '%s\n' "$names" | grep -Evx "$allowed" | sort -u || true)
   if [ -n "$stray" ]; then
     ng "dsh-core 的正常依赖里出现允许面之外的 crate：$(printf '%s' "$stray" | tr '\n' ' ')"
     return
   fi
-  ok "dsh-core：直接依赖确实且只有 cordis-core / serde / serde_json，正常依赖树只到 cordis-core（+ 传递的 proc-macro / futures-util）与 serde / serde_json，无 tokio / 异步运行时 / HTTP / fs crate（P1-01 §4.4 第 3 条 + §9.3）"
+  ok "dsh-core：直接依赖确实且只有 cordis-core / serde / serde_json / zstd，正常依赖树只到 cordis-core（+ 传递的 proc-macro / futures-util）、serde / serde_json 与 zstd 一圈（zstd-safe / zstd-sys），无 tokio / 异步运行时 / HTTP / fs crate（P1-01 §4.4 第 3 条 + §9.3 + P1-02 §10.2 ②）"
+}
+
+# P1-02 / T3（方案 §10.2 ② / §5.7）：dsh-core 的**压缩依赖面** —— 正向只加 `zstd` 一个（连同它的传递
+# `zstd-safe` / `zstd-sys`），其余仍禁（不含 tokio / 异步运行时 / wasmtime / notify / HTTP / 别的 fs crate）。
+# 这条是本卡的**第 18 条**（PASS 23 → 24）：`check_dsh_core_tree` 那条只把允许面放宽到 zstd 一圈，
+# 这一条正向断言「zstd 真的在树里」（删空不算过）+ 反向断言「其余禁项一个都没进来」。
+# `cargo tree -e normal` 只列正常依赖，所以构建依赖（cc / jobserver / pkg-config）不在这一条里；
+# 它们由 Cargo.toml 的直接依赖断言与 Cargo.lock 看住。
+check_dsh_core_compression_surface() {
+  local names missing stray
+  if ! names=$(tree_names dsh-core); then
+    ng "dsh-core：cargo tree 失败（压缩依赖面断言不空转，判红）"
+    return
+  fi
+  if [ -z "$names" ]; then
+    ng "dsh-core：依赖树是空的（压缩依赖面断言会空转，判红）"
+    return
+  fi
+  missing=""
+  for needed in zstd zstd-safe zstd-sys; do
+    if ! grep -qx "$needed" <<< "$names"; then
+      missing="$missing $needed"
+    fi
+  done
+  if [ -n "$missing" ]; then
+    ng "dsh-core 的正常依赖树里缺 zstd 一圈:$(printf '%s' "$missing")（zstd 档的编解码要它；依赖被删空不算过）"
+    return
+  fi
+  stray=$(printf '%s\n' "$names" | grep -Ex "$FORBIDDEN|wasmtime" | sort -u || true)
+  if [ -n "$stray" ]; then
+    ng "dsh-core 的正常依赖里出现压缩面之外的禁项：$(printf '%s' "$stray" | tr '\n' ' ')"
+    return
+  fi
+  ok "dsh-core：压缩依赖面只加 zstd（+ 传递 zstd-safe / zstd-sys），正常依赖树里仍无 tokio / 异步运行时 / wasmtime / notify / HTTP / 别的 fs crate（P1-02 §10.2 ② + §5.7）"
 }
 
 # P1-01 / T1（方案 §4.4 第 2 条 + §9.3，第 17 条）：内核不反向依赖产品层 —— cordis-core / cordis-loader /
@@ -629,6 +694,7 @@ check_kernel_crates_do_not_depend_on_dsh_core() {
 
 # P1-01 / T1（方案 §4.4 第 2 / 3 条 + §9.3）：产品层 dsh-core 的两条依赖边界（正向允许面 + 内核不反向依赖）。
 check_dsh_core_tree
+check_dsh_core_compression_surface
 check_kernel_crates_do_not_depend_on_dsh_core
 
 # M3 的插件包逐包断言（方案 §9.1：五个插件包各自的正常依赖树同口径，逐卡自带一条）：
@@ -658,17 +724,25 @@ check_ureq_reverse
 
 # 代码面：std::fs / std::process / std::net 只允许出现在 crates/cordis-runtime/（不变式 6），
 # 外加 M5 §9.2 第 2 条的白名单：crates/cordis-plugin-store/ 只放行 std::fs（process / net 仍只在
-# runtime），crates/rscordis/ 三者都允许（工具适配器要 std::process、自己的落盘要 std::fs）。
+# runtime），crates/rscordis/ 三者都允许（工具适配器要 std::process、自己的落盘要 std::fs）；
+# 再加 P1-02 §10.2 ① / D-P1-02-02 的白名单：crates/dsh-core/src/session_persistence_jsonl/ 只放行 std::fs
+# （JSONL 后端的 std store）；crates/dsh-core/tests/ 放行 std::fs + std::process（真起第二个进程的跨进程用例，
+# P1-02 / T4 的 A 口径）；两处的 std::net 都仍不许进 dsh-core。
 PATTERN='std::(fs|process|net)|std::\{[^}]*\b(fs|process|net)\b'
+FORBIDDEN_KIND='std::(process|net)|std::\{[^}]*\b(process|net)\b'
+NET_KIND='std::net|std::\{[^}]*\bnet\b'
 hits=$(grep -rnE "$PATTERN" crates/ || true)
 others=$(printf '%s\n' "$hits" | grep -v '^crates/cordis-runtime/' | grep -v '^$' || true)
-store_forbidden=$(printf '%s\n' "$others" | grep '^crates/cordis-plugin-store/' | grep -E 'std::(process|net)|std::\{[^}]*\b(process|net)\b' || true)
-others=$(printf '%s\n' "$others" | grep -v '^crates/cordis-plugin-store/' | grep -v '^crates/rscordis/' || true)
-if [ -n "$others" ] || [ -n "$store_forbidden" ]; then
-  ng "std::fs / std::process / std::net 出现在白名单之外（runtime 全部；store 只放行 std::fs；rscordis 三者都放行）："
-  printf '%s\n' "$others" "$store_forbidden" | grep -v '^$' || true
+store_forbidden=$(printf '%s\n' "$others" | grep '^crates/cordis-plugin-store/' | grep -E "$FORBIDDEN_KIND" || true)
+dsh_core_forbidden=$(printf '%s\n' "$others" | grep '^crates/dsh-core/src/session_persistence_jsonl/' | grep -E "$FORBIDDEN_KIND" || true)
+dsh_core_tests_net=$(printf '%s\n' "$others" | grep '^crates/dsh-core/tests/' | grep -E "$NET_KIND" || true)
+others=$(printf '%s\n' "$others" | grep -v '^crates/cordis-plugin-store/' | grep -v '^crates/rscordis/' \
+  | grep -v '^crates/dsh-core/src/session_persistence_jsonl/' | grep -v '^crates/dsh-core/tests/' || true)
+if [ -n "$others" ] || [ -n "$store_forbidden" ] || [ -n "$dsh_core_forbidden" ] || [ -n "$dsh_core_tests_net" ]; then
+  ng "std::fs / std::process / std::net 出现在白名单之外（runtime 全部；store 只放行 std::fs；dsh-core 的 session_persistence_jsonl/ 只放行 std::fs、tests/ 放行 std::fs + std::process、std::net 仍禁；rscordis 三者都放行）："
+  printf '%s\n' "$others" "$store_forbidden" "$dsh_core_forbidden" "$dsh_core_tests_net" | grep -v '^$' || true
 else
-  ok "std::fs 只命中 crates/cordis-runtime/、crates/cordis-plugin-store/ 与 crates/rscordis/；std::process / std::net 只在 crates/cordis-runtime/ 与 crates/rscordis/（不变式 6 + M5 §9.2 第 2 条）"
+  ok "std::fs 只命中 crates/cordis-runtime/、crates/cordis-plugin-store/、crates/rscordis/ 与 crates/dsh-core/{src/session_persistence_jsonl,tests}/；std::process 只在 crates/cordis-runtime/、crates/rscordis/ 与 crates/dsh-core/tests/（真起第二个进程的跨进程用例，P1-02 / T4 的 A 口径）；std::net 只在 crates/cordis-runtime/ 与 crates/rscordis/（不变式 6 + M5 §9.2 第 2 条 + P1-02 §10.2 ①）"
 fi
 
 echo

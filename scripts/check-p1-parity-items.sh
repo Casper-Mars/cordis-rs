@@ -2,7 +2,8 @@
 # P1 行为项差集门禁：bash scripts/check-p1-parity-items.sh
 #
 # 判据（P1-01 技术方案 §9.3 的「scripts/check-p1-parity-items.sh（新）」一行；口径补记 3 收紧）：
-# docs/parity-p1.md §9（「行为项」节）各组的**全部编号**（P101-B1 … P101-B29，后续 P102 … 同规则追加）
+# docs/parity-p1.md §9（「行为项」节）各组的**全部编号**（P101-B1 … P101-B29、P102-B1 … P102-B25 里本轮的 22 行，
+# 后续 P103 … 同规则追加）
 # 都要能对上 crates/ 里的**具名用例**；差集非空即红（exit 非 0）。与既有门 scripts/check-parity-items.sh
 # 同一套口径，只换账本页与编号前缀，并多两条判据与两个期望条数硬断言（见下）。
 #
@@ -16,13 +17,18 @@
 #
 # 豁免规则（**按行内容判，不按编号硬编码**，照 scripts/check-parity-items.sh）：处置列写「不适用」
 # **且**用例列是「—」的行没有用例，不算缺项；**判法列必须非空**（写明为什么不适用），空则红。
-# 当前 P101 组 29 行**豁免 0 行**（全部落地、全部有具名用例）；行被改成有用例 / 有处置，就立刻回到
+# 当前 P101 组 29 行 + P102 组 22 行 = 51 行**豁免 0 行**（全部落地、全部有具名用例）；行被改成有用例 / 有处置，就立刻回到
 # 缺项判定里；反过来把一行改成「不适用 + —」它才进豁免。
 #
+# 抽取结果怎么比对（不经过管道，别改回 `printf … | grep`）：`$tests` 是所有 `#[test]` 函数名的多行文本，
+# 用例名涨到上千条（~60KB）后，`printf '%s\n' "$tests" | grep -q` 会在 grep 命中提前退出时把 printf 打成
+# SIGPIPE；脚本头是 `set -uo pipefail`，于是整条管道非 0、把「名字存在」误判成「名字不存在」（CI 上的 flake）。
+# 两处比较都改用 here-string（`grep … <<< "$tests"`）：没有管道就没有 SIGPIPE，输出 / 计数 / 判据不变。
+#
 # 期望条数硬断言（照 scripts/check-parity-refs.py 顶部常数的写法，**-eq 硬比较、不许写成 >=**）：
-#   EXPECTED_TOTAL=29  —— §9 的编号总数（防删行：删一行即红）
+#   EXPECTED_TOTAL=51  —— §9 的编号总数（P101 29 + P102 22；防删行：删一行即红）
 #   EXPECTED_EXEMPT=0  —— 不适用豁免数（本期零豁免：想豁免得同时改常数，在 PR diff 里显形）
-# 不符即红并打印「EXPECTED_TOTAL 期望 29 实际 <数>」/「EXPECTED_EXEMPT 期望 0 实际 <数>」。
+# 不符即红并打印「EXPECTED_TOTAL 期望 51 实际 <数>」/「EXPECTED_EXEMPT 期望 0 实际 <数>」。
 # 这两个常数是这组数字在仓内的**唯一判据**：本注释 / docs/parity-p1.md §2 与 §9「当前结果」里的条数
 # 以常数为准；账本增删行 / 加豁免时同步改常数与文档。
 #
@@ -37,15 +43,15 @@
 #     失败**（exit 1），不静默丢用例；
 #   - 空集显式失败：§9 一条编号都抽不到、或一条 `#[test]` 函数名都抽不到 → 直接红，不静默跳过。
 #
-# 当前条数（2026-12-25，P101 组）：**29 行 / 有具名用例 29 / 不适用豁免 0 / 缺项 0 / 用例列名字不符 0**；
-# 齐了时输出「29 行 / 缺项 0」并 exit 0。已接进 CI 的 `lint` job 与 `make check-p1-parity`。
+# 当前条数（2026-12-26，P101 + P102 组）：**51 行 / 有具名用例 51 / 不适用豁免 0 / 缺项 0 / 用例列名字不符 0**；
+# 齐了时输出「51 行 / 缺项 0」并 exit 0。已接进 CI 的 `gates` job 与 `make check-p1-parity`。
 #
-# 只依赖 bash + awk + grep + sort（不需要 cargo / python / jq）：CI 的 lint job 与容器里都能直接跑。
+# 只依赖 bash + awk + grep + sort（不需要 cargo / python / jq）：CI 的 gates job 与容器里都能直接跑。
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 
 # 期望条数硬断言（照 scripts/check-parity-refs.py 顶部常数的写法）。**必须 -eq 比较，不许 >= 软化**。
-EXPECTED_TOTAL=29
+EXPECTED_TOTAL=51
 EXPECTED_EXEMPT=0
 
 ledger='docs/parity-p1.md'
@@ -209,7 +215,7 @@ while IFS= read -r num; do
     continue
   fi
   # 判据 1：编号覆盖（组小写 + _b<n>_ 前缀）
-  matched=$(printf '%s\n' "$tests" | grep "^${prefix}" || true)
+  matched=$(grep "^${prefix}" <<< "$tests" || true)
   prefix_ok=0
   if [ -n "$matched" ]; then prefix_ok=1; fi
   # 判据 2：用例列逐字判据（反引号里的每个名字都要逐字等于一个 #[test] 函数名，且必须以该编号前缀开头）
@@ -221,7 +227,7 @@ while IFS= read -r num; do
   else
     while IFS= read -r nm; do
       [ -n "$nm" ] || continue
-      if ! printf '%s\n' "$tests" | grep -Fxq -- "$nm"; then
+      if ! grep -Fxq -- "$nm" <<< "$tests"; then
         name_ok=0
         echo "FAIL  $num：用例列的名字不存在 —— 「$nm」不是 crates/ 里的 #[test] 函数名"
         continue
