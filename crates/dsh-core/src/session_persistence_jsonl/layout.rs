@@ -29,7 +29,7 @@ pub enum JsonlCompression {
 }
 
 /// 缺省的物理编码（TS 的 `DEFAULT_COMPRESSION`）：**Zstd**（§6.3；配置成 `None` 时只写 `.jsonl`，
-/// 读时仍按 §5.8 选世代 —— 配置不同不拒绝读另一档的当前世代）。
+/// 读 / `stat` / `list` 也按它选世代 —— 目录里有另一编码的任一规范世代就拒，§5.8）。
 pub const DEFAULT_COMPRESSION: JsonlCompression = JsonlCompression::Zstd;
 
 impl Default for JsonlCompression {
@@ -56,7 +56,7 @@ impl JsonlCompression {
         }
     }
 
-    /// 另一种物理编码（TS 的 `oppositeCompression`；「两种后缀都叫当前世代」那条拒绝面用它）。
+    /// 另一种物理编码（TS 的 `oppositeCompression`；「另一编码有任一规范世代即拒」那条拒绝面用它）。
     pub const fn other(self) -> Self {
         match self {
             Self::None => Self::Zstd,

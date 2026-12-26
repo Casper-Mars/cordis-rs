@@ -12,6 +12,7 @@ use dsh_core::session::{SessionId, SessionLogOffset};
 use dsh_core::session_persistence::{
     SessionAccess, SessionPersistence, SessionPersistenceOpenOptions,
 };
+use dsh_core::session_persistence_jsonl::layout::JsonlCompression;
 use dsh_core::session_persistence_jsonl::scan::scan_plain_log;
 use dsh_core::session_persistence_jsonl::zstd::read_zstd_log;
 use dsh_core::session_persistence_jsonl::{JsonlConfig, JsonlSessionPersistence};
@@ -169,7 +170,15 @@ fn read_mutated(name: &str, file_name: &str, bytes: &[u8]) -> Result<usize, DshE
         bytes,
     );
     let id = SessionId::new("preview-showcase").expect("session id");
-    let backend = JsonlSessionPersistence::new(JsonlConfig::new(&root));
+    // 后端按配置的物理编码读世代（§5.8）：样本挂在哪个后缀上就配哪个编码 —— 另一个编码的任一
+    // 规范世代文件都会让读打开被拒（与上游 `resolveGenerationInDirectory` 同口径）。
+    let compression = if file_name.ends_with(".zstd") {
+        JsonlCompression::Zstd
+    } else {
+        JsonlCompression::None
+    };
+    let backend =
+        JsonlSessionPersistence::new(JsonlConfig::new(&root).with_compression(compression));
     let outcome = block_on(backend.open(
         &id,
         SessionAccess::Read,

@@ -117,7 +117,19 @@ pub fn child_report(handoff: &Path, text: &str) {
 /// 放它走）。两种都不显式 `close`（句柄的 Drop 也不跑 `close`）。
 pub fn child_hold_lease(handoff: &Path, id: &str, abrupt: bool) {
     let root = handoff_root(handoff);
-    let backend = JsonlSessionPersistence::new(JsonlConfig::new(root));
+    // 子进程的物理编码由手递手目录里的 `compression` 标记给（父进程的根是什么编码就写什么；
+    // 缺省 zstd，与后端缺省同）：读 / 写打开按配置的编码选世代（§5.8），另一个编码有任一规范
+    // 世代文件就拒 —— 配置对不上时子进程会开不出父进程写的会话。
+    let compression = match fs::read_to_string(handoff.join("compression"))
+        .ok()
+        .as_deref()
+        .map(str::trim)
+    {
+        Some("none") => JsonlCompression::None,
+        _ => JsonlCompression::Zstd,
+    };
+    let backend =
+        JsonlSessionPersistence::new(JsonlConfig::new(root).with_compression(compression));
     let session_id = dsh_core::session::SessionId::new(id).expect("session id");
     let handle = match block_on(backend.open(
         &session_id,

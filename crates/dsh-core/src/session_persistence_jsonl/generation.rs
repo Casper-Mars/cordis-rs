@@ -1,9 +1,10 @@
 //! 世代与版本的拒绝面（方案 §5.8 / §5.12 的第 1–4 步）：只看会话目录的目录项与文件名，不读内容。
 //!
-//! 拒绝顺序固定（§5.12）：
-//! 1. 同一后缀有多个世代 → 取数值最高的一个；
-//! 2. 最高世代 > 当前（4） → `session.format_unsupported`（方向：升级）；
-//! 3. 目录里**两种后缀**都叫当前世代 → `session.format_unsupported`（点名两个文件）；
+//! 拒绝顺序固定（§5.12，与上游 `e018ed8` 的 `resolveGenerationInDirectory` / `latestGeneration` 同口径）：
+//! 1. 目录里有**另一个物理编码**的**任一**规范世代文件 → `session.format_unsupported`（点名那个文件）；
+//!    「两种后缀都叫当前世代」是这一步的特例，不再单列一条（R2 收紧）；
+//! 2. 配置的编码里同一后缀有多个世代 → 取数值最高的一个；
+//! 3. 最高世代 > 当前（4） → `session.format_unsupported`（方向：升级）；
 //! 4. 最高世代 < 4 → `format_status = MigrationRequired`（迁移链另立卡；读 / 写打开都拒，
 //!    消息点明「迁移待另立」）；
 //! 5. 没有任何可识别的世代文件名 → `session.persistence_not_found`（打开路径）。
@@ -40,8 +41,14 @@ pub struct GenerationSelection {
     pub compression: JsonlCompression,
 }
 
-/// 一个后缀下数值最高的世代（TS 的 `latestGeneration`）。
-fn latest_for(entries: &[PathBuf], compression: JsonlCompression) -> Option<(u32, PathBuf)> {
+/// 一个编码下数值最高的规范世代（TS 的 `latestGeneration`）。
+///
+/// 读面（[`classify_generation`]）与写物化（`write::reject_opposite_artifact`）共用它：
+/// 「另一个编码有没有世代文件」与「配置的编码里最高是哪个」是同一个判定。
+pub(crate) fn latest_generation(
+    entries: &[PathBuf],
+    compression: JsonlCompression,
+) -> Option<(u32, PathBuf)> {
     let mut latest: Option<(u32, PathBuf)> = None;
     for entry in entries {
         let Some(name) = entry.file_name().and_then(|name| name.to_str()) else {
@@ -58,31 +65,47 @@ fn latest_for(entries: &[PathBuf], compression: JsonlCompression) -> Option<(u32
     latest
 }
 
-/// `stat` / `list` 用的分类（§5.8 的第 1–4 步）。
+/// 「另一个物理编码里有规范世代文件」的那条拒绝（TS 的 `encodingMismatch`，§5.12 第 1 步）。
+///
+/// `path` 是**那个文件**的路径（消息点名它）；`version` 是那个文件的世代号；
+/// `compression` 是后端**配置的**编码（不是那个文件的编码）。
+pub(crate) fn opposite_encoding_refusal(
+    path: &Path,
+    version: u32,
+    compression: JsonlCompression,
+) -> DshError {
+    errors::format_unsupported(
+        path,
+        &format!(
+            "generation v{version} is stored in the other physical encoding ({}), but this backend is configured for {}",
+            compression.other().log_suffix(),
+            compression.log_suffix()
+        ),
+        "a session directory must hold only one physical encoding (remove or move the other file)",
+    )
+}
+
+/// `stat` / `list` 与读打开用的分类（§5.8 的第 1–4 步；TS 的 `resolveGenerationInDirectory`）。
 ///
 /// `entries` 是会话目录的目录项；非规范世代文件名（临时文件 / 大写 / 前导零）一律忽略。
+/// `compression` 是后端**配置的**物理编码：先判**另一个编码**有没有**任一**规范世代文件（有就拒），
+/// 再只在配置的编码里取最高世代。
 ///
 /// # Errors
 ///
-/// `session.format_unsupported`：最高世代 > 当前（升级方向），或两种后缀都叫当前世代。
-/// 没有任何可识别的世代文件名 → `Ok(None)`（调用方给 `session.persistence_not_found`）。
+/// `session.format_unsupported`：目录里有另一个编码的任一规范世代（点名那个文件），或配置编码里的
+/// 最高世代 > 当前（升级方向）。没有任何可识别的世代文件名 → `Ok(None)`（调用方给
+/// `session.persistence_not_found`）。
 pub fn classify_generation(
     dir: &Path,
     entries: &[PathBuf],
+    compression: JsonlCompression,
 ) -> Result<Option<GenerationSelection>, DshError> {
-    let plain = latest_for(entries, JsonlCompression::None);
-    let zstd = latest_for(entries, JsonlCompression::Zstd);
-    let (version, path, compression) = match (&plain, &zstd) {
-        (Some((plain_version, plain_path)), Some((zstd_version, zstd_path))) => {
-            if zstd_version > plain_version {
-                (*zstd_version, zstd_path.clone(), JsonlCompression::Zstd)
-            } else {
-                (*plain_version, plain_path.clone(), JsonlCompression::None)
-            }
-        }
-        (Some((version, path)), None) => (*version, path.clone(), JsonlCompression::None),
-        (None, Some((version, path))) => (*version, path.clone(), JsonlCompression::Zstd),
-        (None, None) => return Ok(None),
+    if let Some((version, path)) = latest_generation(entries, compression.other()) {
+        return Err(opposite_encoding_refusal(&path, version, compression));
+    }
+    let Some((version, path)) = latest_generation(entries, compression) else {
+        return Ok(None);
     };
     if version > SESSION_FORMAT_VERSION {
         return Err(errors::format_unsupported(
@@ -90,15 +113,6 @@ pub fn classify_generation(
             &format!("generation v{version} is newer than the current generation v{SESSION_FORMAT_VERSION}"),
             &format!("this build cannot read a newer generation (session directory {}); upgrade the harness", dir.display()),
         ));
-    }
-    if let (Some((plain_version, plain_path)), Some((zstd_version, zstd_path))) = (&plain, &zstd) {
-        if *plain_version == SESSION_FORMAT_VERSION && *zstd_version == SESSION_FORMAT_VERSION {
-            return Err(errors::format_unsupported(
-                plain_path,
-                &format!("both suffixes name the current generation v{SESSION_FORMAT_VERSION}: {} and {}", plain_path.display(), zstd_path.display()),
-                "a session directory must hold at most one current-generation artifact (remove or move one of the two files)",
-            ));
-        }
     }
     let format_status = if version == SESSION_FORMAT_VERSION {
         FormatStatus::Current
@@ -127,8 +141,9 @@ pub fn resolve_open_generation(
     entries: &[PathBuf],
     id: &SessionId,
     root: &Path,
+    compression: JsonlCompression,
 ) -> Result<GenerationSelection, DshError> {
-    match classify_generation(dir, entries)? {
+    match classify_generation(dir, entries, compression)? {
         None => Err(errors::persistence_not_found(id, root)),
         Some(selection) if selection.format_status == FormatStatus::Current => Ok(selection),
         Some(selection) => Err(errors::format_unsupported(

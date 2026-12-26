@@ -2,7 +2,8 @@
 //!
 //! 读回：完整帧逐帧解码 → 明文喂 T2 的同一套行扫描器（seq 连续 / 撕裂尾 / 中段损坏 / 继承切点 / 关系账本
 //! 只有一份规则）→ 结果与不压缩档逐条相等。每个帧独立可解码、带内容校验和（`ZSTD_c_checksumFlag = 1`）。
-//! 另加：压缩档缺省 = `Zstd`；同一会话目录两种后缀都叫当前世代 → `format_unsupported` 且点名两个文件。
+//! 另加：压缩档缺省 = `Zstd`；同一会话目录里另一个编码有**任一**规范世代 → `format_unsupported`（点名那个
+//! 文件）；「两种后缀都叫当前世代」是这一步的特例（R2 起与上游 `resolveGenerationInDirectory` 同口径）。
 
 mod support;
 
@@ -179,7 +180,8 @@ fn compression_defaults_to_zstd() {
     );
 }
 
-/// 同一会话目录里两种后缀都叫当前世代 → `session.format_unsupported`，消息点名两个文件（§5.12 第 3 步）。
+/// 同一会话目录里两种后缀都叫当前世代 → `session.format_unsupported`，消息点名「另一个编码」那个文件
+/// （§5.12 第 1 步的特例）。
 ///
 /// 这一条走的是**真目录**：把两个文件落盘、列出目录项、再交给世代分类（与实现里的调用顺序一致）。
 fn both_suffixes_naming_the_current_generation_are_refused() {
@@ -198,26 +200,44 @@ fn both_suffixes_naming_the_current_generation_are_refused() {
         .expect("list the session directory")
         .map(|entry| entry.expect("a directory entry").path())
         .collect();
-    let err = classify_generation(&dir, &entries).expect_err("two current artifacts are refused");
+    // 配置不压缩档：另一个编码（zstd）的 v4 就是被点名的那个文件。
+    let err = classify_generation(&dir, &entries, JsonlCompression::None)
+        .expect_err("two current artifacts are refused");
     expect_error(
         &err,
         ErrorCode::FormatUnsupported,
         &[
-            "both suffixes name the current generation v4",
-            "session.v4.jsonl",
+            "other physical encoding",
+            "only one physical encoding",
             "session.v4.jsonl.zstd",
         ],
     );
-    // 消息把两个文件都点名（拿掉任一文件之后同一个目录就是可读的）。
-    assert!(err.message().contains(&plain.display().to_string()));
     assert!(err.message().contains(&zstd.display().to_string()));
+    assert!(
+        !err.message().contains(&format!("{}\"", plain.display())),
+        "the refusal names the opposite artifact, not the configured one"
+    );
+    // 配置 zstd：被点名的是不压缩档那个（同一个判定，只换配置）。
+    let err = classify_generation(&dir, &entries, JsonlCompression::Zstd)
+        .expect_err("two current artifacts are refused");
+    expect_error(
+        &err,
+        ErrorCode::FormatUnsupported,
+        &[
+            "other physical encoding",
+            "only one physical encoding",
+            "session.v4.jsonl",
+        ],
+    );
+    assert!(err.message().contains(&plain.display().to_string()));
 
+    // 拿掉那个「另一个编码」的文件之后同一个目录就是可读的。
     std::fs::remove_file(&zstd).expect("drop the zstd generation");
     let entries: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
         .expect("list the session directory")
         .map(|entry| entry.expect("a directory entry").path())
         .collect();
-    let selected = classify_generation(&dir, &entries)
+    let selected = classify_generation(&dir, &entries, JsonlCompression::None)
         .expect("one suffix is fine")
         .expect("a generation");
     assert_eq!(selected.compression, JsonlCompression::None);

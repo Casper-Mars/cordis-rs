@@ -261,19 +261,22 @@ fn p102_b20_stat_list_four_fields() {
         &["s-broken"],
     );
 
-    // zstd 档同理：header 读自第一帧，撕裂的尾帧不影响 stat。
+    // zstd 档同理：header 读自第一帧，撕裂的尾帧不影响 stat。读面按配置的物理编码选世代（§5.8）：
+    // 一个根里混两种编码会被拒，所以 zstd 那一份放到独立的根、用配置 zstd 的后端来看。
+    let zstd_root = temp_root("b20-fields-zstd");
+    let zstd_backend = JsonlSessionPersistence::new(JsonlConfig::new(&zstd_root));
     let framed = session_header("s-framed", Some("/work/demo"));
     let mut framed_bytes = compress_frame(header_line(&framed).as_bytes()).expect("header frame");
     let batch = compress_frame(event_lines_from(&events, 0).as_bytes()).expect("event frame");
     framed_bytes.extend_from_slice(&batch[..batch.len() - 6]);
     let framed_path = write_raw(
-        &root,
+        &zstd_root,
         "s-framed",
         Some("/work/demo"),
         "session.v4.jsonl.zstd",
         &framed_bytes,
     );
-    let framed_snapshot = block_on(backend.stat(&framed.id, None))
+    let framed_snapshot = block_on(zstd_backend.stat(&framed.id, None))
         .expect("stat reads only the header frame")
         .expect("the torn-tail zstd session is a listed session");
     assert_eq!(framed_snapshot.format_status, Some(FormatStatus::Current));
@@ -282,17 +285,24 @@ fn p102_b20_stat_list_four_fields() {
         framed_snapshot.size_bytes,
         Some(std::fs::metadata(&framed_path).expect("artifact").len())
     );
+    // list 与 stat 同一套四字段（zstd 根里只有这一条）。
+    let framed_listed = block_on(zstd_backend.list(None)).expect("list the zstd root");
+    assert_eq!(framed_listed.len(), 1, "the only session in the zstd root");
+    assert_eq!(framed_listed[0].header.id, framed.id);
+    assert_eq!(framed_listed[0].size_bytes, framed_snapshot.size_bytes);
+    assert_eq!(framed_listed[0].revision, framed_snapshot.revision);
+    std::fs::remove_dir_all(&zstd_root).expect("clean the zstd temp root");
 
     // list 与 stat 同一套四字段；再加上一条 pending（进程内那一条没有四字段）。
     let pending_header = session_header("s-listed-pending", Some("/work/demo"));
     let pending = create(&backend, pending_header.clone()).expect("create");
     let listed = block_on(backend.list(None)).expect("list");
-    assert_eq!(listed.len(), 4, "three artifacts + one pending session");
+    assert_eq!(listed.len(), 3, "two artifacts + one pending session");
     let stored: Vec<_> = listed
         .iter()
         .filter(|row| row.format_status.is_some())
         .collect();
-    assert_eq!(stored.len(), 3);
+    assert_eq!(stored.len(), 2);
     let fields = stored
         .iter()
         .find(|row| row.header.id == header.id)
