@@ -54,6 +54,8 @@ fn p1_02_ac8_write_lease_exclusion() {
         .join("session.lock");
     let id = header.id.clone();
     let backend = plain_backend(&root);
+    // 子进程也用不压缩档（读面按配置选编码：配置与盘上编码不一致会被拒，§5.8）。
+    support::jsonl::write_atomic(&handoff.join("compression"), "none");
 
     let mut child = spawn_child("p1_02_ac8_child_holds_lease", &handoff);
     assert_eq!(

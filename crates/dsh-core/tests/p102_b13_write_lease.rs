@@ -114,6 +114,8 @@ fn p102_b13_write_lease() {
     let child_root = handoff_root(&handoff);
     let child_header = session_header("s-dead", Some("/work/demo"));
     write_stored_session(&child_root, &child_header, &events, JsonlCompression::None);
+    // 子进程也用不压缩档（读面按配置选编码：配置与盘上编码不一致会被拒，§5.8）。
+    support::jsonl::write_atomic(&handoff.join("compression"), "none");
     let child_backend = plain_backend(&child_root);
     let child_id = child_header.id.clone();
     let mut child = spawn_child("p102_b13_child_holds_lease", &handoff);

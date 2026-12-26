@@ -17,12 +17,10 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::error::{DshError, ErrorCode};
-use crate::session::{SessionEvent, SessionHeader, SESSION_FORMAT_VERSION};
-use crate::session_persistence::errors;
+use crate::session::{SessionEvent, SessionHeader};
 
-use super::layout::{
-    current_log_path, generation_log_path, project_dir, session_dir, JsonlCompression,
-};
+use super::generation::{latest_generation, opposite_encoding_refusal};
+use super::layout::{current_log_path, project_dir, session_dir, JsonlCompression};
 use super::row::{encode_event_row_line, encode_header_row_line};
 use super::zstd::compress_frame;
 use super::JsonlFileStore;
@@ -86,33 +84,24 @@ pub fn encode_event_batch(
     }
 }
 
-/// 「两种后缀都叫当前世代」的拒绝（§5.7 / §5.12 第 3 步，TS 的 `rejectOppositeArtifact`）。
+/// 另一个物理编码里有**任一**规范世代就拒（§5.7 / §5.12 第 1 步，TS 的 `rejectOppositeArtifact` +
+/// `findOppositeGenerationInDirectory`）。
+///
+/// 与读 / `stat` / `list` 共用同一个判定（`generation::latest_generation` +
+/// `generation::opposite_encoding_refusal`）：配置编码之外的任一世代文件（当前或历史）都拒，
+/// 消息点名那个文件。
 fn reject_opposite_artifact(
     store: &dyn JsonlFileStore,
     root: &Path,
     header: &SessionHeader,
     compression: JsonlCompression,
-    final_path: &Path,
 ) -> Result<(), DshError> {
-    let opposite = generation_log_path(
-        root,
-        header.cwd.as_deref(),
-        &header.id,
-        SESSION_FORMAT_VERSION,
-        compression.other(),
-    )?;
-    if store.size(&opposite)?.is_none() {
+    let dir = session_dir(root, header.cwd.as_deref(), &header.id)?;
+    let entries = store.list_dir(&dir)?;
+    let Some((version, opposite)) = latest_generation(&entries, compression.other()) else {
         return Ok(());
-    }
-    Err(errors::format_unsupported(
-        &opposite,
-        &format!(
-            "both suffixes name the current generation v{SESSION_FORMAT_VERSION}: {} and {}",
-            final_path.display(),
-            opposite.display()
-        ),
-        "a session directory must hold at most one current-generation artifact (remove or move one of the two files)",
-    ))
+    };
+    Err(opposite_encoding_refusal(&opposite, version, compression))
 }
 
 /// 盘上已经有同 id 的产物：拒绝物化（不覆盖；调用方应该去 open）。
@@ -155,7 +144,7 @@ fn temp_path(final_path: &Path) -> PathBuf {
 ///
 /// # Errors
 ///
-/// `session.format_unsupported`（同目录已有另一后缀的当前世代）、`session.store_duplicate_id`
+/// `session.format_unsupported`（同目录已有另一物理编码的任一世代）、`session.store_duplicate_id`
 /// （最终名已存在：另一个写方先物化了）、`session.header_invalid`、`session.persistence_io`（建目录 /
 /// 写 / fsync / link 失败）。
 pub fn materialize(
@@ -168,7 +157,7 @@ pub fn materialize(
     let project = project_dir(root, header.cwd.as_deref())?;
     let dir = session_dir(root, header.cwd.as_deref(), &header.id)?;
     let final_path = current_log_path(root, header.cwd.as_deref(), &header.id, compression)?;
-    reject_opposite_artifact(store, root, header, compression, &final_path)?;
+    reject_opposite_artifact(store, root, header, compression)?;
     let bytes = encode_materialization(header, events, compression)?;
     store.mkdir_all(root)?;
     if let Some(parent) = root.parent() {

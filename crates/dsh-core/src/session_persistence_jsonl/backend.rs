@@ -79,7 +79,7 @@ impl JsonlConfig {
         }
     }
 
-    /// 换物理编码（`None` = 只写 `.jsonl`；读时仍按 §5.8 选世代，配置不同不拒读另一档）。
+    /// 换物理编码（`None` = 只写 `.jsonl`；读 / `stat` / `list` 也按它选世代：目录里有另一编码的任一规范世代就拒，§5.8）。
     pub const fn with_compression(mut self, compression: JsonlCompression) -> Self {
         self.compression = compression;
         self
@@ -457,7 +457,9 @@ impl JsonlSessionPersistence {
         if state.has_writer(&header.id) {
             return Err(duplicate_create(&header.id));
         }
-        if surface::locate_session(&*state.store, &state.root, &header.id)?.is_some() {
+        if surface::locate_session(&*state.store, &state.root, &header.id, state.compression)?
+            .is_some()
+        {
             return Err(duplicate_create(&header.id));
         }
         state.register_created(&header, inherited);
@@ -524,10 +526,12 @@ impl JsonlSessionPersistence {
         if let Some(handle) = state.writer_handle(parent_id) {
             handle.settle_writer()?;
         }
-        let Some(located) = surface::locate_session(&*state.store, &state.root, parent_id)? else {
+        let Some(located) =
+            surface::locate_session(&*state.store, &state.root, parent_id, state.compression)?
+        else {
             return Err(persistence_not_found(parent_id, &state.root));
         };
-        let selection = located.require_current(parent_id, &state.root)?;
+        let selection = located.require_current(parent_id, &state.root, state.compression)?;
         let loaded = state.read_log(&selection)?;
         let stored = loaded.events.len() as u64;
         if end_seq.get() > stored {
@@ -601,10 +605,12 @@ impl JsonlSessionPersistence {
             state.adopt(&handle);
             return Ok(handle);
         }
-        let Some(located) = surface::locate_session(&*state.store, &state.root, id)? else {
+        let Some(located) =
+            surface::locate_session(&*state.store, &state.root, id, state.compression)?
+        else {
             return Err(persistence_not_found(id, &state.root));
         };
-        let selection = located.require_current(id, &state.root)?;
+        let selection = located.require_current(id, &state.root, state.compression)?;
         let loaded = state.read_log(&selection)?;
         let written = loaded.events.len() as u64;
         let compression = selection.compression;
@@ -633,10 +639,12 @@ impl JsonlSessionPersistence {
     /// `open(Write)`：claim 已经拿到的前提下取文件锁 + 读回（带撕裂尾 / 撕裂帧的修复信息）。
     fn open_write_claimed(&self, id: &SessionId) -> Result<Rc<dyn SessionHandle>, DshError> {
         let state = &self.state;
-        let Some(located) = surface::locate_session(&*state.store, &state.root, id)? else {
+        let Some(located) =
+            surface::locate_session(&*state.store, &state.root, id, state.compression)?
+        else {
             return Err(persistence_not_found(id, &state.root));
         };
-        let selection = located.require_current(id, &state.root)?;
+        let selection = located.require_current(id, &state.root, state.compression)?;
         let lease = SessionWriteLease::acquire(&*state.store, &located.dir, id)?;
         let loaded = state.read_log(&selection)?;
         let written = loaded.events.len() as u64;
@@ -680,7 +688,9 @@ impl JsonlSessionPersistence {
         if let Some(pending) = state.pending_of(id) {
             return Ok(Some(pending_snapshot(&pending)));
         }
-        let Some(located) = surface::locate_session(&*state.store, &state.root, id)? else {
+        let Some(located) =
+            surface::locate_session(&*state.store, &state.root, id, state.compression)?
+        else {
             return Ok(None);
         };
         let Some(generation) =
@@ -721,7 +731,8 @@ impl JsonlSessionPersistence {
             .map(|(id, entry)| (id.clone(), entry.clone()))
             .collect();
         // 取消一路传进列举（每个项目目录 / 会话目录边界复查一次，T4 转来的 minor）。
-        let enumerated = surface::enumerate_sessions(&*state.store, &state.root, cancel)?;
+        let enumerated =
+            surface::enumerate_sessions(&*state.store, &state.root, cancel, state.compression)?;
         for residue in &enumerated.residues {
             if let Err(error) = state.store.remove_dir_all(residue) {
                 state.note_residue_failure(residue, &error);
@@ -768,7 +779,7 @@ impl JsonlSessionPersistence {
         id: &SessionId,
     ) -> Result<Rc<dyn SessionDeletionReservation>, DshError> {
         let state = &self.state;
-        let located = surface::locate_session(&*state.store, &state.root, id)?;
+        let located = surface::locate_session(&*state.store, &state.root, id, state.compression)?;
         let dir = located.as_ref().map(|found| found.dir.clone());
         let lease = match &dir {
             Some(dir) => Some(SessionWriteLease::acquire(&*state.store, dir, id)?),
@@ -1211,13 +1222,15 @@ impl JsonlSessionHandle {
     /// 会话不在盘上又是 pending → 0 条事件（创建未物化）；都不是 → `session.persistence_not_found`。
     fn rescan(&self) -> Result<Vec<Rc<SessionEvent>>, DshError> {
         let state = &self.state;
-        let Some(located) = surface::locate_session(&*state.store, &state.root, &self.id)? else {
+        let Some(located) =
+            surface::locate_session(&*state.store, &state.root, &self.id, state.compression)?
+        else {
             if state.is_pending(&self.id) {
                 return Ok(Vec::new());
             }
             return Err(persistence_not_found(&self.id, &state.root));
         };
-        let selection = located.require_current(&self.id, &state.root)?;
+        let selection = located.require_current(&self.id, &state.root, state.compression)?;
         let loaded = state.read_log(&selection)?;
         Ok(loaded.events.into_iter().map(Rc::new).collect())
     }

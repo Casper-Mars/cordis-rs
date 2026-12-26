@@ -53,7 +53,8 @@ pub struct LocatedSession {
 
 impl LocatedSession {
     /// 打开路径：必须是**当前世代**；历史世代 → `session.format_unsupported`（消息点明「迁移待另立」，
-    /// 照旧用 T2 的那一条拒绝面，不在这里另拼一份文案）。
+    /// 照旧用 T2 的那一条拒绝面，不在这里另拼一份文案）。`compression` 是后端配置的物理编码
+    /// （与 `stat` / `list` 同一口径：另一编码有任一规范世代就拒）。
     ///
     /// # Errors
     ///
@@ -63,8 +64,9 @@ impl LocatedSession {
         &self,
         id: &SessionId,
         root: &Path,
+        compression: JsonlCompression,
     ) -> Result<GenerationSelection, DshError> {
-        resolve_open_generation(&self.dir, &self.entries, id, root)
+        resolve_open_generation(&self.dir, &self.entries, id, root, compression)
     }
 }
 
@@ -205,6 +207,7 @@ pub fn session_dirs(
 /// 按 id 找会话目录（§5.1）：0 个 → `Ok(None)`；恰好 1 个 → 它；≥2 个 → `session.store_duplicate_id`。
 ///
 /// 会话目录存在但没有任何规范世代文件名 → `Ok(None)`（上游 `resolveGenerationInDirectory` 同口径）。
+/// `compression` 是后端配置的物理编码（分类口径见 `classify_generation`）。
 ///
 /// # Errors
 ///
@@ -214,6 +217,7 @@ pub fn locate_session(
     store: &dyn JsonlFileStore,
     root: &Path,
     id: &SessionId,
+    compression: JsonlCompression,
 ) -> Result<Option<LocatedSession>, DshError> {
     let encoded = encode_segment(id);
     let mut matches: Vec<LocatedSession> = Vec::new();
@@ -223,7 +227,7 @@ pub fn locate_session(
         if entries.is_empty() {
             continue;
         }
-        let Some(selection) = classify_generation(&dir, &entries)? else {
+        let Some(selection) = classify_generation(&dir, &entries, compression)? else {
             continue;
         };
         matches.push(LocatedSession {
@@ -245,6 +249,8 @@ pub fn locate_session(
 /// 直接跳过（上游 `readListedHeader` 同口径：不可读的日志不算一条会话）；同 id 落在多个项目目录里 →
 /// `session.store_duplicate_id`。
 ///
+/// `compression` 是后端配置的物理编码（分类口径见 `classify_generation`，与 `stat` 同一处）。
+///
 /// 取消（T4 转来的 minor）：`cancel` 一路传进来，**每个项目目录 / 会话目录边界各复查一次**
 /// （只在一开始查一次的话，一个大会话根的 `list` 触发取消之后还会把剩下的目录全扫完）。
 ///
@@ -256,6 +262,7 @@ pub fn enumerate_sessions(
     store: &dyn JsonlFileStore,
     root: &Path,
     cancel: Option<&CancelToken>,
+    compression: JsonlCompression,
 ) -> Result<Enumerated, DshError> {
     let mut enumerated = Enumerated::default();
     let mut seen: Vec<(SessionId, PathBuf)> = Vec::new();
@@ -266,7 +273,7 @@ pub fn enumerate_sessions(
         for dir in dirs {
             check_list_cancel(cancel)?;
             let entries = store.list_dir(&dir)?;
-            let Some(selection) = classify_generation(&dir, &entries)? else {
+            let Some(selection) = classify_generation(&dir, &entries, compression)? else {
                 continue;
             };
             let located = LocatedSession {

@@ -197,7 +197,14 @@ fn p102_b15_write_path() {
     }
     let zstd_id = zstd_header.id.clone();
     let truncated_before_zstd = store.count("truncate");
-    let zstd = block_on(backend.open(
+    // zstd 档的会话由配置 zstd 的后端来开（读面按配置的编码选世代：目录里有另一个编码的任一
+    // 规范世代就拒，§5.8；这一次的目录里只有 zstd 那个文件，所以配置要跟着它）。
+    let zstd_backend = JsonlSessionPersistence::with_store(
+        JsonlConfig::new(&root).with_compression(JsonlCompression::Zstd),
+        Rc::clone(&store) as Rc<dyn JsonlFileStore>,
+    );
+    zstd_backend.attach_logger(log_ctx.logger("p102_b15-zstd"));
+    let zstd = block_on(zstd_backend.open(
         &zstd_id,
         SessionAccess::Write,
         SessionPersistenceOpenOptions::default(),
@@ -229,7 +236,7 @@ fn p102_b15_write_path() {
         4,
         "header frame + complete frame + recovered-record frame + new-event frame"
     );
-    let zstd_reader = block_on(backend.open(
+    let zstd_reader = block_on(zstd_backend.open(
         &zstd_id,
         SessionAccess::Read,
         SessionPersistenceOpenOptions::default(),
