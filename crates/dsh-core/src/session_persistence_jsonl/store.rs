@@ -115,10 +115,16 @@ impl JsonlFileStore for StdJsonlFileStore {
     }
 
     fn sync(&self, path: &Path) -> Result<(), DshError> {
-        let file = OpenOptions::new()
-            .write(true)
-            .open(path)
-            .map_err(|error| errors::persistence_io("fsync", path, error))?;
+        // 文件与目录都走这一个入口（写入面的「目录 fsync」要它：新 link 的目录项在幂之前
+        // 不算持久）。目录不能以写模式打开（EISDIR），退回只读打开后再 sync_all。
+        let file = match OpenOptions::new().write(true).open(path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == ErrorKind::IsADirectory => OpenOptions::new()
+                .read(true)
+                .open(path)
+                .map_err(|error| errors::persistence_io("fsync", path, error))?,
+            Err(error) => return Err(errors::persistence_io("fsync", path, error)),
+        };
         file.sync_all()
             .map_err(|error| errors::persistence_io("fsync", path, error))
     }
@@ -142,7 +148,9 @@ impl JsonlFileStore for StdJsonlFileStore {
     }
 
     fn is_dir(&self, path: &Path) -> Result<bool, DshError> {
-        match fs::metadata(path) {
+        // 不跟随符号链接（symlink_metadata）：指向会话目录的链接不算一个会话目录
+        // （list 不该把链接当会话列出来，删除也不该顺着链接删到别处）。
+        match fs::symlink_metadata(path) {
             Ok(metadata) => Ok(metadata.is_dir()),
             Err(error) if is_not_found(&error) => Ok(false),
             Err(error) => Err(errors::persistence_io("stat", path, error)),

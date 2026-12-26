@@ -7,6 +7,7 @@ pub mod jsonl;
 pub mod p102;
 pub mod persistence;
 pub mod runtime;
+pub mod t5;
 
 use std::rc::Rc;
 

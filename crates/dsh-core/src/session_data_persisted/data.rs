@@ -1,0 +1,223 @@
+//! 持久 SessionData（方案 §6.4）：对应 TS `@deepseek-ai/dsh-session-data-persisted` 的 `ReadonlyPersistedSessionData` /
+//! `PersistedSessionData`。
+//!
+//! 三件事叠在 [`ArraySessionData`] 上：
+//! 1. **句柄绑定**：`create` / `open(Write)` 拿到的写句柄由这里持有，`close` 释放它；
+//! 2. **未落盘后缀**：`flush` 把 `stored_count` 之后的事件交给句柄（种子 / 继承标记 / 恢复 closer 这些在
+//!    Session 进表之前就进了内存日志的事件），幂等；`close` 先 flush 再关句柄；
+//! 3. **只读快照**：`open(Read)` 的数据没有句柄（`flush` / `close` 空操作），`persisted_event_count` 记着
+//!    读回来的条数（不含内存里合成的 closer）。
+//!
+//! live 事件（进表之后 append 的）不经过这里送盘：由后端的 `session/event` 监听经同一个句柄写
+//! （§7.2）。两边可能都送同一批（`flush` 按 `stored_count` 送、监听按事件送），句柄的 `append` 对已落盘的
+//! 前缀幂等跳过（见 `session_persistence_jsonl::backend`）。
+
+use std::cell::Cell;
+use std::fmt;
+use std::rc::Rc;
+
+use cordis_core::LocalBoxFuture;
+
+use crate::error::{DshError, ErrorCode};
+use crate::session::{SessionEvent, SessionHeader, SessionId, SessionLogOffset, SessionSeq};
+use crate::session_data::array::ArraySessionData;
+use crate::session_data::state::{RawStateEntry, StateFailure, StateSnapshot, StateTable};
+use crate::session_data::{ReadonlySessionData, SessionData};
+use crate::session_persistence::SessionHandle;
+
+struct PersistedInner {
+    data: ArraySessionData,
+    handle: Option<Rc<dyn SessionHandle>>,
+    /// 句柄已经落过多少条（`flush` 从这里之后取后缀）。
+    stored_count: Cell<u64>,
+    /// 读打开时从存储读回的条数（不含内存里合成的 closer）；可写数据是 `None`。
+    persisted_event_count: Option<SessionLogOffset>,
+    /// `close` 只做一次（幂等）。
+    closed: Cell<bool>,
+}
+
+impl fmt::Debug for PersistedInner {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PersistedSessionData")
+            .field("id", &self.data.header().id)
+            .field("events", &self.data.seq().get())
+            .field("handle", &self.handle.is_some())
+            .field("stored_count", &self.stored_count.get())
+            .field("closed", &self.closed.get())
+            .finish()
+    }
+}
+
+impl PersistedInner {
+    /// 把 `stored_count` 之后的未落盘后缀交给句柄，再一次 fsync（§6.4）。
+    async fn flush_now(&self) -> Result<(), DshError> {
+        let Some(handle) = &self.handle else {
+            return Ok(());
+        };
+        let start = self.stored_count.get();
+        let suffix = self
+            .data
+            .read_events(Some(SessionLogOffset::new(start)), None)
+            .await?;
+        if !suffix.is_empty() {
+            handle.append(suffix.clone(), None).await?;
+            self.stored_count.set(start + suffix.len() as u64);
+        }
+        handle.flush(None).await
+    }
+
+    /// 先 flush 再关句柄（幂等；没有句柄 = 空操作）。
+    async fn close_now(&self) -> Result<(), DshError> {
+        let Some(handle) = &self.handle else {
+            return Ok(());
+        };
+        if self.closed.get() {
+            return Ok(());
+        }
+        self.closed.set(true);
+        // 句柄已经被别人关掉（`session/disposed` 的收尾先跑了）：那次 close 已经排空过，
+        // 这次 flush 的 `persistence_closed` 不算失败（close 仍幂等）。
+        let flushed = match self.flush_now().await {
+            Err(error) if error.code() == ErrorCode::PersistenceClosed => Ok(()),
+            other => other,
+        };
+        let closed = handle.close().await;
+        // 排空失败是首要原因；句柄照样关掉（不能泄漏写所有权）。
+        match (flushed, closed) {
+            (Err(error), _) => Err(error),
+            (Ok(()), Err(error)) => Err(error),
+            (Ok(()), Ok(())) => Ok(()),
+        }
+    }
+}
+
+/// 持久会话数据（§6.4）：`create` / `open(Write)` 的可写数据绑着一个写句柄；`open(Read)` 的是只读快照。
+pub struct PersistedSessionData {
+    inner: Rc<PersistedInner>,
+}
+
+impl fmt::Debug for PersistedSessionData {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.inner.fmt(f)
+    }
+}
+
+impl PersistedSessionData {
+    /// 可写数据：挂服务的状态表 + 写句柄（`stored_count` = 句柄已经落过的条数）。
+    pub(crate) fn writable(
+        header: SessionHeader,
+        inherited_event_count: SessionLogOffset,
+        events: Vec<Rc<SessionEvent>>,
+        table: Rc<StateTable>,
+        handle: Rc<dyn SessionHandle>,
+        stored_count: u64,
+    ) -> Self {
+        Self {
+            inner: Rc::new(PersistedInner {
+                data: ArraySessionData::new(header, inherited_event_count, events, table),
+                handle: Some(handle),
+                stored_count: Cell::new(stored_count),
+                persisted_event_count: None,
+                closed: Cell::new(false),
+            }),
+        }
+    }
+
+    /// 只读快照（`open(Read)`）：没有句柄、不挂状态表；`persisted_event_count` = 读回来的条数。
+    pub(crate) fn readonly(
+        header: SessionHeader,
+        inherited_event_count: SessionLogOffset,
+        events: Vec<Rc<SessionEvent>>,
+        persisted_event_count: SessionLogOffset,
+    ) -> Self {
+        Self {
+            inner: Rc::new(PersistedInner {
+                data: ArraySessionData::readonly(header, inherited_event_count, events),
+                handle: None,
+                stored_count: Cell::new(persisted_event_count.get()),
+                persisted_event_count: Some(persisted_event_count),
+                closed: Cell::new(false),
+            }),
+        }
+    }
+
+    /// 从存储读回的条数（不含内存里合成的 closer）；可写数据是 `None`。
+    pub fn persisted_event_count(&self) -> Option<SessionLogOffset> {
+        self.inner.persisted_event_count
+    }
+
+    /// 句柄已经落过多少条事件（诊断 / 断言用）。
+    pub fn stored_count(&self) -> u64 {
+        self.inner.stored_count.get()
+    }
+}
+
+impl ReadonlySessionData for PersistedSessionData {
+    fn header(&self) -> &SessionHeader {
+        self.inner.data.header()
+    }
+
+    fn inherited_event_count(&self) -> SessionLogOffset {
+        self.inner.data.inherited_event_count()
+    }
+
+    fn seq(&self) -> SessionLogOffset {
+        self.inner.data.seq()
+    }
+
+    fn event_at(&self, seq: SessionSeq) -> Option<Rc<SessionEvent>> {
+        self.inner.data.event_at(seq)
+    }
+
+    fn read_events(
+        &self,
+        from: Option<SessionLogOffset>,
+        to: Option<SessionLogOffset>,
+    ) -> LocalBoxFuture<'static, Result<Vec<Rc<SessionEvent>>, DshError>> {
+        self.inner.data.read_events(from, to)
+    }
+
+    fn get_state(&self, key: &str) -> Option<RawStateEntry> {
+        self.inner.data.get_state(key)
+    }
+
+    fn get_states(&self, keys: Option<&[&str]>) -> StateSnapshot {
+        self.inner.data.get_states(keys)
+    }
+
+    fn view_id(&self) -> u64 {
+        self.inner.data.view_id()
+    }
+
+    fn fork(
+        &self,
+        child_id: &SessionId,
+        at: SessionSeq,
+    ) -> LocalBoxFuture<'static, Result<Rc<dyn SessionData>, DshError>> {
+        self.inner.data.fork(child_id, at)
+    }
+}
+
+impl SessionData for PersistedSessionData {
+    fn append(&self, events: &[Rc<SessionEvent>]) -> Result<(), DshError> {
+        self.inner.data.append(events)
+    }
+
+    fn flush(&self) -> LocalBoxFuture<'static, Result<(), DshError>> {
+        let inner = Rc::clone(&self.inner);
+        Box::pin(async move { inner.flush_now().await })
+    }
+
+    fn close(&self) -> LocalBoxFuture<'static, Result<(), DshError>> {
+        let inner = Rc::clone(&self.inner);
+        Box::pin(async move { inner.close_now().await })
+    }
+
+    fn readonly_view(&self) -> Rc<dyn ReadonlySessionData> {
+        self.inner.data.readonly_view()
+    }
+
+    fn advance_states(&self, event: &Rc<SessionEvent>) -> Vec<StateFailure> {
+        self.inner.data.advance_states(event)
+    }
+}

@@ -12,7 +12,8 @@
 //!
 //! 本单元**没有自己的持久化后端实现**：`MemorySessionDataService` 只提供内存数据，`flush` 是空操作、
 //! `fork` 一律拒（分叉种子与持久化后端都属 P1-02 的后续卡）；装后端之后，句柄绑定（append / flush /
-//! close 走句柄、未落盘后缀、closers）由 T5 的 `session_data_persisted` 接在 `open` / `create` 后面。
+//! close 走句柄、未落盘后缀、closers、等写句柄的取消）由 `session_data_persisted` 接在 `open` / `create`
+//! 后面。
 
 use std::cell::Cell;
 use std::fmt;
@@ -32,8 +33,7 @@ use crate::session_data::state::{
     StateTable,
 };
 use crate::session_persistence::{
-    check_cancel, ParentSource, SessionAccess, SessionHandle, SessionPersistence,
-    SessionPersistenceCreateOptions, SessionPersistenceOpenOptions,
+    check_cancel, ParentSource, SessionAccess, SessionPersistence, SessionPersistenceCreateOptions,
 };
 
 /// 服务键：`sessionData`（§6.1）。`SessionDataService` 是它的提供方（内存 provider）。
@@ -90,7 +90,8 @@ pub struct SessionDataOpenOptions {
     /// 打开模式（只读 / 可写）。
     pub mode: OpenMode,
     /// 取消令牌：已触发 → `open` 在任何存储访问之前拒（`session.cancelled`，reason 在 context）；
-    /// 未触发但打开期间被触发 → 后端在边界上检查（等写句柄可取消归 T5）。
+    /// 未触发但打开期间被触发 → 后端在边界上检查；等写句柄期间被取消 → 迟到的写句柄会被关掉
+    /// （`session_data_persisted` 的 `open(Write)`）。
     pub cancel: Option<CancelToken>,
 }
 
@@ -300,8 +301,8 @@ impl SessionDataService {
     /// 1. `assert_live` → 取消检查（**在任何存储访问之前**；已取消回 `session.cancelled`）；
     /// 2. `build_session_header` → `persistence.create(header, options)`（选项原样转手）；
     /// 3. 句柄是权威来源：`handle.read(0, None)` 读回合法前缀后造数据（`inherited_event_count`
-    ///    取句柄的值）。句柄绑定（`append` / `flush` / `close` 走句柄、未落盘后缀、closers）归 T5 的
-    ///    `session_data_persisted`，接在这条路径后面（只改本函数体，不改签名）。
+    ///    取句柄的值）。句柄绑定（`append` / `flush` / `close` 走句柄、未落盘后缀、closers）由
+    ///    `session_data_persisted::bind_created` 接在这条路径后面。
     ///
     /// 没装后端时行为与 P1-01 一致（内存数据、0 事件）；`inherited_event_count` / `parent_source`
     /// 需要持久化后端，内存 provider 回 `session.data_unavailable`（不静默丢选项）。
@@ -342,13 +343,19 @@ impl SessionDataService {
                     },
                 )
                 .await?;
-            read_back_write_data(&handle, options.cancel.as_ref(), &inner.table).await
+            // 句柄绑进持久数据（T5）：种子 / 继承标记经数据层的 flush 送进句柄，live 事件走后端监听。
+            crate::session_data_persisted::bind_created(
+                handle,
+                options.cancel.as_ref(),
+                inner.table.clone(),
+            )
+            .await
         })
     }
 
     /// 从一份已校验的 header 与既有日志造数据（恢复 / 种子路径；`prepare` 会再回放表面与校验切点）。
     ///
-    /// 本单元没有持久化读入：这是恢复路径与用例的入口（P1-02 的 `open` 会接在这条路径后面）。
+    /// 这是恢复路径与用例的入口（装了后端的 `open` 走 `session_data_persisted`）。
     ///
     /// # Errors
     ///
@@ -391,9 +398,8 @@ impl SessionDataService {
     /// 装了后端（[`SessionDataService::with_persistence`]）时：
     /// 1. `assert_live` → 取消检查（**在任何存储访问之前**；已取消回 `session.cancelled`）；
     /// 2. `persistence.open(id, access, { cancel })`（`OpenMode` → `SessionAccess`）；
-    /// 3. 句柄是权威来源：`handle.read(0, None)` 读回合法前缀——`Read` 造只读数据、`Write` 造可写数据。
-    ///    句柄绑定（写走句柄、未落盘后缀、等写句柄可取消与迟到句柄关闭）归 T5 的 `session_data_persisted`，
-    ///    接在这条路径后面（只改本函数体，不改签名）。
+    /// 3. 读回 + 句柄绑定走 `session_data_persisted`：`Read` 读回即关句柄（closer 只留在内存里）、
+    ///    `Write` 读回 + 落 closer + 绑句柄；等写句柄期间被取消时迟到的句柄会被关掉。
     ///
     /// # Errors
     ///
@@ -417,19 +423,25 @@ impl SessionDataService {
                     ),
                 ));
             };
-            let handle = persistence
-                .open(
-                    &id,
-                    SessionAccess::from(options.mode),
-                    SessionPersistenceOpenOptions {
-                        cancel: options.cancel.clone(),
-                    },
-                )
-                .await?;
+            // 打开路径（§7.3，T5）：`Read` 读回即关句柄（closer 只留在内存里）；`Write` 读回 + 落 closer
+            // + 绑句柄；等写句柄期间被取消时迟到的句柄会被关掉。
             match options.mode {
-                OpenMode::Read => read_back_read_data(&handle, options.cancel.as_ref()).await,
+                OpenMode::Read => {
+                    crate::session_data_persisted::open_read(
+                        &persistence,
+                        &id,
+                        options.cancel.as_ref(),
+                    )
+                    .await
+                }
                 OpenMode::Write => {
-                    read_back_write_data(&handle, options.cancel.as_ref(), &inner.table).await
+                    crate::session_data_persisted::open_write(
+                        &persistence,
+                        &id,
+                        options.cancel.as_ref(),
+                        inner.table.clone(),
+                    )
+                    .await
                 }
             }
         })
@@ -488,37 +500,6 @@ impl SessionDataService {
         self.inner.expired.set(true);
         self.inner.table.freeze_all();
     }
-}
-
-/// 装后端时 `create` / `open(Write)` 的读回：句柄是权威来源（header / 继承计数 / 合法前缀都从它来），
-/// 读回后造可写的内存数据。
-async fn read_back_write_data(
-    handle: &Rc<dyn SessionHandle>,
-    cancel: Option<&CancelToken>,
-    table: &Rc<StateTable>,
-) -> Result<Rc<dyn SessionData>, DshError> {
-    let events = handle.read(SessionLogOffset::new(0), None, cancel).await?;
-    let data = ArraySessionData::new(
-        handle.header().clone(),
-        handle.inherited_event_count(),
-        events,
-        table.clone(),
-    );
-    Ok(Rc::new(data) as Rc<dyn SessionData>)
-}
-
-/// 装后端时 `open(Read)` 的读回：只读数据（`append` 回 `session.data_readonly`），不挂状态表。
-async fn read_back_read_data(
-    handle: &Rc<dyn SessionHandle>,
-    cancel: Option<&CancelToken>,
-) -> Result<Rc<dyn SessionData>, DshError> {
-    let events = handle.read(SessionLogOffset::new(0), None, cancel).await?;
-    let data = ArraySessionData::readonly(
-        handle.header().clone(),
-        handle.inherited_event_count(),
-        events,
-    );
-    Ok(Rc::new(data) as Rc<dyn SessionData>)
 }
 
 /// 没装后端时，`create` 的跨会话选项（继承计数 / `parentSource`）不静默丢：回 `session.data_unavailable`。

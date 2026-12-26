@@ -334,7 +334,14 @@ fn stream_decompress(input: &[u8]) -> Result<(Vec<u8>, bool, usize), String> {
 }
 
 /// 第一帧必须**正好是一行 header**（TS 的 `assertZstdHeaderFrame`）。
-fn assert_header_frame(plaintext: &[u8], path: &Path) -> Result<(), DshError> {
+///
+/// 全 crate 只有这一份正文：读回（[`read_zstd_log`]）与 `stat` / `list` 的 header 行读回
+///（`surface::header_line`）都调它（T4 转来的 minor：两份正文会漂）。
+///
+/// # Errors
+///
+/// `session.log_corrupt`：第一帧的明文不是「一行、以换行结束、没有第二个换行」。
+pub(crate) fn assert_header_frame(plaintext: &[u8], path: &Path) -> Result<(), DshError> {
     let exactly_one_line = !plaintext.is_empty()
         && plaintext.last() == Some(&b'\n')
         && !plaintext[..plaintext.len() - 1].contains(&b'\n');
@@ -388,11 +395,6 @@ pub fn read_zstd_log(bytes: &[u8], path: &Path) -> Result<ZstdLogScan, DshError>
     let committed_bytes = scan.frames.last().map_or(0, |frame| frame.end as u64);
     let complete_len = complete_plaintext.len();
     let complete_ends_on_record = complete_plaintext.last() == Some(&b'\n');
-    // 完整帧里的换行数：每行一个换行，header 占一行（边界核成记录边界之后，事件数就这么数得准）。
-    let complete_newlines = complete_plaintext
-        .iter()
-        .filter(|byte| **byte == b'\n')
-        .count();
     let mut plaintext = complete_plaintext;
     if let Some(torn_start) = scan.torn_start {
         let recovered = decompress_prefix(&bytes[torn_start..]);
@@ -405,7 +407,13 @@ pub fn read_zstd_log(bytes: &[u8], path: &Path) -> Result<ZstdLogScan, DshError>
             "corrupt Zstandard session log: complete frame contains a torn JSONL record",
         ));
     }
-    let complete_events = complete_newlines.saturating_sub(1);
+    // 完整帧里的事件条数取自扫描器的行末偏移（不拿换行数 − 1 推：完整帧的明文可能被截在
+    // 记录中间时那会更早报错，但坏行 / 残片会让换行数与会话事件数对不上）。
+    let complete_events = plain
+        .event_ends
+        .iter()
+        .take_while(|end| **end <= complete_len as u64)
+        .count();
     let recovered_tail = plain.events[complete_events.min(plain.events.len())..].to_vec();
     Ok(ZstdLogScan {
         header: plain.header,
