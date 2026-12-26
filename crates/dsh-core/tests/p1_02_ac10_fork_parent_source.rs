@@ -6,9 +6,13 @@
 //!   `isSeeded` 与 `session/end-seed{inherited:true}` 互为充要；
 //! - 子会话的 live 续写接着继承下来的日志走（seq 连续、落盘）；
 //! - 父有活跃写句柄时仍可 fork；
-//! - **表面回放失败不落字节**（子产物 / 写方名额 / pending 都没有）；
+//! - **表面回放失败不落字节**：`fork` 与 **直接经 `sessionData.create` 带 `parent_source`** 两个入口都
+//!   在 `persistence.create` 之前回放（子产物 / 写方名额 / pending 都没有，父产物也不动）；
 //! - 直接经 `sessionData.create` 带 `parent_source`：计数不一致 → `inherited_cut`、continuation 不连续 →
-//!   `seq_gap`、父前缀不足 → `format_unsupported`（消息点明前缀不足）；只读打开的父数据也能 fork。
+//!   `seq_gap`、父前缀不足 → `format_unsupported`（消息点明前缀不足）、非空 continuation 缺标记 →
+//!   `inherited_cut`（TS `checkSessionLog('snapshot')` 同条）；`continuation` 不带标记且切点正好是日志
+//!   末位 → 数据层补一个 `session/end-seed{inherited:true}`（TS `appendInheritedSeedMarker`）；
+//!   只读打开的父数据也能 fork。
 
 mod support;
 
@@ -371,7 +375,33 @@ fn create_with_parent_source_refusals() {
             "endSeq 6 exceeds the stored log",
         ],
     );
-    for refused in [&mismatch, &gap, &short] {
+    // seeded + parent_source、非空 continuation 却缺继承标记 → 严检拒（TS checkSessionLog('snapshot') 同条：
+    // 切点既不等于日志末位、切点处也不是继承标记）。补标记只发生在「切点正好是日志末位」。
+    let unmarked = id("s-direct-unmarked");
+    let err = block_on(stack.data.create_with_options(
+        &unmarked,
+        Some(seeded_meta()),
+        SessionDataCreateOptions {
+            cancel: None,
+            inherited_event_count: Some(SessionLogOffset::new(2)),
+            parent_source: Some(ParentSource {
+                session_id: parent_id.clone(),
+                end_seq: SessionLogOffset::new(2),
+                continuation: vec![event(&user_event(2, "m-2", "third"), 2)],
+            }),
+        },
+    ))
+    .expect_err("a non-empty continuation without the inherited marker is refused");
+    expect_error(
+        &err,
+        ErrorCode::InheritedCut,
+        &[
+            "constructor seed must equal its inherited prefix or mark its inherited cut",
+            "cut 2",
+            "log length 3",
+        ],
+    );
+    for refused in [&mismatch, &gap, &short, &unmarked] {
         let header = build_session_header(refused, &seeded_meta()).expect("child header");
         let path = artifact_path(&root, &header, JsonlCompression::None);
         assert!(
@@ -382,8 +412,152 @@ fn create_with_parent_source_refusals() {
             !stack.backend.has_writer(refused),
             "no write claim leaks for {refused}"
         );
+        assert!(
+            !stack.backend.is_pending(refused),
+            "no pending entry leaks for {refused}"
+        );
     }
 
+    block_on(parent_data.close()).expect("close the parent data");
+    stack.unload();
+    std::fs::remove_dir_all(&root).expect("clean the temp root");
+}
+
+/// `create_with_options(parent_source)` 先跑数据层的三步（校验 / 补标记 / 表面回放）再落字节：
+/// 计数与连续性都对齐、但 continuation 过不了表面回放 → `session.log_corrupt`，子产物 / 写方名额 /
+/// pending 都没有，父产物一个字节没变。
+fn create_with_parent_source_requires_surface_replay() {
+    let root = temp_root("ac10-create-replay");
+    let stack = mount_jsonl(&root, JsonlCompression::None);
+    let parent_id = id("s-parent");
+    let parent_data = block_on(stack.data.create(&parent_id, Some(meta()))).expect("create parent");
+    parent_data
+        .append(&[
+            event(&user_event(0, "m-0", "hello"), 0),
+            event(&user_event(1, "m-1", "again"), 1),
+        ])
+        .expect("append the parent log");
+    block_on(parent_data.flush()).expect("store the parent log");
+    let parent_path = artifact_path(&root, parent_data.header(), JsonlCompression::None);
+    assert_eq!(line_count(&parent_path), 3, "header + 2 parent events");
+
+    // continuation 的两条与计数 / 连续性都对得上；坏的是 developer/message 的 headerSeq 指向 user/message
+    // （from_json 能过，表面回放必拒）。
+    let child_id = id("s-unreplayable");
+    let err = block_on(stack.data.create_with_options(
+        &child_id,
+        Some(seeded_meta()),
+        SessionDataCreateOptions {
+            cancel: None,
+            inherited_event_count: Some(SessionLogOffset::new(2)),
+            parent_source: Some(ParentSource {
+                session_id: parent_id.clone(),
+                end_seq: SessionLogOffset::new(2),
+                continuation: vec![
+                    event(&inherited_marker(2), 2),
+                    event(
+                        &append_event(
+                            "developer/message",
+                            3,
+                            developer_data(
+                                0,
+                                0,
+                                "d-1",
+                                json!([{ "type": "tool-addition", "toolName": "probe" }]),
+                                Some(0),
+                            ),
+                        ),
+                        3,
+                    ),
+                ],
+            }),
+        },
+    ))
+    .expect_err("a continuation that cannot be replayed must be refused");
+    expect_error(
+        &err,
+        ErrorCode::LogCorrupt,
+        &["s-unreplayable", "cannot be replayed"],
+    );
+    let header = build_session_header(&child_id, &seeded_meta()).expect("child header");
+    let path = artifact_path(&root, &header, JsonlCompression::None);
+    assert!(
+        !path.exists(),
+        "a surface replay failure writes no child bytes ({})",
+        path.display()
+    );
+    assert!(
+        !stack.backend.has_writer(&child_id),
+        "a surface replay failure leaks no write claim"
+    );
+    assert!(
+        !stack.backend.is_pending(&child_id),
+        "a surface replay failure leaves no pending entry"
+    );
+    assert_eq!(
+        line_count(&parent_path),
+        3,
+        "the refused create never touches the parent artifact"
+    );
+    block_on(parent_data.close()).expect("close the parent data");
+    stack.unload();
+    std::fs::remove_dir_all(&root).expect("clean the temp root");
+}
+
+/// seeded + `parent_source`、`continuation` 不带标记（= 切点正好是日志末位）→ 数据层补一个继承标记
+/// （TS `appendInheritedSeedMarker`）：子日志 = 父前缀 + 末位补的 `session/end-seed{inherited:true}`。
+fn seeded_continuation_without_marker_gets_one() {
+    let root = temp_root("ac10-marker");
+    let stack = mount_jsonl(&root, JsonlCompression::None);
+    let parent_id = id("s-parent");
+    let parent_data = block_on(stack.data.create(&parent_id, Some(meta()))).expect("create parent");
+    parent_data
+        .append(&[
+            event(&user_event(0, "m-0", "hello"), 0),
+            event(&user_event(1, "m-1", "again"), 1),
+        ])
+        .expect("append the parent log");
+    block_on(parent_data.flush()).expect("store the parent log");
+
+    let child_id = id("s-marker-child");
+    let child = block_on(stack.data.create_with_options(
+        &child_id,
+        Some(seeded_meta()),
+        SessionDataCreateOptions {
+            cancel: None,
+            inherited_event_count: Some(SessionLogOffset::new(2)),
+            parent_source: Some(ParentSource {
+                session_id: parent_id.clone(),
+                end_seq: SessionLogOffset::new(2),
+                continuation: Vec::new(),
+            }),
+        },
+    ))
+    .expect("the data layer appends the inherited marker");
+    assert_eq!(
+        child.inherited_event_count(),
+        SessionLogOffset::new(2),
+        "the cut stays the inherited count"
+    );
+    assert_eq!(
+        child.seq().get(),
+        3,
+        "prefix (2) + the marker the data layer appended"
+    );
+    let events = block_on(child.read_events(None, None)).expect("child events");
+    assert_eq!(events.len(), 3);
+    let marker = events[2].to_json();
+    assert_eq!(marker["type"], "session/end-seed");
+    assert_eq!(marker["seq"], 2, "the marker sits at the inherited cut");
+    assert_eq!(marker["data"], json!({ "inherited": true }));
+    assert_eq!(events[0].to_json(), user_event(0, "m-0", "hello"));
+    assert_eq!(events[1].to_json(), user_event(1, "m-1", "again"));
+    let child_path = artifact_path(&root, child.header(), JsonlCompression::None);
+    assert_eq!(line_count(&child_path), 4, "header + prefix (2) + marker");
+    block_on(child.close()).expect("close the child data");
+    let reopened = block_on(stack.data.open(&child_id, OpenMode::Read)).expect("open child read");
+    assert_eq!(reopened.inherited_event_count(), SessionLogOffset::new(2));
+    assert_eq!(reopened.seq().get(), 3);
     block_on(parent_data.close()).expect("close the parent data");
     stack.unload();
     std::fs::remove_dir_all(&root).expect("clean the temp root");
@@ -449,5 +623,7 @@ fn surface_replay_failure_writes_nothing() {
 fn p1_02_ac10_fork_parent_source() {
     fork_child_log_and_live_continuation();
     create_with_parent_source_refusals();
+    create_with_parent_source_requires_surface_replay();
+    seeded_continuation_without_marker_gets_one();
     surface_replay_failure_writes_nothing();
 }

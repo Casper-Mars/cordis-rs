@@ -1157,6 +1157,11 @@ pub fn assert_released_v4_relationships(
     events: &[SessionEvent],
     path: &Path,
 ) -> Result<(), DshError> {
+    // fork-result 形状整表先跑（TS 的 assertV4ForkResult 在关系账本之前）：形状坏即拒，
+    // 不再按事件顺序与账本逐条交错（报错先后与 TS 一致）。
+    for event in events {
+        assert_v4_fork_result(event).map_err(|error| locate(error, path, event.seq.get()))?;
+    }
     let cut = inherited_cut_of(events);
     let mut child_ids: Vec<String> = Vec::new();
     let mut child_names: Vec<String> = Vec::new();
@@ -1189,8 +1194,6 @@ pub fn assert_released_v4_relationships(
     }
     let mut ledger = Ledger::new(events, path);
     for (index, event) in events.iter().enumerate() {
-        // fork-result 形状（TS 的 assertV4ForkResult 在关系账本之前跑）：形状坏即拒，不靠关系账本放行前缀。
-        assert_v4_fork_result(event).map_err(|error| locate(error, path, event.seq.get()))?;
         ledger.accept(index, event)?;
     }
     Ok(())

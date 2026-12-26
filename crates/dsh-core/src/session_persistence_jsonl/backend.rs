@@ -1495,13 +1495,12 @@ impl JsonlSessionHandle {
         self.drain(cancel, "append")
     }
 
-    /// fork 前等这个写句柄把**已接受**事件落盘（TS `settleWriter`）：没有缓冲就什么也不做；
-    /// 有缓冲（写失败闩住的那一批）就照 `append` 那条路排空，失败上抛（调用方不能拿半份前缀去建子会话）。
+    /// fork 前等这个写句柄把**已接受**事件落盘（TS `settleWriter` = 等写队列 settles 再 `flush`）：
+    /// 直接走 `flush_inner` —— 排空 + fsync（空会话的 flush 还会物化 header 行，与 TS 的 flush 同义）。
+    /// 失败照上抛（调用方拿不到半份前缀去建子会话）；`flush_inner` 的失败会置失败闩并按 §11 记一条
+    /// warn（与显式 `flush` 的后果同款：事件留在缓冲里，下一次显式 flush / close 重试）。
     fn settle_writer(&self) -> Result<(), DshError> {
-        if self.closed.get() || self.pending.borrow().is_empty() {
-            return Ok(());
-        }
-        self.drain(None, "append")
+        self.flush_inner(None)
     }
 
     /// `flush` 的本体（服务级屏障也走它）：排空 + fsync；空会话的 flush 物化 header 行 / 帧。

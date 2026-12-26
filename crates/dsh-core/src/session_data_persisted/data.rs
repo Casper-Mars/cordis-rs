@@ -8,8 +8,15 @@
 //! 3. **只读快照**：`open(Read)` 的数据没有句柄（`flush` / `close` 空操作），`persisted_event_count` 记着
 //!    读回来的条数（不含内存里合成的 closer）；
 //! 4. **fork**：`fork(child_id, at)` 造子日志（父前缀 + 继承标记 + forked closers）→ 先表面回放（P1-01 的
-//!    Restore 口径；失败不碰存储）→ 父的未落盘后缀 flush → 经绑定的 `sessionData.create` 带 `parentSource`
-//!    建子会话（TS 的 `buildForkCreation` + `this.service.create`）。
+//!    Restore 口径；与 `create_with_options` 共用 `fork::validate_fork_log`；失败不碰存储）→ 父的未落盘后缀
+//!    flush → 经绑定的 `sessionData.create` 带 `parentSource` 建子会话（TS 的 `buildForkCreation` +
+//!    `this.service.create`）。
+//!
+//! **fork 边界不合法的码复用**（登记为到 T8 / CTO 的差异项）：TS 是 `SessionForkError INVALID_BOUNDARY`，
+//! Rust 码表由 T1 定形、本卡不动 `error.rs`，所以边界不合法（不存在的边界 / 不在存储里的边界 /
+//! 不连续的 seq）落 `session.inherited_cut`；调用方按码分流时，`inherited_cut` 同时表示「继承切点 /
+//! 计数不一致」与「fork 边界不合法」—— 消息里带 `fork child "...": fork boundary is invalid` 与
+//! `last seq` / `last stored seq` 区分。
 //!
 //! live 事件（进表之后 append 的）不经过这里送盘：由后端的 `session/event` 监听经同一个句柄写
 //! （§7.2）。两边可能都送同一批（`flush` 按 `stored_count` 送、监听按事件送），句柄的 `append` 对已落盘的
@@ -24,8 +31,8 @@ use serde_json::json;
 
 use crate::error::{DshError, ErrorCode};
 use crate::session::{
-    build_session_header, ConstructionMode, SessionEvent, SessionHeader, SessionHeaderMeta,
-    SessionId, SessionLogOffset, SessionSeq,
+    build_session_header, SessionEvent, SessionHeader, SessionHeaderMeta, SessionId,
+    SessionLogOffset, SessionSeq,
 };
 use crate::session_data::array::ArraySessionData;
 use crate::session_data::state::{RawStateEntry, StateFailure, StateSnapshot, StateTable};
@@ -33,8 +40,8 @@ use crate::session_data::{
     ReadonlySessionData, SessionData, SessionDataCreateOptions, SessionDataService,
 };
 use crate::session_data_persisted::closers::{open_turn_closers, OpenTurnCloseCause};
+use crate::session_data_persisted::fork::validate_fork_log;
 use crate::session_persistence::{ParentSource, SessionHandle};
-use crate::session_store::Session;
 
 struct PersistedInner {
     /// 造这份数据的服务（`fork` 经它 `create` 子会话，TS 的 `this.service`）。
@@ -240,23 +247,26 @@ impl PersistedSessionData {
             is_seeded: true,
             ..SessionHeaderMeta::default()
         };
-        // 先表面回放（TS validateSessionLog(shared-frozen)）：走 P1-01 的 Restore 口径（不回写新日志，
-        // 只借它的表面守卫与继承切点校验）；失败就上抛，存储一个字节都不碰。
+        let parent_source = ParentSource {
+            session_id: source_id.clone(),
+            end_seq: SessionLogOffset::new(end_seq),
+            continuation: seed[end_seq as usize..]
+                .iter()
+                .cloned()
+                .map(Rc::new)
+                .collect(),
+        };
+        // 先表面回放：与 `create_with_options(parent_source)` 共用同一份正文（TS 的 checkSessionLog →
+        // appendInheritedSeedMarker → validateSessionLog）；失败就上抛 —— 父的 flush 与存储一个字节都不碰。
         let candidate_header = build_session_header(child_id, &meta)?;
-        let candidate: Rc<dyn SessionData> = Rc::new(ArraySessionData::new(
-            candidate_header,
-            SessionLogOffset::new(end_seq),
-            seed.iter().cloned().map(Rc::new).collect(),
-            StateTable::new(),
-        ));
-        Session::from_data(candidate, ConstructionMode::Restore)?;
+        let prepared = validate_fork_log(
+            &candidate_header,
+            Some(SessionLogOffset::new(end_seq)),
+            &parent_source,
+            &values[..=boundary],
+        )?;
         // 父的已接受事件先落盘（父有活跃写句柄时后端还会再排空一次）。
         inner.flush_now().await?;
-        let continuation: Vec<Rc<SessionEvent>> = seed[end_seq as usize..]
-            .iter()
-            .cloned()
-            .map(Rc::new)
-            .collect();
         inner
             .service
             .create_with_options(
@@ -264,11 +274,11 @@ impl PersistedSessionData {
                 Some(meta),
                 SessionDataCreateOptions {
                     cancel: None,
-                    inherited_event_count: Some(SessionLogOffset::new(end_seq)),
+                    inherited_event_count: Some(prepared.inherited),
                     parent_source: Some(ParentSource {
                         session_id: source_id,
-                        end_seq: SessionLogOffset::new(end_seq),
-                        continuation,
+                        end_seq: prepared.end_seq,
+                        continuation: prepared.continuation,
                     }),
                 },
             )

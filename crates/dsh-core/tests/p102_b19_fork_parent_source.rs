@@ -171,6 +171,12 @@ fn fork_child_log_is_prefix_plus_continuation() {
 }
 
 /// 子会话的 `isSeeded` 必须有标记：continuation 不带继承标记 → 读回 `session.inherited_cut`。
+///
+/// 这条是**后端直调**的行为记录：后端只做 `checkForkSource` 的计数 / 连续性、读父前缀、照调用方给的
+/// 字节写下去 —— 它不校验、不补继承标记、不做表面回放（TS 也不在 backend 回放）。数据层入口
+/// （`session_data_persisted` 的 `create` / `fork`）会在 `persistence.create` **之前**补标记或拒掉
+/// （见 `p1_02_ac10_fork_parent_source` 的 `seeded_continuation_without_marker_gets_one` /
+/// `create_with_parent_source_refusals`）。两条路径的断言不矛盾：后端照写，数据层把关。
 fn seeded_child_without_marker_is_refused_on_read_back() {
     let root = temp_root("b19-no-marker");
     let backend = plain_backend(&root);
