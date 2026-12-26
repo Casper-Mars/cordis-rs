@@ -73,23 +73,41 @@ fn p102_b15_write_path() {
     assert_eq!(line_count(&path), 2, "header line + 1 event line");
     assert_eq!(
         store.count("sync"),
-        2,
-        "materialize fsyncs its temp file and the session directory"
+        5,
+        "materialize fsyncs the parent dirs (root parent / root / project), its temp file and the session directory"
     );
 
     // ---- 3. 已物化的追加：行数 +1，不 fsync（D-P1-02-12：逐事件 live 写） ----
     block_on(handle.append(vec![user_message_event(1, "again")], None)).expect("append");
     assert_eq!(line_count(&path), 3, "one more event line");
-    assert_eq!(store.count("sync"), 2, "append does not fsync");
+    assert_eq!(store.count("sync"), 5, "append does not fsync");
     let read = block_on(handle.read(SessionLogOffset::new(0), None, None)).expect("read");
     assert_eq!(read.len(), 2, "the handle serves its own accepted log");
     assert_eq!(read[1].seq.get(), 1);
 
     // ---- 4. flush = 排空 + fsync；空载 flush 安全 ----
     block_on(handle.flush(None)).expect("flush");
-    assert_eq!(store.count("sync"), 3, "flush fsyncs the artifact");
+    assert_eq!(store.count("sync"), 6, "flush fsyncs the artifact");
     block_on(handle.flush(None)).expect("an idle flush is safe");
-    assert_eq!(store.count("sync"), 4, "every explicit flush fsyncs again");
+    assert_eq!(store.count("sync"), 7, "every explicit flush fsyncs again");
+
+    // ---- 4b. flush 的 fsync 失败：warn + 上抛（minor m1），恢复后成功 ----
+    store.set_fail_sync(true);
+    let error = block_on(handle.flush(None)).expect_err("a failed fsync fails the flush");
+    expect_error(&error, ErrorCode::PersistenceIo, &["fsync"]);
+    let logs = log_ctx.logger_service().history(100);
+    assert!(
+        logs.iter()
+            .filter(|message| message.content.contains("flush retry failed"))
+            .count()
+            >= 1,
+        "a failed fsync is logged like any other flush failure: {:?}",
+        logs.iter()
+            .map(|message| &message.content)
+            .collect::<Vec<_>>()
+    );
+    store.set_fail_sync(false);
+    block_on(handle.flush(None)).expect("flush succeeds once the fsync works again");
 
     // ---- 5. 撕裂尾：写打开之后的第一条新事件之前先截断撕裂尾 ----
     let torn_header = fixed_header("s-torn", Some("/work/demo"), false);
@@ -378,5 +396,191 @@ fn p102_b15_symlinked_session_dir_is_not_listed() {
         "a symlinked session directory is not a session (is_dir does not follow symlinks)"
     );
     assert_eq!(listed[0].header.id, real.id);
+    std::fs::remove_dir_all(&root).expect("clean the temp root");
+}
+
+/// 一份带撕裂帧的 zstd 日志（与 T3 的 `p1_02_ac6_torn_frame_repair` 同形）：`header 帧` + 完整帧（事件 0）
+/// + 撕裂帧（事件 1 在它第一块里、可恢复；事件 2 跨块没写完）。
+fn write_torn_zstd_log(root: &std::path::Path, header: &dsh_core::session::SessionHeader) {
+    let path = artifact_path(root, header, JsonlCompression::Zstd);
+    let rows = [
+        user_event(0, "m-0", "hello"),
+        ignorable_envelope(
+            "plugin:demo/record",
+            1,
+            serde_json::json!({ "note": "small" }),
+        ),
+        ignorable_envelope(
+            "plugin:demo/record",
+            2,
+            serde_json::json!({ "blob": "x".repeat(200_000) }),
+        ),
+    ];
+    let header_frame = compress_frame(header_line(header).as_bytes()).expect("header frame");
+    let first_frame = compress_frame(event_lines_from(&rows[..1], 0).as_bytes()).expect("batch");
+    let long_frame =
+        compress_frame(event_lines_from(&rows[1..3], 1).as_bytes()).expect("long batch");
+    let torn_frame = &long_frame[..long_frame.len() - 5];
+    std::fs::create_dir_all(path.parent().expect("session dir")).expect("mkdir");
+    let mut bytes = header_frame;
+    bytes.extend_from_slice(&first_frame);
+    bytes.extend_from_slice(torn_frame);
+    std::fs::write(&path, bytes).expect("write the torn zstd log");
+}
+
+/// M1：撕裂帧恢复出来的记录在**首次重写失败**时不能丢 —— 重试之后日志仍连续、内存视图与盘上一致。
+#[test]
+fn p102_b15_torn_frame_recovery_survives_failed_rewrite() {
+    let root = temp_root("b15-m1");
+    let store = Rc::new(T5Store::new());
+    let backend = JsonlSessionPersistence::with_store(
+        JsonlConfig::new(&root).with_compression(JsonlCompression::Zstd),
+        Rc::clone(&store) as Rc<dyn JsonlFileStore>,
+    );
+    let log_ctx = cordis_core::Context::root();
+    backend.attach_logger(log_ctx.logger("p102_b15_m1"));
+    let header = fixed_header("s-m1", Some("/work/demo"), false);
+    write_torn_zstd_log(&root, &header);
+    let path = artifact_path(&root, &header, JsonlCompression::Zstd);
+    let id = header.id.clone();
+
+    // 写打开：读到事件 0 + 从撕裂帧恢复出来的事件 1（`recovered_tail` = [事件 1]）。
+    let handle = block_on(backend.open(
+        &id,
+        SessionAccess::Write,
+        SessionPersistenceOpenOptions::default(),
+    ))
+    .expect("open(Write) on a torn zstd frame");
+    let loaded = block_on(handle.read(SessionLogOffset::new(0), None, None)).expect("read");
+    assert_eq!(loaded.len(), 2, "event 0 plus the recovered event 1");
+
+    // 首次重写失败：恢复出来的事件**不能丢**（M1）。
+    store.set_fail_append(true);
+    let next = dsh_core::session::SessionEvent::from_json(
+        &ignorable_envelope(
+            "plugin:demo/record",
+            2,
+            serde_json::json!({ "note": "after" }),
+        ),
+        2,
+    )
+    .expect("a valid ignorable record");
+    let error = block_on(handle.append(vec![Rc::new(next)], None))
+        .expect_err("the injected append failure propagates");
+    expect_error(&error, ErrorCode::PersistenceIo, &["append"]);
+    // 盘上此刻只有完整帧里的那一条（撕裂帧已截掉、恢复记录还没写）；恢复记录仍在句柄里等着重写。
+    let probe = block_on(backend.open(
+        &id,
+        SessionAccess::Read,
+        SessionPersistenceOpenOptions::default(),
+    ))
+    .expect("open(Read) after the failed rewrite");
+    let on_disk = block_on(probe.read(SessionLogOffset::new(0), None, None)).expect("read");
+    assert_eq!(
+        on_disk.len(),
+        1,
+        "only the complete frame is on disk so far"
+    );
+    block_on(probe.close()).expect("close the probe");
+
+    // 恢复后重试：截断已经做过（幂等），恢复记录与新事件一起落盘，seq 连续。
+    store.set_fail_append(false);
+    block_on(handle.flush(None)).expect("the retry succeeds after the store recovers");
+    let reader = block_on(backend.open(
+        &id,
+        SessionAccess::Read,
+        SessionPersistenceOpenOptions::default(),
+    ))
+    .expect("open(Read) after the retry");
+    let disk = block_on(reader.read(SessionLogOffset::new(0), None, None)).expect("read");
+    assert_eq!(
+        disk.len(),
+        3,
+        "events 0 / 1 (recovered) / 2 are all durable"
+    );
+    for (index, event) in disk.iter().enumerate() {
+        assert_eq!(event.seq.get(), index as u64, "the log stays contiguous");
+    }
+    let memory: Vec<serde_json::Value> =
+        block_on(handle.read(SessionLogOffset::new(0), None, None))
+            .expect("read the memory view")
+            .iter()
+            .map(|event| event.to_json())
+            .collect();
+    let durable: Vec<serde_json::Value> = disk.iter().map(|event| event.to_json()).collect();
+    assert_eq!(
+        memory, durable,
+        "the in-memory view and the durable log agree after the retry"
+    );
+    assert_eq!(
+        frame_count(&path),
+        4,
+        "header frame + event 0 + recovered + new"
+    );
+    let logs = log_ctx.logger_service().history(100);
+    assert!(
+        logs.iter().any(|message| message
+            .content
+            .contains("recovered 1 records from a torn zstd frame")),
+        "the recovered record is logged once the rewrite lands"
+    );
+    block_on(reader.close()).expect("close the reader");
+    block_on(handle.close()).expect("close");
+    std::fs::remove_dir_all(&root).expect("clean the temp root");
+}
+
+/// m6：物化已发布、只有会话目录 fsync 失败 → 不算「物化失败」，重试不撞 `store_duplicate_id`。
+#[test]
+fn p102_b15_published_without_dir_fsync_is_retryable() {
+    let root = temp_root("b15-m6");
+    let store = Rc::new(T5Store::new());
+    let backend = JsonlSessionPersistence::with_store(
+        JsonlConfig::new(&root).with_compression(JsonlCompression::None),
+        Rc::clone(&store) as Rc<dyn JsonlFileStore>,
+    );
+    let log_ctx = cordis_core::Context::root();
+    backend.attach_logger(log_ctx.logger("p102_b15_m6"));
+    let header = fixed_header("s-m6", Some("/work/demo"), false);
+    let path = log_path(&root, &header, JsonlCompression::None);
+    let id = header.id.clone();
+    let handle = block_on(backend.create(header, SessionPersistenceCreateOptions::default()))
+        .expect("create");
+    // 物化的 sync 次序：root 的父目录 / root / project / 临时文件 / 会话目录 —— 让**第 5 次**失败一次。
+    store.fail_sync_at(5);
+    let error = block_on(handle.append(vec![user_message_event(0, "hello")], None))
+        .expect_err("the session directory fsync failure is reported");
+    expect_error(&error, ErrorCode::PersistenceIo, &["fsync"]);
+    assert_eq!(
+        store.count("hard_link"),
+        1,
+        "the artifact was published once (no re-materialization)"
+    );
+    assert_eq!(
+        line_count(&path),
+        2,
+        "the published artifact holds header + event"
+    );
+    assert!(
+        !backend.is_pending(&id),
+        "a published artifact is no longer pending"
+    );
+    // 重试：不重新物化（不会撞 store_duplicate_id），先补目录 fsync 再 fsync 文件。
+    block_on(handle.flush(None)).expect("the retry settles the directory fsync and flushes");
+    assert_eq!(line_count(&path), 2, "the event was not written twice");
+    block_on(handle.append(vec![user_message_event(1, "again")], None))
+        .expect("appends continue after the settled materialization");
+    block_on(handle.flush(None)).expect("flush");
+    assert_eq!(line_count(&path), 3, "header + 2 events, no duplicates");
+    let reader = block_on(backend.open(
+        &id,
+        SessionAccess::Read,
+        SessionPersistenceOpenOptions::default(),
+    ))
+    .expect("open(Read)");
+    let events = block_on(reader.read(SessionLogOffset::new(0), None, None)).expect("read");
+    assert_eq!(events.len(), 2, "a contiguous two-event log");
+    assert_eq!(events[1].seq.get(), 1);
+    block_on(reader.close()).expect("close the reader");
+    block_on(handle.close()).expect("close");
     std::fs::remove_dir_all(&root).expect("clean the temp root");
 }

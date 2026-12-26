@@ -19,7 +19,7 @@ use dsh_core::session_persistence_jsonl::layout::JsonlCompression;
 use dsh_core::session_persistence_jsonl::JsonlFileStore;
 use support::expect_error;
 use support::runtime::{block_on, setup_store, user_input};
-use support::t5::{artifact_path, line_count, mount_jsonl_with_store, T5Store};
+use support::t5::{artifact_path, line_count, mount_jsonl, mount_jsonl_with_store, T5Store};
 use support::TIME;
 
 /// 一份固定 `createdAt` / `cwd` 的会话头（用例不依赖当前时间）。
@@ -67,8 +67,8 @@ fn p102_b16_live_routing() {
     assert_eq!(line_count(&path), 2, "header line + 1 event line");
     assert_eq!(
         store.count("sync"),
-        syncs_before + 2,
-        "only the materialization fsyncs; the routed append itself does not"
+        syncs_before + 5,
+        "only the materialization fsyncs (its parent dirs, temp file and session dir); the routed append does not"
     );
     session
         .append(user_input("m-1", "again"))
@@ -76,7 +76,7 @@ fn p102_b16_live_routing() {
     assert_eq!(line_count(&path), 3, "one more event line");
     assert_eq!(
         store.count("sync"),
-        syncs_before + 2,
+        syncs_before + 5,
         "routed live appends do not fsync"
     );
 
@@ -85,7 +85,7 @@ fn p102_b16_live_routing() {
     assert!(participated, "the persistence flush listener participates");
     assert_eq!(
         store.count("sync"),
-        syncs_before + 3,
+        syncs_before + 6,
         "session/flush fsyncs"
     );
 
@@ -154,12 +154,18 @@ fn p102_b16_live_routing() {
     }
     block_on(reader.close()).expect("close the reader");
 
-    // ---- session/disposed：排空 + close（写所有权放掉） ----
+    // ---- session/disposed：排空 + fsync + close（写所有权放掉） ----
     assert!(stack.backend.has_writer(&id));
+    let syncs_before_dispose = store.count("sync");
     entered.detach();
     assert!(
         !stack.backend.has_writer(&id),
         "session/disposed closes the write handle and drops the claim"
+    );
+    assert_eq!(
+        store.count("sync"),
+        syncs_before_dispose + 1,
+        "session/disposed closes with a fsync (close = drain + fsync + release)"
     );
     assert_eq!(line_count(&path), 5, "the disposed log is intact");
 
@@ -237,4 +243,44 @@ fn temp_root_dir(name: &str) -> std::path::PathBuf {
 #[test]
 fn p102_b16_artifact_is_current_generation() {
     assert_eq!(SESSION_FORMAT_VERSION, 4);
+}
+
+/// M2：create 出来的写句柄也进活跃句柄表 —— 卸载收尾会 close 它、`open_handle_count()` 也数它。
+#[test]
+fn p102_b16_unload_closes_created_handle() {
+    let root_dir = temp_root_dir("b16-m2");
+    let stack = mount_jsonl(&root_dir, JsonlCompression::None);
+    let id = SessionId::new("s-created").expect("session id");
+    let data = block_on(stack.data.create(&id, Some(live_header_meta())))
+        .expect("create data through the persisted sessionData service");
+    assert_eq!(data.seq().get(), 0);
+    assert!(
+        stack.backend.has_writer(&id),
+        "create owns the write handle"
+    );
+    assert_eq!(
+        stack.backend.open_handle_count(),
+        1,
+        "the create handle is tracked as an open handle"
+    );
+    assert!(stack.backend.is_pending(&id), "nothing is materialized yet");
+
+    // 卸载收尾：close_all_handles 关掉这个 create 句柄（释放锁 + 掉写方名额 + 清 pending）。
+    block_on(stack.jsonl_fiber.dispose());
+    assert_eq!(
+        stack.backend.open_handle_count(),
+        0,
+        "the unload closed the created handle"
+    );
+    assert!(
+        !stack.backend.has_writer(&id),
+        "the closed create handle released the write ownership"
+    );
+    assert!(
+        !stack.backend.is_pending(&id),
+        "an unmaterialized create leaves nothing behind once its handle is closed"
+    );
+    block_on(stack.sessions_fiber.dispose());
+    block_on(stack.data_fiber.dispose());
+    std::fs::remove_dir_all(&root_dir).expect("clean the temp root");
 }

@@ -109,14 +109,22 @@ impl ToolCallRecovery {
                     let Some(id) = block.get("id").and_then(JsonValue::as_str) else {
                         continue;
                     };
-                    self.calls.push((
-                        id.to_string(),
-                        PendingCall {
-                            turn,
-                            step,
-                            call_seq: None,
-                        },
-                    ));
+                    // 同一个 callId 第二次被广告：**原位覆盖**（上游 repair.ts 是 `Map.set` ——
+                    // 保留第一次广告的次序、只换掉 turn/step 并清掉旧 `callSeq`，minor m4）。
+                    if let Some((_, existing)) = self.calls.iter_mut().find(|(key, _)| key == id) {
+                        existing.turn = turn;
+                        existing.step = step;
+                        existing.call_seq = None;
+                    } else {
+                        self.calls.push((
+                            id.to_string(),
+                            PendingCall {
+                                turn,
+                                step,
+                                call_seq: None,
+                            },
+                        ));
+                    }
                 }
             }
             "tool/call" => {

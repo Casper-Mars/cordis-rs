@@ -245,3 +245,38 @@ fn p102_b17_balanced_log_has_no_closers() {
 fn _id(value: &str) -> SessionId {
     SessionId::new(value).expect("session id")
 }
+
+/// m4：同一个 callId 被广告两次时原位覆盖（上游 `Map.set` 语义）→ 只补**一条** closer。
+#[test]
+fn p102_b17_duplicate_advertisement_overwrites_in_place() {
+    use dsh_core::session::SessionEvent;
+    use dsh_core::session_data_persisted::interrupted_turn_closers;
+    let values = [
+        envelope("turn/start", 0, serde_json::json!({ "turn": 1 })),
+        envelope("step/start", 1, serde_json::json!({ "turn": 1, "step": 1 })),
+        assistant_tool_call_envelope(2, 1, 1, "m-a", "call-9"),
+        assistant_tool_call_envelope(3, 1, 1, "m-b", "call-9"),
+    ];
+    let events: Vec<SessionEvent> = values
+        .iter()
+        .enumerate()
+        .map(|(index, value)| SessionEvent::from_json(value, index).expect("a valid event"))
+        .collect();
+    let closers = interrupted_turn_closers(&events).expect("closers");
+    let results: Vec<&SessionEvent> = closers
+        .iter()
+        .filter(|event| event.type_name() == "tool/result")
+        .collect();
+    assert_eq!(
+        results.len(),
+        1,
+        "a repeated advertisement overwrites the pending call in place (one closer, not two)"
+    );
+    let message_id = results[0].to_json()["data"]["message"]["id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert_eq!(message_id, "interrupted-tool-result-call-9-4");
+    assert_eq!(closers.last().expect("turn/end").type_name(), "turn/end");
+    assert_eq!(closers.len(), 3, "one result, step/end, turn/end");
+}

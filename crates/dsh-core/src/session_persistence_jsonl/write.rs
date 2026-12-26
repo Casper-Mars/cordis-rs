@@ -143,9 +143,15 @@ fn temp_path(final_path: &Path) -> PathBuf {
     final_path.with_file_name(format!("{name}.{nanos:016x}{seq:04x}.tmp"))
 }
 
-/// 首次物化（§7.2 第 5 步）：mkdir + 临时文件 + fsync + `hard_link` 发布 + 目录 fsync。
+/// 首次物化（§7.2 第 5 步）：逐级 mkdir + 每级 fsync 父目录 + 临时文件 + fsync + `hard_link` 发布。
 ///
-/// 返回最终产物的路径。
+/// 返回最终产物的路径。**会话目录的最后一次 fsync 由调用方（句柄）做**（重排后的第 6 步）：
+/// 其失败属于「文件已经发布、只是目录项还没落成持久」（minor m6），句柄要把它记成待补
+/// （`dir_sync_pending`）而不是当物化失败重来（重来会撞 `hard_link` 已存在）。
+///
+/// 各级目录的 fsync（D-P1-02-05「fsync 各级目录」/ §5.8 第 4 步；上游 `materializePosix` 的四连
+/// `syncDirPosix`）：`root` 的父目录 → `root` → `project` → `session dir` 各在下一级建出来之后 sync 一次；
+/// 掉电时缺任何一级的目录项，整份会话就等于「从未存在」。
 ///
 /// # Errors
 ///
@@ -165,8 +171,15 @@ pub fn materialize(
     reject_opposite_artifact(store, root, header, compression, &final_path)?;
     let bytes = encode_materialization(header, events, compression)?;
     store.mkdir_all(root)?;
+    if let Some(parent) = root.parent() {
+        if !parent.as_os_str().is_empty() {
+            store.sync(parent)?;
+        }
+    }
     store.mkdir_all(&project)?;
+    store.sync(root)?;
     store.mkdir_all(&dir)?;
+    store.sync(&project)?;
     let temp = temp_path(&final_path);
     store.write_all(&temp, &bytes)?;
     if let Err(error) = store.sync(&temp) {
@@ -180,11 +193,8 @@ pub fn materialize(
         }
         return Err(error);
     }
-    // 文件已经发布：目录 fsync 把新的目录项落成持久（这一步之前崩溃，文件可能不在）。
-    let synced = store.sync(&dir);
-    // 产物已发布：多余的临时硬链接删不掉不该让物化失败（published 已经持久）。
+    // 产物已发布：多余的临时硬链接删不掉不该让物化失败（最终名已经 link 上；目录 fsync 归调用方）。
     let _ = store.remove_file(&temp);
-    synced?;
     Ok(final_path)
 }
 

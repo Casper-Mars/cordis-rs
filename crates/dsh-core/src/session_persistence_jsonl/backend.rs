@@ -188,12 +188,28 @@ impl BackendState {
             .insert(id.clone(), Some(Rc::downgrade(handle)));
     }
 
-    /// 句柄关闭时的记账（上游 `release`）：掉写方名额；**没物化**的创建不留痕迹 —— 会话从没存在过。
-    fn release_handle(&self, id: &SessionId, materialized: bool) {
+    /// 从活跃句柄表里摘掉**这一个**句柄（按指针身份：同 id 可能还有读句柄，不能按 id 一刀切）。
+    ///
+    /// 关闭 / 丢弃都走它（minor m3：只在 `close_all_handles` 里 `clear()` 的话，长进程的活跃句柄表
+    /// 只增不减）；顺手把已经不活着的弱引用一起清掉。
+    fn forget_open_handle(&self, handle: &JsonlSessionHandle) {
+        self.open_handles
+            .borrow_mut()
+            .retain(|weak| match weak.upgrade() {
+                Some(open) => !std::ptr::eq(&*open, handle),
+                None => false,
+            });
+    }
+
+    /// 句柄关闭时的记账（上游 `release`）：掉写方名额、从活跃句柄表里摘掉它；
+    /// **没物化**的创建不留痕迹 —— 会话从没存在过。
+    fn release_handle(&self, handle: &JsonlSessionHandle, materialized: bool) {
+        let id = &handle.id;
         self.writers.borrow_mut().remove(id);
         if !materialized {
             self.pending.borrow_mut().remove(id);
         }
+        self.forget_open_handle(handle);
     }
 
     /// 物化成功：盘上已经有产物，pending 表里那一条摘掉（`stat` / `list` 从此报盘上那一份）。
@@ -439,6 +455,9 @@ impl JsonlSessionPersistence {
             },
         );
         state.bind_writer(&handle.id, &handle);
+        // 创建路径的句柄也要进活跃句柄表（M2）：卸载收尾的 `close_all_handles` 要关它，
+        // `open_handle_count` 也要数它（上游 storage.ts 对每个句柄都 `adopt`）。
+        state.adopt(&handle);
         Ok(handle)
     }
 
@@ -901,6 +920,24 @@ struct HandleSeed {
     recovered_tail: Option<Vec<SessionEvent>>,
 }
 
+/// 一批写的失败记账（M1 / m6）：`consumed` = 这批事件的内容其实已经在盘上（物化发布成功、只是
+/// 会话目录 fsync 失败）—— `drain` 不能再把它们放回 pending 重写一遍。
+struct PersistFailure {
+    error: DshError,
+    consumed: bool,
+}
+
+/// 物化的三档结果（m6）：全成 / 已发布但目录 fsync 失败 / 没发布就失败。
+enum MaterializeOutcome {
+    /// 建目录、发布、目录 fsync 都成了。
+    Done,
+    /// 文件已经发布（`hard_link` 成功），只是会话目录的 fsync 还没成：路径与游标已经记上，
+    /// 目录 fsync 记成待补（`dir_sync_pending`）。
+    PublishedButUnsynced(DshError),
+    /// 没发布：什么都没落盘，等原样重试。
+    Failed(DshError),
+}
+
 /// 物理编码的短名（日志用）：`jsonl` / `zstd`。
 const fn encoding_name(compression: JsonlCompression) -> &'static str {
     match compression {
@@ -945,6 +982,9 @@ pub struct JsonlSessionHandle {
     latched: Cell<bool>,
     /// 首次失败点已经 warn 过（每会话一次，§11）。
     warned: Cell<bool>,
+    /// 物化已经发布（`hard_link` 成功）但**会话目录的 fsync 还没成**（minor m6）：
+    /// 下一次写 / flush / close 先补这次目录 fsync。
+    dir_sync_pending: Cell<bool>,
 }
 
 impl fmt::Debug for JsonlSessionHandle {
@@ -984,6 +1024,7 @@ impl JsonlSessionHandle {
             recovered_tail: RefCell::new(seed.recovered_tail),
             latched: Cell::new(false),
             warned: Cell::new(false),
+            dir_sync_pending: Cell::new(false),
         })
     }
 
@@ -1009,10 +1050,13 @@ impl JsonlSessionHandle {
         }
     }
 
-    /// 当前世代产物的路径（已物化 / 写打开的句柄一定知道）。
-    fn artifact_path(&self) -> PathBuf {
+    /// 当前世代产物的路径（`None` = 还没物化、且连规范路径都算不出来 —— 只发生在畸形 header 上）。
+    ///
+    /// 落盘 / 同步这种「必须有路径」的调用走 [`JsonlSessionHandle::materialized_path`]；
+    /// 日志文案走 [`JsonlSessionHandle::artifact_path_text`]（算不出来写 `<unknown>`，不写空路径，m5）。
+    fn artifact_path(&self) -> Option<PathBuf> {
         if let Some(path) = self.path.borrow().clone() {
-            return path;
+            return Some(path);
         }
         // 还没物化：按配置的编码算规范路径（只用于日志文案；落盘不走它）。
         crate::session_persistence_jsonl::layout::current_log_path(
@@ -1021,7 +1065,48 @@ impl JsonlSessionHandle {
             &self.id,
             self.compression.get(),
         )
-        .unwrap_or_default()
+        .ok()
+    }
+
+    /// 日志文案里的产物路径（算不出来写 `<unknown>`）。
+    fn artifact_path_text(&self) -> String {
+        self.artifact_path().map_or_else(
+            || "<unknown>".to_string(),
+            |path| path.display().to_string(),
+        )
+    }
+
+    /// 已物化句柄的产物路径（物化时一定记过路径；没记就是记账不自洽，按 IO 失败报出来而不是 panic）。
+    fn materialized_path(&self) -> Result<PathBuf, DshError> {
+        self.path.borrow().clone().ok_or_else(|| {
+            DshError::new(
+                ErrorCode::PersistenceIo,
+                format!(
+                    "session \"{}\": a materialized handle has no artifact path (the session directory was never recorded)",
+                    self.id
+                ),
+            )
+        })
+    }
+
+    /// 补上一次没做成的会话目录 fsync（minor m6）：物化已发布、目录项还没落成持久时的重试入口。
+    fn settle_dir_sync(&self, path: &Path) -> Result<(), DshError> {
+        if !self.dir_sync_pending.get() {
+            return Ok(());
+        }
+        let Some(dir) = path.parent() else {
+            return Err(DshError::new(
+                ErrorCode::PersistenceIo,
+                format!(
+                    "session \"{}\" artifact \"{}\" has no parent directory to fsync",
+                    self.id,
+                    path.display()
+                ),
+            ));
+        };
+        self.state.store.sync(dir)?;
+        self.dir_sync_pending.set(false);
+        Ok(())
     }
 
     /// 写句柄先拿会话目录的独占写锁（`open(Write)` 已经拿过；`create` 到首次写才拿，§5.9）。
@@ -1084,67 +1169,141 @@ impl JsonlSessionHandle {
         Ok(())
     }
 
-    /// 落一批事件（写入前先消费撕裂尾 / 撕裂帧恢复的尾巴），失败回滚到写入前的文件长度。
-    fn persist_contiguous(&self, batch: &[Rc<SessionEvent>]) -> Result<(), DshError> {
+    /// 物化（首次落盘）：取锁 → `write::materialize`（逐级 mkdir + 各级目录 fsync + 临时文件 + 发布）→
+    /// 记路径 / 物化标记 / 游标 → 最后 fsync 会话目录（M3 / m6）。
+    ///
+    /// 三档结果（`MaterializeOutcome`）：全成；已发布但会话目录 fsync 失败（记 `dir_sync_pending`，
+    /// 下一次写 / flush / close 先补这一次 fsync）；没发布就失败（一切原样，等重试）。
+    fn materialize_session(&self, plain: &[SessionEvent]) -> MaterializeOutcome {
+        let state = &self.state;
+        let compression = self.compression.get();
+        // 先取锁（失败即没落任何字节）。
+        if let Err(error) = self.ensure_lease() {
+            return MaterializeOutcome::Failed(error);
+        }
+        let path = match write::materialize(
+            &*state.store,
+            &state.root,
+            &self.header,
+            plain,
+            compression,
+        ) {
+            Ok(path) => path,
+            Err(error) => return MaterializeOutcome::Failed(error),
+        };
+        // 已发布：路径 / 物化标记 / 游标立刻记上 —— 之后的重试不会再走物化分支，也不会撞
+        // `hard_link` 的「已存在」（minor m6）。
+        self.path.replace(Some(path.clone()));
+        self.materialized.set(true);
+        state.mark_materialized(&self.id);
+        self.written.set(self.written.get() + plain.len() as u64);
+        self.info(format!(
+            "session \"{}\": materialized ({} events, {}); {}",
+            self.id,
+            plain.len(),
+            encoding_name(compression),
+            path.display()
+        ));
+        // 最后一步：会话目录 fsync（新 link 的目录项在此之前不算持久）。失败 = 已发布但未持久。
+        let synced = match path.parent() {
+            Some(dir) => state.store.sync(dir),
+            None => Err(DshError::new(
+                ErrorCode::PersistenceIo,
+                format!(
+                    "session \"{}\" artifact \"{}\" has no parent directory to fsync",
+                    self.id,
+                    path.display()
+                ),
+            )),
+        };
+        match synced {
+            Ok(()) => MaterializeOutcome::Done,
+            Err(error) => {
+                self.dir_sync_pending.set(true);
+                MaterializeOutcome::PublishedButUnsynced(error)
+            }
+        }
+    }
+
+    /// 落一批事件（写入前先补目录 fsync / 消费撕裂尾与撕裂帧恢复的尾巴），失败回滚到写入前的文件长度。
+    ///
+    /// `Err` 里的 `consumed` 决定这一批要不要放回 pending 重试（M1 / m6 的记账口径）：
+    /// 物化已发布但目录 fsync 失败时，批次内容其实已经落盘，**不能**放回去重写一遍。
+    fn persist_contiguous(&self, batch: &[Rc<SessionEvent>]) -> Result<(), PersistFailure> {
         let state = &self.state;
         let compression = self.compression.get();
         // 落盘的快照按值取（上游 materializeAppendBatch 同义：之后内存里再改不影响已发起的写）。
         let plain: Vec<SessionEvent> = batch.iter().map(|event| (**event).clone()).collect();
         if !self.materialized.get() {
-            // 首次写：先取锁（失败即没落任何字节），再 mkdir + 写 header 行 / 帧 + link 发布。
-            self.ensure_lease()?;
-            let path = write::materialize(
-                &*state.store,
-                &state.root,
-                &self.header,
-                &plain,
-                compression,
-            )?;
-            self.path.replace(Some(path));
-            self.materialized.set(true);
-            state.mark_materialized(&self.id);
-            self.written.set(self.written.get() + batch.len() as u64);
-            let path = self.artifact_path();
-            self.info(format!(
-                "session \"{}\": materialized ({} events, {}); {}",
-                self.id,
-                batch.len(),
-                encoding_name(compression),
-                path.display()
-            ));
-            return Ok(());
+            return match self.materialize_session(&plain) {
+                MaterializeOutcome::Done => Ok(()),
+                MaterializeOutcome::PublishedButUnsynced(error) => Err(PersistFailure {
+                    error,
+                    consumed: true,
+                }),
+                MaterializeOutcome::Failed(error) => Err(PersistFailure {
+                    error,
+                    consumed: false,
+                }),
+            };
         }
-        let path = self.artifact_path();
-        if let Some(offset) = self.torn_truncate_to.get() {
-            let before = state.store.size(&path)?.unwrap_or(offset);
-            state.store.truncate(&path, offset)?;
-            state.store.sync(&path)?;
-            self.torn_truncate_to.set(None);
-            self.info(format!(
-                "session \"{}\": truncated {} bytes at {}",
-                self.id,
-                before.saturating_sub(offset),
-                offset
-            ));
-        }
-        let tail = self.recovered_tail.borrow_mut().take();
-        if let Some(tail) = tail {
-            if !tail.is_empty() {
-                write::append_batch(&*state.store, &path, compression, &tail)?;
+        let path = match self.materialized_path() {
+            Ok(path) => path,
+            Err(error) => {
+                return Err(PersistFailure {
+                    error,
+                    consumed: false,
+                })
+            }
+        };
+        let outcome: Result<(), DshError> = (|| {
+            // 上一次物化发布之后没成的会话目录 fsync：追加之前先补上（目录项不持久就等于没发布）。
+            self.settle_dir_sync(&path)?;
+            if let Some(offset) = self.torn_truncate_to.get() {
+                let before = state.store.size(&path)?.unwrap_or(offset);
+                state.store.truncate(&path, offset)?;
+                state.store.sync(&path)?;
+                self.torn_truncate_to.set(None);
                 self.info(format!(
-                    "session \"{}\": recovered {} records from a torn {} frame",
+                    "session \"{}\": truncated {} bytes at {}",
                     self.id,
-                    tail.len(),
-                    encoding_name(compression)
+                    before.saturating_sub(offset),
+                    offset
                 ));
             }
+            // 撕裂帧恢复出的记录：**写成功之后才清**（M1）。失败时它们仍留在句柄里，
+            // 下一次重试照原样重写 —— 提前清掉会让 `written` 已经算过的记录永远不在盘上，
+            // 之后追加的 seq ≥ N 就断档了（上游 storage.ts 也是「每步落地后才清状态」）。
+            let recovered: Option<Vec<SessionEvent>> = self.recovered_tail.borrow().clone();
+            if let Some(tail) = recovered {
+                if !tail.is_empty() {
+                    write::append_batch(&*state.store, &path, compression, &tail)?;
+                    self.info(format!(
+                        "session \"{}\": recovered {} records from a torn {} frame",
+                        self.id,
+                        tail.len(),
+                        encoding_name(compression)
+                    ));
+                }
+                self.recovered_tail.replace(None);
+            }
+            write::append_batch(&*state.store, &path, compression, &plain)?;
+            Ok(())
+        })();
+        match outcome {
+            Ok(()) => {
+                self.written.set(self.written.get() + batch.len() as u64);
+                Ok(())
+            }
+            Err(error) => Err(PersistFailure {
+                error,
+                consumed: false,
+            }),
         }
-        write::append_batch(&*state.store, &path, compression, &plain)?;
-        self.written.set(self.written.get() + batch.len() as u64);
-        Ok(())
     }
 
-    /// 排空 `pending`：每批一写；写开始前观察取消；失败把批次放回队首、置失败闩、上抛（不回滚已写的）。
+    /// 排空 `pending`：每批一写；写开始前观察取消；失败把批次放回队首（已落盘的除外）、置失败闩、
+    /// 上抛（不回滚已写的）。
     fn drain(&self, cancel: Option<&CancelToken>, operation: &str) -> Result<(), DshError> {
         loop {
             if self.pending.borrow().is_empty() {
@@ -1155,16 +1314,19 @@ impl JsonlSessionHandle {
                 let mut pending = self.pending.borrow_mut();
                 pending.drain(..).collect()
             };
-            if let Err(error) = self.persist_contiguous(&batch) {
-                let tail: Vec<Rc<SessionEvent>> = {
-                    let mut pending = self.pending.borrow_mut();
-                    pending.drain(..).collect()
-                };
-                let mut restored = batch;
-                restored.extend(tail);
-                *self.pending.borrow_mut() = restored;
+            if let Err(failure) = self.persist_contiguous(&batch) {
+                if !failure.consumed {
+                    // 这批还没落盘：放回队首，下一次重试照原样再写。
+                    let tail: Vec<Rc<SessionEvent>> = {
+                        let mut pending = self.pending.borrow_mut();
+                        pending.drain(..).collect()
+                    };
+                    let mut restored = batch;
+                    restored.extend(tail);
+                    *self.pending.borrow_mut() = restored;
+                }
                 self.latched.set(true);
-                return Err(error);
+                return Err(failure.error);
             }
         }
         self.latched.set(false);
@@ -1177,11 +1339,10 @@ impl JsonlSessionHandle {
             return;
         }
         let buffered = self.pending.borrow().len();
-        let path = self.artifact_path();
+        let path = self.artifact_path_text();
         self.warn(format!(
-            "session \"{}\": live write failed at seq {seq}: {error} (buffered: {buffered}, path {})",
-            self.id,
-            path.display()
+            "session \"{}\": live write failed at seq {seq}: {error} (buffered: {buffered}, path {path})",
+            self.id
         ));
     }
 
@@ -1196,11 +1357,10 @@ impl JsonlSessionHandle {
                 pending.len(),
             )
         };
-        let path = self.artifact_path();
+        let path = self.artifact_path_text();
         self.warn(format!(
-            "session \"{}\": flush retry failed at seq {seq}: {error} (buffered: {buffered}, path {})",
-            self.id,
-            path.display()
+            "session \"{}\": flush retry failed at seq {seq}: {error} (buffered: {buffered}, path {path})",
+            self.id
         ));
     }
 
@@ -1231,6 +1391,9 @@ impl JsonlSessionHandle {
     }
 
     /// `flush` 的本体（服务级屏障也走它）：排空 + fsync；空会话的 flush 物化 header 行 / 帧。
+    ///
+    /// 显式 flush 的**任何**失败（排空 / 会话目录 fsync / 文件 fsync / 物化）都按 §11 记一条 warn
+    /// 再上抛（minor m1：之前只有排空失败 warn，store.sync 失败是静默的）。
     fn flush_inner(&self, cancel: Option<&CancelToken>) -> Result<(), DshError> {
         self.assert_open("flush")?;
         if self.access != SessionAccess::Write {
@@ -1242,41 +1405,58 @@ impl JsonlSessionHandle {
             return Err(error);
         }
         if self.materialized.get() {
-            let path = self.artifact_path();
-            self.state.store.sync(&path)?;
+            let synced = self.materialized_path().and_then(|path| {
+                self.settle_dir_sync(&path)?;
+                self.state.store.sync(&path)
+            });
+            if let Err(error) = synced {
+                self.latched.set(true);
+                self.warn_flush_failure(&error);
+                return Err(error);
+            }
+            self.latched.set(false);
             return Ok(());
         }
         // 还没物化、也没有待写事件：显式 flush 也要让这个空会话「活过这个进程」（上游 persistHeader）。
-        self.ensure_lease()?;
-        let path = write::materialize(
-            &*self.state.store,
-            &self.state.root,
-            &self.header,
-            &[],
-            self.compression.get(),
-        )?;
-        self.path.replace(Some(path));
-        self.materialized.set(true);
-        self.state.mark_materialized(&self.id);
-        let path = self.artifact_path();
-        self.info(format!(
-            "session \"{}\": materialized (0 events, {}); {}",
-            self.id,
-            encoding_name(self.compression.get()),
-            path.display()
-        ));
-        Ok(())
+        match self.materialize_session(&[]) {
+            MaterializeOutcome::Done => Ok(()),
+            MaterializeOutcome::PublishedButUnsynced(error) => {
+                self.latched.set(true);
+                self.warn_flush_failure(&error);
+                Err(error)
+            }
+            MaterializeOutcome::Failed(error) => {
+                self.latched.set(true);
+                self.warn_flush_failure(&error);
+                Err(error)
+            }
+        }
     }
 
-    /// `close` 的本体（幂等、不可取消）：先排空（失败记下、仍继续放锁与掉记账），再放锁 + 掉记账。
+    /// `close` 的本体（幂等、不可取消）：排空 + fsync + 放锁 + 掉记账。
+    ///
+    /// §6.4 是「close 先 flush 再关句柄」；minor m2：`session/disposed` 走这里，不能只排空就放锁 ——
+    /// 排空之后补一次文件 fsync（物化过才有）。失败记下、仍继续放锁与掉记账。
     fn close_sync(&self) -> Result<(), DshError> {
         if self.closed.get() {
             return Ok(());
         }
         let mut failure: Option<DshError> = None;
         if self.access == SessionAccess::Write {
-            if let Err(error) = self.drain(None, "close") {
-                failure = Some(error);
+            match self.drain(None, "close") {
+                Err(error) => failure = Some(error),
+                Ok(()) => {
+                    if self.materialized.get() {
+                        let synced = self.materialized_path().and_then(|path| {
+                            self.settle_dir_sync(&path)?;
+                            self.state.store.sync(&path)
+                        });
+                        if let Err(error) = synced {
+                            self.latched.set(true);
+                            failure = Some(error);
+                        }
+                    }
+                }
             }
         }
         self.closed.set(true);
@@ -1284,7 +1464,10 @@ impl JsonlSessionHandle {
             lease.release();
         }
         if self.access == SessionAccess::Write {
-            self.state.release_handle(&self.id, self.materialized.get());
+            self.state.release_handle(self, self.materialized.get());
+        } else {
+            // 读句柄也要从活跃句柄表里摘掉（minor m3）。
+            self.state.forget_open_handle(self);
         }
         match failure {
             Some(error) => Err(error),
@@ -1306,7 +1489,9 @@ impl Drop for JsonlSessionHandle {
             lease.release();
         }
         if self.access == SessionAccess::Write {
-            self.state.release_handle(&self.id, self.materialized.get());
+            self.state.release_handle(self, self.materialized.get());
+        } else {
+            self.state.forget_open_handle(self);
         }
     }
 }

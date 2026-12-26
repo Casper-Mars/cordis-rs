@@ -117,6 +117,10 @@ pub struct T5Store {
     fail_append: Cell<bool>,
     /// `sync` 注入失败（flush 的 fsync 失败）。
     fail_sync: Cell<bool>,
+    /// 只让第 `nth` 次 `sync` 失败一次（m6 的「物化已发布、会话目录 fsync 失败」）。
+    fail_sync_at: Cell<Option<usize>>,
+    /// `sync` 被调了几次（从 1 起数）。
+    sync_calls: Cell<usize>,
     /// `list_dir` 每调一次就触发这个令牌（`list` 的逐目录取消复查）。
     cancel_on_list_dir: RefCell<Option<CancelToken>>,
     fail_list_dir_after: Cell<Option<usize>>,
@@ -161,6 +165,16 @@ impl T5Store {
         self.fail_sync.set(fail);
     }
 
+    /// 只让第 `nth` 次 `sync` 失败一次（之后照常）—— 物化已发布、会话目录 fsync 失败的那一档。
+    pub fn fail_sync_at(&self, nth: usize) {
+        self.fail_sync_at.set(Some(nth));
+    }
+
+    /// 到现在为止 `sync` 被调了几次。
+    pub fn sync_calls(&self) -> usize {
+        self.sync_calls.get()
+    }
+
     /// 下一次（以及之后每一次）`list_dir` 都触发这个令牌（测「列目录的每个边界复查取消」）。
     pub fn cancel_on_list_dir(&self, token: CancelToken) {
         *self.cancel_on_list_dir.borrow_mut() = Some(token);
@@ -197,6 +211,12 @@ impl JsonlFileStore for T5Store {
 
     fn sync(&self, path: &Path) -> Result<(), DshError> {
         self.record("sync");
+        let nth = self.sync_calls.get() + 1;
+        self.sync_calls.set(nth);
+        if self.fail_sync_at.get() == Some(nth) {
+            self.fail_sync_at.set(None);
+            return Err(injected("fsync", path));
+        }
         if self.fail_sync.get() {
             return Err(injected("fsync", path));
         }
