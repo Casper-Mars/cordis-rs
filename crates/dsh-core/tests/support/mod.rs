@@ -3,6 +3,7 @@
 
 #![allow(dead_code)]
 
+pub mod jsonl;
 pub mod p102;
 pub mod persistence;
 pub mod runtime;

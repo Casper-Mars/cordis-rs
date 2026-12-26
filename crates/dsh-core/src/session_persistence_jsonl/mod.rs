@@ -1,15 +1,23 @@
 //! JSONL 持久化后端（P1-02 方案 §6.3 / §5.1 / §4.3 D-P1-02-02）：对应 TS `@deepseek-ai/dsh-session-persistence-jsonl`。
 //!
-//! **本卡（T1）只定 [`JsonlFileStore`] 接缝的形状**（trait 与它签名里用到的 [`LockGuard`] /
-//! [`FileIdentity`]）：文件访问（读 / 写 / 追加 / fsync / 截断 / mkdir / 列目录 / stat / hard_link /
-//! rename / 递归删除 / 文件锁 / 身份）一律经这个注入接缝走，`StdJsonlFileStore` 是唯一 `std::fs` 实现
-//! （D-P1-02-02；fs 白名单见 `scripts/check-deps.sh` 的代码面 grep）。
+//! [`JsonlFileStore`] 是**文件访问的注入接缝**（T1 定形）：读 / 写 / 追加 / fsync / 截断 / mkdir / 列目录 /
+//! is_dir / stat / hard_link / rename / 递归删除 / 文件锁 / 身份一律经它走，[`StdJsonlFileStore`] 是唯一的
+//! `std::fs` 实现（D-P1-02-02；fs 白名单见 `scripts/check-deps.sh` 的代码面 grep —— 本目录只放行
+//! `std::fs`；process / net 仍禁）。
 //!
-//! 模块内的其它落点（行型与扫描、路径布局、zstd 帧、世代与迁移、租约、删除、stat / list、插件、
-//! `JsonlConfig` / `JsonlCompression`）从 T2 起逐卡加，方法实现也在那时补；本卡**不实现任何方法行为**、
-//! 不造具体后端（卡边界：后端从 T2 起）。
+//! 落点逐卡加（拆解计划 §5 第 9 条：后来的卡只能**加方法**或改**默认实现**，不动已定形的签名）：
 //!
-//! 接缝的加性约定（拆解计划 §5 第 9 条）：后来的卡只能**加方法**或改**默认实现**，不动已定形的签名。
+//! | 卡 | 文件 | 内容 |
+//! |---|---|---|
+//! | T1 | 本文件 | 接缝形状（`JsonlFileStore` / `LockGuard` / `FileIdentity`） |
+//! | T2 | [`row`] / [`scan`] / [`seq_ranges`] / [`layout`] / [`generation`] / [`relationships`] | 行型、扫描、继承切点、路径布局、世代拒绝序、关系账本 |
+//! | T3 | [`zstd`] | zstd 帧扫描 / 编解码 / 撕裂帧恢复 |
+//! | T4 | [`store`] / [`lease`] / [`deletion`] / [`surface`] / [`backend`] | 跨进程写租约、删除预约、会话面（`stat` / `list` / `pending`）、`JsonlConfig` + 后端本体 |
+//!
+//! T4 的边界（§5.9 / §6.2 / §7.8）：**不在**写入面（惰性落盘 / 追加 / 回滚 / fsync / 失败闩 / live 路由三监听
+//! / 崩溃修复 closer —— T5）、**不在** fork（T6）、**不在**迁移链（另立卡）。所以 [`JsonlSessionHandle`] 的
+//! `append` / `flush` 这一轮**拒**（`session.data_unavailable`，文案点名卡边界）：T4 的写句柄只持有
+//! 写租约与句柄状态机，一个字节都不落盘。
 
 use std::any::Any;
 use std::fmt;
@@ -17,6 +25,13 @@ use std::path::{Path, PathBuf};
 
 use crate::error::DshError;
 use crate::session::UnixMillis;
+
+/// T4 的落点：`StdJsonlFileStore`（唯一 `std::fs` 实现）、写租约、删除预约、会话面与后端本体。
+pub mod backend;
+pub mod deletion;
+pub mod lease;
+pub mod store;
+pub mod surface;
 
 /// T2 起的落点：不改本模块已定形的接缝形状，只在自己的文件里加读回面（§5.1 / §5.6 / §5.8 / §5.10）。
 pub mod generation;
@@ -27,7 +42,10 @@ pub mod scan;
 pub mod seq_ranges;
 pub mod zstd;
 
+pub use backend::{JsonlConfig, JsonlSessionHandle, JsonlSessionPersistence};
 pub use layout::{JsonlCompression, DEFAULT_COMPRESSION};
+pub use lease::{SessionWriteLease, LEASE_FILENAME};
+pub use store::StdJsonlFileStore;
 
 /// 文件身份（`dev` / `ino` / `size` / `mtime`）：`revision` 与「迁移期间源文件身份变了」的判据
 /// （§5.8 / D-P1-02-15）。`mtime` 用 Unix 毫秒（与 [`UnixMillis`] 同口径）。
@@ -88,6 +106,9 @@ pub trait JsonlFileStore {
     fn mkdir_all(&self, path: &Path) -> Result<(), DshError>;
     /// 列目录项（不存在 → 空；顺序不保证）。
     fn list_dir(&self, path: &Path) -> Result<Vec<PathBuf>, DshError>;
+    /// 是不是目录（**走 store**：`Path::is_dir` 会绕开注入接缝直接问文件系统）。加性方法（T4）：
+    /// 根下的项目目录与项目目录下的会话目录要按目录筛，散落的文件跳过。
+    fn is_dir(&self, path: &Path) -> Result<bool, DshError>;
     /// 文件大小（不存在 → `Ok(None)`）。
     fn size(&self, path: &Path) -> Result<Option<u64>, DshError>;
     /// 硬链接（发布用，D-P1-02-05）：**已存在即冲突**（回 `session.migration_conflict`），不静默覆盖。
