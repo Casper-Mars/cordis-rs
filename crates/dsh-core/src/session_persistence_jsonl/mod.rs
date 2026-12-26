@@ -25,8 +25,9 @@ pub mod relationships;
 pub mod row;
 pub mod scan;
 pub mod seq_ranges;
+pub mod zstd;
 
-pub use layout::JsonlCompression;
+pub use layout::{JsonlCompression, DEFAULT_COMPRESSION};
 
 /// 文件身份（`dev` / `ino` / `size` / `mtime`）：`revision` 与「迁移期间源文件身份变了」的判据
 /// （§5.8 / D-P1-02-15）。`mtime` 用 Unix 毫秒（与 [`UnixMillis`] 同口径）。
