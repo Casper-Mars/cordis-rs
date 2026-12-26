@@ -14,9 +14,11 @@
 //! | T3 | [`zstd`] | zstd 帧扫描 / 编解码 / 撕裂帧恢复 |
 //! | T4 | [`store`] / [`lease`] / [`deletion`] / [`surface`] / [`backend`] | 跨进程写租约、删除预约、会话面（`stat` / `list` / `pending`）、`JsonlConfig` + 后端本体 |
 //! | T5 | [`mod@write`] / [`plugin`] / [`backend`] | 写入面（惰性落盘 / 首次物化取锁 / 追加两档 / 失败回滚 / fsync / 失败闩 / 撕裂尾修复）、live 路由三监听与卸载收尾（插件） |
+//! | T6 | [`backend`] / [`relationships`] | fork（`parentSource`：父前缀 + continuation、先等父写句柄落盘、父前缀不足的拒）、fork-result 形状校验 |
 //!
-//! 本模块的边界（§5.9 / §6.2 / §7.8）：**不在** fork（T6）、**不在**投影 / 检查点（T7）、**不在**迁移链
-//! （另立卡 —— 历史世代照拒，`session.format_unsupported`）。
+//! 本模块的边界（§5.9 / §6.2 / §7.8）：**不在**投影 / 检查点（T7）、**不在**迁移链
+//! （另立卡 —— 历史世代照拒，`session.format_unsupported`）。fork 的**表面回放**不在这里（数据层
+//! `session_data_persisted` 先用 P1-01 的 Restore 口径回放，再叫后端落字节）。
 
 use std::any::Any;
 use std::fmt;

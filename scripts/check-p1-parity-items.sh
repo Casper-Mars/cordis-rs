@@ -19,6 +19,11 @@
 # 当前 P101 组 29 行**豁免 0 行**（全部落地、全部有具名用例）；行被改成有用例 / 有处置，就立刻回到
 # 缺项判定里；反过来把一行改成「不适用 + —」它才进豁免。
 #
+# 抽取结果怎么比对（不经过管道，别改回 `printf … | grep`）：`$tests` 是所有 `#[test]` 函数名的多行文本，
+# 用例名涨到上千条（~60KB）后，`printf '%s\n' "$tests" | grep -q` 会在 grep 命中提前退出时把 printf 打成
+# SIGPIPE；脚本头是 `set -uo pipefail`，于是整条管道非 0、把「名字存在」误判成「名字不存在」（CI 上的 flake）。
+# 两处比较都改用 here-string（`grep … <<< "$tests"`）：没有管道就没有 SIGPIPE，输出 / 计数 / 判据不变。
+#
 # 期望条数硬断言（照 scripts/check-parity-refs.py 顶部常数的写法，**-eq 硬比较、不许写成 >=**）：
 #   EXPECTED_TOTAL=29  —— §9 的编号总数（防删行：删一行即红）
 #   EXPECTED_EXEMPT=0  —— 不适用豁免数（本期零豁免：想豁免得同时改常数，在 PR diff 里显形）
@@ -209,7 +214,7 @@ while IFS= read -r num; do
     continue
   fi
   # 判据 1：编号覆盖（组小写 + _b<n>_ 前缀）
-  matched=$(printf '%s\n' "$tests" | grep "^${prefix}" || true)
+  matched=$(grep "^${prefix}" <<< "$tests" || true)
   prefix_ok=0
   if [ -n "$matched" ]; then prefix_ok=1; fi
   # 判据 2：用例列逐字判据（反引号里的每个名字都要逐字等于一个 #[test] 函数名，且必须以该编号前缀开头）
@@ -221,7 +226,7 @@ while IFS= read -r num; do
   else
     while IFS= read -r nm; do
       [ -n "$nm" ] || continue
-      if ! printf '%s\n' "$tests" | grep -Fxq -- "$nm"; then
+      if ! grep -Fxq -- "$nm" <<< "$tests"; then
         name_ok=0
         echo "FAIL  $num：用例列的名字不存在 —— 「$nm」不是 crates/ 里的 #[test] 函数名"
         continue

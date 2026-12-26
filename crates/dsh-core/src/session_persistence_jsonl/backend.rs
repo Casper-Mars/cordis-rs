@@ -36,7 +36,8 @@ use crate::cancel::CancelToken;
 use crate::error::{DshError, ErrorCode};
 use crate::session::{SessionEvent, SessionHeader, SessionId, SessionLogOffset};
 use crate::session_persistence::errors::{
-    check_cancel, persistence_closed, persistence_not_found, persistence_owned_in_process,
+    check_cancel, format_unsupported, persistence_closed, persistence_not_found,
+    persistence_owned_in_process,
 };
 use crate::session_persistence::{
     SessionAccess, SessionDeletionReservation, SessionHandle, SessionPersistence,
@@ -398,7 +399,7 @@ impl JsonlSessionPersistence {
         handles.len()
     }
 
-    /// `create` 的本体。
+    /// `create` 的本体（§7.6 的 fork 也在这一条路上：带 `parentSource` 时子日志在创建时就写下去）。
     fn create_session(
         &self,
         header: SessionHeader,
@@ -406,22 +407,7 @@ impl JsonlSessionPersistence {
     ) -> Result<Rc<dyn SessionHandle>, DshError> {
         let state = &self.state;
         check_cancel(options.cancel.as_ref(), "create", &header.id)?;
-        if let Some(parent) = &options.parent_source {
-            // fork（§7.6）不是本卡的面：静默忽略会让子会话缺继承前缀 —— 宁可直接拒。
-            return Err(DshError::new(
-                ErrorCode::DataUnavailable,
-                format!(
-                    "session \"{}\" create with a parentSource (fork from \"{}\") is not implemented in this build: fork lands in card P1-02 / T6",
-                    header.id, parent.session_id
-                ),
-            ));
-        }
-        if state.has_writer(&header.id) {
-            return Err(duplicate_create(&header.id));
-        }
-        if surface::locate_session(&*state.store, &state.root, &header.id)?.is_some() {
-            return Err(duplicate_create(&header.id));
-        }
+        // 继承切点与 `isSeeded` 的一致性（TS toHeaderLine 的两条，先于任何存储访问）。
         let inherited = match (header.is_seeded, options.inherited_event_count) {
             (true, None) => {
                 return Err(DshError::new(
@@ -432,9 +418,48 @@ impl JsonlSessionPersistence {
                     ),
                 ))
             }
+            (false, Some(count)) if count.get() != 0 => {
+                return Err(DshError::new(
+                    ErrorCode::InheritedCut,
+                    format!(
+                        "session \"{}\" isSeeded false but create carried inheritedEventCount {} (expected 0 for an unseeded session; cut {}, log length unknown)",
+                        header.id, count.get(), count.get()
+                    ),
+                ))
+            }
             (_, Some(count)) => count,
             (false, None) => SessionLogOffset::new(0),
         };
+        if let Some(parent) = &options.parent_source {
+            // fork 的父来源校验（TS checkForkSource，先于读父）：计数一致 + continuation 从 endSeq 起连续。
+            if header.is_seeded && inherited != parent.end_seq {
+                return Err(DshError::new(
+                    ErrorCode::InheritedCut,
+                    format!(
+                        "session \"{}\": fork inherits {} events but shares {} with its parent \"{}\" (fork inheritedEventCount must equal parentSource.endSeq; cut {}, log length unknown)",
+                        header.id, inherited.get(), parent.end_seq.get(), parent.session_id, inherited.get()
+                    ),
+                ));
+            }
+            for (index, event) in parent.continuation.iter().enumerate() {
+                let expected = parent.end_seq.get() + index as u64;
+                if event.seq.get() != expected {
+                    return Err(DshError::new(
+                        ErrorCode::SeqGap,
+                        format!(
+                            "session \"{}\": fork continuation seq mismatch at index {} (expected {expected}, got {}); the continuation must continue the shared prefix contiguously from endSeq {}",
+                            header.id, index, event.seq.get(), parent.end_seq.get()
+                        ),
+                    ));
+                }
+            }
+        }
+        if state.has_writer(&header.id) {
+            return Err(duplicate_create(&header.id));
+        }
+        if surface::locate_session(&*state.store, &state.root, &header.id)?.is_some() {
+            return Err(duplicate_create(&header.id));
+        }
         state.register_created(&header, inherited);
         let compression = state.compression;
         let handle = JsonlSessionHandle::assemble(
@@ -458,7 +483,68 @@ impl JsonlSessionPersistence {
         // 创建路径的句柄也要进活跃句柄表（M2）：卸载收尾的 `close_all_handles` 要关它，
         // `open_handle_count` 也要数它（上游 storage.ts 对每个句柄都 `adopt`）。
         state.adopt(&handle);
-        Ok(handle)
+        let Some(parent) = &options.parent_source else {
+            return Ok(handle);
+        };
+        // fork（§7.6 第 2 步）：父的前 `end_seq` 条 + `continuation` 在创建时一起写下去（TS create 的同一路径）。
+        let outcome = (|| -> Result<(), DshError> {
+            let prefix = self.fork_prefix(&parent.session_id, parent.end_seq)?;
+            let mut history: Vec<Rc<SessionEvent>> = prefix.into_iter().map(Rc::new).collect();
+            history.extend(parent.continuation.iter().cloned());
+            if history.is_empty() {
+                handle.flush_inner(None)?;
+            } else {
+                handle.append_inner(history, options.cancel.as_ref())?;
+                handle.flush_inner(None)?;
+            }
+            Ok(())
+        })();
+        match outcome {
+            Ok(()) => Ok(handle),
+            Err(error) => {
+                // 回滚（TS 的 releaseClaim + handle.close）：没物化的子会话不留名额、不留字节，原错上抛。
+                let _ = handle.close_sync();
+                Err(error)
+            }
+        }
+    }
+
+    /// fork 的父前缀（§7.6）：**先等父的活跃写句柄把已接受事件落盘**，再读回父存储里的前 `end_seq` 条。
+    ///
+    /// # Errors
+    ///
+    /// `session.persistence_not_found`（父会话不在盘上）、父日志读回的码、`session.format_unsupported`
+    /// （父存储的条数不足 `end_seq`，消息点明前缀不足）；父写句柄排空失败时上抛它的码。
+    fn fork_prefix(
+        &self,
+        parent_id: &SessionId,
+        end_seq: SessionLogOffset,
+    ) -> Result<Vec<SessionEvent>, DshError> {
+        let state = &self.state;
+        if let Some(handle) = state.writer_handle(parent_id) {
+            handle.settle_writer()?;
+        }
+        let Some(located) = surface::locate_session(&*state.store, &state.root, parent_id)? else {
+            return Err(persistence_not_found(parent_id, &state.root));
+        };
+        let selection = located.require_current(parent_id, &state.root)?;
+        let loaded = state.read_log(&selection)?;
+        let stored = loaded.events.len() as u64;
+        if end_seq.get() > stored {
+            return Err(format_unsupported(
+                &selection.path,
+                &format!(
+                    "parent session \"{parent_id}\" is not persisted through {end_seq} events (stored log holds {stored})"
+                ),
+                &format!(
+                    "a fork child can only inherit a prefix its parent has stored (endSeq {} exceeds the stored log; nothing was written for the child)",
+                    end_seq.get()
+                ),
+            ));
+        }
+        let mut prefix = loaded.events;
+        prefix.truncate(usize::try_from(end_seq.get()).unwrap_or(usize::MAX));
+        Ok(prefix)
     }
 
     /// `open` 的本体（读 / 写两条路）。
@@ -1390,6 +1476,33 @@ impl JsonlSessionHandle {
         }
     }
 
+    /// `append` 的本体（`create` 的 fork 路径也走它）：接进 pending → 写开始前观察取消 → 排空。
+    fn append_inner(
+        &self,
+        events: Vec<Rc<SessionEvent>>,
+        cancel: Option<&CancelToken>,
+    ) -> Result<(), DshError> {
+        self.assert_open("append")?;
+        if self.access != SessionAccess::Write {
+            return Err(read_only(&self.id, "append"));
+        }
+        if events.is_empty() {
+            check_cancel(cancel, "append", &self.id)?;
+            return Ok(());
+        }
+        // 先接进 pending（顺序不对直接拒，一个字节都不碰）→ 写开始前观察取消 → 排空。
+        self.accept(&events)?;
+        self.drain(cancel, "append")
+    }
+
+    /// fork 前等这个写句柄把**已接受**事件落盘（TS `settleWriter` = 等写队列 settles 再 `flush`）：
+    /// 直接走 `flush_inner` —— 排空 + fsync（空会话的 flush 还会物化 header 行，与 TS 的 flush 同义）。
+    /// 失败照上抛（调用方拿不到半份前缀去建子会话）；`flush_inner` 的失败会置失败闩并按 §11 记一条
+    /// warn（与显式 `flush` 的后果同款：事件留在缓冲里，下一次显式 flush / close 重试）。
+    fn settle_writer(&self) -> Result<(), DshError> {
+        self.flush_inner(None)
+    }
+
     /// `flush` 的本体（服务级屏障也走它）：排空 + fsync；空会话的 flush 物化 header 行 / 帧。
     ///
     /// 显式 flush 的**任何**失败（排空 / 会话目录 fsync / 文件 fsync / 物化）都按 §11 记一条 warn
@@ -1545,19 +1658,7 @@ impl SessionHandle for JsonlSessionHandle {
         events: Vec<Rc<SessionEvent>>,
         cancel: Option<&CancelToken>,
     ) -> LocalBoxFuture<'static, Result<(), DshError>> {
-        let outcome = (|| {
-            self.assert_open("append")?;
-            if self.access != SessionAccess::Write {
-                return Err(read_only(&self.id, "append"));
-            }
-            if events.is_empty() {
-                check_cancel(cancel, "append", &self.id)?;
-                return Ok(());
-            }
-            // 先接进 pending（顺序不对直接拒，一个字节都不碰）→ 写开始前观察取消 → 排空。
-            self.accept(&events)?;
-            self.drain(cancel, "append")
-        })();
+        let outcome = self.append_inner(events, cancel);
         Box::pin(async move { outcome })
     }
 

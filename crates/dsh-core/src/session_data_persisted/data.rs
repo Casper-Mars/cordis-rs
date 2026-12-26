@@ -6,7 +6,17 @@
 //! 2. **未落盘后缀**：`flush` 把 `stored_count` 之后的事件交给句柄（种子 / 继承标记 / 恢复 closer 这些在
 //!    Session 进表之前就进了内存日志的事件），幂等；`close` 先 flush 再关句柄；
 //! 3. **只读快照**：`open(Read)` 的数据没有句柄（`flush` / `close` 空操作），`persisted_event_count` 记着
-//!    读回来的条数（不含内存里合成的 closer）。
+//!    读回来的条数（不含内存里合成的 closer）；
+//! 4. **fork**：`fork(child_id, at)` 造子日志（父前缀 + 继承标记 + forked closers）→ 先表面回放（P1-01 的
+//!    Restore 口径；与 `create_with_options` 共用 `fork::validate_fork_log`；失败不碰存储）→ 父的未落盘后缀
+//!    flush → 经绑定的 `sessionData.create` 带 `parentSource` 建子会话（TS 的 `buildForkCreation` +
+//!    `this.service.create`）。
+//!
+//! **fork 边界不合法的码复用**（登记为到 T8 / CTO 的差异项）：TS 是 `SessionForkError INVALID_BOUNDARY`，
+//! Rust 码表由 T1 定形、本卡不动 `error.rs`，所以边界不合法（不存在的边界 / 不在存储里的边界 /
+//! 不连续的 seq）落 `session.inherited_cut`；调用方按码分流时，`inherited_cut` 同时表示「继承切点 /
+//! 计数不一致」与「fork 边界不合法」—— 消息里带 `fork child "...": fork boundary is invalid` 与
+//! `last seq` / `last stored seq` 区分。
 //!
 //! live 事件（进表之后 append 的）不经过这里送盘：由后端的 `session/event` 监听经同一个句柄写
 //! （§7.2）。两边可能都送同一批（`flush` 按 `stored_count` 送、监听按事件送），句柄的 `append` 对已落盘的
@@ -17,15 +27,25 @@ use std::fmt;
 use std::rc::Rc;
 
 use cordis_core::LocalBoxFuture;
+use serde_json::json;
 
 use crate::error::{DshError, ErrorCode};
-use crate::session::{SessionEvent, SessionHeader, SessionId, SessionLogOffset, SessionSeq};
+use crate::session::{
+    build_session_header, SessionEvent, SessionHeader, SessionHeaderMeta, SessionId,
+    SessionLogOffset, SessionSeq,
+};
 use crate::session_data::array::ArraySessionData;
 use crate::session_data::state::{RawStateEntry, StateFailure, StateSnapshot, StateTable};
-use crate::session_data::{ReadonlySessionData, SessionData};
-use crate::session_persistence::SessionHandle;
+use crate::session_data::{
+    ReadonlySessionData, SessionData, SessionDataCreateOptions, SessionDataService,
+};
+use crate::session_data_persisted::closers::{open_turn_closers, OpenTurnCloseCause};
+use crate::session_data_persisted::fork::validate_fork_log;
+use crate::session_persistence::{ParentSource, SessionHandle};
 
 struct PersistedInner {
+    /// 造这份数据的服务（`fork` 经它 `create` 子会话，TS 的 `this.service`）。
+    service: SessionDataService,
     data: ArraySessionData,
     handle: Option<Rc<dyn SessionHandle>>,
     /// 句柄已经落过多少条（`flush` 从这里之后取后缀）。
@@ -102,9 +122,19 @@ impl fmt::Debug for PersistedSessionData {
     }
 }
 
+/// fork 边界不合法（TS `SessionForkError` 的 `INVALID_BOUNDARY`）：码表里没有专门的码，落在
+/// `session.inherited_cut`（切点 / 边界同一条规则域），消息带父 / 子 id 与边界值。
+fn fork_boundary_error(child_id: &SessionId, source_id: &SessionId, detail: &str) -> DshError {
+    DshError::new(
+        ErrorCode::InheritedCut,
+        format!("session \"{source_id}\": fork child \"{child_id}\" boundary is invalid: {detail}"),
+    )
+}
+
 impl PersistedSessionData {
     /// 可写数据：挂服务的状态表 + 写句柄（`stored_count` = 句柄已经落过的条数）。
     pub(crate) fn writable(
+        service: SessionDataService,
         header: SessionHeader,
         inherited_event_count: SessionLogOffset,
         events: Vec<Rc<SessionEvent>>,
@@ -114,6 +144,7 @@ impl PersistedSessionData {
     ) -> Self {
         Self {
             inner: Rc::new(PersistedInner {
+                service,
                 data: ArraySessionData::new(header, inherited_event_count, events, table),
                 handle: Some(handle),
                 stored_count: Cell::new(stored_count),
@@ -125,6 +156,7 @@ impl PersistedSessionData {
 
     /// 只读快照（`open(Read)`）：没有句柄、不挂状态表；`persisted_event_count` = 读回来的条数。
     pub(crate) fn readonly(
+        service: SessionDataService,
         header: SessionHeader,
         inherited_event_count: SessionLogOffset,
         events: Vec<Rc<SessionEvent>>,
@@ -132,6 +164,7 @@ impl PersistedSessionData {
     ) -> Self {
         Self {
             inner: Rc::new(PersistedInner {
+                service,
                 data: ArraySessionData::readonly(header, inherited_event_count, events),
                 handle: None,
                 stored_count: Cell::new(persisted_event_count.get()),
@@ -139,6 +172,117 @@ impl PersistedSessionData {
                 closed: Cell::new(false),
             }),
         }
+    }
+
+    /// fork（§7.6 / TS `PersistedSessionData.fork` + `buildForkCreation`）：在 `at` 切点造子会话。
+    ///
+    /// 顺序与 TS 一致：边界校验（不存在的边界 / 不在存储里的边界 / 不连续的 seq）→ 子日志
+    /// （父前缀 + `session/end-seed{inherited:true}`（切点 = `at + 1`）+ forked closers）→
+    /// **先表面回放**（P1-01 的 Restore 口径：不过就不碰存储，一个字节都不写）→ 父的未落盘后缀 flush →
+    /// 经 `sessionData.create` 带 `parentSource` 建子会话（后端读父前缀、写子日志）。
+    async fn fork_child(
+        inner: Rc<PersistedInner>,
+        child_id: &SessionId,
+        at: SessionSeq,
+    ) -> Result<Rc<dyn SessionData>, DshError> {
+        let source_id = inner.data.header().id.clone();
+        let events = inner.data.read_events(None, None).await?;
+        let log_len = events.len() as u64;
+        if at.get() >= log_len {
+            let last = events
+                .last()
+                .map_or_else(|| "none".to_string(), |event| event.seq.get().to_string());
+            return Err(fork_boundary_error(
+                child_id,
+                &source_id,
+                &format!(
+                    "fork boundary {} does not exist in session \"{source_id}\" (last seq: {last})",
+                    at.get()
+                ),
+            ));
+        }
+        if let Some(stored) = inner.persisted_event_count {
+            if at.get() >= stored.get() {
+                let last = if stored.get() == 0 {
+                    "none".to_string()
+                } else {
+                    (stored.get() - 1).to_string()
+                };
+                return Err(fork_boundary_error(
+                    child_id,
+                    &source_id,
+                    &format!(
+                        "fork boundary {} is not stored in session \"{source_id}\" (last stored seq: {last})",
+                        at.get()
+                    ),
+                ));
+            }
+        }
+        let values: Vec<SessionEvent> = events.iter().map(|event| (**event).clone()).collect();
+        let boundary = at.get() as usize;
+        if values[boundary].seq.get() != at.get() {
+            return Err(fork_boundary_error(
+                child_id,
+                &source_id,
+                &format!(
+                    "fork boundary {} does not match a contiguous event seq in session \"{source_id}\"",
+                    at.get()
+                ),
+            ));
+        }
+        let end_seq = at.get() + 1;
+        let mut seed: Vec<SessionEvent> = values[..=boundary].to_vec();
+        seed.push(SessionEvent::from_json(
+            &json!({
+                "type": "session/end-seed",
+                "seq": end_seq,
+                "time": values[boundary].time.get(),
+                "data": { "inherited": true },
+            }),
+            end_seq as usize,
+        )?);
+        seed.extend(open_turn_closers(&seed, OpenTurnCloseCause::Forked)?);
+        let meta = SessionHeaderMeta {
+            cwd: inner.data.header().cwd.clone(),
+            is_seeded: true,
+            ..SessionHeaderMeta::default()
+        };
+        let parent_source = ParentSource {
+            session_id: source_id.clone(),
+            end_seq: SessionLogOffset::new(end_seq),
+            continuation: seed[end_seq as usize..]
+                .iter()
+                .cloned()
+                .map(Rc::new)
+                .collect(),
+        };
+        // 先表面回放：与 `create_with_options(parent_source)` 共用同一份正文（TS 的 checkSessionLog →
+        // appendInheritedSeedMarker → validateSessionLog）；失败就上抛 —— 父的 flush 与存储一个字节都不碰。
+        let candidate_header = build_session_header(child_id, &meta)?;
+        let prepared = validate_fork_log(
+            &candidate_header,
+            Some(SessionLogOffset::new(end_seq)),
+            &parent_source,
+            &values[..=boundary],
+        )?;
+        // 父的已接受事件先落盘（父有活跃写句柄时后端还会再排空一次）。
+        inner.flush_now().await?;
+        inner
+            .service
+            .create_with_options(
+                child_id,
+                Some(meta),
+                SessionDataCreateOptions {
+                    cancel: None,
+                    inherited_event_count: Some(prepared.inherited),
+                    parent_source: Some(ParentSource {
+                        session_id: source_id,
+                        end_seq: prepared.end_seq,
+                        continuation: prepared.continuation,
+                    }),
+                },
+            )
+            .await
     }
 
     /// 从存储读回的条数（不含内存里合成的 closer）；可写数据是 `None`。
@@ -194,7 +338,9 @@ impl ReadonlySessionData for PersistedSessionData {
         child_id: &SessionId,
         at: SessionSeq,
     ) -> LocalBoxFuture<'static, Result<Rc<dyn SessionData>, DshError>> {
-        self.inner.data.fork(child_id, at)
+        let inner = Rc::clone(&self.inner);
+        let child_id = child_id.clone();
+        Box::pin(async move { Self::fork_child(inner, &child_id, at).await })
     }
 }
 

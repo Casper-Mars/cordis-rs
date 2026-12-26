@@ -129,7 +129,9 @@ fn p1_02_with_persistence_create_routes_to_backend() {
     assert_eq!(data.seq().get(), 0);
 }
 
-/// `create` 的选项（取消 / 继承计数 / `parentSource`）原样转手给后端（§6.4 的 fork 条款）。
+/// `create` 的选项（取消 / 继承计数 / `parentSource`）转手给后端（§6.4 的 fork 条款）：
+/// 带 `parentSource` 时数据层先读父的前 `endSeq` 条（只读句柄）并把 `continuation` 补齐/校验好，
+/// 再把校验过的继承计数与 `parentSource` 交给 `persistence.create`。
 #[test]
 fn p1_02_create_options_pass_through_to_backend() {
     let spy = Rc::new(SpyPersistence::new());
@@ -145,13 +147,21 @@ fn p1_02_create_options_pass_through_to_backend() {
         SessionAccess::Write,
         vec![user_message_event(0, "inherited")],
     );
+    let parent_handle = FakeHandle::new(
+        test_header("s-parent"),
+        SessionLogOffset::new(0),
+        SessionAccess::Read,
+        vec![user_message_event(0, "inherited")],
+    );
+    spy.answer_open_with(parent_handle.clone());
     spy.answer_create_with(handle.clone());
     let service = SessionDataService::new().with_persistence(spy.clone());
     let token = CancelToken::new();
+    // 切点 = 1，contination 为空：数据层按 TS `appendInheritedSeedMarker` 在末位补一个继承标记。
     let parent = ParentSource {
         session_id: id("s-parent"),
-        end_seq: SessionLogOffset::new(4),
-        continuation: vec![user_message_event(0, "inherited")],
+        end_seq: SessionLogOffset::new(1),
+        continuation: Vec::new(),
     };
     let data = block_on(service.create_with_options(
         &child_header.id,
@@ -163,6 +173,21 @@ fn p1_02_create_options_pass_through_to_backend() {
         },
     ))
     .expect("create with options goes to the persistence backend");
+    assert_eq!(
+        spy.open_calls(),
+        vec![OpenCall {
+            id: "s-parent".to_string(),
+            access: "read",
+            cancel: true,
+        }],
+        "the data layer reads the parent prefix with a read handle (cancel forwarded) before create"
+    );
+    assert_eq!(
+        parent_handle.read_calls(),
+        vec![(0, None)],
+        "the parent prefix is read from offset 0"
+    );
+    assert_eq!(parent_handle.close_calls(), 1, "the read handle is closed");
     assert_eq!(
         spy.create_calls(),
         vec![CreateCall {

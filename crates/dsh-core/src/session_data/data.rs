@@ -11,9 +11,9 @@
 //!   P1-01 完全一致。
 //!
 //! 本单元**没有自己的持久化后端实现**：`MemorySessionDataService` 只提供内存数据，`flush` 是空操作、
-//! `fork` 一律拒（分叉种子与持久化后端都属 P1-02 的后续卡）；装后端之后，句柄绑定（append / flush /
-//! close 走句柄、未落盘后缀、closers、等写句柄的取消）由 `session_data_persisted` 接在 `open` / `create`
-//! 后面。
+//! `fork` 一律拒（分叉种子在持久化数据层）；装后端之后，句柄绑定（append / flush / close 走句柄、
+//! 未落盘后缀、closers、等写句柄的取消）与 `fork`（经 `create` 带 `parentSource`）由
+//! `session_data_persisted` 接在 `open` / `create` 后面。
 
 use std::cell::Cell;
 use std::fmt;
@@ -299,8 +299,13 @@ impl SessionDataService {
     ///
     /// 装了后端（[`SessionDataService::with_persistence`]）时：
     /// 1. `assert_live` → 取消检查（**在任何存储访问之前**；已取消回 `session.cancelled`）；
-    /// 2. `build_session_header` → `persistence.create(header, options)`（选项原样转手）；
-    /// 3. 句柄是权威来源：`handle.read(0, None)` 读回合法前缀后造数据（`inherited_event_count`
+    /// 2. `build_session_header`；
+    /// 3. 带 `parent_source` 时**先**跑数据层的 fork 准备（`session_data_persisted::prepare_fork_create`：
+    ///    计数 / 连续性校验、读父前缀、严格的继承切点、补 `session/end-seed{inherited:true}`、
+    ///    表面回放 —— 全在 `persistence.create` 之前，不过就不落字节）；
+    /// 4. `persistence.create(header, options)`（带 `parent_source` 时 `continuation` 是补好标记的那一段、
+    ///    继承计数是校验过的切点）；
+    /// 5. 句柄是权威来源：`handle.read(0, None)` 读回合法前缀后造数据（`inherited_event_count`
     ///    取句柄的值）。句柄绑定（`append` / `flush` / `close` 走句柄、未落盘后缀、closers）由
     ///    `session_data_persisted::bind_created` 接在这条路径后面。
     ///
@@ -309,13 +314,16 @@ impl SessionDataService {
     ///
     /// # Errors
     ///
-    /// `session.data_unavailable`、`session.header_invalid`、`session.cancelled`，以及后端上抛的码。
+    /// `session.data_unavailable`、`session.header_invalid`、`session.cancelled`，fork 准备的码
+    /// （`session.inherited_cut` / `session.seq_gap` / `session.format_unsupported` / 表面回放的
+    /// `session.log_corrupt`），以及后端上抛的码。
     pub fn create_with_options(
         &self,
         id: &SessionId,
         meta: Option<SessionHeaderMeta>,
         options: SessionDataCreateOptions,
     ) -> LocalBoxFuture<'static, Result<Rc<dyn SessionData>, DshError>> {
+        let service = self.clone();
         let inner = self.inner.clone();
         let id = id.clone();
         let meta = meta.unwrap_or_default();
@@ -333,18 +341,50 @@ impl SessionDataService {
                 );
                 return Ok(Rc::new(data) as Rc<dyn SessionData>);
             };
-            let handle = persistence
-                .create(
-                    header,
-                    SessionPersistenceCreateOptions {
-                        cancel: options.cancel.clone(),
-                        inherited_event_count: options.inherited_event_count,
-                        parent_source: options.parent_source.clone(),
-                    },
-                )
-                .await?;
+            // fork（§7.6）：带 `parentSource` 时数据层先把 TS createData 的三步（校验 / 补继承标记 /
+            // 表面回放）跑完 —— 全程在 `persistence.create` 之前，不过就一个字节都不落；回放只看一份
+            // 正文（`session_data_persisted::fork::validate_fork_log`，`fork` 也走它）。
+            let handle = match options.parent_source.as_ref() {
+                Some(parent) => {
+                    let prepared = crate::session_data_persisted::prepare_fork_create(
+                        &persistence,
+                        &header,
+                        options.inherited_event_count,
+                        parent,
+                        options.cancel.as_ref(),
+                    )
+                    .await?;
+                    persistence
+                        .create(
+                            header,
+                            SessionPersistenceCreateOptions {
+                                cancel: options.cancel.clone(),
+                                inherited_event_count: Some(prepared.inherited),
+                                parent_source: Some(ParentSource {
+                                    session_id: parent.session_id.clone(),
+                                    end_seq: prepared.end_seq,
+                                    continuation: prepared.continuation,
+                                }),
+                            },
+                        )
+                        .await?
+                }
+                None => {
+                    persistence
+                        .create(
+                            header,
+                            SessionPersistenceCreateOptions {
+                                cancel: options.cancel.clone(),
+                                inherited_event_count: options.inherited_event_count,
+                                parent_source: None,
+                            },
+                        )
+                        .await?
+                }
+            };
             // 句柄绑进持久数据（T5）：种子 / 继承标记经数据层的 flush 送进句柄，live 事件走后端监听。
             crate::session_data_persisted::bind_created(
+                &service,
                 handle,
                 options.cancel.as_ref(),
                 inner.table.clone(),
@@ -409,6 +449,7 @@ impl SessionDataService {
         id: &SessionId,
         options: SessionDataOpenOptions,
     ) -> LocalBoxFuture<'static, Result<Rc<dyn SessionData>, DshError>> {
+        let service = self.clone();
         let inner = self.inner.clone();
         let id = id.clone();
         Box::pin(async move {
@@ -428,6 +469,7 @@ impl SessionDataService {
             match options.mode {
                 OpenMode::Read => {
                     crate::session_data_persisted::open_read(
+                        &service,
                         &persistence,
                         &id,
                         options.cancel.as_ref(),
@@ -436,6 +478,7 @@ impl SessionDataService {
                 }
                 OpenMode::Write => {
                     crate::session_data_persisted::open_write(
+                        &service,
                         &persistence,
                         &id,
                         options.cancel.as_ref(),
