@@ -25,7 +25,7 @@
 - **差集门判据不放宽**：豁免只有一条路 —— 处置列写「不适用」且用例列是 `—`（当前 P101 29 行 + P102 22 行 = 51 行，豁免 0 行）；带 test 属性的函数抽不到具名函数、§9 抽不到编号、`crates/` 抽不到用例名都显式失败，不静默跳过。
 - **不新增错误码、不改 issue #88 的 AC1–AC5、不改 D21**：与方案有出入先回 CTO 改方案，不在卡里改口径。
 - **不要往内核事件总线里塞四个 `session/*` 事件**：`session/created` / `session/event` / `session/flush` / `session/disposed` 由 dsh-core 自持分派（D-P1-01-02），作用域准入 + 监听失败隔离 + 参与计数都在 dsh-core 里。
-- **不引新依赖**：`dsh-core` 正常依赖只到 `cordis-core` + `serde` / `serde_json`（`scripts/check-deps.sh` 断言），不引 tokio / wasmtime / notify / HTTP / fs crate。
+- **依赖面**：`dsh-core` 正常依赖只到 `cordis-core` + `serde` / `serde_json` / `zstd`（`zstd` 是 P1-02 / T3 的压缩档依赖，见 [session-persistence](session-persistence.md)；`scripts/check-deps.sh` 断言），不引 tokio / wasmtime / notify / HTTP / fs crate。
 
 ## 为什么
 

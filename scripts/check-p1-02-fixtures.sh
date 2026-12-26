@@ -82,7 +82,7 @@ verdict_rel = manifest.get("verdict") or "ts-verdict.json"
 verdict_path = os.path.join(root, verdict_rel)
 verdict = None
 if not os.path.isfile(verdict_path):
-    ng("ts-verdict.json 缺失：%s（三份样本都要有 TS 判官的读回判定）" % verdict_path)
+    ng("ts-verdict.json 缺失：%s（全部 5 份样本 —— 3 份 TS 样本 + 2 份 Rust 期望输出 —— 都要有 TS 判官的读回判定）" % verdict_path)
 else:
     with open(verdict_path, "rb") as handle:
         verdict = json.load(handle)

@@ -233,7 +233,8 @@ async fn read_parent_prefix(
     }
     if (events.len() as u64) < end_seq.get() {
         // 这里的 path 只作错误消息的定位信息：stat 失败（IO / 取消）**不得**盖掉主码
-        // `session.format_unsupported`（前缀不足才是这条分支要报的事）。
+        // `session.format_unsupported`（前缀不足才是这条分支要报的事）。取消已在 open / read / flush
+        // 各步复查（上一行的 `persistence.flush(cancel)` 也带着同一个令牌），这里只放弃定位信息。
         let path = persistence
             .stat(parent_id, cancel)
             .await

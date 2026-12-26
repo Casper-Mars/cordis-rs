@@ -20,7 +20,7 @@
 //!
 //! ## 边界
 //!
-//! - **依赖方向**：只向上依赖 `cordis-core`（+ `serde` / `serde_json`）；不含 `cordis-loader` /
+//! - **依赖方向**：只向上依赖 `cordis-core`（+ `serde` / `serde_json` / `zstd`）；不含 `cordis-loader` /
 //!   `cordis-runtime` / `cordis-wasm` / tokio / wasmtime / notify（`scripts/check-deps.sh` 断言）。
 //! - **本单元不落**：世代与迁移链（v0→v4，另立卡：历史世代照拒 `session.format_unsupported`）、
 //!   消息投影的内置定义（批次 2）、客户端 `wire` / `summary`（评审定不做）。

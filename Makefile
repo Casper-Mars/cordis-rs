@@ -1,7 +1,7 @@
 # 给人用的 Makefile：agent 直接跑 cargo（项目开发容器里没有 make，也不需要它）。
 #
 #   make lint-wiki   wiki 自检（与仓库原有门一致）
-#   make check-deps  依赖边界门（实际 PASS 23 条）：core / core-macros / loader 的三条 tree（core /
+#   make check-deps  依赖边界门（实际 PASS 24 条）：core / core-macros / loader 的三条 tree（core /
 #                    loader 的正常依赖无 tokio 与 fs crate；macros 只有编译期依赖）+ 插件包 tree：
 #                    cordis-plugin-logger-console / cordis-plugin-timer 只到 core；cordis-plugin-group /
 #                    cordis-plugin-include 薄壳只到 cordis-loader 且 loader 不反向依赖；cordis-plugin-hmr
@@ -67,7 +67,7 @@ doc:
 lint-wiki:
 	bash scripts/lint-wiki.sh
 
-## check-deps: 依赖边界断言（脚本实际 PASS 23 条：core / core-macros / loader 三条 tree + 插件包与薄壳 tree 断言八条（logger-console 1 / timer 1 / group 2 / include 2 / hmr 2）+ §9.1 的 std::fs/std::process/std::net grep 一条 + §9.1 的 notify 反向断言一条（T7 / API-32：cargo tree -i notify -e normal,dev 只列出 cordis-runtime，含开发依赖）+ M4 §9.1 的 wasmtime 两条（反向只到 cordis-wasm / 开了 wasm feature 的 cordis-runtime；core / loader 的树里没有它）+ P1-01 / T1 的两条（dsh-core 的正向依赖面只到 cordis-core + serde / serde_json；内核四 crate 的树含开发依赖里没有 dsh-core）= 23；逐条见 scripts/check-deps.sh 头部）
+## check-deps: 依赖边界断言（脚本实际 PASS 24 条：core / core-macros / loader 三条 tree + 插件包与薄壳 tree 断言八条（logger-console 1 / timer 1 / group 2 / include 2 / hmr 2）+ §9.1 的 std::fs/std::process/std::net grep 一条 + §9.1 的 notify 反向断言一条（T7 / API-32：cargo tree -i notify -e normal,dev 只列出 cordis-runtime，含开发依赖）+ M4 §9.1 的 wasmtime 两条（反向只到 cordis-wasm / 开了 wasm feature 的 cordis-runtime；core / loader 的树里没有它）+ P1-01 / T1 的两条（dsh-core 的正向依赖面只到 cordis-core + serde / serde_json / zstd；内核四 crate 的树含开发依赖里没有 dsh-core）= 24；逐条见 scripts/check-deps.sh 头部）
 check-deps:
 	bash scripts/check-deps.sh
 

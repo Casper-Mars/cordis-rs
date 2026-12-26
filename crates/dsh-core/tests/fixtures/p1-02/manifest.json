@@ -35,7 +35,7 @@
       "path": "ts-approval/session.v4.jsonl",
       "encoding": "none",
       "provenance": "ts-codec",
-      "source": "全合成（pin 里没有带 approval 的真实 v4 文件）：turn/start · request/header · step/start · user/message · assistant/message · tool/call · approval/asked · approval/decided · tool/result · step/end · turn/end，由 codec 的 encodeHeader / encodeEvent 编出",
+      "source": "全合成（pin 里带 approval 的 v4 文件都在 snapshots/** 下：是模板替换过（{{session:1}} / {{cwd}} 等占位）的 e2e 归一化快照、行里没有 seq / time，不是落盘形状，不适合做字节底本）：turn/start · request/header · step/start · user/message · assistant/message · tool/call · approval/asked · approval/decided · tool/result · step/end · turn/end，由 codec 的 encodeHeader / encodeEvent 编出",
       "sha256": "4c638ef65fd95806908b4518ac936062fd43c8938fdfc9c0427a08f33c93257f",
       "bytes": 1623,
       "events": 11,

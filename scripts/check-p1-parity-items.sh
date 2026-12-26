@@ -44,9 +44,9 @@
 #   - 空集显式失败：§9 一条编号都抽不到、或一条 `#[test]` 函数名都抽不到 → 直接红，不静默跳过。
 #
 # 当前条数（2026-12-26，P101 + P102 组）：**51 行 / 有具名用例 51 / 不适用豁免 0 / 缺项 0 / 用例列名字不符 0**；
-# 齐了时输出「51 行 / 缺项 0」并 exit 0。已接进 CI 的 `lint` job 与 `make check-p1-parity`。
+# 齐了时输出「51 行 / 缺项 0」并 exit 0。已接进 CI 的 `gates` job 与 `make check-p1-parity`。
 #
-# 只依赖 bash + awk + grep + sort（不需要 cargo / python / jq）：CI 的 lint job 与容器里都能直接跑。
+# 只依赖 bash + awk + grep + sort（不需要 cargo / python / jq）：CI 的 gates job 与容器里都能直接跑。
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 
