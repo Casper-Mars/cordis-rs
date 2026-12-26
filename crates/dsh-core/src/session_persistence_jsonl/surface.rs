@@ -24,6 +24,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map as JsonMap, Value as JsonValue};
 
+use crate::cancel::CancelToken;
 use crate::error::{DshError, ErrorCode};
 use crate::session::{SessionHeader, SessionId, SessionOrigin, UnixMillis, MAX_SAFE_INTEGER};
 use crate::session_persistence::{
@@ -33,7 +34,9 @@ use crate::session_persistence::{
 use super::generation::{classify_generation, resolve_open_generation, GenerationSelection};
 use super::layout::{encode_segment, generation_log_path, JsonlCompression};
 use super::row::decode_header_row;
-use super::zstd::{decompress_frame, decompress_prefix, scan_zstd_frames, ZstdFrameDefect};
+use super::zstd::{
+    assert_header_frame, decompress_frame, decompress_prefix, scan_zstd_frames, ZstdFrameDefect,
+};
 use super::FileIdentity;
 use super::JsonlFileStore;
 
@@ -242,17 +245,26 @@ pub fn locate_session(
 /// 直接跳过（上游 `readListedHeader` 同口径：不可读的日志不算一条会话）；同 id 落在多个项目目录里 →
 /// `session.store_duplicate_id`。
 ///
+/// 取消（T4 转来的 minor）：`cancel` 一路传进来，**每个项目目录 / 会话目录边界各复查一次**
+/// （只在一开始查一次的话，一个大会话根的 `list` 触发取消之后还会把剩下的目录全扫完）。
+///
 /// # Errors
 ///
 /// `session.store_duplicate_id`、世代拒绝面、header 的身份 / 路径不符（`session.log_corrupt`）、
-/// `session.persistence_io`。
-pub fn enumerate_sessions(store: &dyn JsonlFileStore, root: &Path) -> Result<Enumerated, DshError> {
+/// `session.persistence_io`、`session.cancelled`（令牌在某个目录边界上已触发）。
+pub fn enumerate_sessions(
+    store: &dyn JsonlFileStore,
+    root: &Path,
+    cancel: Option<&CancelToken>,
+) -> Result<Enumerated, DshError> {
     let mut enumerated = Enumerated::default();
     let mut seen: Vec<(SessionId, PathBuf)> = Vec::new();
     for project in project_dirs(store, root)? {
+        check_list_cancel(cancel)?;
         let (dirs, residues) = session_dirs(store, &project)?;
         enumerated.residues.extend(residues);
         for dir in dirs {
+            check_list_cancel(cancel)?;
             let entries = store.list_dir(&dir)?;
             let Some(selection) = classify_generation(&dir, &entries)? else {
                 continue;
@@ -284,6 +296,14 @@ pub fn enumerate_sessions(store: &dyn JsonlFileStore, root: &Path) -> Result<Enu
         }
     }
     Ok(enumerated)
+}
+
+/// `list` 没有会话 id：边界检查走 `CancelToken::check`（不编一个假 id 进消息）。
+fn check_list_cancel(cancel: Option<&CancelToken>) -> Result<(), DshError> {
+    match cancel {
+        Some(token) => token.check(),
+        None => Ok(()),
+    }
 }
 
 /// 一个会话目录的 header 读回（只读 header 行；`stat` / `list` 用）。
@@ -418,9 +438,15 @@ fn header_line(
             let scan = match scan_zstd_frames(bytes) {
                 Ok(scan) => scan,
                 Err(defect) => {
-                    // 帧结构缺陷：用缺陷之前的字节流解出已 flush 的明文（好帧仍然可読）。
+                    // 帧结构缺陷分两档（T4 转来的 minor，与 open 的 log_corrupt 口径对齐）：
+                    // 缺陷之前的字节解得出 header 行（缺陷在首帧之后，header 帧是好的）→ 用前缀兜底
+                    // （体坏掉不影响 stat / list）；连 header 行都解不出来（首帧侧）→ `log_corrupt`，
+                    // 不能静默退成「这不是一份可列的会话」。
                     let prefix = decompress_prefix(&bytes[..defect_offset(defect)]);
-                    return Ok(first_line_of(&prefix));
+                    return match first_line_of(&prefix) {
+                        Some(line) => Ok(Some(line)),
+                        None => Err(log_corrupt(path, defect.to_string())),
+                    };
                 }
             };
             let Some(first) = scan.frames.first() else {
@@ -428,19 +454,13 @@ fn header_line(
                 return Ok(None);
             };
             let plaintext = decompress_frame(&bytes[first.start..first.end], path)?;
-            let line = first_line_of(&plaintext);
-            // 第一帧必须正好是一行 header（上游 assertZstdHeaderFrame 同口径）。
-            let exactly_one_line = plaintext.last() == Some(&b'\n')
-                && plaintext[..plaintext.len().saturating_sub(1)]
-                    .iter()
-                    .all(|byte| *byte != b'\n');
-            if line.is_some() && !exactly_one_line {
-                return Err(log_corrupt(
-                    path,
-                    "corrupt Zstandard session log: first frame is not exactly one header line",
-                ));
+            if plaintext.last() != Some(&b'\n') {
+                // 第一帧的明文没有走完一行 header：没有已提交的 header 记录。
+                return Ok(None);
             }
-            Ok(line)
+            // 第一帧必须正好是一行 header（与读回同一份正文：zstd::assert_header_frame）。
+            assert_header_frame(&plaintext, path)?;
+            Ok(first_line_of(&plaintext))
         }
     }
 }

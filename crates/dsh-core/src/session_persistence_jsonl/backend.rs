@@ -1,30 +1,27 @@
-//! JSONL 后端本体（方案 §6.3 / §5.9 / §7.8 / §6.2 的 `stat` / `list` / `capabilities` / `reserve_deletion`）。
+//! JSONL 后端本体（方案 §6.3 / §5.9 / §7.1–§7.4 / §7.8 / §6.2）：`sessionPersistence` 的 JSONL 提供方。
 //!
-//! 这一份是 `sessionPersistence` 服务的 JSONL 提供方：`create` / `open` / `flush` / `stat` / `list` /
-//! `capabilities` / `reserve_deletion` 七个面 + 会话句柄的状态机。基线
-//! `session-persistence-jsonl/src/{index,storage,lease,deletion}.ts`。
+//! 七个面：`create` / `open` / `flush` / `stat` / `list` / `capabilities` / `reserve_deletion` + 会话句柄的
+//! 状态机与写入面。基线 `session-persistence-jsonl/src/{index,storage,lease,deletion}.ts`。
 //!
-//! **本卡（T4）的边界**：写租约、删除预约、会话面（`stat` / `list` / pending 可见性）与句柄状态机。
-//! **不做**写入面（惰性落盘 / 追加 / 回滚 / fsync / 失败闩 / live 路由三监听 / 崩溃修复 closer —— T5）、
-//! **不做** fork（T6）、**不做**迁移链（另立卡）。所以：
+//! **写入面（T5）**：`create` 只登记 pending（不建目录、不取锁、不写 header —— 新会话只在第一次写时取锁，
+//! §5.9）；首次 append / flush 才物化（mkdir + 取 `session.lock` + 写 header 行 / header 帧 + 目录 fsync）；
+//! 追加两档（不压缩档：行字节 + 换行；zstd 档：一个独立帧含本批行的明文），**append 不 fsync**（逐事件
+//! live 写，D-P1-02-12），`flush` = 排空 + fsync（空会话的 flush 物化 header 行）；写失败回滚到写入前的
+//! 文件长度、事件留在 pending、置失败闩、每会话 warn 一次；之后 live 路由不再自动重试，显式 `flush`
+//! 重试并上抛 `session.persistence_io`（恢复后成功）；`close` 排空 + 放锁。
 //!
-//! - 写句柄的 `append` 拒（`session.data_unavailable`，文案点名卡边界）：这一轮一个字节都不落盘；
-//! - 写句柄的 `flush`：`open(Write)` 的句柄已经物化、本轮又没有待写缓冲 → **空操作**（真实屏障归 T5）；
-//!   创建出来还没物化的那一档要先物化才算「空会话也活过这个进程」→ 拒（同上，T5 补）；
-//! - `create` 只登记 pending（**不建目录、不取锁、不写 header**：新会话只在第一次写时取锁，§5.9）。
-//!
-//! 记账（`BackendState`）三样，都是**进程内**的：
-//!
+//! 记账（`BackendState`）是**进程内**的：
 //! 1. **写句柄表** `writers`：同 id 只能有一个写方（写句柄 / 建到一半的 claim / 删除预约的 claim）——
 //!    同 id 第二个写句柄 → `session.persistence_owned`（**不靠文件锁**：文件锁管跨进程）；
 //! 2. **pending 表**：创建但**未物化**的会话，本进程的 `stat` / `list` / `open(Read)` 看得见；句柄一关
-//!    （或进程一退）就没有了 —— 盘上一个字节都没有；
-//! 3. **残渣失败账**：删不掉的 `~deleting-` 目录（下一次 `list` 会再删一次）。
+//!    （或进程一退）就没有了 —— 盘上一个字节都没有；物化成功即从 pending 摘掉（盘上已经有产物）；
+//! 3. **残渣失败账**：删不掉的 `~deleting-` 目录（下一次 `list` 会再删一次）；
+//! 4. **活跃句柄表** `open_handles`（弱引用）：插件卸载时逐个 `close`（先摘监听、再关句柄，§6.3）。
 //!
-//! 与 TS 的差异（§5.11 逐条替代）：`waitForWriter`（`open(Write)` 等同 id 活跃写句柄）→ 本轮**不等**
-//! 直接拒（等写句柄 + 可取消 + 迟到句柄关闭归 T5）；`pLimit` 并发限流 → 顺序执行；`listedHeaders` /
-//! `coldLogMemo` 缓存 → 无（每 `stat` / `list` 重读 header，慢但结果相同）；收尾（`install` 的 effect：
-//! 释放遗留预约、关掉遗留句柄）→ T5。
+//! 与 TS 的差异（§5.11 逐条替代）：`waitForWriter`（`open(Write)` 等同 id 活跃写句柄）→ 同进程写句柄表
+//! 直接拒 `persistence_owned`（T4 定形，p102_b13 判它）；「等写句柄可取消 + 迟到句柄被关」对发生在数据层
+//! 的 `open(Write)`（`session_data_persisted`：后端的句柄在等它期间到达而被取消 → 关掉它）；`pLimit` 并发
+//! 限流 → 顺序执行；`coldLogMemo` 缓存 → 无。
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -33,7 +30,7 @@ use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use cordis_core::LocalBoxFuture;
+use cordis_core::{LocalBoxFuture, Logger};
 
 use crate::cancel::CancelToken;
 use crate::error::{DshError, ErrorCode};
@@ -49,13 +46,14 @@ use crate::session_persistence::{
 
 use super::deletion::{JsonlDeletionOwner, JsonlDeletionReservation};
 use super::generation::GenerationSelection;
-use super::layout::{JsonlCompression, DEFAULT_COMPRESSION};
+use super::layout::{session_dir, JsonlCompression, DEFAULT_COMPRESSION};
 use super::lease::SessionWriteLease;
 use super::scan::scan_plain_log;
 use super::store::StdJsonlFileStore;
 use super::surface::{
     self, file_revision, read_generation_header, read_listed_header, StoredSession,
 };
+use super::write;
 use super::zstd::read_zstd_log;
 use super::JsonlFileStore;
 
@@ -98,7 +96,22 @@ struct PendingSession {
 /// 写句柄表的一项：`None` = 正在构造 / 删除预约的 claim（还没路由任何东西）；`Some` = 活跃写句柄。
 type WriterSlot = Option<Weak<JsonlSessionHandle>>;
 
-/// 后端的进程内记账（见模块文档的三样 + 写句柄表）。
+/// 一次读回的整份物理合法前缀（T2 / T3 的扫描器 + 写入面要的截断信息）。
+#[derive(Debug, Clone)]
+pub(crate) struct LoadedLog {
+    /// header 行解出的会话头。
+    header: SessionHeader,
+    /// 连续解码出来的事件前缀（zstd 档含撕裂帧恢复出的完整记录）。
+    events: Vec<SessionEvent>,
+    /// 继承切点。
+    inherited_event_count: SessionLogOffset,
+    /// 写前要截到的偏移（撕裂尾 / 撕裂帧起点）；没有撕裂尾是 `None`。
+    truncate_to: Option<u64>,
+    /// 从撕裂帧 flush 点恢复出的完整记录（截断之后要重新落盘）。
+    recovered_tail: Vec<SessionEvent>,
+}
+
+/// 后端的进程内记账（见模块文档的四样）。
 pub(crate) struct BackendState {
     root: PathBuf,
     compression: JsonlCompression,
@@ -107,12 +120,16 @@ pub(crate) struct BackendState {
     writers: RefCell<BTreeMap<SessionId, WriterSlot>>,
     /// 创建但未物化的会话（进程内可见，进程退即无）。
     pending: RefCell<BTreeMap<SessionId, PendingSession>>,
+    /// 活跃句柄（读 + 写；弱引用）：插件卸载的收尾逐个关掉。
+    open_handles: RefCell<Vec<Weak<JsonlSessionHandle>>>,
     /// 内存 `revision` 的计数器（`memory:jsonl:<counter>`）。
     counter: Cell<u64>,
     /// 删除残渣名的计数器。
     residue_seq: Cell<u64>,
     /// 删不掉的残渣（路径 + 原因）：下一次 `list` 再删；也供调用方看。
     residue_failures: RefCell<Vec<(PathBuf, String)>>,
+    /// 日志门面（插件挂上；直接构造的后端没有 logger —— 只影响可观测性，不影响语义）。
+    logger: RefCell<Option<Logger>>,
 }
 
 impl fmt::Debug for BackendState {
@@ -122,14 +139,35 @@ impl fmt::Debug for BackendState {
             .field("compression", &self.compression)
             .field("writers", &self.writers.borrow().len())
             .field("pending", &self.pending.borrow().len())
+            .field("open_handles", &self.open_handles.borrow().len())
             .finish()
     }
 }
 
 impl BackendState {
-    /// 这个 id 有没有写方（写句柄 / claim / 删除预约）。
+    /// 日志门面（没有就 `None`）。
+    fn logger(&self) -> Option<Logger> {
+        self.logger.borrow().clone()
+    }
+
+    /// 这个 id 有没有**活着的**写方（写句柄 / claim / 删除预约）。
+    ///
+    /// `Some(weak)` 只在弱引用还升级得出来时才算写方：句柄被丢掉（没走 close）之后名额不算数
+    /// （T4 转来的 minor：只看 key 会让一个被丢弃的句柄把 id 永久卡在 `persistence_owned`）。
     fn has_writer(&self, id: &SessionId) -> bool {
-        self.writers.borrow().contains_key(id)
+        self.writers
+            .borrow()
+            .get(id)
+            .is_some_and(|slot| slot.as_ref().is_none_or(|weak| weak.upgrade().is_some()))
+    }
+
+    /// 这个 id 的活跃写句柄（`None` = 没有 / 还没构造完 / 已被丢弃）。
+    fn writer_handle(&self, id: &SessionId) -> Option<Rc<JsonlSessionHandle>> {
+        self.writers
+            .borrow()
+            .get(id)
+            .and_then(|slot| slot.as_ref())
+            .and_then(Weak::upgrade)
     }
 
     /// 占一个写方名额（`None` = 还没构造完的 claim）。
@@ -156,6 +194,16 @@ impl BackendState {
         if !materialized {
             self.pending.borrow_mut().remove(id);
         }
+    }
+
+    /// 物化成功：盘上已经有产物，pending 表里那一条摘掉（`stat` / `list` 从此报盘上那一份）。
+    fn mark_materialized(&self, id: &SessionId) {
+        self.pending.borrow_mut().remove(id);
+    }
+
+    /// 收一个活跃句柄（弱引用）：插件卸载的收尾逐个关。
+    fn adopt(&self, handle: &Rc<JsonlSessionHandle>) {
+        self.open_handles.borrow_mut().push(Rc::downgrade(handle));
     }
 
     /// pending 里那一条。
@@ -208,28 +256,29 @@ impl BackendState {
     }
 
     /// 当前世代选出来之后把整份日志读回（T2 / T3 的扫描器：不压缩档 `scan_plain_log`、
-    /// zstd 档 `read_zstd_log`；两份都跑关系账本与继承切点）。
-    fn read_log(
-        &self,
-        selection: &GenerationSelection,
-    ) -> Result<(SessionHeader, Vec<SessionEvent>, SessionLogOffset), DshError> {
+    /// zstd 档 `read_zstd_log`；两份都跑关系账本与继承切点），连同写入面要的截断信息。
+    fn read_log(&self, selection: &GenerationSelection) -> Result<LoadedLog, DshError> {
         let bytes = self.store.read(&selection.path)?;
         match selection.compression {
             JsonlCompression::None => {
                 let scan = scan_plain_log(&bytes, &selection.path)?;
-                Ok((
-                    scan.header,
-                    scan.events,
-                    SessionLogOffset::new(scan.inherited_event_count),
-                ))
+                Ok(LoadedLog {
+                    header: scan.header,
+                    events: scan.events,
+                    inherited_event_count: SessionLogOffset::new(scan.inherited_event_count),
+                    truncate_to: scan.truncate_to,
+                    recovered_tail: Vec::new(),
+                })
             }
             JsonlCompression::Zstd => {
                 let scan = read_zstd_log(&bytes, &selection.path)?;
-                Ok((
-                    scan.header,
-                    scan.events,
-                    SessionLogOffset::new(scan.inherited_event_count),
-                ))
+                Ok(LoadedLog {
+                    header: scan.header,
+                    events: scan.events,
+                    inherited_event_count: SessionLogOffset::new(scan.inherited_event_count),
+                    truncate_to: scan.truncate_to,
+                    recovered_tail: scan.recovered_tail,
+                })
             }
         }
     }
@@ -254,7 +303,7 @@ impl JsonlDeletionOwner for BackendState {
 
 /// JSONL 持久化后端（`sessionPersistence` 的提供方）。
 ///
-/// `clone` 便宜（共享同一份进程内记账：写句柄表与 pending 表是**每个后端实例一份**）。
+/// `clone` 便宜（共享同一份进程内记账：写句柄表、pending 表与活跃句柄表是**每个后端实例一份**）。
 #[derive(Clone)]
 pub struct JsonlSessionPersistence {
     state: Rc<BackendState>,
@@ -283,9 +332,11 @@ impl JsonlSessionPersistence {
                 store,
                 writers: RefCell::new(BTreeMap::new()),
                 pending: RefCell::new(BTreeMap::new()),
+                open_handles: RefCell::new(Vec::new()),
                 counter: Cell::new(0),
                 residue_seq: Cell::new(0),
                 residue_failures: RefCell::new(Vec::new()),
+                logger: RefCell::new(None),
             }),
         }
     }
@@ -298,6 +349,11 @@ impl JsonlSessionPersistence {
     /// 配置的物理编码。
     pub fn compression(&self) -> JsonlCompression {
         self.state.compression
+    }
+
+    /// 挂一个日志门面（插件用；`session/event` 的写失败 warn、物化 / 截断 / 恢复的 info 都走它）。
+    pub fn attach_logger(&self, logger: Logger) {
+        *self.state.logger.borrow_mut() = Some(logger);
     }
 
     /// 这个 id 在本进程里有没有写方（写句柄 / 建到一半的 claim / 删除预约的 claim）。
@@ -315,6 +371,15 @@ impl JsonlSessionPersistence {
     /// 到此刻为止删不掉的删除残渣（路径 + 原因）：`delete()` 或 `list` 的清理失败会进这里。
     pub fn residue_failures(&self) -> Vec<(PathBuf, String)> {
         self.state.residue_failures.borrow().clone()
+    }
+
+    /// 当前还开着几个句柄（诊断用：卸载收尾之后必须回 0，§11）。
+    ///
+    /// 只数**没关**的（已 `close` 的句柄只要还被 Rc 持着就仍在表里，不算活跃）。
+    pub fn open_handle_count(&self) -> usize {
+        let mut handles = self.state.open_handles.borrow_mut();
+        handles.retain(|weak| weak.upgrade().is_some_and(|handle| !handle.closed.get()));
+        handles.len()
     }
 
     /// `create` 的本体。
@@ -355,17 +420,24 @@ impl JsonlSessionPersistence {
             (false, None) => SessionLogOffset::new(0),
         };
         state.register_created(&header, inherited);
-        let handle = Rc::new(JsonlSessionHandle {
-            state: Rc::clone(&self.state),
-            id: header.id.clone(),
-            header,
-            access: SessionAccess::Write,
-            inherited_event_count: inherited,
-            events: RefCell::new(Vec::new()),
-            lease: RefCell::new(None),
-            materialized: Cell::new(false),
-            closed: Cell::new(false),
-        });
+        let compression = state.compression;
+        let handle = JsonlSessionHandle::assemble(
+            Rc::clone(&self.state),
+            HandleSeed {
+                id: header.id.clone(),
+                header,
+                access: SessionAccess::Write,
+                inherited_event_count: inherited,
+                events: Vec::new(),
+                lease: None,
+                materialized: false,
+                path: None,
+                compression,
+                written: 0,
+                torn_truncate_to: None,
+                recovered_tail: None,
+            },
+        );
         state.bind_writer(&handle.id, &handle);
         Ok(handle)
     }
@@ -403,37 +475,57 @@ impl JsonlSessionPersistence {
         let state = &self.state;
         if let Some(pending) = state.pending_of(id) {
             // 创建但未物化：本进程看得见这条会话（0 条事件、没有产物）。
-            return Ok(Rc::new(JsonlSessionHandle {
-                state: Rc::clone(&self.state),
-                id: id.clone(),
-                header: pending.header,
-                access: SessionAccess::Read,
-                inherited_event_count: pending.inherited_event_count,
-                events: RefCell::new(Vec::new()),
-                lease: RefCell::new(None),
-                materialized: Cell::new(false),
-                closed: Cell::new(false),
-            }));
+            let compression = state.compression;
+            let handle = JsonlSessionHandle::assemble(
+                Rc::clone(&self.state),
+                HandleSeed {
+                    id: id.clone(),
+                    header: pending.header,
+                    access: SessionAccess::Read,
+                    inherited_event_count: pending.inherited_event_count,
+                    events: Vec::new(),
+                    lease: None,
+                    materialized: false,
+                    path: None,
+                    compression,
+                    written: 0,
+                    torn_truncate_to: None,
+                    recovered_tail: None,
+                },
+            );
+            state.adopt(&handle);
+            return Ok(handle);
         }
         let Some(located) = surface::locate_session(&*state.store, &state.root, id)? else {
             return Err(persistence_not_found(id, &state.root));
         };
         let selection = located.require_current(id, &state.root)?;
-        let (header, events, inherited) = state.read_log(&selection)?;
-        Ok(Rc::new(JsonlSessionHandle {
-            state: Rc::clone(&self.state),
-            id: id.clone(),
-            header,
-            access: SessionAccess::Read,
-            inherited_event_count: inherited,
-            events: RefCell::new(events.into_iter().map(Rc::new).collect()),
-            lease: RefCell::new(None),
-            materialized: Cell::new(true),
-            closed: Cell::new(false),
-        }))
+        let loaded = state.read_log(&selection)?;
+        let written = loaded.events.len() as u64;
+        let compression = selection.compression;
+        let path = selection.path.clone();
+        let handle = JsonlSessionHandle::assemble(
+            Rc::clone(&self.state),
+            HandleSeed {
+                id: id.clone(),
+                header: loaded.header,
+                access: SessionAccess::Read,
+                inherited_event_count: loaded.inherited_event_count,
+                events: loaded.events.into_iter().map(Rc::new).collect(),
+                lease: None,
+                materialized: true,
+                path: Some(path),
+                compression,
+                written,
+                torn_truncate_to: None,
+                recovered_tail: None,
+            },
+        );
+        state.adopt(&handle);
+        Ok(handle)
     }
 
-    /// `open(Write)`：claim 已经拿到的前提下取文件锁 + 读回。
+    /// `open(Write)`：claim 已经拿到的前提下取文件锁 + 读回（带撕裂尾 / 撕裂帧的修复信息）。
     fn open_write_claimed(&self, id: &SessionId) -> Result<Rc<dyn SessionHandle>, DshError> {
         let state = &self.state;
         let Some(located) = surface::locate_session(&*state.store, &state.root, id)? else {
@@ -441,19 +533,34 @@ impl JsonlSessionPersistence {
         };
         let selection = located.require_current(id, &state.root)?;
         let lease = SessionWriteLease::acquire(&*state.store, &located.dir, id)?;
-        let (header, events, inherited) = state.read_log(&selection)?;
-        let handle = Rc::new(JsonlSessionHandle {
-            state: Rc::clone(&self.state),
-            id: id.clone(),
-            header,
-            access: SessionAccess::Write,
-            inherited_event_count: inherited,
-            events: RefCell::new(events.into_iter().map(Rc::new).collect()),
-            lease: RefCell::new(Some(lease)),
-            materialized: Cell::new(true),
-            closed: Cell::new(false),
-        });
+        let loaded = state.read_log(&selection)?;
+        let written = loaded.events.len() as u64;
+        let compression = selection.compression;
+        let path = selection.path;
+        let recovered_tail = if loaded.truncate_to.is_some() {
+            Some(loaded.recovered_tail)
+        } else {
+            None
+        };
+        let handle = JsonlSessionHandle::assemble(
+            Rc::clone(&self.state),
+            HandleSeed {
+                id: id.clone(),
+                header: loaded.header,
+                access: SessionAccess::Write,
+                inherited_event_count: loaded.inherited_event_count,
+                events: loaded.events.into_iter().map(Rc::new).collect(),
+                lease: Some(lease),
+                materialized: true,
+                path: Some(path),
+                compression,
+                written,
+                torn_truncate_to: loaded.truncate_to,
+                recovered_tail,
+            },
+        );
         state.bind_writer(id, &handle);
+        state.adopt(&handle);
         Ok(handle)
     }
 
@@ -508,7 +615,8 @@ impl JsonlSessionPersistence {
             .iter()
             .map(|(id, entry)| (id.clone(), entry.clone()))
             .collect();
-        let enumerated = surface::enumerate_sessions(&*state.store, &state.root)?;
+        // 取消一路传进列举（每个项目目录 / 会话目录边界复查一次，T4 转来的 minor）。
+        let enumerated = surface::enumerate_sessions(&*state.store, &state.root, cancel)?;
         for residue in &enumerated.residues {
             if let Err(error) = state.store.remove_dir_all(residue) {
                 state.note_residue_failure(residue, &error);
@@ -586,6 +694,63 @@ impl JsonlSessionPersistence {
             lease,
         ));
         Ok(reservation)
+    }
+
+    /// live 路由（`session/event` 监听）：把一条已提交事件交给该会话的写句柄（逐事件 append，不 fsync）。
+    ///
+    /// 没有写句柄（读打开 / 已关闭 / 没装后端）→ 什么也不做；写失败由句柄自己记闩并 warn 一次。
+    pub fn route_live_event(&self, id: &SessionId, event: &Rc<SessionEvent>) {
+        if let Some(handle) = self.state.writer_handle(id) {
+            handle.enqueue_live(event);
+        }
+    }
+
+    /// `session/flush` 监听：该会话的写句柄排空 + fsync（没有写句柄 → 空操作）。
+    ///
+    /// # Errors
+    ///
+    /// `session.persistence_io`：上一次写失败还没恢复 / fsync 失败（显式 flush 要上抛）。
+    pub fn flush_session(&self, id: &SessionId) -> Result<(), DshError> {
+        match self.state.writer_handle(id) {
+            Some(handle) => handle.flush_inner(None),
+            None => Ok(()),
+        }
+    }
+
+    /// `session/disposed` 监听：该会话的写句柄排空 + 关（没有写句柄 → 空操作）。
+    ///
+    /// # Errors
+    ///
+    /// `session.persistence_io`：排空 / fsync 失败（调用方只记 warn，§11）。
+    pub fn close_session(&self, id: &SessionId) -> Result<(), DshError> {
+        match self.state.writer_handle(id) {
+            Some(handle) => handle.close_sync(),
+            None => Ok(()),
+        }
+    }
+
+    /// 卸载收尾：关掉全部还活着的句柄（监听已先摘）；返回第一个失败（其余照关）。
+    pub fn close_all_handles(&self) -> Result<(), DshError> {
+        let handles: Vec<Rc<JsonlSessionHandle>> = {
+            let mut open = self.state.open_handles.borrow_mut();
+            let upgraded: Vec<Rc<JsonlSessionHandle>> =
+                open.iter().filter_map(Weak::upgrade).collect();
+            open.clear();
+            upgraded
+        };
+        let mut failure: Option<DshError> = None;
+        for handle in handles {
+            if let Err(error) = handle.close_sync() {
+                failure = Some(match failure {
+                    Some(first) => first.with_context(error),
+                    None => error,
+                });
+            }
+        }
+        match failure {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
     }
 }
 
@@ -671,25 +836,21 @@ impl SessionPersistence for JsonlSessionPersistence {
 impl JsonlSessionPersistence {
     /// 服务级屏障（§6.2）：把每个活跃写句柄排空 + fsync。
     ///
-    /// 本轮（T4）没有写入面：已经物化的写句柄（`open(Write)` 来的）没有待写缓冲 → 空操作；还没物化的
-    /// 那一档要先物化才算「空会话也活过这个进程」→ 拒（T5 补）。失败的句柄照做完，最后抛第一个失败
-    /// （上游 `AggregateError` 的替代：后面的失败挂在 `context` 链上）。
+    /// 失败的句柄照做完，最后抛第一个失败（上游 `AggregateError` 的替代：后面的失败挂在 `context` 链上）。
     fn flush_all(&self, cancel: Option<&CancelToken>) -> Result<(), DshError> {
         if let Some(token) = cancel {
             token.check()?;
         }
-        let writers: Vec<Weak<JsonlSessionHandle>> = self
+        let writers: Vec<Rc<JsonlSessionHandle>> = self
             .state
             .writers
             .borrow()
             .values()
-            .filter_map(|slot| slot.clone())
+            .filter_map(|slot| slot.as_ref())
+            .filter_map(Weak::upgrade)
             .collect();
         let mut failure: Option<DshError> = None;
-        for weak in writers {
-            let Some(handle) = weak.upgrade() else {
-                continue;
-            };
+        for handle in writers {
             if let Err(error) = handle.flush_inner(None) {
                 failure = Some(match failure {
                     Some(first) => first.with_context(error),
@@ -714,33 +875,76 @@ fn read_only(id: &SessionId, operation: &str) -> DshError {
     )
 }
 
-/// 一个会被写路径用到的错误（本轮拒的那一条：写面还没落地）。
-fn write_surface_pending(id: &SessionId, operation: &str) -> DshError {
+/// 数据 / 序列错位（`append` 的批次不接在已存日志之后）→ `session.seq_gap`。
+fn append_seq_mismatch(id: &SessionId, index: usize, expected: u64, actual: u64) -> DshError {
     DshError::new(
-        ErrorCode::DataUnavailable,
+        ErrorCode::SeqGap,
         format!(
-            "session \"{id}\": {operation} is not available in this build — the JSONL write surface (lazy materialisation / append / rollback / fsync / failure latch) lands in card P1-02 / T5; a T4 write handle only holds the write lease"
+            "session \"{id}\": append seq mismatch at index {index} (expected {expected}, got {actual}); an append batch must continue the stored log contiguously"
         ),
     )
+}
+
+/// 一个会话句柄的初始状态（`create` / `open(Read)` / `open(Write)` 三处共用的入参）。
+struct HandleSeed {
+    id: SessionId,
+    header: SessionHeader,
+    access: SessionAccess,
+    inherited_event_count: SessionLogOffset,
+    events: Vec<Rc<SessionEvent>>,
+    lease: Option<SessionWriteLease>,
+    materialized: bool,
+    path: Option<PathBuf>,
+    compression: JsonlCompression,
+    written: u64,
+    torn_truncate_to: Option<u64>,
+    recovered_tail: Option<Vec<SessionEvent>>,
+}
+
+/// 物理编码的短名（日志用）：`jsonl` / `zstd`。
+const fn encoding_name(compression: JsonlCompression) -> &'static str {
+    match compression {
+        JsonlCompression::None => "jsonl",
+        JsonlCompression::Zstd => "zstd",
+    }
 }
 
 /// JSONL 会话句柄（§6.2 `SessionHandle`）：`create` / `open` 的产物。
 ///
 /// 状态机：活跃 → `close` → 关闭；关闭后除 `close` 之外任何操作 → `session.persistence_closed`；
 /// 读句柄的 `append` / `flush` → `session.data_readonly`；只读句柄同时可以有多个，写句柄一个。
+///
+/// 写入面（§7.2）：`append` 把事件接受进 `pending`（含幂等跳过已落盘的前缀）→ 写开始前观察取消 →
+/// 首次写物化 / 追加一帧 / 回滚 / 失败闩；`flush` = 排空 + fsync；`close` = 排空 + 放锁（幂等、不可取消）。
 pub struct JsonlSessionHandle {
     state: Rc<BackendState>,
     id: SessionId,
     header: SessionHeader,
     access: SessionAccess,
     inherited_event_count: SessionLogOffset,
-    /// 打开时的逻辑日志（读句柄每次 `read` 重扫当前世代；写句柄自己持着租约，外面改不了它）。
+    /// 逻辑日志（读句柄每次 `read` 重扫当前世代；写句柄持着自己接受过的事件）。
     events: RefCell<Vec<Rc<SessionEvent>>>,
-    /// 写句柄的文件锁（`open(Write)` 即取；`create` 要到首次物化才取 —— T5）。
+    /// 写句柄的文件锁（`open(Write)` 即取；`create` 要到首次物化才取，§5.9）。
     lease: RefCell<Option<SessionWriteLease>>,
     /// 会话有没有落到盘上（`create` 的句柄最初是 `false`）。
     materialized: Cell<bool>,
     closed: Cell<bool>,
+    /// 当前世代产物的路径（`open(Write)` 打开时就有；`create` 到首次物化才算出来）。
+    path: RefCell<Option<PathBuf>>,
+    /// 写句柄落的物理编码（`create` 取后端配置；`open(Write)` 取选中的那个世代的后缀）。
+    compression: Cell<JsonlCompression>,
+    /// 已落盘的事件数（下一批追加的 `seq` 起点；含撕裂帧恢复出来、已重写回盘上的记录）。
+    written: Cell<u64>,
+    /// 已接收但还没落盘的事件（写失败时留在这里，等下一次显式 flush / close 重试）。
+    pending: RefCell<Vec<Rc<SessionEvent>>>,
+    /// 写前要截到的偏移（撕裂尾 / 撕裂帧的起点）；落第一批前消费。
+    torn_truncate_to: Cell<Option<u64>>,
+    /// 从撕裂帧 flush 点恢复出的完整记录：截断之后要重新写回盘上；落第一批前消费。
+    recovered_tail: RefCell<Option<Vec<SessionEvent>>>,
+    /// 失败闩：写失败之后（恢复之前）live 路由不再自动重试，等显式 flush / close 来重试。
+    latched: Cell<bool>,
+    /// 首次失败点已经 warn 过（每会话一次，§11）。
+    warned: Cell<bool>,
 }
 
 impl fmt::Debug for JsonlSessionHandle {
@@ -752,16 +956,82 @@ impl fmt::Debug for JsonlSessionHandle {
             .field("materialized", &self.materialized.get())
             .field("closed", &self.closed.get())
             .field("lease_held", &self.lease.borrow().is_some())
+            .field("written", &self.written.get())
+            .field("pending", &self.pending.borrow().len())
+            .field("latched", &self.latched.get())
             .finish()
     }
 }
 
 impl JsonlSessionHandle {
+    /// 由初始状态装出一个句柄（三处构造共用）。
+    fn assemble(state: Rc<BackendState>, seed: HandleSeed) -> Rc<Self> {
+        Rc::new(Self {
+            state,
+            id: seed.id,
+            header: seed.header,
+            access: seed.access,
+            inherited_event_count: seed.inherited_event_count,
+            events: RefCell::new(seed.events),
+            lease: RefCell::new(seed.lease),
+            materialized: Cell::new(seed.materialized),
+            closed: Cell::new(false),
+            path: RefCell::new(seed.path),
+            compression: Cell::new(seed.compression),
+            written: Cell::new(seed.written),
+            pending: RefCell::new(Vec::new()),
+            torn_truncate_to: Cell::new(seed.torn_truncate_to),
+            recovered_tail: RefCell::new(seed.recovered_tail),
+            latched: Cell::new(false),
+            warned: Cell::new(false),
+        })
+    }
+
     /// 已关闭的句柄上做任何操作（`close` 自身不查）→ `session.persistence_closed`。
     fn assert_open(&self, operation: &str) -> Result<(), DshError> {
         if self.closed.get() {
             return Err(persistence_closed(&self.id, operation));
         }
+        Ok(())
+    }
+
+    /// 记一条 info（没挂 logger 就什么也不记）。
+    fn info(&self, message: String) {
+        if let Some(logger) = self.state.logger() {
+            logger.info(message);
+        }
+    }
+
+    /// 记一条 warn（没挂 logger 就什么也不记）。
+    fn warn(&self, message: String) {
+        if let Some(logger) = self.state.logger() {
+            logger.warn(message);
+        }
+    }
+
+    /// 当前世代产物的路径（已物化 / 写打开的句柄一定知道）。
+    fn artifact_path(&self) -> PathBuf {
+        if let Some(path) = self.path.borrow().clone() {
+            return path;
+        }
+        // 还没物化：按配置的编码算规范路径（只用于日志文案；落盘不走它）。
+        crate::session_persistence_jsonl::layout::current_log_path(
+            &self.state.root,
+            self.header.cwd.as_deref(),
+            &self.id,
+            self.compression.get(),
+        )
+        .unwrap_or_default()
+    }
+
+    /// 写句柄先拿会话目录的独占写锁（`open(Write)` 已经拿过；`create` 到首次写才拿，§5.9）。
+    fn ensure_lease(&self) -> Result<(), DshError> {
+        if self.lease.borrow().is_some() {
+            return Ok(());
+        }
+        let dir = session_dir(&self.state.root, self.header.cwd.as_deref(), &self.id)?;
+        let lease = SessionWriteLease::acquire(&*self.state.store, &dir, &self.id)?;
+        *self.lease.borrow_mut() = Some(lease);
         Ok(())
     }
 
@@ -777,22 +1047,267 @@ impl JsonlSessionHandle {
             return Err(persistence_not_found(&self.id, &state.root));
         };
         let selection = located.require_current(&self.id, &state.root)?;
-        let (_header, events, _inherited) = state.read_log(&selection)?;
-        Ok(events.into_iter().map(Rc::new).collect())
+        let loaded = state.read_log(&selection)?;
+        Ok(loaded.events.into_iter().map(Rc::new).collect())
     }
 
-    /// `flush` 的本体（服务级屏障也走它）。
+    /// 把一批事件接进 `pending`：已落盘 / 已在队里的前缀**幂等跳过**，其余必须从 `written + pending` 起连续。
+    ///
+    /// 幂等跳过是给 live 路由与数据层 flush 撞在一起时用的（两边可能都送同一批：`session/event` 的监听
+    /// 已经把事件写进句柄，数据层的 flush 又按 `stored_count` 送一遍 —— 上游 TS 的注释也承认这一点）。
+    fn accept(&self, events: &[Rc<SessionEvent>]) -> Result<(), DshError> {
+        let start = {
+            let pending = self.pending.borrow();
+            self.written.get() + pending.len() as u64
+        };
+        let mut next = start;
+        for (index, event) in events.iter().enumerate() {
+            let seq = event.seq.get();
+            if seq < start {
+                continue;
+            }
+            if seq != next {
+                return Err(append_seq_mismatch(&self.id, index, next, seq));
+            }
+            next += 1;
+        }
+        let fresh: Vec<Rc<SessionEvent>> = events
+            .iter()
+            .filter(|event| event.seq.get() >= start)
+            .cloned()
+            .collect();
+        if fresh.is_empty() {
+            return Ok(());
+        }
+        self.pending.borrow_mut().extend(fresh.iter().cloned());
+        self.events.borrow_mut().extend(fresh);
+        Ok(())
+    }
+
+    /// 落一批事件（写入前先消费撕裂尾 / 撕裂帧恢复的尾巴），失败回滚到写入前的文件长度。
+    fn persist_contiguous(&self, batch: &[Rc<SessionEvent>]) -> Result<(), DshError> {
+        let state = &self.state;
+        let compression = self.compression.get();
+        // 落盘的快照按值取（上游 materializeAppendBatch 同义：之后内存里再改不影响已发起的写）。
+        let plain: Vec<SessionEvent> = batch.iter().map(|event| (**event).clone()).collect();
+        if !self.materialized.get() {
+            // 首次写：先取锁（失败即没落任何字节），再 mkdir + 写 header 行 / 帧 + link 发布。
+            self.ensure_lease()?;
+            let path = write::materialize(
+                &*state.store,
+                &state.root,
+                &self.header,
+                &plain,
+                compression,
+            )?;
+            self.path.replace(Some(path));
+            self.materialized.set(true);
+            state.mark_materialized(&self.id);
+            self.written.set(self.written.get() + batch.len() as u64);
+            let path = self.artifact_path();
+            self.info(format!(
+                "session \"{}\": materialized ({} events, {}); {}",
+                self.id,
+                batch.len(),
+                encoding_name(compression),
+                path.display()
+            ));
+            return Ok(());
+        }
+        let path = self.artifact_path();
+        if let Some(offset) = self.torn_truncate_to.get() {
+            let before = state.store.size(&path)?.unwrap_or(offset);
+            state.store.truncate(&path, offset)?;
+            state.store.sync(&path)?;
+            self.torn_truncate_to.set(None);
+            self.info(format!(
+                "session \"{}\": truncated {} bytes at {}",
+                self.id,
+                before.saturating_sub(offset),
+                offset
+            ));
+        }
+        let tail = self.recovered_tail.borrow_mut().take();
+        if let Some(tail) = tail {
+            if !tail.is_empty() {
+                write::append_batch(&*state.store, &path, compression, &tail)?;
+                self.info(format!(
+                    "session \"{}\": recovered {} records from a torn {} frame",
+                    self.id,
+                    tail.len(),
+                    encoding_name(compression)
+                ));
+            }
+        }
+        write::append_batch(&*state.store, &path, compression, &plain)?;
+        self.written.set(self.written.get() + batch.len() as u64);
+        Ok(())
+    }
+
+    /// 排空 `pending`：每批一写；写开始前观察取消；失败把批次放回队首、置失败闩、上抛（不回滚已写的）。
+    fn drain(&self, cancel: Option<&CancelToken>, operation: &str) -> Result<(), DshError> {
+        loop {
+            if self.pending.borrow().is_empty() {
+                break;
+            }
+            check_cancel(cancel, operation, &self.id)?;
+            let batch: Vec<Rc<SessionEvent>> = {
+                let mut pending = self.pending.borrow_mut();
+                pending.drain(..).collect()
+            };
+            if let Err(error) = self.persist_contiguous(&batch) {
+                let tail: Vec<Rc<SessionEvent>> = {
+                    let mut pending = self.pending.borrow_mut();
+                    pending.drain(..).collect()
+                };
+                let mut restored = batch;
+                restored.extend(tail);
+                *self.pending.borrow_mut() = restored;
+                self.latched.set(true);
+                return Err(error);
+            }
+        }
+        self.latched.set(false);
+        Ok(())
+    }
+
+    /// live 写失败的那条 warn（每会话只 warn 一次「首次失败点」，§11）。
+    fn warn_live_failure(&self, seq: u64, error: &DshError) {
+        if self.warned.replace(true) {
+            return;
+        }
+        let buffered = self.pending.borrow().len();
+        let path = self.artifact_path();
+        self.warn(format!(
+            "session \"{}\": live write failed at seq {seq}: {error} (buffered: {buffered}, path {})",
+            self.id,
+            path.display()
+        ));
+    }
+
+    /// 显式 flush 重试失败的那条 warn（每次都记：调用方看得到还在失败）。
+    fn warn_flush_failure(&self, error: &DshError) {
+        let (seq, buffered) = {
+            let pending = self.pending.borrow();
+            (
+                pending
+                    .first()
+                    .map_or(self.written.get(), |event| event.seq.get()),
+                pending.len(),
+            )
+        };
+        let path = self.artifact_path();
+        self.warn(format!(
+            "session \"{}\": flush retry failed at seq {seq}: {error} (buffered: {buffered}, path {})",
+            self.id,
+            path.display()
+        ));
+    }
+
+    /// live 路由的入队（`session/event` 监听调它）：收事件 → 没闩就立刻尝试落盘（不 fsync）；
+    /// 失败留事件、置闩、warn 一次，之后等显式 flush / close 重试。
+    pub(crate) fn enqueue_live(&self, event: &Rc<SessionEvent>) {
+        if self.closed.get() || self.access != SessionAccess::Write {
+            return;
+        }
+        if let Err(error) = self.accept(std::slice::from_ref(event)) {
+            let seq = event.seq.get();
+            self.latched.set(true);
+            self.warn_live_failure(seq, &error);
+            return;
+        }
+        if self.latched.get() {
+            // 失败闩：缓冲留到下一次显式排空（不自动重试，免得每次事件都撞同一个错）。
+            return;
+        }
+        if let Err(error) = self.drain(None, "append") {
+            let seq = self
+                .pending
+                .borrow()
+                .first()
+                .map_or(event.seq.get(), |first| first.seq.get());
+            self.warn_live_failure(seq, &error);
+        }
+    }
+
+    /// `flush` 的本体（服务级屏障也走它）：排空 + fsync；空会话的 flush 物化 header 行 / 帧。
     fn flush_inner(&self, cancel: Option<&CancelToken>) -> Result<(), DshError> {
         self.assert_open("flush")?;
         if self.access != SessionAccess::Write {
             return Err(read_only(&self.id, "flush"));
         }
         check_cancel(cancel, "flush", &self.id)?;
+        if let Err(error) = self.drain(cancel, "flush") {
+            self.warn_flush_failure(&error);
+            return Err(error);
+        }
         if self.materialized.get() {
-            // 已物化 + 本轮没有任何待写缓冲 → 真的没有事要做（真实屏障归 T5）。
+            let path = self.artifact_path();
+            self.state.store.sync(&path)?;
             return Ok(());
         }
-        Err(write_surface_pending(&self.id, "flush"))
+        // 还没物化、也没有待写事件：显式 flush 也要让这个空会话「活过这个进程」（上游 persistHeader）。
+        self.ensure_lease()?;
+        let path = write::materialize(
+            &*self.state.store,
+            &self.state.root,
+            &self.header,
+            &[],
+            self.compression.get(),
+        )?;
+        self.path.replace(Some(path));
+        self.materialized.set(true);
+        self.state.mark_materialized(&self.id);
+        let path = self.artifact_path();
+        self.info(format!(
+            "session \"{}\": materialized (0 events, {}); {}",
+            self.id,
+            encoding_name(self.compression.get()),
+            path.display()
+        ));
+        Ok(())
+    }
+
+    /// `close` 的本体（幂等、不可取消）：先排空（失败记下、仍继续放锁与掉记账），再放锁 + 掉记账。
+    fn close_sync(&self) -> Result<(), DshError> {
+        if self.closed.get() {
+            return Ok(());
+        }
+        let mut failure: Option<DshError> = None;
+        if self.access == SessionAccess::Write {
+            if let Err(error) = self.drain(None, "close") {
+                failure = Some(error);
+            }
+        }
+        self.closed.set(true);
+        if let Some(mut lease) = self.lease.borrow_mut().take() {
+            lease.release();
+        }
+        if self.access == SessionAccess::Write {
+            self.state.release_handle(&self.id, self.materialized.get());
+        }
+        match failure {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+}
+
+impl Drop for JsonlSessionHandle {
+    /// 句柄被丢掉（没走 `close`）：进程内记账不能留残渣 —— 掉写方名额、放锁、清 pending。
+    ///
+    /// 语义是「进程退 / 句柄丢」：不排空（缓冲里的内存事件随句柄一起丢），与崩溃同口径。
+    fn drop(&mut self) {
+        if self.closed.get() {
+            return;
+        }
+        self.closed.set(true);
+        if let Some(mut lease) = self.lease.borrow_mut().take() {
+            lease.release();
+        }
+        if self.access == SessionAccess::Write {
+            self.state.release_handle(&self.id, self.materialized.get());
+        }
     }
 }
 
@@ -842,7 +1357,7 @@ impl SessionHandle for JsonlSessionHandle {
 
     fn append(
         &self,
-        _events: Vec<Rc<SessionEvent>>,
+        events: Vec<Rc<SessionEvent>>,
         cancel: Option<&CancelToken>,
     ) -> LocalBoxFuture<'static, Result<(), DshError>> {
         let outcome = (|| {
@@ -850,8 +1365,13 @@ impl SessionHandle for JsonlSessionHandle {
             if self.access != SessionAccess::Write {
                 return Err(read_only(&self.id, "append"));
             }
-            check_cancel(cancel, "append", &self.id)?;
-            Err(write_surface_pending(&self.id, "append"))
+            if events.is_empty() {
+                check_cancel(cancel, "append", &self.id)?;
+                return Ok(());
+            }
+            // 先接进 pending（顺序不对直接拒，一个字节都不碰）→ 写开始前观察取消 → 排空。
+            self.accept(&events)?;
+            self.drain(cancel, "append")
         })();
         Box::pin(async move { outcome })
     }
@@ -862,16 +1382,7 @@ impl SessionHandle for JsonlSessionHandle {
     }
 
     fn close(&self) -> LocalBoxFuture<'static, Result<(), DshError>> {
-        // 幂等、不可取消：先放锁，再掉进程内记账（写句柄掉名额；没物化的创建不留痕迹）。
-        if !self.closed.get() {
-            self.closed.set(true);
-            if let Some(mut lease) = self.lease.borrow_mut().take() {
-                lease.release();
-            }
-            if self.access == SessionAccess::Write {
-                self.state.release_handle(&self.id, self.materialized.get());
-            }
-        }
-        Box::pin(async { Ok(()) })
+        let outcome = self.close_sync();
+        Box::pin(async move { outcome })
     }
 }

@@ -13,11 +13,10 @@
 //! | T2 | [`row`] / [`scan`] / [`seq_ranges`] / [`layout`] / [`generation`] / [`relationships`] | 行型、扫描、继承切点、路径布局、世代拒绝序、关系账本 |
 //! | T3 | [`zstd`] | zstd 帧扫描 / 编解码 / 撕裂帧恢复 |
 //! | T4 | [`store`] / [`lease`] / [`deletion`] / [`surface`] / [`backend`] | 跨进程写租约、删除预约、会话面（`stat` / `list` / `pending`）、`JsonlConfig` + 后端本体 |
+//! | T5 | [`mod@write`] / [`plugin`] / [`backend`] | 写入面（惰性落盘 / 首次物化取锁 / 追加两档 / 失败回滚 / fsync / 失败闩 / 撕裂尾修复）、live 路由三监听与卸载收尾（插件） |
 //!
-//! T4 的边界（§5.9 / §6.2 / §7.8）：**不在**写入面（惰性落盘 / 追加 / 回滚 / fsync / 失败闩 / live 路由三监听
-//! / 崩溃修复 closer —— T5）、**不在** fork（T6）、**不在**迁移链（另立卡）。所以 [`JsonlSessionHandle`] 的
-//! `append` / `flush` 这一轮**拒**（`session.data_unavailable`，文案点名卡边界）：T4 的写句柄只持有
-//! 写租约与句柄状态机，一个字节都不落盘。
+//! 本模块的边界（§5.9 / §6.2 / §7.8）：**不在** fork（T6）、**不在**投影 / 检查点（T7）、**不在**迁移链
+//! （另立卡 —— 历史世代照拒，`session.format_unsupported`）。
 
 use std::any::Any;
 use std::fmt;
@@ -33,6 +32,10 @@ pub mod lease;
 pub mod store;
 pub mod surface;
 
+/// T5 的落点：写入面（编码 / 物化 / 追加 / 回滚）与 live 路由插件（三监听 + 卸载收尾）。
+pub mod plugin;
+pub mod write;
+
 /// T2 起的落点：不改本模块已定形的接缝形状，只在自己的文件里加读回面（§5.1 / §5.6 / §5.8 / §5.10）。
 pub mod generation;
 pub mod layout;
@@ -45,6 +48,7 @@ pub mod zstd;
 pub use backend::{JsonlConfig, JsonlSessionHandle, JsonlSessionPersistence};
 pub use layout::{JsonlCompression, DEFAULT_COMPRESSION};
 pub use lease::{SessionWriteLease, LEASE_FILENAME};
+pub use plugin::JsonlSessionPersistencePlugin;
 pub use store::StdJsonlFileStore;
 
 /// 文件身份（`dev` / `ino` / `size` / `mtime`）：`revision` 与「迁移期间源文件身份变了」的判据
