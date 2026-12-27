@@ -386,15 +386,19 @@ fn loopback_header_wait_idle_timeout_measured() {
     );
 }
 
-/// 等响应头阶段的取消：头延迟 2 s、片 50 ms、空闲预算 5 s ⇒ 令牌已触发时 `post_checked` 回 `ABORTED`
-/// （`request aborted`），耗时远小于 2 s 的头延迟、更不会等满 5 s 的空闲预算；传输层自己回的是
-/// `TransportErrorKind::Cancelled` 类（不是 `IdleTimeout` / `Read`）。
+/// 等响应头阶段的取消：头延迟 2 s、片 50 ms、空闲预算 5 s。
+///
+/// - `post_checked` 的**入口检查**：已取消的令牌 ⇒ 直接 `ABORTED`（`request aborted`），**不调传输**、
+///   一个网络请求都不发（耗时不到一个时间片；传输零调用由 dsh-core 的 `p103_b38_transport_read_loop`
+///   的 (9) 用计数传输断言）；
+/// - 传输层自己（`UreqTransport::post` 直调）：按 `read_slice` 分片等头，**第一片到点（片界）就查到
+///   取消** ⇒ `TransportErrorKind::Cancelled`（不是 `IdleTimeout` / `Read`），实测耗时 ≈ 一个时间片
+///   （见输出），远小于 2 s 头延迟；没有等头检查点的话这条会等满 2 s 再拿 200（同一条路径的未取消版本见
+///   `loopback_slow_response_headers`）。
 ///
 /// 模型说明：`CancelToken` 是 `Rc<RefCell<…>>`（单线程原语，不 Send），单线程用例没法在 `post` 阻塞期间
 /// 从另一条线程翻它 —— 正文阶段的 `loopback_cancel_latency_measured` 同理（那边由包一层读器在片界触发）。
-/// 这里把「取消在等头期间到达」建模成「进入等头时令牌已触发」：等头循环按 `read_slice` 分片等，**第一片
-/// 到点（片界）就查到取消** ⇒ 实测耗时 ≈ 一个时间片（见输出），远小于 2 s 头延迟；没有等头检查点的话
-/// 这条会等满 2 s 再拿 200（同一条路径的未取消版本见 `loopback_slow_response_headers`）。
+/// 这里把「取消在等头期间到达」建模成「进入等头时令牌已触发」，由等头循环的片界检查看到。
 #[test]
 fn loopback_header_wait_cancel() {
     let head_delay = Duration::from_millis(2_000);
@@ -405,7 +409,7 @@ fn loopback_header_wait_cancel() {
     let harness = LoopbackHarness::start(server);
     let transport = UreqTransport::new();
 
-    // post_checked 的出口：ABORTED（消息 request aborted），cause 点名等头。
+    // post_checked 的入口检查：已取消 ⇒ ABORTED，不调传输（耗时 ~µs，不到一个时间片）。
     let token = CancelToken::new();
     token.cancel(CancelReason::Caller);
     let request = TransportRequest::new(harness.url("/v1/messages"), "{}")
@@ -414,17 +418,30 @@ fn loopback_header_wait_cancel() {
         .with_idle_timeout(Duration::from_secs(5))
         .with_cancel(token);
     let started = Instant::now();
-    let err =
-        post_checked(&transport, &request).expect_err("a cancelled token aborts the header wait");
-    let elapsed = started.elapsed();
+    let err = post_checked(&transport, &request)
+        .expect_err("a pre-cancelled token aborts before the transport is called");
+    let entry_elapsed = started.elapsed();
     assert_eq!(err.code(), &LlmFailureCode::Aborted);
     assert_eq!(err.message(), "request aborted");
     assert!(
-        err.cause()
-            .is_some_and(|cause| cause.contains("waiting for the response headers")),
-        "the cause names the header wait: {:?}",
-        err.cause()
+        entry_elapsed < slice,
+        "post_checked returns before the first slice (no network round trip): {entry_elapsed:?}"
     );
+
+    // 传输层自己的出口：Cancelled 类（不是 IdleTimeout / Read），在第一个片界被观察到（≈ 一个时间片）。
+    let token = CancelToken::new();
+    token.cancel(CancelReason::Caller);
+    let request = TransportRequest::new(harness.url("/v1/messages"), "{}")
+        .with_allow_insecure_http(true)
+        .with_read_slice(slice)
+        .with_idle_timeout(Duration::from_secs(5))
+        .with_cancel(token);
+    let started = Instant::now();
+    let err = transport
+        .post(&request)
+        .expect_err("the transport reports Cancelled at the first slice boundary");
+    let elapsed = started.elapsed();
+    assert_eq!(err.kind(), TransportErrorKind::Cancelled);
     assert!(
         elapsed >= slice - Duration::from_millis(5),
         "the cancel is only checked at the first slice boundary: {elapsed:?}"
@@ -437,21 +454,8 @@ fn loopback_header_wait_cancel() {
         elapsed < head_delay / 4,
         "far below the 2 s header delay: {elapsed:?}"
     );
-
-    // 传输层自己的出口：Cancelled 类（不是 IdleTimeout / Read）。
-    let token = CancelToken::new();
-    token.cancel(CancelReason::Caller);
-    let request = TransportRequest::new(harness.url("/v1/messages"), "{}")
-        .with_allow_insecure_http(true)
-        .with_read_slice(slice)
-        .with_idle_timeout(Duration::from_secs(5))
-        .with_cancel(token);
-    let err = transport
-        .post(&request)
-        .expect_err("the transport reports Cancelled for an aborted header wait");
-    assert_eq!(err.kind(), TransportErrorKind::Cancelled);
     println!(
-        "loopback_header_wait_cancel measured: head delayed 2 s with a 50 ms slice -> ABORTED after {elapsed:?}"
+        "loopback_header_wait_cancel measured: post_checked entry abort after {entry_elapsed:?}; direct post -> Cancelled after {elapsed:?} (head delayed 2 s, 50 ms slice)"
     );
 }
 

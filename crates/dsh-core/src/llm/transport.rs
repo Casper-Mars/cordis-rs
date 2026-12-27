@@ -51,7 +51,8 @@ use crate::llm::failure::{LlmError, LlmFailureCode};
 /// 缺省连接超时（一次建连：DNS + TCP + TLS）。
 pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// 缺省单次读时间片（正文每次读最多等这么久；取消的响应延迟上界 = 一个时间片；可配）。
+/// 缺省单次读时间片（正文每次读最多等这么久；也是等响应头的分片步长 —— 也就是取消检查的节奏；
+/// 取消的响应延迟上界 = 一个时间片；可配）。
 pub const DEFAULT_READ_SLICE: Duration = Duration::from_secs(1);
 
 /// 缺省空闲预算（等响应头与读正文都用它：没有活动累计到这么多就判 `TIMEOUT`）。
@@ -78,8 +79,9 @@ pub struct TransportRequest {
     /// （含首字节）受 `idle_timeout` 约束；两段同时生效时**实际取小者**。`idle_timeout` 不要设得小于
     /// `connect_timeout`，否则建连慢会被报成空闲超时（`TIMEOUT` + `MESSAGES_IDLE`）而不是 `TRANSPORT`。
     pub connect_timeout: Duration,
-    /// 单次读时间片：正文每次读最多等这么久（等响应头**不看**它，看 `idle_timeout`）；读循环按同样的
-    /// 片长累进空闲预算；取消的响应延迟上界也是它（等头 / 读正文都一样）。
+    /// 单次读时间片：正文每次读最多等这么久；也是等响应头的**分片步长**（每片到点查一次取消 —— 也就是
+    /// 取消检查的节奏）。等响应头的**上界**不看它，看 `idle_timeout`。读循环按同样的片长累进空闲预算；
+    /// 取消的响应延迟上界也是它（等头 / 读正文都一样）。
     pub read_slice: Duration,
     /// 空闲预算（缺省 300 s）：等响应头的等待与正文的空闲累计都以它为上限。
     ///
@@ -297,12 +299,16 @@ pub trait Transport {
     /// 发出请求并返回响应（状态 + 头 + 正文读器）。
     ///
     /// 阻塞时间：建连 + 等响应头（含首字节）受 `request.idle_timeout` 约束，**不受 `read_slice` 约束**；
-    /// 等头期间每个 `request.read_slice` 查一次 `request.cancel`（已取消 ⇒ `Cancelled`）；返回后正文
-    /// 读器的每次 `read` 最多等一个 `request.read_slice`（到期回 `WouldBlock` / `TimedOut`）。
+    /// 等头期间每个 `request.read_slice`（分片步长）查一次 `request.cancel`（已取消 ⇒ `Cancelled`）；
+    /// 返回后正文读器的每次 `read` 最多等一个 `request.read_slice`（到期回 `WouldBlock` / `TimedOut`）。
+    ///
+    /// 零片长在 `post` 层没有配置类可报（[`TransportErrorKind`] 没有配置类），实现报 `Read` 类并点名
+    /// `read_slice`；正常调用路径上 [`post_checked`] 与 [`read_body`] 在之前已早拒成 `INVALID_CONFIG`
+    /// （一次传输都不调）。
     ///
     /// # Errors
     ///
-    /// [`TransportError`]：建连 / 读 / TLS / 空闲失败（必须带 [`TransportErrorKind`]）。
+    /// [`TransportError`]：建连 / 读 / TLS / 空闲 / 取消失败（必须带 [`TransportErrorKind`]）。
     fn post(&self, request: &TransportRequest) -> Result<TransportResponse, TransportError>;
 }
 
@@ -431,25 +437,37 @@ fn idle_timeout_error(idle: Duration) -> LlmError {
     )
 }
 
-/// 端点安全的唯一入口：先按 [`TransportRequest::allow_insecure_http`] 判 URL 的协议，再调
+/// 端点安全的唯一入口：入口先查一次取消（已取消 ⇒ 直接 `ABORTED`，**一次传输都不调**，也就不把
+/// 已经取消的请求发到网络上），再按 [`TransportRequest::allow_insecure_http`] 判 URL 的协议，然后调
 /// [`Transport::post`]，把传输失败按种类归一成 [`LlmError`] 的码。
 ///
 /// 缺省 `http://` 一律拒（`INVALID_CONFIG`，**一次传输都不调**：凭据头不能落明文链路）；显式放行后
 /// 同 URL 照发。非 `http` / `https` 的协议同样 `INVALID_CONFIG`；零片长（`read_slice == 0`）同样早拒
 /// （一次传输都不调：片长是读循环累进空闲预算的步长）。
 ///
-/// 错误归一（方案 §5.6 / §6.3 的失败码）：`Cancelled` ⇒ `ABORTED`（含**等响应头期间**被取消，
-/// 上界 = 一个 `read_slice`）；`IdleTimeout` ⇒ `TIMEOUT`（消息点名 [`IDLE_WATCHDOG_LABEL`]）；
-/// `Connect` / `Read` / `Tls` ⇒ `TRANSPORT`；原错误的字符串进 `cause`。
+/// 错误归一（方案 §5.6 / §6.3 的失败码）：`Cancelled` ⇒ `ABORTED`（含**等响应头期间**被取消 ——
+/// 传输层的片界检查，上界 = 一个 `read_slice`）；`IdleTimeout` ⇒ `TIMEOUT`（消息点名
+/// [`IDLE_WATCHDOG_LABEL`]）；`Connect` / `Read` / `Tls` ⇒ `TRANSPORT`；原错误的字符串进 `cause`。
 ///
 /// # Errors
 ///
+/// - `ABORTED`：入口查到的已取消（不调传输）或传输层报 `Cancelled`；
 /// - `INVALID_CONFIG`：明文被拒 / 协议不认识 / `read_slice` 为零；
-/// - `ABORTED` / `TIMEOUT` / `TRANSPORT`：传输失败按种类归一。
+/// - `TIMEOUT` / `TRANSPORT`：传输失败按种类归一。
 pub fn post_checked(
     transport: &dyn Transport,
     request: &TransportRequest,
 ) -> Result<TransportResponse, LlmError> {
+    // 入口先查一次取消：已取消就回 ABORTED、不调 transport（不把已取消的请求真发到网络上 —— 否则
+    // post 会先起工作线程连上网络、等第一个片界才查到取消）。传输层等头循环的片界检查保留原样，
+    // 作为「等头中途被取消」的检查点（直调 Transport::post 时由它兜住）。
+    if request
+        .cancel
+        .as_ref()
+        .is_some_and(CancelToken::is_cancelled)
+    {
+        return Err(aborted_error());
+    }
     if request.read_slice.is_zero() {
         return Err(LlmError::with_code(
             LlmFailureCode::InvalidConfig,

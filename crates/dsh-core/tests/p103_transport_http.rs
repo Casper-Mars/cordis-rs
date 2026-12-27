@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use dsh_core::cancel::{CancelReason, CancelToken};
 use dsh_core::llm::transport::{
-    post_checked, read_body, ReadLoopConfig, TransportErrorKind, TransportRequest,
+    post_checked, read_body, ReadLoopConfig, Transport, TransportErrorKind, TransportRequest,
 };
 use dsh_core::llm::{LlmError, LlmFailureCode};
 use support::transport::{ScriptedBody, ScriptedReply, ScriptedStep, ScriptedTransport};
@@ -274,24 +274,28 @@ fn p103_b38_transport_read_loop() {
         assert_eq!(transport.call_count(), 1);
     }
 
-    // (9) 等响应头阶段被取消（请求带着已触发的取消令牌）⇒ 传输回 Cancelled ⇒ post_checked 归成 ABORTED
-    // （取消的响应延迟上界 = 一个 read_slice；真实现的同一个路径见 dsh-transport-ureq 的
-    // loopback_header_wait_cancel）。
+    // (9) 等响应头阶段被取消：post_checked 在入口先查一次取消 ⇒ 直接 ABORTED（request aborted），
+    // **传输零调用**（不把已取消的请求真发到网络上）；传输层的片界取消检查（回 Cancelled 类）仍守端口
+    // 契约 —— 直调 ScriptedTransport::post 也回 Cancelled，真实现的同一个路径见 dsh-transport-ureq 的
+    // loopback_header_wait_cancel（约一个时间片内回 Cancelled）。
     let cancelled = CancelToken::new();
     cancelled.cancel(CancelReason::Caller);
     let transport = ScriptedTransport::new(vec![ScriptedReply::response(200, b"unused")]);
-    let request =
-        TransportRequest::new("https://transport.invalid/v1/messages", "{}").with_cancel(cancelled);
+    let request = TransportRequest::new("https://transport.invalid/v1/messages", "{}")
+        .with_cancel(cancelled.clone());
     let err = post_checked(&transport, &request)
-        .expect_err("a token cancelled while waiting for headers aborts the call");
+        .expect_err("a pre-cancelled token aborts before any transport call");
     assert_eq!(err.code(), &LlmFailureCode::Aborted);
     assert_eq!(err.message(), "request aborted");
-    assert!(
-        err.cause()
-            .is_some_and(|cause| cause.contains("waiting for the response headers")),
-        "the cause names the header wait: {:?}",
-        err.cause()
+    assert_eq!(
+        transport.call_count(),
+        0,
+        "post_checked never calls the transport for a cancelled token (nothing goes on the wire)"
     );
+    let err = transport
+        .post(&request)
+        .expect_err("the transport itself honours request.cancel (port contract item 1)");
+    assert_eq!(err.kind(), TransportErrorKind::Cancelled);
     assert_eq!(transport.call_count(), 1);
     assert!(
         transport.requests()[0].cancel.is_some(),
