@@ -810,9 +810,9 @@ check_transport_ureq_surface() {
     ng "dsh-transport-ureq 的正常依赖里出现允许面之外的 crate：$(printf '%s' "$stray" | tr '\n' ' ')"
     return
   fi
-  # FORBIDDEN 去掉 ureq（这个 crate 就是为了 ureq 而存在）：其余禁项（另一个 HTTP 客户端 / 异步运行时 /
-  # wasmtime / notify / fs crate）一个都不许进树。
-  local forbidden_here='tokio|async-std|async-io|smol|mio|futures-io|reqwest|hyper|notify|walkdir|tempfile|fs-err|cap-std|rustix|nix'
+  # FORBIDDEN 去掉 ureq 那一项（这个 crate 就是为了 ureq 而存在；从上面的 FORBIDDEN 派生，不手抄第二份）：
+  # 其余禁项（另一个 HTTP 客户端 / 异步运行时 / wasmtime / notify / fs crate）一个都不许进树。
+  local forbidden_here="${FORBIDDEN/|ureq/}"
   stray=$(printf '%s\n' "$names" | grep -Ex "$forbidden_here|wasmtime" | sort -u || true)
   if [ -n "$stray" ]; then
     ng "dsh-transport-ureq 的正常依赖里出现禁项：$(printf '%s' "$stray" | tr '\n' ' ')"

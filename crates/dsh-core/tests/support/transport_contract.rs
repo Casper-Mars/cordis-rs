@@ -15,6 +15,11 @@ use dsh_core::llm::transport::{Transport, TransportErrorKind, TransportRequest};
 /// 2. `status_request`：非 2xx 状态是 `Ok(TransportResponse)`、`status` 原样（不是 `Err`）；
 /// 3. `unreachable_request`：建连失败是 `TransportError` 且 `kind` 是 `Connect`。
 ///
+/// 端口契约第 1 条（等响应头受 `idle_timeout` 约束、不受单个时间片约束）不在这个共享函数里：它需要
+/// 「服务端慢回头」的能力，脚本化实现没有等头（按构造即成立），真实现由
+/// `crates/dsh-transport-ureq/tests/loopback.rs` 的 `loopback_slow_response_headers` 与
+/// `loopback_header_wait_idle_timeout_measured` 断言。
+///
 /// 参数：
 /// - `transport`：被测实现；
 /// - `stream_request` + `expected_body` + `min_slices`：一条会中途停顿超过一个时间片的请求、它完整的

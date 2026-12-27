@@ -1,9 +1,14 @@
 //! P1-03 / T3 真 ureq 打本机服务的回环用例（`std::net` 只许出现在这里；门禁第 6 条）：
 //!
+//! **只跑明文 `http://` 回环**（`allow_insecure_http = true` ⇒ `https_only(false)` 的 agent）：本 crate 只认
+//! `webpki-roots`（D22 的拍板），本卡也不加证书资产 / 自签 CA 覆盖口，所以自签 TLS 回环跑不通 ——
+//! **rustls 流侧未测**：下面所有时间片 / 空闲 / 取消 / 慢响应头实测都是**明文回环**上的数字。
+//!
 //! - 同一组端口契约断言（与 dsh-core 的脚本化实现共用一份 `support/transport_contract.rs`）；
 //! - 请求头 / 请求体原样发出、`redirects(0)`、缺省 `https_only`；
 //! - `chunked` 与 `content-length` 两种响应体写法的分帧；
-//! - U-P1-03-02 实测：rustls 流上的时间片读超时之后连接能否继续读（1.5 s 停顿 > 一个时间片）；
+//! - 响应头慢过一个时间片（但没超空闲预算）⇒ 继续等、整条响应完整读完；等头超空闲预算 ⇒ `TIMEOUT`；
+//! - U-P1-03-02 **明文回环**实测：时间片读超时之后连接能否继续读（1.5 s 停顿 > 一个时间片）；
 //! - 空闲超时与取消响应延迟上界（可配的小值实测，不真等 300 s）。
 
 // 读循环的 `Result<(), LlmError>` 形状由方案 §5.3 钉死（`LlmError` 不包 `Box` 改形）；例外就近关在本测试 crate（与 `dsh_core::llm` 同一口径）。
@@ -55,6 +60,9 @@ impl LoopbackHarness {
                 if let Some(request) = read_loopback_request(&mut stream) {
                     sink.lock().expect("capture lock").push(request);
                 }
+                if !response.head_delay.is_zero() {
+                    thread::sleep(response.head_delay);
+                }
                 let _ = stream.write_all(&response.head_bytes());
                 let _ = stream.flush();
                 for index in 0..response.chunks.len() {
@@ -79,6 +87,8 @@ impl LoopbackHarness {
         LoopbackHarness { addr, captured }
     }
 
+    /// 本回环只产 `http://`（明文）：没有 TLS 终止（crate 只认 `webpki-roots`、本卡不加证书资产），
+    /// 所以这里的时间实测都是明文回环上的数字，**rustls 流侧未测**。
     fn url(&self, path: &str) -> String {
         format!("http://{}{}", self.addr, path)
     }
@@ -242,19 +252,18 @@ fn loopback_content_length_framing() {
     let transport = UreqTransport::new();
     let request = TransportRequest::new(harness.url("/v1/messages"), "{}")
         .with_allow_insecure_http(true)
-        .with_read_slice(Duration::from_millis(200));
+        .with_read_slice(Duration::from_millis(200))
+        .with_idle_timeout(Duration::from_secs(5));
     let mut response = post_checked(&transport, &request).expect("loopback response");
     assert_eq!(
         response.header("content-length"),
         Some(body.len().to_string().as_str())
     );
+    // 读循环的时间配置从请求取（同一对旋钮，不各配一次）。
     let (result, collected, events) = read_to_events(
         &mut *response.body,
         None,
-        ReadLoopConfig {
-            read_slice: Duration::from_millis(200),
-            idle_timeout: Duration::from_secs(5),
-        },
+        ReadLoopConfig::from_request(&request),
     );
     result.expect("a content-length body reads to EOF");
     assert_eq!(collected, body);
@@ -283,23 +292,104 @@ fn loopback_chunked_framing() {
     let transport = UreqTransport::new();
     let request = TransportRequest::new(harness.url("/v1/messages"), "{}")
         .with_allow_insecure_http(true)
-        .with_read_slice(Duration::from_millis(200));
+        .with_read_slice(Duration::from_millis(200))
+        .with_idle_timeout(Duration::from_secs(5));
     let mut response = post_checked(&transport, &request).expect("loopback response");
     let (result, collected, events) = read_to_events(
         &mut *response.body,
         None,
-        ReadLoopConfig {
-            read_slice: Duration::from_millis(200),
-            idle_timeout: Duration::from_secs(5),
-        },
+        ReadLoopConfig::from_request(&request),
     );
     result.expect("a chunked body reads to EOF");
     assert_eq!(collected, expected);
     assert_eq!(events, 3, "the chunk boundaries do not disturb the events");
 }
 
-/// U-P1-03-02 实测（方案 §6.7 的判法）：服务端在两条事件之间停 1.5 s（> 一个时间片），断言后续事件仍然完整、
-/// 总事件数等于预期；并且真的观察到片界超时（连接在时间片到期后仍可继续读 —— 不丢字节、不永久坏）。
+/// 响应头慢过**一个时间片**（300 ms > 50 ms 片）但没超空闲预算 ⇒ 继续等（不报错），整条响应仍完整读完。
+///
+/// 这条守的是「等响应头受空闲预算约束、不受单个时间片约束」：本实现在 socket 上不设读超时，等头在
+/// 工作线程里阻塞、消费者在头通道上按 `idle_timeout` 等；若哪天有人把 `timeout_read` 加回 agent
+/// （或把等头的上限写成一个时间片），这条会红。
+#[test]
+fn loopback_slow_response_headers() {
+    let slice = Duration::from_millis(50);
+    let head_delay = Duration::from_millis(300);
+    let body = b"event: a\ndata: 1\n\n".to_vec();
+    let server = LoopbackServer::new()
+        .with_response(LoopbackResponse::with_body(200, body.clone()).with_head_delay(head_delay));
+    let harness = LoopbackHarness::start(server);
+    let transport = UreqTransport::new();
+    let request = TransportRequest::new(harness.url("/v1/messages"), "{}")
+        .with_allow_insecure_http(true)
+        .with_read_slice(slice)
+        .with_idle_timeout(Duration::from_secs(5));
+    let started = Instant::now();
+    let mut response = post_checked(&transport, &request)
+        .expect("slow response headers within the idle budget must not fail");
+    let headers_elapsed = started.elapsed();
+    assert_eq!(response.status, 200);
+    assert!(
+        headers_elapsed >= head_delay,
+        "the server really delayed the headers: {headers_elapsed:?}"
+    );
+    assert!(
+        headers_elapsed > slice * 2,
+        "the header wait spans more than one read slice: {headers_elapsed:?}"
+    );
+    let (result, collected, events) = read_to_events(
+        &mut *response.body,
+        None,
+        ReadLoopConfig::from_request(&request),
+    );
+    result.expect("the body still reads to EOF after the slow headers");
+    assert_eq!(collected, body);
+    assert_eq!(events, 1);
+    println!(
+        "loopback_slow_response_headers measured: head delayed 300 ms with a 50 ms read slice -> headers after {headers_elapsed:?}, body complete"
+    );
+}
+
+/// 等响应头超了空闲预算（150 ms）⇒ `TIMEOUT` + 消息含 `MESSAGES_IDLE`；不等服务端 600 ms 的迟响应，
+/// 也不真等 300 s。实测耗时写进输出。
+#[test]
+fn loopback_header_wait_idle_timeout_measured() {
+    let head_delay = Duration::from_millis(600);
+    let idle_timeout = Duration::from_millis(150);
+    let server = LoopbackServer::new()
+        .with_response(LoopbackResponse::with_body(200, b"late").with_head_delay(head_delay));
+    let harness = LoopbackHarness::start(server);
+    let transport = UreqTransport::new();
+    let request = TransportRequest::new(harness.url("/v1/messages"), "{}")
+        .with_allow_insecure_http(true)
+        .with_read_slice(Duration::from_millis(50))
+        .with_idle_timeout(idle_timeout);
+    let started = Instant::now();
+    let err = post_checked(&transport, &request)
+        .expect_err("response headers past the idle budget are a TIMEOUT");
+    let elapsed = started.elapsed();
+    assert_eq!(err.code(), &LlmFailureCode::Timeout);
+    assert!(
+        err.message().contains("MESSAGES_IDLE"),
+        "the header-wait timeout names the watchdog: {:?}",
+        err.message()
+    );
+    assert!(
+        elapsed >= idle_timeout,
+        "the idle budget is really spent: {elapsed:?}"
+    );
+    assert!(
+        elapsed < head_delay,
+        "the timeout fires before the server's late headers arrive: {elapsed:?}"
+    );
+    println!(
+        "loopback_header_wait_idle_timeout measured: head delayed 600 ms / idle budget 150 ms -> TIMEOUT after {elapsed:?}"
+    );
+}
+
+/// U-P1-03-02 实测（方案 §6.7 的判法；**明文 `http://` 回环**，rustls 流侧未测 —— 只认
+/// `webpki-roots`、本卡不加证书资产，自签 TLS 回环跑不通）：服务端在两条事件之间停 1.5 s（> 一个
+/// 时间片），断言后续事件仍然完整、总事件数等于预期；并且真的观察到片界超时（正文在时间片到期后仍可
+/// 继续读 —— 不丢字节、不永久坏）。
 #[test]
 fn loopback_slice_timeout_keeps_stream_alive() {
     let slice = Duration::from_millis(250);
@@ -321,7 +411,8 @@ fn loopback_slice_timeout_keeps_stream_alive() {
     let transport = UreqTransport::new();
     let request = TransportRequest::new(harness.url("/v1/messages"), "{}")
         .with_allow_insecure_http(true)
-        .with_read_slice(slice);
+        .with_read_slice(slice)
+        .with_idle_timeout(Duration::from_secs(5));
     let started = Instant::now();
     let mut response = post_checked(&transport, &request).expect("loopback response");
     let mut slices = 0usize;
@@ -361,7 +452,7 @@ fn loopback_slice_timeout_keeps_stream_alive() {
     );
     assert!(elapsed >= stall, "the stall really happened: {elapsed:?}");
     println!(
-        "U-P1-03-02 measured: 1.5 s stall with a 250 ms read slice -> {slices} slice timeouts, 2/2 events complete, elapsed {elapsed:?}"
+        "U-P1-03-02 measured (plaintext loopback; the rustls stream side is NOT tested): 1.5 s stall with a 250 ms read slice -> {slices} slice timeouts, 2/2 events complete, elapsed {elapsed:?}"
     );
 }
 
@@ -388,16 +479,14 @@ fn loopback_idle_timeout_measured() {
     let transport = UreqTransport::new();
     let request = TransportRequest::new(harness.url("/v1/messages"), "{}")
         .with_allow_insecure_http(true)
-        .with_read_slice(slice);
+        .with_read_slice(slice)
+        .with_idle_timeout(idle_timeout);
     let mut response = post_checked(&transport, &request).expect("loopback response");
     let started = Instant::now();
     let (result, collected, events) = read_to_events(
         &mut *response.body,
         None,
-        ReadLoopConfig {
-            read_slice: slice,
-            idle_timeout,
-        },
+        ReadLoopConfig::from_request(&request),
     );
     let elapsed = started.elapsed();
     let err = result.expect_err("the idle budget is reached while the server stalls");
@@ -443,7 +532,8 @@ fn loopback_cancel_latency_measured() {
     let transport = UreqTransport::new();
     let request = TransportRequest::new(harness.url("/v1/messages"), "{}")
         .with_allow_insecure_http(true)
-        .with_read_slice(slice);
+        .with_read_slice(slice)
+        .with_idle_timeout(Duration::from_secs(10));
     let mut response = post_checked(&transport, &request).expect("loopback response");
     let token = CancelToken::new();
     let mut reader = CancelOnSlice {
@@ -455,10 +545,7 @@ fn loopback_cancel_latency_measured() {
     let (result, _, _) = read_to_events(
         &mut reader,
         Some(&token),
-        ReadLoopConfig {
-            read_slice: slice,
-            idle_timeout: Duration::from_secs(10),
-        },
+        ReadLoopConfig::from_request(&request),
     );
     let elapsed = started.elapsed();
     let err = result.expect_err("the cancel is observed at the slice boundary");

@@ -58,6 +58,9 @@ impl ScriptedBody {
 
 impl Read for ScriptedBody {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
         loop {
             let Some(step) = self.steps.pop_front() else {
                 return Ok(0);
@@ -67,7 +70,7 @@ impl Read for ScriptedBody {
                     if bytes.is_empty() {
                         continue;
                     }
-                    let take = bytes.len().min(buf.len().max(1));
+                    let take = bytes.len().min(buf.len());
                     let rest = bytes[take..].to_vec();
                     if !rest.is_empty() {
                         self.steps.push_front(ScriptedStep::Bytes(rest));

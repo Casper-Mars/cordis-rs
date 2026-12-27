@@ -275,7 +275,54 @@ fn p103_b38_transport_read_loop() {
     }
 }
 
-/// P103-B39：端点安全 —— 缺省 `http://` 拒（`INVALID_CONFIG` 且传输零调用），显式放行才发。
+/// P103-B38（配置守卫）：读循环的时间配置与传输的请求是同一对旋钮（`from_request`）；零片长早拒
+/// （`read_body` 与 `post_checked` 都回 `INVALID_CONFIG`，后者一次传输都不调）—— 片长是空闲预算的
+/// 累进步长，为零会让预算永不前进（曾经会死循环）。
+#[test]
+fn p103_b38_read_loop_config() {
+    let request = TransportRequest::new("https://transport.invalid/v1/messages", "{}")
+        .with_read_slice(Duration::from_millis(25))
+        .with_idle_timeout(Duration::from_millis(250));
+    let config = ReadLoopConfig::from_request(&request);
+    assert_eq!(config.read_slice, Duration::from_millis(25));
+    assert_eq!(config.idle_timeout, Duration::from_millis(250));
+    assert_eq!(config.read_slice, request.read_slice);
+    assert_eq!(config.idle_timeout, request.idle_timeout);
+
+    // 零片长：读循环早拒（INVALID_CONFIG），一个事件都不交。
+    let zero = ReadLoopConfig {
+        read_slice: Duration::ZERO,
+        idle_timeout: Duration::from_secs(5),
+    };
+    let mut body = ScriptedBody::new(vec![ScriptedStep::Bytes(b"event: a\ndata: 1\n\n".to_vec())]);
+    let mut framer = EventFramer::new();
+    let err = read_body(&mut body, None, zero, &mut |bytes| framer.feed(bytes))
+        .expect_err("a zero read slice is a config error, not an endless loop");
+    assert_eq!(err.code(), &LlmFailureCode::InvalidConfig);
+    assert_eq!(framer.events().len(), 0);
+
+    // 零片长：post_checked 在调传输之前就拒（传输零调用），零预算（idle_timeout == 0）不拒但会立刻
+    // 用尽预算（读循环第一片就 TIMEOUT）—— 它不是死循环，不需要配置守卫。
+    let transport = ScriptedTransport::new(Vec::new());
+    let request = TransportRequest::new("https://transport.invalid/v1/messages", "{}")
+        .with_read_slice(Duration::ZERO);
+    let err = post_checked(&transport, &request)
+        .expect_err("a zero read slice is refused before the transport");
+    assert_eq!(err.code(), &LlmFailureCode::InvalidConfig);
+    assert!(
+        err.message().contains("read_slice"),
+        "the refusal names read_slice: {:?}",
+        err.message()
+    );
+    assert_eq!(
+        transport.call_count(),
+        0,
+        "the transport is never called for a zero read slice"
+    );
+}
+
+/// P103-B39：端点安全 —— 缺省 `http://` 拒（`INVALID_CONFIG` 且传输零调用），显式放行才发；凭据头
+/// 不进 `Debug`（`{:?}` 与断言失败输出都不带 `x-api-key` / `authorization` / `cookie` 的值）。
 #[test]
 fn p103_b39_secure_endpoint() {
     // 缺省 http:// ⇒ INVALID_CONFIG 且传输零调用。
@@ -334,4 +381,37 @@ fn p103_b39_secure_endpoint() {
     let err = post_checked(&transport, &request).expect_err("uppercase HTTP is still plaintext");
     assert_eq!(err.code(), &LlmFailureCode::InvalidConfig);
     assert_eq!(transport.call_count(), 0);
+
+    // 凭据不露：含 x-api-key / authorization / cookie 的请求，`{:?}` 不带头值（断言失败输出也安全）；
+    // 头名与非凭据头值照常可见。
+    let request = TransportRequest::new("https://api.invalid/v1/messages", "{}")
+        .with_header("content-type", "application/json")
+        .with_header("x-api-key", "sk-xxx-secret")
+        .with_header("authorization", "Bearer sk-yyy-secret")
+        .with_header("cookie", "session=sk-zzz-secret");
+    let rendered = format!("{request:?}");
+    assert!(
+        !rendered.contains("sk-xxx-secret"),
+        "the x-api-key value must not appear in Debug: {rendered}"
+    );
+    assert!(
+        !rendered.contains("sk-yyy-secret"),
+        "the authorization value must not appear in Debug: {rendered}"
+    );
+    assert!(
+        !rendered.contains("sk-zzz-secret"),
+        "the cookie value must not appear in Debug: {rendered}"
+    );
+    assert!(
+        rendered.contains("<redacted>"),
+        "sensitive header values are redacted: {rendered}"
+    );
+    assert!(
+        rendered.contains("x-api-key"),
+        "the header name stays visible: {rendered}"
+    );
+    assert!(
+        rendered.contains("application/json"),
+        "non-sensitive header values stay visible: {rendered}"
+    );
 }

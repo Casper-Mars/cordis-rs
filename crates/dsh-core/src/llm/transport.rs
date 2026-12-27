@@ -5,25 +5,35 @@
 //!
 //! - **端口**：[`Transport`] 一个方法 `post`；入参 [`TransportRequest`]，出参 [`TransportResponse`]
 //!   （正文是 `Box<dyn Read>`，调用方按字节读，不在这里分帧）；失败是带种类的 [`TransportError`]；
-//! - **读循环**：[`read_body`] 把「等待响应」表达成**读时间片 + 累计空闲预算**（不设整体超时：整体超时
-//!   会把长流一刀切掉）；每次读返回 `WouldBlock` / `TimedOut` 就把一片累进空闲预算，到达预算回
-//!   `TIMEOUT`（消息点名 [`IDLE_WATCHDOG_LABEL`]）；读到的字节把预算清零（心跳注释也是字节，同样算
-//!   活动）；取消在每个读边界检查，已取消回 `ABORTED`，且**取消优先于空闲**；
+//! - **两个等待阶段、两套预算**（方案 §5.6 / §6.7 的时间语义；§5.6 的字段表在实现时补了
+//!   `allow_insecure_http` 与 `idle_timeout` 两个字段 —— 前者是 D-P1-03-19 的端点开关，后者是这里要的
+//!   响应头等待预算，见下）：
+//!   - **等响应头（含建连与首字节）**：`post` 的阻塞受 [`TransportRequest::idle_timeout`] 约束
+//!     （缺省 300 s）——**不是**受一个 `read_slice` 约束：响应头慢过一个时间片但没超空闲预算时必须继续
+//!     等，到预算才回 [`TransportErrorKind::IdleTimeout`]（消息点名 [`IDLE_WATCHDOG_LABEL`]）；实现可以
+//!     自己起一条工作线程 / 通道把「等头」和「读体」分开（ureq 2.12 的 `timeout_read` 与整体 deadline
+//!     都盖住整个响应，做不到「头按空闲预算、体按片」）；
+//!   - **读正文**（[`read_body`]）：每次读最多等一个 `read_slice`（返回 `WouldBlock` / `TimedOut` 就把
+//!     一片累进空闲预算，到达 `idle_timeout` 回 `TIMEOUT`、消息点名 `MESSAGES_IDLE`）；读到字节把预算
+//!     清零（心跳注释也是字节，同样算活动）；取消在每个读边界检查，已取消回 `ABORTED`，且**取消优先于
+//!     空闲**；取消只在**正文阶段**被观察到（`post` 的等头没有取消检查点，等待受 `idle_timeout` 约束）；
 //! - **端点安全**：[`post_checked`] 是调用方该走的入口 —— 缺省拒绝明文 `http://`（回 `INVALID_CONFIG`，
 //!   一次传输都不调），显式放行（[`TransportRequest::allow_insecure_http`]）才发；传输失败按种类归一成
-//!   [`LlmError`] 的码。
+//!   [`LlmError`] 的码；零片长 / 零预算的时间配置也在这里早拒。
 //!
 //! ## 端口契约
 //!
-//! 任何 [`Transport`] 实现都必须满足下面四条（同一组断言在脚本化实现与真实现上各跑一遍，
+//! 任何 [`Transport`] 实现都必须满足下面五条（同一组断言在脚本化实现与真实现上各跑一遍，
 //! 判据在方案 §4.6 的 LSP 那一行）：
 //!
-//! 1. 正文读到末尾回 `Ok(0)`（EOF）；`Ok(0)` 不是「这一片没数据」；
-//! 2. 单次读时间片到期回 `io::ErrorKind::WouldBlock` 或 `io::ErrorKind::TimedOut`（别的 `io::Error`
-//!    一律按读失败算），且时间片到期**不丢字节、连接仍可继续读**；
-//! 3. 非 2xx 状态是 `Ok(TransportResponse)`（带 `status`，由调用方按状态码分类），不是 `Err`；
+//! 1. `post` 的等待（建连 + 响应头 + 首字节）受 `idle_timeout` 约束、**不受单个读时间片约束**：
+//!    响应头慢过一个时间片但没超空闲预算时必须继续等、不能报错；到预算回 `IdleTimeout` 类错误；
+//! 2. 正文读到末尾回 `Ok(0)`（EOF）；`Ok(0)` 不是「这一片没数据」；
+//! 3. 正文每读最多等一个 `read_slice`，到期回 `io::ErrorKind::WouldBlock` 或 `io::ErrorKind::TimedOut`
+//!    （别的 `io::Error` 一律按读失败算），且时间片到期**不丢字节、连接仍可继续读**；
+//! 4. 非 2xx 状态是 `Ok(TransportResponse)`（带 `status`，由调用方按状态码分类），不是 `Err`；
 //!    不跟随重定向（`3xx` 原样作为状态返回）；
-//! 4. 建连 / 读 / TLS 失败是 [`TransportError`]，`kind` 必须给出种类。
+//! 5. 建连 / 读 / TLS 失败是 [`TransportError`]，`kind` 必须给出种类。
 
 use std::fmt;
 use std::io::{self, Read};
@@ -35,34 +45,40 @@ use crate::llm::failure::{LlmError, LlmFailureCode};
 /// 缺省连接超时（一次建连：DNS + TCP + TLS）。
 pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// 缺省单次读时间片（取消的响应延迟上界 = 一个时间片；可配）。
+/// 缺省单次读时间片（正文每次读最多等这么久；取消的响应延迟上界 = 一个时间片；可配）。
 pub const DEFAULT_READ_SLICE: Duration = Duration::from_secs(1);
 
-/// 缺省空闲预算（没有活动累计到这么多就判 `TIMEOUT`）。
+/// 缺省空闲预算（等响应头与读正文都用它：没有活动累计到这么多就判 `TIMEOUT`）。
 pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// 空闲看门狗的标签：进 `TIMEOUT` 消息（与上游 `idleWatchdog` 点名的那一个一致）。
 pub const IDLE_WATCHDOG_LABEL: &str = "MESSAGES_IDLE";
 
-/// 一次 POST 的请求形状（方案 §5.6）。
-#[derive(Debug, Clone)]
+/// 一次 POST 的请求形状（方案 §5.6；实现时补了 `allow_insecure_http` 与 `idle_timeout` 两个字段）。
+///
+/// `Debug` 是手写的：头名含 `key` / `token` / `secret` / `authorization` / `cookie` 的值一律打成
+/// `<redacted>`，凭据不会经 `{:?}` / 断言失败输出漏出去。
+#[derive(Clone)]
 pub struct TransportRequest {
     /// 目标 URL（`http://` 或 `https://`）。
     pub url: String,
-    /// 请求头：名字与值按原样发出，不改写、不丢弃。
+    /// 请求头：名字与值按原样发出，不改写、不丢弃（`Debug` 里凭据类头名脱敏）。
     pub headers: Vec<(String, String)>,
     /// 请求体（调用方已序列化好的文本）。
     pub body: String,
     /// 建连超时（一次请求的建连阶段）。
     pub connect_timeout: Duration,
-    /// 单次读时间片：实现用它设读超时；读循环按同样的片长累进空闲预算。
+    /// 单次读时间片：正文每次读最多等这么久（等响应头**不看**它，看 `idle_timeout`）；读循环按同样的
+    /// 片长累进空闲预算。
     pub read_slice: Duration,
+    /// 空闲预算（缺省 300 s）：等响应头的等待与正文的空闲累计都以它为上限。
+    pub idle_timeout: Duration,
     /// 是否放行明文 `http://`（缺省 `false`：凭据头不落明文链路）。
     pub allow_insecure_http: bool,
 }
 
 impl TransportRequest {
-    /// 用 URL 与请求体造一份请求（缺省连接超时 10 s、单次读时间片 1 s、不放行明文）。
+    /// 用 URL 与请求体造一份请求（缺省连接超时 10 s、单次读时间片 1 s、空闲预算 300 s、不放行明文）。
     pub fn new(url: impl Into<String>, body: impl Into<String>) -> Self {
         TransportRequest {
             url: url.into(),
@@ -70,6 +86,7 @@ impl TransportRequest {
             body: body.into(),
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
             read_slice: DEFAULT_READ_SLICE,
+            idle_timeout: DEFAULT_IDLE_TIMEOUT,
             allow_insecure_http: false,
         }
     }
@@ -88,11 +105,57 @@ impl TransportRequest {
         self
     }
 
-    /// 换一个单次读时间片（可配的小值实测用）。
+    /// 换一个单次读时间片（可配的小值实测用；零片长在 [`post_checked`] / [`read_body`] 里早拒）。
     #[must_use]
     pub fn with_read_slice(mut self, slice: Duration) -> Self {
         self.read_slice = slice;
         self
+    }
+
+    /// 换一个空闲预算（可配的小值实测用；它同时约束「等响应头」与读循环的空闲累计）。
+    #[must_use]
+    pub fn with_idle_timeout(mut self, idle_timeout: Duration) -> Self {
+        self.idle_timeout = idle_timeout;
+        self
+    }
+}
+
+/// 头名像凭据的那几条（`key` / `token` / `secret` / `authorization` / `cookie`）：`Debug` 里把值打成 `<redacted>`。
+fn header_is_sensitive(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    ["key", "token", "secret", "authorization", "cookie"]
+        .iter()
+        .any(|needle| lower.contains(needle))
+}
+
+/// `TransportRequest.headers` 的脱敏 `Debug` 视图（`{:?}` / 断言失败输出都不带凭据值）。
+struct RedactedHeaders<'a>(&'a [(String, String)]);
+
+impl fmt::Debug for RedactedHeaders<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut list = f.debug_list();
+        for (name, value) in self.0 {
+            if header_is_sensitive(name) {
+                list.entry(&(name.as_str(), "<redacted>"));
+            } else {
+                list.entry(&(name.as_str(), value.as_str()));
+            }
+        }
+        list.finish()
+    }
+}
+
+impl fmt::Debug for TransportRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TransportRequest")
+            .field("url", &self.url)
+            .field("headers", &RedactedHeaders(&self.headers))
+            .field("body", &self.body)
+            .field("connect_timeout", &self.connect_timeout)
+            .field("read_slice", &self.read_slice)
+            .field("idle_timeout", &self.idle_timeout)
+            .field("allow_insecure_http", &self.allow_insecure_http)
+            .finish()
     }
 }
 
@@ -140,7 +203,7 @@ pub enum TransportErrorKind {
     Tls,
     /// 调用方取消。
     Cancelled,
-    /// 空闲到点（读时间片累计到达空闲预算）。
+    /// 空闲到点（等响应头超了空闲预算，或读正文的片长累计到了空闲预算）。
     IdleTimeout,
 }
 
@@ -202,19 +265,32 @@ impl std::error::Error for TransportError {}
 pub trait Transport {
     /// 发出请求并返回响应（状态 + 头 + 正文读器）。
     ///
+    /// 阻塞时间：建连 + 等响应头（含首字节）受 `request.idle_timeout` 约束，**不受 `read_slice` 约束**；
+    /// 返回后正文读器的每次 `read` 最多等一个 `request.read_slice`（到期回 `WouldBlock` / `TimedOut`）。
+    ///
     /// # Errors
     ///
-    /// [`TransportError`]：建连 / 读 / TLS 失败（必须带 [`TransportErrorKind`]）。
+    /// [`TransportError`]：建连 / 读 / TLS / 空闲失败（必须带 [`TransportErrorKind`]）。
     fn post(&self, request: &TransportRequest) -> Result<TransportResponse, TransportError>;
 }
 
 /// 读循环的时间配置：单次读时间片 + 空闲预算（方案 §6.7）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReadLoopConfig {
-    /// 单次读时间片：读返回 `WouldBlock` / `TimedOut` 时按它累进空闲预算。
+    /// 单次读时间片：读返回 `WouldBlock` / `TimedOut` 时按它累进空闲预算（必须非零）。
     pub read_slice: Duration,
     /// 空闲预算：没有活动累计到它就回 `TIMEOUT`。
     pub idle_timeout: Duration,
+}
+
+impl ReadLoopConfig {
+    /// 从请求取读循环的时间配置（`read_slice` 与 `idle_timeout` 与传给传输的是同一对旋钮，不各配一次）。
+    pub fn from_request(request: &TransportRequest) -> Self {
+        ReadLoopConfig {
+            read_slice: request.read_slice,
+            idle_timeout: request.idle_timeout,
+        }
+    }
 }
 
 impl Default for ReadLoopConfig {
@@ -237,8 +313,15 @@ impl Default for ReadLoopConfig {
 /// - `Ok(0)`：正文结束，`Ok(())`；
 /// - 其它 `io::Error`：`TRANSPORT`（读失败，不是时间片到期）。
 ///
+/// 预算清零的粒度是**字节活动**（读到任何字节、包括心跳注释的字节就清零）：本函数不解析事件；方案
+/// §6.7 / §7.4 的「每得到一个事件刷新」是事件级语义，由分帧层（T4 的分帧器）在 `on_bytes` 回调里另做
+/// （把「凑齐一个事件 / 收到一条注释」当活动），这里不越俎代庖。
+///
+/// 零片长的配置早拒（`INVALID_CONFIG`）：片长是空闲预算的累进步长，为 0 会让预算永远不前进。
+///
 /// # Errors
 ///
+/// - `INVALID_CONFIG`：`config.read_slice` 为零；
 /// - `ABORTED`：调用方取消；
 /// - `TIMEOUT`：空闲预算到点（消息点名 `MESSAGES_IDLE`）；
 /// - `TRANSPORT`：读失败；
@@ -252,6 +335,12 @@ pub fn read_body<F>(
 where
     F: FnMut(&[u8]) -> Result<(), LlmError>,
 {
+    if config.read_slice.is_zero() {
+        return Err(LlmError::with_code(
+            LlmFailureCode::InvalidConfig,
+            "read loop config has a zero read slice: the idle budget could never advance",
+        ));
+    }
     let mut buffer = [0u8; 8192];
     let mut idle = Duration::ZERO;
     loop {
@@ -312,7 +401,8 @@ fn idle_timeout_error(idle: Duration) -> LlmError {
 /// [`Transport::post`]，把传输失败按种类归一成 [`LlmError`] 的码。
 ///
 /// 缺省 `http://` 一律拒（`INVALID_CONFIG`，**一次传输都不调**：凭据头不能落明文链路）；显式放行后
-/// 同 URL 照发。非 `http` / `https` 的协议同样 `INVALID_CONFIG`。
+/// 同 URL 照发。非 `http` / `https` 的协议同样 `INVALID_CONFIG`；零片长（`read_slice == 0`）同样早拒
+/// （一次传输都不调：片长是读循环累进空闲预算的步长）。
 ///
 /// 错误归一（方案 §5.6 / §6.3 的失败码）：`Cancelled` ⇒ `ABORTED`；`IdleTimeout` ⇒ `TIMEOUT`
 /// （消息点名 [`IDLE_WATCHDOG_LABEL`]）；`Connect` / `Read` / `Tls` ⇒ `TRANSPORT`；原错误的
@@ -320,12 +410,18 @@ fn idle_timeout_error(idle: Duration) -> LlmError {
 ///
 /// # Errors
 ///
-/// - `INVALID_CONFIG`：明文被拒 / 协议不认识；
+/// - `INVALID_CONFIG`：明文被拒 / 协议不认识 / `read_slice` 为零；
 /// - `ABORTED` / `TIMEOUT` / `TRANSPORT`：传输失败按种类归一。
 pub fn post_checked(
     transport: &dyn Transport,
     request: &TransportRequest,
 ) -> Result<TransportResponse, LlmError> {
+    if request.read_slice.is_zero() {
+        return Err(LlmError::with_code(
+            LlmFailureCode::InvalidConfig,
+            "read_slice must be non-zero: a zero time slice can never spend the idle budget",
+        ));
+    }
     let scheme = url_scheme(&request.url);
     let encrypted = match scheme {
         Some(scheme) if scheme.eq_ignore_ascii_case("https") => true,

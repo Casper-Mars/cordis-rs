@@ -117,6 +117,8 @@ pub struct LoopbackResponse {
     pub chunks: Vec<LoopbackChunk>,
     /// 分帧写法。
     pub framing: LoopbackFraming,
+    /// 响应头之前的停顿（模拟服务端慢回头：等响应头的等待超过一个时间片但没超空闲预算）。
+    pub head_delay: Duration,
 }
 
 impl LoopbackResponse {
@@ -127,6 +129,7 @@ impl LoopbackResponse {
             headers: Vec::new(),
             chunks: vec![LoopbackChunk::now(body)],
             framing: LoopbackFraming::ContentLength,
+            head_delay: Duration::ZERO,
         }
     }
 
@@ -137,6 +140,7 @@ impl LoopbackResponse {
             headers: Vec::new(),
             chunks,
             framing: LoopbackFraming::Chunked,
+            head_delay: Duration::ZERO,
         }
     }
 
@@ -144,6 +148,13 @@ impl LoopbackResponse {
     #[must_use]
     pub fn with_header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.headers.push((name.into(), value.into()));
+        self
+    }
+
+    /// 让响应头晚 `delay` 才发（socket 层先睡再写头）。
+    #[must_use]
+    pub fn with_head_delay(mut self, delay: Duration) -> Self {
+        self.head_delay = delay;
         self
     }
 
