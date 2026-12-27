@@ -21,7 +21,7 @@
 //! | [`llm_checkpoint`] | 请求前闸门的适配器（P1-03 T1）：`CheckpointGate` 实现 `llm::StreamGate`、调 P1-02 的 `before_model_request`（fail-closed，同步驱动是模块内私有函数）；插件把闸门挂进 `ctx.llm` |
 //! | [`llm_deepseek`] | DeepSeek 适配器（P1-03 T4 落点的**空占位**：只有模块级文档注释，空模块；由 T4 填） |
 //! | [`llm_deepseek_api_key`] | 凭据与连接事实（P1-03 T5 落点的**空占位**：只有模块级文档注释，空模块；由 T5 填） |
-//! | [`llm_retry`] | 按 provider 路由的重试（P1-03 T6 落点的**空占位**：只有模块级文档注释，空模块；由 T6 填） |
+//! | [`llm_retry`] | 按 provider 路由的重试（P1-03 T6）：`llm/retry` 与 `llm/retry-started` 的持久载荷形状（两种 `mode` 的 union、`RetryId`、严格读回）、`policy_key` 转发 `llm::retry_policy` 的 `ResolvedRetryPolicy::policy_key`（整数值退避写整数字面量，跨语言键串相等）、`plan_retry` 纯决策（可重试码 / 次数上界 / `providerRetryAfterMs` 优先与上界 / 指数退避 + 对称抖动 / 注入随机与 `RetryId`）、`RetryState` 状态账与 `apply_llm_retry_event`（按 `(provider, policyKey)` 计次、`step/start` 与 `turn/end` 清零、重放幂等；投影键 `llmRetry` / `stateVersion 1`）；等待与事件 append 归 P1-06，不碰网络 / timer / 投影注册 |
 //! | [`token_meter`] | 可重放计量（P1-03 T7 落点的**空占位**：只有模块级文档注释，空模块；由 T7 填） |
 //!
 //! ## 边界

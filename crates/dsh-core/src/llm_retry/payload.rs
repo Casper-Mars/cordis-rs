@@ -141,8 +141,9 @@ fn failure_fact(value: Option<&JsonValue>) -> Result<LlmFailure, DshError> {
 }
 
 fn failure_json(failure: &LlmFailure) -> JsonValue {
-    // `LlmFailure` 只含 String / 数字 / Option，序列化不会失败。
-    serde_json::to_value(failure).unwrap_or(JsonValue::Null)
+    // `LlmFailure` 只含 String / 数字 / Option，序列化不会失败；真失败就当场炸（写出 `null`
+    // 正是 `from_json` 会拒的形状，兜底只会把不变量违反藏起来）。
+    serde_json::to_value(failure).expect("LlmFailure holds only strings, numbers and options")
 }
 
 fn string_json(raw: &str) -> JsonValue {
@@ -150,6 +151,10 @@ fn string_json(raw: &str) -> JsonValue {
 }
 
 /// `llm/retry` 的持久载荷（两种 `mode` 的 union；`normal` 带 `maxRetries`、`always` 不带）。
+///
+/// `turn` / `step` / `max_retries` / `delay_ms` 的值域是 JSON 的安全整数（≤ 2^53−1）：用
+/// [`LlmRetryEventData::from_plan`] 造时超界不构造（`None`）；直接构造枚举变体时由调用方保证
+/// （超界写出的载荷自己读不回）。
 #[derive(Debug, Clone, PartialEq)]
 pub enum LlmRetryEventData {
     /// `normal`：有界重试，带 `maxRetries`。
@@ -201,8 +206,14 @@ impl LlmRetryEventData {
     /// 从 [`super::plan_retry`] 的决策造载荷；`NoRetry` 没有载荷（`None`）。
     ///
     /// `mode` 与 `maxRetries` 由 `plan` 带（`normal` ⇒ `Some(maxRetries)`、`always` ⇒ `None`），
-    /// `policyKey` 由 `policy` 规范化（[`policy_key`]）——两者必须是同一条策略的（`plan_retry`
-    /// 的返回值天然满足）。
+    /// `policyKey` 由 `policy` 规范化（[`policy_key`]）。**两者必须是同一条策略的**，两条
+    /// 不变量不满足时不构造（回 `None`，不写出读不回来的 / 自相矛盾的载荷）：
+    ///
+    /// - `plan` 的 `max_retries` 与 `policy.max_retries()` 不等 ⇒ `None`（否则会写出
+    ///   「`mode: "always"` + 六元组 `policyKey`」这种自相矛盾的载荷）；
+    /// - `turn` / `step` / `delay_ms` 超过 `MAX_SAFE_INTEGER` ⇒ `None`（JSON 边界是安全整数）。
+    ///
+    /// `plan_retry` 的返回值与传入它的同一条 `policy` 天然满足这两条。
     pub fn from_plan(
         turn: u64,
         step: u64,
@@ -220,6 +231,12 @@ impl LlmRetryEventData {
         else {
             return None;
         };
+        if *max_retries != policy.max_retries() {
+            return None;
+        }
+        if turn > MAX_SAFE_INTEGER || step > MAX_SAFE_INTEGER || *delay_ms > MAX_SAFE_INTEGER {
+            return None;
+        }
         let provider = provider.into();
         let policy_key = policy_key(policy);
         Some(match max_retries {

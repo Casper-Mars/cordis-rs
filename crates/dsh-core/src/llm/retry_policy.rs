@@ -254,6 +254,10 @@ impl ResolvedRetryPolicy {
     /// 策略键（规范化 JSON：`normal` 为
     /// `[mode, maxRetries, 排序后的 retryableCodes, initialDelayMs, maxDelayMs, jitterRatio]`，
     /// `always` 为四元组）——跨语言比对与重试状态账的键。
+    ///
+    /// 整数值的退避字段写成**整数字面量**（`500` / `10000` / `0`），与上游 `JSON.stringify` 的
+    /// 写法一致（`500.0` 与 `500` 会把同一条策略拆成两个键，跨语言续跑就取不到 `previous`）；
+    /// 小数沿用 `serde_json` 的普通写法（`0.1`）。（数字写法由模块内的 `policy_key_number` 归一。）
     pub fn policy_key(&self) -> String {
         let value = match self {
             ResolvedRetryPolicy::Normal {
@@ -267,21 +271,33 @@ impl ResolvedRetryPolicy {
                     "normal",
                     max_retries,
                     codes,
-                    backoff.initial_delay_ms,
-                    backoff.max_delay_ms,
-                    backoff.jitter_ratio
+                    policy_key_number(backoff.initial_delay_ms),
+                    policy_key_number(backoff.max_delay_ms),
+                    policy_key_number(backoff.jitter_ratio)
                 ])
             }
             ResolvedRetryPolicy::Always { backoff } => {
                 json!([
                     "always",
-                    backoff.initial_delay_ms,
-                    backoff.max_delay_ms,
-                    backoff.jitter_ratio
+                    policy_key_number(backoff.initial_delay_ms),
+                    policy_key_number(backoff.max_delay_ms),
+                    policy_key_number(backoff.jitter_ratio)
                 ])
             }
         };
         value.to_string()
+    }
+}
+
+/// 策略键里的数字写法：有限且整数值的 `f64` 写成整数字面量（`500` / `10000` / `0`），与上游
+/// `JSON.stringify` 的写法一致（跨语言的键串相等）；其余沿用 `serde_json` 的写法（`0.1`）；
+/// 非有限值写成 `null`（与旧行为同，`resolve_retry_policy` 不会产出非有限值）。
+fn policy_key_number(value: f64) -> JsonValue {
+    if value.is_finite() && value.fract() == 0.0 && (0.0..=9_007_199_254_740_991.0).contains(&value)
+    {
+        JsonValue::from(value as u64)
+    } else {
+        json!(value)
     }
 }
 

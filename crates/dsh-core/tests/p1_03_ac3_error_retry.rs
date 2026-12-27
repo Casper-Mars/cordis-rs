@@ -20,7 +20,7 @@ use dsh_core::llm_retry::{
 };
 use dsh_core::session::{
     CoreEvent, EventInput, EventPayload, SessionEvent, SessionSeq, StepStartEvent, TurnEndEvent,
-    TurnEndReason, UnixMillis,
+    TurnEndReason, UnixMillis, MAX_SAFE_INTEGER,
 };
 use serde_json::{json, Value};
 
@@ -210,22 +210,41 @@ fn p103_b29_retry_policy_resolve() {
 
     // policyKey：normal 六元组（mode + 五元：maxRetries / 排序后的 retryableCodes / 三个退避字段）；
     // 配置里码表顺序不同 ⇒ 同一个键（只认排序后的顺序）。always 是四元组。
+    // 两种 mode 的键串**逐字**钉死：整数值的退避写成整数字面量（`500` / `10000` / `0`，与上游
+    // `JSON.stringify` 的写法一致，跨语言键串相等）；整数不带 `.0`。
     let sorted = normal_policy(&["SERVER", "RATE_LIMIT"], 2, 500.0, 10_000.0, 0.0);
     let unsorted = normal_policy(&["RATE_LIMIT", "SERVER"], 2, 500.0, 10_000.0, 0.0);
     assert_eq!(policy_key(&sorted), policy_key(&unsorted));
     assert_eq!(
         policy_key(&sorted),
-        json!(["normal", 2, ["RATE_LIMIT", "SERVER"], 500.0, 10_000.0, 0.0]).to_string()
+        r#"["normal",2,["RATE_LIMIT","SERVER"],500,10000,0]"#,
+        "normal key: six elements, integers without a trailing .0"
+    );
+    assert_eq!(
+        policy_key(&sorted),
+        json!(["normal", 2, ["RATE_LIMIT", "SERVER"], 500, 10_000, 0]).to_string()
     );
     let always = always_policy(500.0, 10_000.0, 0.1);
     assert_eq!(
         policy_key(&always),
-        json!(["always", 500.0, 10_000.0, 0.1]).to_string()
+        r#"["always",500,10000,0.1]"#,
+        "always key: four elements, integers without a trailing .0 and a fractional jitter"
+    );
+    assert!(
+        !policy_key(&sorted).contains(".0"),
+        "integral delays never carry a .0 suffix: {}",
+        policy_key(&sorted)
     );
     assert_ne!(
         policy_key(&sorted),
         policy_key(&always),
         "normal and always never share a policyKey"
+    );
+    // 小数退避保留小数写法（`12.5`），整数值的那两个字段仍写整数（`100`）。
+    let fractional = normal_policy(&["SERVER"], 1, 12.5, 100.0, 0.1);
+    assert_eq!(
+        policy_key(&fractional),
+        json!(["normal", 1, ["SERVER"], 12.5, 100, 0.1]).to_string()
     );
 }
 
@@ -508,6 +527,42 @@ fn p103_b31_retry_state_projection() {
     assert!(
         always_payload.to_json().get("maxRetries").is_none(),
         "always mode never writes maxRetries"
+    );
+    // from_plan 的两条不变量：策略与决策不同源（mode 对不上）⇒ 不构造（不写出自相矛盾的载荷）；
+    // turn / step / delayMs 过安全整数界 ⇒ 不构造（写出的载荷自己读不回）。
+    assert!(
+        LlmRetryEventData::from_plan(1, 1, "mock", &always, &failed, &normal_plan).is_none(),
+        "a normal plan paired with an always policy is refused (mode and policyKey must agree)"
+    );
+    assert!(
+        LlmRetryEventData::from_plan(1, 1, "mock", &normal, &failed, &always_plan).is_none(),
+        "an always plan paired with a normal policy is refused"
+    );
+    let beyond_safe = MAX_SAFE_INTEGER + 1;
+    assert!(
+        LlmRetryEventData::from_plan(beyond_safe, 1, "mock", &normal, &failed, &normal_plan)
+            .is_none(),
+        "turn beyond MAX_SAFE_INTEGER is refused (the payload would not read back)"
+    );
+    assert!(
+        LlmRetryEventData::from_plan(1, beyond_safe, "mock", &normal, &failed, &normal_plan)
+            .is_none(),
+        "step beyond MAX_SAFE_INTEGER is refused"
+    );
+    let beyond_safe_plan = RetryPlan::Retry {
+        retry: 1,
+        retry_id: RetryId::new("retry-1"),
+        delay_ms: beyond_safe,
+        max_retries: Some(2),
+    };
+    assert!(
+        LlmRetryEventData::from_plan(1, 1, "mock", &normal, &failed, &beyond_safe_plan).is_none(),
+        "delayMs beyond MAX_SAFE_INTEGER is refused"
+    );
+    // NoRetry 没有载荷。
+    assert!(
+        LlmRetryEventData::from_plan(1, 1, "mock", &normal, &failed, &RetryPlan::NoRetry).is_none(),
+        "NoRetry produces no llm/retry payload"
     );
     // 读回往返逐字段相等。
     assert_eq!(
