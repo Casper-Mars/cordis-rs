@@ -5,10 +5,13 @@
 
 pub mod exchange;
 pub mod jsonl;
+pub mod loopback;
 pub mod p102;
 pub mod persistence;
 pub mod runtime;
 pub mod t5;
+pub mod transport;
+pub mod transport_contract;
 
 use std::rc::Rc;
 

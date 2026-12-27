@@ -7,7 +7,8 @@
 //!   （`GenerateRequest` / `RequestMessage`）、[`model_info`]（`ProviderInfo` / `ResolvedModelInfo`）；
 //! - **纯算法**：[`classify`]（失败文案的词法判定）、[`content`]（唯一的文本读取器）；
 //! - **端口**：[`adapter`]（`LlmAdapter` 接缝 + prepared call）、[`sink`]（`ChunkSink`）、
-//!   [`service::StreamGate`]（请求前闸门）；
+//!   [`service::StreamGate`]（请求前闸门）、[`transport`]（`Transport` 传输接缝 + 读循环的时间语义 +
+//!   端点安全；实现不在本 crate，在独立 crate `dsh-transport-ureq`）；
 //! - **服务**：[`service`]（`LlmRuntime` 门面：路由 → 适配器注册表 + 闸门链 + prepared call +
 //!   归一化 sink；服务键 [`LLM`] = `llm`，由 [`LlmServicePlugin`] 提供）。
 //!
@@ -33,6 +34,7 @@ pub mod request;
 pub mod retry_policy;
 pub mod service;
 pub mod sink;
+pub mod transport;
 
 pub use adapter::{AdapterStreamFn, LlmAdapter, PreparedAdapterCall, PreparedCall};
 pub use chunk::{ContentBlockType, FinishReason, ReplayEnvelope, StreamChunk};
@@ -53,6 +55,11 @@ pub use service::{
     AdapterRegistration, LlmRuntime, LlmServicePlugin, PreflightRegistration, StreamGate, LLM,
 };
 pub use sink::ChunkSink;
+pub use transport::{
+    post_checked, read_body, ReadLoopConfig, Transport, TransportError, TransportErrorKind,
+    TransportRequest, TransportResponse, DEFAULT_CONNECT_TIMEOUT, DEFAULT_IDLE_TIMEOUT,
+    DEFAULT_READ_SLICE, IDLE_WATCHDOG_LABEL,
+};
 
 /// P1-01 的 `values` 值类型经 `llm` 重新导出（D-P1-01-03 / 方案 §4.6 妥协 5）：消费方从这里拿
 /// 中立的消息 / 内容块 / 用量 / 调用配置 / 工具声明，不必两处各写一遍。

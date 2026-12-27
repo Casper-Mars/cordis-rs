@@ -1,0 +1,540 @@
+//! P1-03 / T3 真 ureq 打本机服务的回环用例（`std::net` 只许出现在这里；门禁第 6 条）：
+//!
+//! - 同一组端口契约断言（与 dsh-core 的脚本化实现共用一份 `support/transport_contract.rs`）；
+//! - 请求头 / 请求体原样发出、`redirects(0)`、缺省 `https_only`；
+//! - `chunked` 与 `content-length` 两种响应体写法的分帧；
+//! - U-P1-03-02 实测：rustls 流上的时间片读超时之后连接能否继续读（1.5 s 停顿 > 一个时间片）；
+//! - 空闲超时与取消响应延迟上界（可配的小值实测，不真等 300 s）。
+
+// 读循环的 `Result<(), LlmError>` 形状由方案 §5.3 钉死（`LlmError` 不包 `Box` 改形）；例外就近关在本测试 crate（与 `dsh_core::llm` 同一口径）。
+#![allow(clippy::result_large_err)]
+
+#[path = "../../dsh-core/tests/support/loopback.rs"]
+mod loopback;
+#[path = "../../dsh-core/tests/support/transport_contract.rs"]
+mod transport_contract;
+
+use std::io::{Read, Write};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use dsh_core::cancel::{CancelReason, CancelToken};
+use dsh_core::llm::transport::{
+    post_checked, read_body, ReadLoopConfig, Transport, TransportErrorKind, TransportRequest,
+};
+use dsh_core::llm::{LlmError, LlmFailureCode};
+use dsh_transport_ureq::UreqTransport;
+
+use loopback::{
+    parse_loopback_request, LoopbackChunk, LoopbackRequest, LoopbackResponse, LoopbackServer,
+};
+use transport_contract::assert_transport_port_contract;
+
+/// 回环服务的 socket 层：`std::net::TcpListener` 起在本机随机端口，按 `LoopbackServer` 的脚本逐条服务
+/// （读一条请求 → 记下来 → 写头 → 逐段写 chunk（段前按 delay 停）→ 写收尾 → 关连接）。
+struct LoopbackHarness {
+    addr: SocketAddr,
+    captured: Arc<Mutex<Vec<LoopbackRequest>>>,
+}
+
+impl LoopbackHarness {
+    fn start(server: LoopbackServer) -> Self {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback listener");
+        let addr = listener.local_addr().expect("loopback local addr");
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&captured);
+        let script = server.into_responses();
+        thread::spawn(move || {
+            for response in script {
+                let Ok((mut stream, _peer)) = listener.accept() else {
+                    break;
+                };
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                if let Some(request) = read_loopback_request(&mut stream) {
+                    sink.lock().expect("capture lock").push(request);
+                }
+                let _ = stream.write_all(&response.head_bytes());
+                let _ = stream.flush();
+                for index in 0..response.chunks.len() {
+                    let delay = response.chunks[index].delay;
+                    if !delay.is_zero() {
+                        thread::sleep(delay);
+                    }
+                    let wire = response.chunk_wire(index);
+                    if !wire.is_empty() {
+                        let _ = stream.write_all(&wire);
+                        let _ = stream.flush();
+                    }
+                }
+                let tail = response.tail_bytes();
+                if !tail.is_empty() {
+                    let _ = stream.write_all(&tail);
+                    let _ = stream.flush();
+                }
+                let _ = stream.shutdown(Shutdown::Write);
+            }
+        });
+        LoopbackHarness { addr, captured }
+    }
+
+    fn url(&self, path: &str) -> String {
+        format!("http://{}{}", self.addr, path)
+    }
+
+    fn captured(&self) -> Vec<LoopbackRequest> {
+        self.captured.lock().expect("capture lock").clone()
+    }
+}
+
+fn read_loopback_request(stream: &mut TcpStream) -> Option<LoopbackRequest> {
+    let mut raw = Vec::new();
+    let mut buffer = [0u8; 512];
+    loop {
+        match stream.read(&mut buffer) {
+            Ok(0) => return parse_loopback_request(&raw),
+            Ok(n) => {
+                raw.extend_from_slice(&buffer[..n]);
+                if let Some(request) = parse_loopback_request(&raw) {
+                    return Some(request);
+                }
+            }
+            Err(_) => return parse_loopback_request(&raw),
+        }
+    }
+}
+
+/// 一个刚释放掉的本机端口（用来造「必然建连失败」的请求）。
+fn closed_port_addr() -> SocketAddr {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind probe listener");
+    let addr = listener.local_addr().expect("probe addr");
+    drop(listener);
+    addr
+}
+
+fn count_events(bytes: &[u8]) -> usize {
+    bytes.windows(2).filter(|window| *window == b"\n\n").count()
+}
+
+/// 用端口读循环把正文读到 EOF / 超时 / 取消，返回（结果、收到的全部字节、按空行数出的事件数）。
+fn read_to_events(
+    body: &mut dyn Read,
+    cancel: Option<&CancelToken>,
+    config: ReadLoopConfig,
+) -> (Result<(), LlmError>, Vec<u8>, usize) {
+    let mut collected = Vec::new();
+    let mut events = 0usize;
+    let result = read_body(body, cancel, config, &mut |bytes| {
+        collected.extend_from_slice(bytes);
+        events = count_events(&collected);
+        Ok(())
+    });
+    (result, collected, events)
+}
+
+/// 端口契约（真 ureq）：与 `dsh-core` 的 `p103_b38_transport_read_loop` 跑同一份断言文件。
+/// 正文是 `chunked` 分帧、两条事件之间停 1.5 s（> 一个 250 ms 的时间片）。
+#[test]
+fn loopback_port_contract() {
+    let event_a = b"event: a\ndata: 1\n\n".to_vec();
+    let event_b = b"event: b\ndata: 2\n\n".to_vec();
+    let expected_body = [event_a.clone(), event_b.clone()].concat();
+    let server = LoopbackServer::new()
+        .with_response(
+            LoopbackResponse::chunked(
+                200,
+                vec![
+                    LoopbackChunk::now(event_a.clone()),
+                    LoopbackChunk::after(Duration::from_millis(1_500), event_b.clone()),
+                ],
+            )
+            .with_header("content-type", "text/event-stream"),
+        )
+        .with_response(LoopbackResponse::with_body(
+            429,
+            b"{\"error\":\"rate limited\"}",
+        ));
+    let harness = LoopbackHarness::start(server);
+    let transport = UreqTransport::new();
+    let slice = Duration::from_millis(250);
+    let stream_request = TransportRequest::new(harness.url("/v1/messages"), "{}")
+        .with_allow_insecure_http(true)
+        .with_read_slice(slice);
+    let status_request = TransportRequest::new(harness.url("/v1/messages"), "{}")
+        .with_allow_insecure_http(true)
+        .with_read_slice(slice);
+    let unreachable_request =
+        TransportRequest::new(format!("http://{}/v1/messages", closed_port_addr()), "{}")
+            .with_allow_insecure_http(true)
+            .with_read_slice(slice);
+    assert_transport_port_contract(
+        &transport,
+        &stream_request,
+        &expected_body,
+        1,
+        &status_request,
+        429,
+        &unreachable_request,
+    );
+}
+
+/// 请求头（`content-type` / `accept` / `x-api-key` 这类）与请求体原样发出、方法 POST、路径原样；
+/// 响应头回读。
+#[test]
+fn loopback_request_headers_and_body() {
+    let server = LoopbackServer::new().with_response(
+        LoopbackResponse::with_body(200, b"{\"ok\":true}")
+            .with_header("content-type", "application/json"),
+    );
+    let harness = LoopbackHarness::start(server);
+    let transport = UreqTransport::new();
+    let body = "{\"model\":\"m\",\"stream\":true}";
+    let request = TransportRequest::new(harness.url("/v1/messages"), body)
+        .with_allow_insecure_http(true)
+        .with_header("content-type", "application/json")
+        .with_header("accept", "text/event-stream")
+        .with_header("x-api-key", "test-key-123")
+        .with_header("anthropic-version", "2023-06-01");
+    let response = post_checked(&transport, &request).expect("loopback post succeeds");
+    assert_eq!(response.status, 200);
+    assert_eq!(response.header("content-type"), Some("application/json"));
+    let captured = harness.captured();
+    assert_eq!(captured.len(), 1);
+    let seen = &captured[0];
+    assert_eq!(seen.method, "POST");
+    assert_eq!(seen.target, "/v1/messages");
+    assert_eq!(seen.header("content-type"), Some("application/json"));
+    assert_eq!(seen.header("accept"), Some("text/event-stream"));
+    assert_eq!(seen.header("x-api-key"), Some("test-key-123"));
+    assert_eq!(seen.header("anthropic-version"), Some("2023-06-01"));
+    assert_eq!(seen.body, body.as_bytes().to_vec());
+}
+
+/// `redirects(0)`：`302` 原样作为状态返回（是 `Ok`），不跟随 `location`。
+#[test]
+fn loopback_redirects_are_not_followed() {
+    let server = LoopbackServer::new()
+        .with_response(LoopbackResponse::with_body(302, b"").with_header("location", "/elsewhere"))
+        .with_response(LoopbackResponse::with_body(200, b"should not be reached"));
+    let harness = LoopbackHarness::start(server);
+    let transport = UreqTransport::new();
+    let request =
+        TransportRequest::new(harness.url("/v1/messages"), "{}").with_allow_insecure_http(true);
+    let response =
+        post_checked(&transport, &request).expect("a 3xx is an Ok response, not a failure");
+    assert_eq!(response.status, 302);
+    assert_eq!(response.header("location"), Some("/elsewhere"));
+    assert_eq!(
+        harness.captured().len(),
+        1,
+        "redirects(0) does not follow the location"
+    );
+}
+
+/// `content-length` 分帧的响应体：按端口读循环读到 EOF，字节与事件数都对得上。
+#[test]
+fn loopback_content_length_framing() {
+    let body = b"event: a\ndata: {\"n\":1}\n\nevent: b\ndata: {\"n\":2}\n\n".to_vec();
+    let server =
+        LoopbackServer::new().with_response(LoopbackResponse::with_body(200, body.clone()));
+    let harness = LoopbackHarness::start(server);
+    let transport = UreqTransport::new();
+    let request = TransportRequest::new(harness.url("/v1/messages"), "{}")
+        .with_allow_insecure_http(true)
+        .with_read_slice(Duration::from_millis(200));
+    let mut response = post_checked(&transport, &request).expect("loopback response");
+    assert_eq!(
+        response.header("content-length"),
+        Some(body.len().to_string().as_str())
+    );
+    let (result, collected, events) = read_to_events(
+        &mut *response.body,
+        None,
+        ReadLoopConfig {
+            read_slice: Duration::from_millis(200),
+            idle_timeout: Duration::from_secs(5),
+        },
+    );
+    result.expect("a content-length body reads to EOF");
+    assert_eq!(collected, body);
+    assert_eq!(events, 2);
+}
+
+/// `chunked` 分帧的响应体：分块边界与事件边界无关（一段事件被切在两个 chunk 里），读循环拼回原样。
+#[test]
+fn loopback_chunked_framing() {
+    let part_a = b"event: a\ndata: 1\n\nevent: ".to_vec();
+    let part_b = b"b\ndata: 2\n\n".to_vec();
+    let part_c = b"event: c\ndata: 3\n\n".to_vec();
+    let expected = [part_a.clone(), part_b.clone(), part_c.clone()].concat();
+    let server = LoopbackServer::new().with_response(
+        LoopbackResponse::chunked(
+            200,
+            vec![
+                LoopbackChunk::now(part_a),
+                LoopbackChunk::now(part_b),
+                LoopbackChunk::now(part_c),
+            ],
+        )
+        .with_header("content-type", "text/event-stream"),
+    );
+    let harness = LoopbackHarness::start(server);
+    let transport = UreqTransport::new();
+    let request = TransportRequest::new(harness.url("/v1/messages"), "{}")
+        .with_allow_insecure_http(true)
+        .with_read_slice(Duration::from_millis(200));
+    let mut response = post_checked(&transport, &request).expect("loopback response");
+    let (result, collected, events) = read_to_events(
+        &mut *response.body,
+        None,
+        ReadLoopConfig {
+            read_slice: Duration::from_millis(200),
+            idle_timeout: Duration::from_secs(5),
+        },
+    );
+    result.expect("a chunked body reads to EOF");
+    assert_eq!(collected, expected);
+    assert_eq!(events, 3, "the chunk boundaries do not disturb the events");
+}
+
+/// U-P1-03-02 实测（方案 §6.7 的判法）：服务端在两条事件之间停 1.5 s（> 一个时间片），断言后续事件仍然完整、
+/// 总事件数等于预期；并且真的观察到片界超时（连接在时间片到期后仍可继续读 —— 不丢字节、不永久坏）。
+#[test]
+fn loopback_slice_timeout_keeps_stream_alive() {
+    let slice = Duration::from_millis(250);
+    let stall = Duration::from_millis(1_500);
+    let event_a = b"event: a\ndata: 1\n\n".to_vec();
+    let event_b = b"event: b\ndata: 2\n\n".to_vec();
+    let expected = [event_a.clone(), event_b.clone()].concat();
+    let server = LoopbackServer::new().with_response(
+        LoopbackResponse::chunked(
+            200,
+            vec![
+                LoopbackChunk::now(event_a.clone()),
+                LoopbackChunk::after(stall, event_b.clone()),
+            ],
+        )
+        .with_header("content-type", "text/event-stream"),
+    );
+    let harness = LoopbackHarness::start(server);
+    let transport = UreqTransport::new();
+    let request = TransportRequest::new(harness.url("/v1/messages"), "{}")
+        .with_allow_insecure_http(true)
+        .with_read_slice(slice);
+    let started = Instant::now();
+    let mut response = post_checked(&transport, &request).expect("loopback response");
+    let mut slices = 0usize;
+    let mut collected = Vec::new();
+    let mut buffer = [0u8; 1024];
+    loop {
+        match response.body.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(n) => collected.extend_from_slice(&buffer[..n]),
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                slices += 1;
+            }
+            Err(err) => panic!(
+                "U-P1-03-02: the stream must stay readable after a time slice, got {:?}: {err}",
+                err.kind()
+            ),
+        }
+    }
+    let elapsed = started.elapsed();
+    assert_eq!(
+        collected, expected,
+        "both events arrive complete after the 1.5 s stall"
+    );
+    assert_eq!(
+        count_events(&collected),
+        2,
+        "the total event count equals the scripted script"
+    );
+    assert!(
+        slices >= 1,
+        "the 1.5 s stall spans at least one 250 ms slice (saw {slices})"
+    );
+    assert!(elapsed >= stall, "the stall really happened: {elapsed:?}");
+    println!(
+        "U-P1-03-02 measured: 1.5 s stall with a 250 ms read slice -> {slices} slice timeouts, 2/2 events complete, elapsed {elapsed:?}"
+    );
+}
+
+/// 空闲超时（可配的小值）：服务端停住不回，空闲预算到点 ⇒ `TIMEOUT`（消息点名 `MESSAGES_IDLE`），
+/// 不等服务端那 2 s，更不真等 300 s；实测耗时写进输出。
+#[test]
+fn loopback_idle_timeout_measured() {
+    let slice = Duration::from_millis(60);
+    let idle_timeout = Duration::from_millis(180);
+    let server = LoopbackServer::new().with_response(
+        LoopbackResponse::chunked(
+            200,
+            vec![
+                LoopbackChunk::now(b"event: a\ndata: 1\n\n".to_vec()),
+                LoopbackChunk::after(
+                    Duration::from_millis(2_000),
+                    b"event: b\ndata: 2\n\n".to_vec(),
+                ),
+            ],
+        )
+        .with_header("content-type", "text/event-stream"),
+    );
+    let harness = LoopbackHarness::start(server);
+    let transport = UreqTransport::new();
+    let request = TransportRequest::new(harness.url("/v1/messages"), "{}")
+        .with_allow_insecure_http(true)
+        .with_read_slice(slice);
+    let mut response = post_checked(&transport, &request).expect("loopback response");
+    let started = Instant::now();
+    let (result, collected, events) = read_to_events(
+        &mut *response.body,
+        None,
+        ReadLoopConfig {
+            read_slice: slice,
+            idle_timeout,
+        },
+    );
+    let elapsed = started.elapsed();
+    let err = result.expect_err("the idle budget is reached while the server stalls");
+    assert_eq!(err.code(), &LlmFailureCode::Timeout);
+    assert!(
+        err.message().contains("MESSAGES_IDLE"),
+        "the idle timeout names the watchdog: {:?}",
+        err.message()
+    );
+    assert_eq!(events, 1, "the event before the stall is delivered");
+    assert_eq!(collected, b"event: a\ndata: 1\n\n".to_vec());
+    assert!(
+        elapsed >= idle_timeout,
+        "the idle budget is really spent: {elapsed:?}"
+    );
+    assert!(
+        elapsed < Duration::from_millis(2_000),
+        "the timeout fires before the server's stall ends (no 300 s wait): {elapsed:?}"
+    );
+    println!(
+        "loopback_idle_timeout measured: slice 60 ms / idle budget 180 ms -> TIMEOUT after {elapsed:?}"
+    );
+}
+
+/// 取消响应延迟上界 = 一个时间片（可配的小值实测）：取消在片内被触发，片界一到读循环就回 `ABORTED`。
+#[test]
+fn loopback_cancel_latency_measured() {
+    let slice = Duration::from_millis(80);
+    let server = LoopbackServer::new().with_response(
+        LoopbackResponse::chunked(
+            200,
+            vec![
+                LoopbackChunk::now(b"event: a\ndata: 1\n\n".to_vec()),
+                LoopbackChunk::after(
+                    Duration::from_millis(1_500),
+                    b"event: b\ndata: 2\n\n".to_vec(),
+                ),
+            ],
+        )
+        .with_header("content-type", "text/event-stream"),
+    );
+    let harness = LoopbackHarness::start(server);
+    let transport = UreqTransport::new();
+    let request = TransportRequest::new(harness.url("/v1/messages"), "{}")
+        .with_allow_insecure_http(true)
+        .with_read_slice(slice);
+    let mut response = post_checked(&transport, &request).expect("loopback response");
+    let token = CancelToken::new();
+    let mut reader = CancelOnSlice {
+        inner: &mut *response.body,
+        token: token.clone(),
+        triggered: false,
+    };
+    let started = Instant::now();
+    let (result, _, _) = read_to_events(
+        &mut reader,
+        Some(&token),
+        ReadLoopConfig {
+            read_slice: slice,
+            idle_timeout: Duration::from_secs(10),
+        },
+    );
+    let elapsed = started.elapsed();
+    let err = result.expect_err("the cancel is observed at the slice boundary");
+    assert_eq!(err.code(), &LlmFailureCode::Aborted);
+    assert_eq!(err.message(), "request aborted");
+    assert!(reader.triggered, "the token was cancelled inside the slice");
+    assert!(
+        elapsed >= slice,
+        "the read waits for one slice before the cancel is observed: {elapsed:?}"
+    );
+    assert!(
+        elapsed <= slice + Duration::from_millis(500),
+        "cancellation latency upper bound = one slice: {elapsed:?}"
+    );
+    println!("loopback_cancel_latency measured: slice 80 ms -> ABORTED after {elapsed:?}");
+}
+
+/// 把一个会返回时间片错误的读器包一层：片界一到就触发取消令牌（模型「取消在片内被触发」）。
+struct CancelOnSlice<'a> {
+    inner: &'a mut dyn Read,
+    token: CancelToken,
+    triggered: bool,
+}
+
+impl Read for CancelOnSlice<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self.inner.read(buf) {
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                if !self.triggered {
+                    self.triggered = true;
+                    self.token.cancel(CancelReason::Caller);
+                }
+                Err(err)
+            }
+            other => other,
+        }
+    }
+}
+
+/// 缺省 `https_only`：`post_checked` 先拒（`INVALID_CONFIG`，一个连接都不发）；传输层自己也是
+/// `https_only(true)`（直接调 `post` 回 TLS 类错误，明文不上线）；显式放行后同 URL 能发。
+#[test]
+fn loopback_https_only_default() {
+    let server = LoopbackServer::new().with_response(LoopbackResponse::with_body(200, b"ok"));
+    let harness = LoopbackHarness::start(server);
+    let transport = UreqTransport::new();
+
+    let request = TransportRequest::new(harness.url("/v1/messages"), "{}");
+    let err = post_checked(&transport, &request).expect_err("plaintext is refused by default");
+    assert_eq!(err.code(), &LlmFailureCode::InvalidConfig);
+    assert!(
+        harness.captured().is_empty(),
+        "no connection reaches the loopback server when plaintext is refused"
+    );
+
+    let err = transport
+        .post(&request)
+        .expect_err("the ureq agent is https_only by default");
+    assert_eq!(
+        err.kind(),
+        TransportErrorKind::Tls,
+        "the https_only refusal is a TLS-kind transport error"
+    );
+    assert!(
+        harness.captured().is_empty(),
+        "https_only keeps plaintext off the wire"
+    );
+
+    let request =
+        TransportRequest::new(harness.url("/v1/messages"), "{}").with_allow_insecure_http(true);
+    let response = post_checked(&transport, &request).expect("explicit allow sends over plaintext");
+    assert_eq!(response.status, 200);
+    assert_eq!(harness.captured().len(), 1);
+}
