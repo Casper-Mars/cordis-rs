@@ -24,6 +24,8 @@
 #![allow(clippy::result_large_err)]
 
 pub mod adapter;
+pub mod assembler;
+pub mod assistant_stream;
 pub mod chunk;
 pub mod classify;
 pub mod content;
