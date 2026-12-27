@@ -2,7 +2,7 @@
 //! 调用配置 / 请求头 / 流记录。P1-03 的 `llm` 模块 re-export 本模块（D-P1-01-03）。
 //!
 //! - 未知字段一律保留（`extra`）：session v4 的 JSON 往返无损（§5.9）；
-//! - `AssistantStreamRecord` 本单元按 `JsonValue` 透传（形状归 P1-03）；
+//! - `AssistantStreamRecord` 的强类型定义在 `llm::assistant_stream`，这里 re-export 它（D-P1-03-05）；
 //! - `CallConfig` 的比较只比 6 个字段（D-P1-01-12），未识别字段不参与比较；
 //! - [`MessageId`] / [`ToolCallId`] 在这里定形（`session::types` re-export 它们）。
 
@@ -17,8 +17,9 @@ use crate::error::{DshError, ErrorCode};
 /// 无损 JSON 对象（未知字段保留用）。
 pub type JsonObject = JsonMap<String, JsonValue>;
 
-/// 流记录的透传类型（形状归 P1-03 / D-P1-01-03；日志不改一个字）。
-pub type AssistantStreamRecord = JsonValue;
+/// 流记录（compact record）的强类型：唯一一份定义在 `llm::assistant_stream`，这里是 re-export
+/// （D-P1-03-05；带未知记录透传臂，日志不改一个字）。
+pub use crate::llm::assistant_stream::AssistantStreamRecord;
 
 macro_rules! message_id_newtype {
     ($(#[$meta:meta])* $name:ident, $what:literal) => {
