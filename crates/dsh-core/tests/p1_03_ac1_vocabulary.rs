@@ -681,6 +681,21 @@ fn p103_b5_failure_code_table() {
 
 // ---- P103-B6：中立面不带服务商、不带会话（源码断言） ----
 
+/// `sse` 这一项禁词的匹配方式：按**词 / 标识符边界**判（`_` / `-` / 空白 / 标点都算边界，字母相邻不算）。
+///
+/// 只这一项换匹配方式（Leader 2026-12-27 授权；其余 14 个禁词仍按子串判）：方案 §0 / §6.1 钉死的
+/// `llm::assembler` / `BlockAssembler` / `assemble_assistant_stream` 里 `sse` 只是字母相邻
+/// （`a-sse-mble`），不是协议词；这一项的本意是拦「Server-Sent Events 协议名词」，所以裸 `sse`、
+/// `parse_sse`（下划线边界）与协议写法 `text/event-stream` 仍要命中，`assembler` 不算命中。
+fn contains_sse_word(lower: &str) -> bool {
+    if lower.contains("event-stream") {
+        return true;
+    }
+    lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|token| token == "sse")
+}
+
 /// P103-B6（dsh-core 侧）：`crates/dsh-core/src/llm/` 的源码里没有服务商字样、没有协议名词、
 /// 不 `use` 任何会话运行时模块，也不 `use` `llm_checkpoint`（闸门的适配器在那边）。
 #[test]
@@ -728,12 +743,39 @@ fn p103_b6_llm_stays_provider_neutral() {
         "thinking",
         "sse",
     ];
+    // `sse` 一项的匹配语义自证（只有这一项走词 / 标识符边界判，其余 14 词仍子串判）。
+    assert!(contains_sse_word("sse"), "裸 sse 仍命中");
+    assert!(contains_sse_word("parse_sse"), "下划线边界仍命中");
+    assert!(contains_sse_word("text/event-stream"), "协议写法仍命中");
+    assert!(contains_sse_word("sse-4"), "连字符边界仍命中");
+    assert!(
+        !contains_sse_word("opensse"),
+        "字母相邻不算命中（opensse 不是协议词）"
+    );
+    assert!(
+        !contains_sse_word("assembler"),
+        "assembler 只是字母相邻，不算命中"
+    );
+    assert!(
+        !contains_sse_word("blockassembler"),
+        "BlockAssembler 只是字母相邻，不算命中"
+    );
+    assert!(
+        !contains_sse_word("assemble_assistant_stream"),
+        "assemble_assistant_stream 只是字母相邻，不算命中"
+    );
     for (name, source) in &sources {
         let lower = source.to_lowercase();
         for word in banned {
+            // `sse` 走词 / 标识符边界（`assembler` 不算命中）；其余 14 个禁词仍子串判。
+            let hits = if word == "sse" {
+                contains_sse_word(&lower)
+            } else {
+                lower.contains(word)
+            };
             assert!(
-                !lower.contains(word),
-                "llm/{name} must not contain the provider/protocol word \"{word}\""
+                !hits,
+                "llm/{name} must not contain the provider/protocol word \"{word}\" (sse 项按词 / 标识符边界判，assembler 不算命中)"
             );
         }
     }
