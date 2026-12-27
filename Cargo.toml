@@ -14,6 +14,7 @@ members = [
     "crates/cordis-plugin-store",
     "crates/rscordis",
     "crates/dsh-core",
+    "crates/dsh-provider-echo",
 ]
 
 [workspace.package]

@@ -17,6 +17,12 @@
 //! | [`session_data_persisted`] | 持久 SessionData（P1-02 T5 / T6）：`create` / `open(Read)` 与 `open(Write)` / `flush` / `close` 句柄绑定、live 收尾的 closers 与 fork（`parentSource` 的前缀读取 + 表面回放先于落字节） |
 //! | [`session_projection`] | 投影接缝（P1-02 T7）：服务端注册表 `sessionProjections`（注册挂 effect、一致快照读 `as_of_seq` + 每键 `StateMeta`、卸载后读拒、**零内置定义**；`wire` / `summary` 只保形不消费） |
 //! | [`session_checkpoint_policy`] | 检查点策略（P1-02 T7）：三个边界入口 `before_model_request` / `before_tool_dispatch` / `before_step`（= 取消检查 → `ctx.sessions.flush` → 取消复查 → 计数，fail-closed）与服务 `sessionCheckpointPolicy`；三处接线点留给 P1-03 / P1-05 / P1-06 |
+//! | [`llm`] | LLM 契约面（P1-03 T1）：Provider 中立的值（7 种 chunk / finish reason / `LlmFailure` + 24 码 / 重试策略 / 请求与模型元数据）、端口（`LlmAdapter` / `ChunkSink` / `StreamGate`）与 `llm` 服务（`LlmRuntime`：路由注册表 + 请求前闸门链 + `prepare_call` + 失败归一） |
+//! | [`llm_checkpoint`] | 请求前闸门的适配器（P1-03 T1）：`CheckpointGate` 实现 `llm::StreamGate`、调 P1-02 的 `before_model_request`（fail-closed，同步驱动是模块内私有函数）；插件把闸门挂进 `ctx.llm` |
+//! | [`llm_deepseek`] | DeepSeek 适配器（P1-03 T4 落点的**空占位**：只有模块级文档注释，空模块；由 T4 填） |
+//! | [`llm_deepseek_api_key`] | 凭据与连接事实（P1-03 T5 落点的**空占位**：只有模块级文档注释，空模块；由 T5 填） |
+//! | [`llm_retry`] | 按 provider 路由的重试（P1-03 T6 落点的**空占位**：只有模块级文档注释，空模块；由 T6 填） |
+//! | [`token_meter`] | 可重放计量（P1-03 T7 落点的**空占位**：只有模块级文档注释，空模块；由 T7 填） |
 //!
 //! ## 边界
 //!
@@ -36,6 +42,11 @@
 
 pub mod cancel;
 pub mod error;
+pub mod llm;
+pub mod llm_checkpoint;
+pub mod llm_deepseek;
+pub mod llm_deepseek_api_key;
+pub mod llm_retry;
 pub mod scope;
 pub mod session;
 pub mod session_checkpoint_policy;
@@ -45,6 +56,7 @@ pub mod session_persistence;
 pub mod session_persistence_jsonl;
 pub mod session_projection;
 pub mod session_store;
+pub mod token_meter;
 pub mod values;
 
 pub use error::{DshError, ErrorCode};
