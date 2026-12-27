@@ -197,6 +197,18 @@ impl ScriptedTransport {
 impl Transport for ScriptedTransport {
     fn post(&self, request: &TransportRequest) -> Result<TransportResponse, TransportError> {
         self.requests.borrow_mut().push(request.clone());
+        // 端口契约第 1 条：等响应头期间每个片查一次取消。脚本化实现没有等头（按构造即成立），这里把
+        // 「进入等头时令牌已触发」建模成 Cancelled（消费方丢弃回复，不再往下发）。
+        if request
+            .cancel
+            .as_ref()
+            .is_some_and(CancelToken::is_cancelled)
+        {
+            return Err(TransportError::new(
+                TransportErrorKind::Cancelled,
+                "scripted transport: request aborted while waiting for the response headers",
+            ));
+        }
         let reply = self
             .replies
             .borrow_mut()

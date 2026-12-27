@@ -15,8 +15,12 @@
 //!     都盖住整个响应，做不到「头按空闲预算、体按片」）；
 //!   - **读正文**（[`read_body`]）：每次读最多等一个 `read_slice`（返回 `WouldBlock` / `TimedOut` 就把
 //!     一片累进空闲预算，到达 `idle_timeout` 回 `TIMEOUT`、消息点名 `MESSAGES_IDLE`）；读到字节把预算
-//!     清零（心跳注释也是字节，同样算活动）；取消在每个读边界检查，已取消回 `ABORTED`，且**取消优先于
-//!     空闲**；取消只在**正文阶段**被观察到（`post` 的等头没有取消检查点，等待受 `idle_timeout` 约束）；
+//!     清零（心跳注释也是字节，同样算活动）；
+//!   - **取消在两个阶段都被观察到，响应延迟上界都是一个 `read_slice`**（方案 §7.4 的数字不放宽）：
+//!     等响应头期间由传输实现按 `read_slice` 分片等、每片超时**先查 `request.cancel`**（已取消 ⇒
+//!     `TransportErrorKind::Cancelled`，[`post_checked`] 归成 `ABORTED`）；正文读循环在每个读边界查
+//!     `CancelToken`（已取消 ⇒ `ABORTED`）；两处都是**取消优先于空闲**；`post` 的取消检查点在
+//!     [`TransportRequest::cancel`] 上（`post` 的签名不变）；`cancel` 是 `Option`：不传就只有空闲预算在管；
 //! - **端点安全**：[`post_checked`] 是调用方该走的入口 —— 缺省拒绝明文 `http://`（回 `INVALID_CONFIG`，
 //!   一次传输都不调），显式放行（[`TransportRequest::allow_insecure_http`]）才发；传输失败按种类归一成
 //!   [`LlmError`] 的码；零片长 / 零预算的时间配置也在这里早拒。
@@ -28,6 +32,8 @@
 //!
 //! 1. `post` 的等待（建连 + 响应头 + 首字节）受 `idle_timeout` 约束、**不受单个读时间片约束**：
 //!    响应头慢过一个时间片但没超空闲预算时必须继续等、不能报错；到预算回 `IdleTimeout` 类错误；
+//!    等头期间**每个 `read_slice` 查一次 `request.cancel`**（已取消 ⇒ `Cancelled`，延迟上界 = 一个
+//!    `read_slice`，与正文阶段一致）；收到响应头把空闲累计清零；
 //! 2. 正文读到末尾回 `Ok(0)`（EOF）；`Ok(0)` 不是「这一片没数据」；
 //! 3. 正文每读最多等一个 `read_slice`，到期回 `io::ErrorKind::WouldBlock` 或 `io::ErrorKind::TimedOut`
 //!    （别的 `io::Error` 一律按读失败算），且时间片到期**不丢字节、连接仍可继续读**；
@@ -67,12 +73,25 @@ pub struct TransportRequest {
     /// 请求体（调用方已序列化好的文本）。
     pub body: String,
     /// 建连超时（一次请求的建连阶段）。
+    ///
+    /// 与 [`TransportRequest::idle_timeout`] 是**两个超时、各管一段**：建连受本字段约束，等响应头
+    /// （含首字节）受 `idle_timeout` 约束；两段同时生效时**实际取小者**。`idle_timeout` 不要设得小于
+    /// `connect_timeout`，否则建连慢会被报成空闲超时（`TIMEOUT` + `MESSAGES_IDLE`）而不是 `TRANSPORT`。
     pub connect_timeout: Duration,
     /// 单次读时间片：正文每次读最多等这么久（等响应头**不看**它，看 `idle_timeout`）；读循环按同样的
-    /// 片长累进空闲预算。
+    /// 片长累进空闲预算；取消的响应延迟上界也是它（等头 / 读正文都一样）。
     pub read_slice: Duration,
     /// 空闲预算（缺省 300 s）：等响应头的等待与正文的空闲累计都以它为上限。
+    ///
+    /// 与 `connect_timeout` 各管一段、实际生效取小者；**不要设得小于 `connect_timeout`**，否则建连慢
+    /// 会被报成空闲超时（`TIMEOUT` + `MESSAGES_IDLE`）而不是 `TRANSPORT`。
     pub idle_timeout: Duration,
+    /// 取消原语（P1-02 的 `CancelToken` 句柄；`clone` 出来共享同一个取消槽）。
+    ///
+    /// `post` 等响应头期间与读正文期间都查它：等头阶段已取消 ⇒ `TransportErrorKind::Cancelled`
+    /// （[`post_checked`] 归成 `ABORTED`），正文阶段已取消 ⇒ `ABORTED`；取消的响应延迟上界 = 一个
+    /// `read_slice`。`None` = 不传取消，只有空闲预算在管。
+    pub cancel: Option<CancelToken>,
     /// 是否放行明文 `http://`（缺省 `false`：凭据头不落明文链路）。
     pub allow_insecure_http: bool,
 }
@@ -87,6 +106,7 @@ impl TransportRequest {
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
             read_slice: DEFAULT_READ_SLICE,
             idle_timeout: DEFAULT_IDLE_TIMEOUT,
+            cancel: None,
             allow_insecure_http: false,
         }
     }
@@ -116,6 +136,13 @@ impl TransportRequest {
     #[must_use]
     pub fn with_idle_timeout(mut self, idle_timeout: Duration) -> Self {
         self.idle_timeout = idle_timeout;
+        self
+    }
+
+    /// 挂一个取消令牌（等头与读正文两个阶段都查它；`clone` 出来的令牌共享同一个取消槽）。
+    #[must_use]
+    pub fn with_cancel(mut self, cancel: CancelToken) -> Self {
+        self.cancel = Some(cancel);
         self
     }
 }
@@ -154,6 +181,10 @@ impl fmt::Debug for TransportRequest {
             .field("connect_timeout", &self.connect_timeout)
             .field("read_slice", &self.read_slice)
             .field("idle_timeout", &self.idle_timeout)
+            .field(
+                "cancel",
+                &self.cancel.as_ref().map(CancelToken::is_cancelled),
+            )
             .field("allow_insecure_http", &self.allow_insecure_http)
             .finish()
     }
@@ -266,7 +297,8 @@ pub trait Transport {
     /// 发出请求并返回响应（状态 + 头 + 正文读器）。
     ///
     /// 阻塞时间：建连 + 等响应头（含首字节）受 `request.idle_timeout` 约束，**不受 `read_slice` 约束**；
-    /// 返回后正文读器的每次 `read` 最多等一个 `request.read_slice`（到期回 `WouldBlock` / `TimedOut`）。
+    /// 等头期间每个 `request.read_slice` 查一次 `request.cancel`（已取消 ⇒ `Cancelled`）；返回后正文
+    /// 读器的每次 `read` 最多等一个 `request.read_slice`（到期回 `WouldBlock` / `TimedOut`）。
     ///
     /// # Errors
     ///
@@ -335,6 +367,8 @@ pub fn read_body<F>(
 where
     F: FnMut(&[u8]) -> Result<(), LlmError>,
 {
+    // 配置错优先于取消：零片长是调用方的配置错（空闲预算永远不前进），早拒排在取消检查之前，
+    // 连已取消的读也不放行 —— 不然后面的「取消优先于空闲」会让零片长配置静默通过。
     if config.read_slice.is_zero() {
         return Err(LlmError::with_code(
             LlmFailureCode::InvalidConfig,
@@ -404,9 +438,9 @@ fn idle_timeout_error(idle: Duration) -> LlmError {
 /// 同 URL 照发。非 `http` / `https` 的协议同样 `INVALID_CONFIG`；零片长（`read_slice == 0`）同样早拒
 /// （一次传输都不调：片长是读循环累进空闲预算的步长）。
 ///
-/// 错误归一（方案 §5.6 / §6.3 的失败码）：`Cancelled` ⇒ `ABORTED`；`IdleTimeout` ⇒ `TIMEOUT`
-/// （消息点名 [`IDLE_WATCHDOG_LABEL`]）；`Connect` / `Read` / `Tls` ⇒ `TRANSPORT`；原错误的
-/// 字符串进 `cause`。
+/// 错误归一（方案 §5.6 / §6.3 的失败码）：`Cancelled` ⇒ `ABORTED`（含**等响应头期间**被取消，
+/// 上界 = 一个 `read_slice`）；`IdleTimeout` ⇒ `TIMEOUT`（消息点名 [`IDLE_WATCHDOG_LABEL`]）；
+/// `Connect` / `Read` / `Tls` ⇒ `TRANSPORT`；原错误的字符串进 `cause`。
 ///
 /// # Errors
 ///

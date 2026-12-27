@@ -16,16 +16,25 @@
 //!
 //! `post` 起一条**工作线程**发请求并读正文，消费者与它之间两条通道：
 //!
-//! 1. **等响应头（含建连与首字节）**：`post` 在头通道上 `recv_timeout(request.idle_timeout)` ——
-//!    上限是**空闲预算**（缺省 300 s），**不是**一个 `read_slice`：响应头慢过一个时间片但没超预算，
-//!    继续等；到预算回 `IdleTimeout`（消息点名 `MESSAGES_IDLE`）。工作线程这一侧 socket 上没有读超时，
-//!    所以头不会再被一个时间片掐断；
+//! 1. **等响应头（含建连与首字节）**：`post` 按 `request.read_slice` **分片**在头通道上
+//!    `recv_timeout` —— 每片超时**先查 `request.cancel`**（已取消 ⇒ `Cancelled`，由 `dsh-core` 归到
+//!    `ABORTED`，取消的响应延迟上界 = 一个 `read_slice`），再把片长累进**空闲预算**（`request.idle_timeout`，
+//!    缺省 300 s）；响应头慢过一个时间片但没超预算，继续等；到预算回 `IdleTimeout`（消息点名
+//!    `MESSAGES_IDLE`）；收到响应头把空闲累计清零。工作线程这一侧 socket 上没有读超时，所以头不会
+//!    再被一个时间片掐断；
 //! 2. **读正文**：`TransportResponse.body` 是一个通道读器，每次 `read` 在正文通道上
-//!    `recv_timeout(request.read_slice)`：到期回 `WouldBlock`，由 `dsh-core` 的读循环累进空闲预算；
-//!    取消时消费者丢弃这个读器（正文通道接收端没了），工作线程下一次 `send` 失败后自行收尾。
+//!    `recv_timeout(request.read_slice)`：到期回 `WouldBlock`，由 `dsh-core` 的读循环累进空闲预算并查
+//!    取消（上界同样是一个时间片）；取消时消费者丢弃这个读器（正文通道接收端没了），工作线程下一次
+//!    `send` 失败后自行收尾。
 //!
-//! 代价（ADR §6 ① 写过的）：一条 I/O 线程 + 一次线程间交接；取消在「等响应头」阶段观察不到（端口没有
-//! 取消令牌，等头受 `idle_timeout` 约束），正文阶段的取消延迟上界仍 ≈ 一个时间片。
+//! ## 代价（如实写；ADR §6 ① 那一档的边界）
+//!
+//! **被放弃的请求（取消 / 空闲到点 / 调用方丢弃）可能长期驻留一条 I/O 线程与一个打开的连接，直到远端
+//! 关闭连接或进程退出** —— 一条被放弃的响应 ≈ 一条线程 + 一个连接，重试循环下会累积。原因：socket 上
+//! 不设读超时（否则等响应头会被一个时间片掐断），ureq 的公开 API 也拿不到底层 socket 做 `shutdown`，
+//! 所以工作线程阻塞在 `reader.read()` 时只能等那次读返回**或远端关闭**才收尾（消费者丢读器只是让它
+//! 下一次 `send` 失败 / 醒不过来）。本卡不改架构（不拿 socket、不引额外能力）；这条是已知残余风险。
+//! 除它之外只有一次线程间交接的成本。
 //!
 //! 端口契约（时间片 = `WouldBlock` / `TimedOut`、`Ok(0)` = EOF、错误带种类、非 2xx 也是响应、等头
 //! 受空闲预算约束）由 `dsh_core::llm::transport` 的模块文档定形；同一组断言在 `tests/loopback.rs` 里对
@@ -41,6 +50,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::thread;
 use std::time::Duration;
 
+use dsh_core::cancel::CancelToken;
 use dsh_core::llm::transport::{
     Transport, TransportError, TransportErrorKind, TransportRequest, TransportResponse,
     IDLE_WATCHDOG_LABEL,
@@ -64,16 +74,29 @@ struct ResponseHead {
     headers: Vec<(String, String)>,
 }
 
-/// 工作线程 → 消费者：正文的一块字节，或读失败。
+/// 工作线程 → 消费者：正文的一块字节、读失败，或显式的收尾标记。
 enum BodyMessage {
     /// 一块正文字节（非空）。
     Bytes(Vec<u8>),
     /// 读失败（别的时间片到期由消费者侧的通道等待表达，不在这里）。
     Error(io::Error),
+    /// 显式收尾：工作线程把正文读到了 EOF。
+    ///
+    /// 只有收到它，读器才回 `Ok(0)`；通道没有 `Done` 就断开（工作线程 panic / 提前退出）是
+    /// `UnexpectedEof`，不是干净的 EOF。
+    Done,
 }
 
 impl Transport for UreqTransport {
     fn post(&self, request: &TransportRequest) -> Result<TransportResponse, TransportError> {
+        // 零片长在 `post_checked` / `read_body` 已早拒；直接调 `post` 时也不能让等头循环空转
+        // （片长为 0 时空闲预算永远累不上去）。
+        if request.read_slice.is_zero() {
+            return Err(TransportError::new(
+                TransportErrorKind::Read,
+                "read_slice must be non-zero: a zero time slice can never advance the idle budget",
+            ));
+        }
         let (head_tx, head_rx) = mpsc::sync_channel::<Result<ResponseHead, TransportError>>(1);
         let (body_tx, body_rx) = mpsc::sync_channel::<BodyMessage>(2);
         let worker = Worker {
@@ -85,24 +108,41 @@ impl Transport for UreqTransport {
         };
         thread::spawn(move || worker.run(head_tx, body_tx));
 
-        let head = match head_rx.recv_timeout(request.idle_timeout) {
-            Ok(Ok(head)) => head,
-            Ok(Err(error)) => return Err(error),
-            Err(RecvTimeoutError::Timeout) => {
-                // 响应头没在空闲预算内回来：丢下 head 接收端，工作线程的 send 会失败并自行收尾。
-                return Err(TransportError::new(
-                    TransportErrorKind::IdleTimeout,
-                    format!(
-                        "no response headers within {} ms (watchdog: {IDLE_WATCHDOG_LABEL})",
-                        request.idle_timeout.as_millis()
-                    ),
-                ));
-            }
-            Err(RecvTimeoutError::Disconnected) => {
-                return Err(TransportError::new(
-                    TransportErrorKind::Read,
-                    "transport worker ended before the response headers arrived",
-                ));
+        // 等响应头：按 read_slice 分片等。**每片超时先查取消**（取消的响应延迟上界 = 一个 read_slice），
+        // 再把片长累进空闲预算（到 idle_timeout 才 IdleTimeout）；收到头直接出循环（空闲累计清零）。
+        // 头在一个片内就到了的话，取消留给 `dsh-core` 读循环的第一次检查（`read_body` 在第一次读之前查）。
+        let mut idle = Duration::ZERO;
+        let head = loop {
+            match head_rx.recv_timeout(request.read_slice) {
+                Ok(Ok(head)) => break head,
+                Ok(Err(error)) => return Err(error),
+                Err(RecvTimeoutError::Timeout) => {
+                    if request
+                        .cancel
+                        .as_ref()
+                        .is_some_and(CancelToken::is_cancelled)
+                    {
+                        return Err(cancelled_while_waiting_headers());
+                    }
+                    idle += request.read_slice;
+                    if idle >= request.idle_timeout {
+                        // 响应头没在空闲预算内回来：丢下 head 接收端，工作线程的 send 会失败并自行收尾
+                        // （若正阻塞在 socket 读上，等那次读返回或远端关闭）。
+                        return Err(TransportError::new(
+                            TransportErrorKind::IdleTimeout,
+                            format!(
+                                "no response headers within {} ms (watchdog: {IDLE_WATCHDOG_LABEL})",
+                                request.idle_timeout.as_millis()
+                            ),
+                        ));
+                    }
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err(TransportError::new(
+                        TransportErrorKind::Read,
+                        "transport worker ended before the response headers arrived",
+                    ));
+                }
             }
         };
         Ok(TransportResponse {
@@ -146,7 +186,11 @@ impl Worker {
         let mut buffer = [0u8; 8192];
         loop {
             match reader.read(&mut buffer) {
-                Ok(0) => break,
+                Ok(0) => {
+                    // 读到 EOF 才发 Done；没有 Done 就断开 = 异常收尾（读器回 UnexpectedEof）。
+                    let _ = body_tx.send(BodyMessage::Done);
+                    break;
+                }
                 Ok(n) => {
                     if body_tx
                         .send(BodyMessage::Bytes(buffer[..n].to_vec()))
@@ -184,6 +228,14 @@ impl Worker {
     }
 }
 
+/// 等响应头期间被取消（`dsh-core` 的 `post_checked` 把它归成 `ABORTED`）。
+fn cancelled_while_waiting_headers() -> TransportError {
+    TransportError::new(
+        TransportErrorKind::Cancelled,
+        "request aborted while waiting for the response headers",
+    )
+}
+
 fn collect_headers(response: &ureq::Response) -> Vec<(String, String)> {
     let mut headers = Vec::new();
     for name in response.headers_names() {
@@ -196,8 +248,12 @@ fn collect_headers(response: &ureq::Response) -> Vec<(String, String)> {
 
 /// 正文读器：在正文通道上按 `read_slice` 等下一块；到期回 `WouldBlock`（读循环据此累进空闲预算）。
 ///
-/// 取消由消费者丢下这个读器表达：正文通道接收端一没，工作线程下一次 `send` 失败就收尾（若它正阻塞在
-/// socket 读上，等那次读返回再收尾 —— 这正是 ADR §6 ① 那一档的代价）。
+/// 收尾语义：只有收到 [`BodyMessage::Done`] 才回 `Ok(0)`；通道**没有 `Done` 就断开**（工作线程 panic /
+/// 提前退出）回 `UnexpectedEof`（读循环把非片界错误归 `TRANSPORT`），不把异常终止读成干净的 EOF。
+///
+/// 取消由消费者丢下这个读器表达：正文通道接收端一没，工作线程下一次 `send` 失败就收尾；若它正阻塞在
+/// socket 读上，只能等那次读返回**或远端关闭**（见模块「代价」：被放弃的请求可能长期驻留一条 I/O 线程
+/// 与一个打开的连接）。
 struct ChannelReader {
     rx: Receiver<BodyMessage>,
     read_slice: Duration,
@@ -243,14 +299,18 @@ impl Read for ChannelReader {
                 self.finished = true;
                 Err(io::Error::new(error.kind(), error.to_string()))
             }
+            Ok(BodyMessage::Done) => {
+                self.finished = true;
+                Ok(0)
+            }
             Err(RecvTimeoutError::Timeout) => Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
                 "read slice elapsed while waiting for the next body block",
             )),
-            Err(RecvTimeoutError::Disconnected) => {
-                self.finished = true;
-                Ok(0)
-            }
+            Err(RecvTimeoutError::Disconnected) => Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "transport worker ended without sending the body end marker",
+            )),
         }
     }
 }
@@ -376,5 +436,65 @@ mod tests {
             classify_error(ureq::ErrorKind::BadHeader, None, None),
             TransportErrorKind::Read
         );
+    }
+
+    /// 正文通道的收尾语义：`Done` 才是 EOF；没有 `Done` 就断开是 `UnexpectedEof`（异常终止不能被读成
+    /// 干净的 EOF —— 否则 worker panic / 提前退出会伪装成「流正常结束」）。
+    #[test]
+    fn channel_reader_requires_done_for_eof() {
+        let mut buf = [0u8; 64];
+
+        // 正常收尾：Bytes … Done ⇒ 读满后 Ok(0)，且之后一直 Ok(0)。
+        let (tx, rx) = mpsc::sync_channel::<BodyMessage>(4);
+        tx.send(BodyMessage::Bytes(
+            b"event: a
+
+"
+            .to_vec(),
+        ))
+        .unwrap();
+        tx.send(BodyMessage::Done).unwrap();
+        drop(tx);
+        let mut reader = ChannelReader::new(rx, Duration::from_millis(50));
+        let n = reader.read(&mut buf).unwrap();
+        assert_eq!(
+            &buf[..n],
+            b"event: a
+
+"
+        );
+        assert_eq!(reader.read(&mut buf).unwrap(), 0, "Done is EOF");
+        assert_eq!(reader.read(&mut buf).unwrap(), 0, "EOF stays EOF");
+
+        // 异常收尾：没有 Done 就断开（worker panic / 提前退出）⇒ UnexpectedEof，不当干净的 EOF。
+        let (tx, rx) = mpsc::sync_channel::<BodyMessage>(4);
+        tx.send(BodyMessage::Bytes(b"partial".to_vec())).unwrap();
+        drop(tx);
+        let mut reader = ChannelReader::new(rx, Duration::from_millis(50));
+        let n = reader.read(&mut buf).unwrap();
+        assert_eq!(&buf[..n], b"partial");
+        let err = reader
+            .read(&mut buf)
+            .expect_err("a disconnect without Done is an error, not EOF");
+        assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+        let again = reader
+            .read(&mut buf)
+            .expect_err("still not EOF after a missing end marker");
+        assert_eq!(again.kind(), io::ErrorKind::UnexpectedEof);
+
+        // 读器收尾错误（BodyMessage::Error）保持 io kind；之后的读不再吐字节。
+        let (tx, rx) = mpsc::sync_channel::<BodyMessage>(4);
+        tx.send(BodyMessage::Error(io::Error::new(
+            io::ErrorKind::ConnectionReset,
+            "reset",
+        )))
+        .unwrap();
+        drop(tx);
+        let mut reader = ChannelReader::new(rx, Duration::from_millis(50));
+        let err = reader
+            .read(&mut buf)
+            .expect_err("the worker read error is surfaced");
+        assert_eq!(err.kind(), io::ErrorKind::ConnectionReset);
+        assert_eq!(reader.read(&mut buf).unwrap(), 0, "an error ends the body");
     }
 }

@@ -386,6 +386,75 @@ fn loopback_header_wait_idle_timeout_measured() {
     );
 }
 
+/// 等响应头阶段的取消：头延迟 2 s、片 50 ms、空闲预算 5 s ⇒ 令牌已触发时 `post_checked` 回 `ABORTED`
+/// （`request aborted`），耗时远小于 2 s 的头延迟、更不会等满 5 s 的空闲预算；传输层自己回的是
+/// `TransportErrorKind::Cancelled` 类（不是 `IdleTimeout` / `Read`）。
+///
+/// 模型说明：`CancelToken` 是 `Rc<RefCell<…>>`（单线程原语，不 Send），单线程用例没法在 `post` 阻塞期间
+/// 从另一条线程翻它 —— 正文阶段的 `loopback_cancel_latency_measured` 同理（那边由包一层读器在片界触发）。
+/// 这里把「取消在等头期间到达」建模成「进入等头时令牌已触发」：等头循环按 `read_slice` 分片等，**第一片
+/// 到点（片界）就查到取消** ⇒ 实测耗时 ≈ 一个时间片（见输出），远小于 2 s 头延迟；没有等头检查点的话
+/// 这条会等满 2 s 再拿 200（同一条路径的未取消版本见 `loopback_slow_response_headers`）。
+#[test]
+fn loopback_header_wait_cancel() {
+    let head_delay = Duration::from_millis(2_000);
+    let slice = Duration::from_millis(50);
+    let server = LoopbackServer::new()
+        .with_response(LoopbackResponse::with_body(200, b"late").with_head_delay(head_delay))
+        .with_response(LoopbackResponse::with_body(200, b"late").with_head_delay(head_delay));
+    let harness = LoopbackHarness::start(server);
+    let transport = UreqTransport::new();
+
+    // post_checked 的出口：ABORTED（消息 request aborted），cause 点名等头。
+    let token = CancelToken::new();
+    token.cancel(CancelReason::Caller);
+    let request = TransportRequest::new(harness.url("/v1/messages"), "{}")
+        .with_allow_insecure_http(true)
+        .with_read_slice(slice)
+        .with_idle_timeout(Duration::from_secs(5))
+        .with_cancel(token);
+    let started = Instant::now();
+    let err =
+        post_checked(&transport, &request).expect_err("a cancelled token aborts the header wait");
+    let elapsed = started.elapsed();
+    assert_eq!(err.code(), &LlmFailureCode::Aborted);
+    assert_eq!(err.message(), "request aborted");
+    assert!(
+        err.cause()
+            .is_some_and(|cause| cause.contains("waiting for the response headers")),
+        "the cause names the header wait: {:?}",
+        err.cause()
+    );
+    assert!(
+        elapsed >= slice - Duration::from_millis(5),
+        "the cancel is only checked at the first slice boundary: {elapsed:?}"
+    );
+    assert!(
+        elapsed <= slice + Duration::from_millis(500),
+        "the cancel is observed within one read slice: {elapsed:?}"
+    );
+    assert!(
+        elapsed < head_delay / 4,
+        "far below the 2 s header delay: {elapsed:?}"
+    );
+
+    // 传输层自己的出口：Cancelled 类（不是 IdleTimeout / Read）。
+    let token = CancelToken::new();
+    token.cancel(CancelReason::Caller);
+    let request = TransportRequest::new(harness.url("/v1/messages"), "{}")
+        .with_allow_insecure_http(true)
+        .with_read_slice(slice)
+        .with_idle_timeout(Duration::from_secs(5))
+        .with_cancel(token);
+    let err = transport
+        .post(&request)
+        .expect_err("the transport reports Cancelled for an aborted header wait");
+    assert_eq!(err.kind(), TransportErrorKind::Cancelled);
+    println!(
+        "loopback_header_wait_cancel measured: head delayed 2 s with a 50 ms slice -> ABORTED after {elapsed:?}"
+    );
+}
+
 /// U-P1-03-02 实测（方案 §6.7 的判法；**明文 `http://` 回环**，rustls 流侧未测 —— 只认
 /// `webpki-roots`、本卡不加证书资产，自签 TLS 回环跑不通）：服务端在两条事件之间停 1.5 s（> 一个
 /// 时间片），断言后续事件仍然完整、总事件数等于预期；并且真的观察到片界超时（正文在时间片到期后仍可

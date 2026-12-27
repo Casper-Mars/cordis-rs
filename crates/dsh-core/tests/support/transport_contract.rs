@@ -8,17 +8,19 @@ use std::io::{ErrorKind, Read};
 
 use dsh_core::llm::transport::{Transport, TransportErrorKind, TransportRequest};
 
-/// 跑同一组端口契约断言（方案 §5.6 的四条）：
+/// 跑同一组端口契约断言（端口模块 `llm::transport` 定的是**五条**，本函数断言其中 3 组、覆盖第 2–5 条）：
 ///
-/// 1. `stream_request`：正文中途至少碰一次时间片（读回 `WouldBlock` / `TimedOut`，不许是别的 io 错），
-///    之后连接仍可继续读、正文完整，末尾是 `Ok(0)`；
-/// 2. `status_request`：非 2xx 状态是 `Ok(TransportResponse)`、`status` 原样（不是 `Err`）；
-/// 3. `unreachable_request`：建连失败是 `TransportError` 且 `kind` 是 `Connect`。
+/// - 第 2 条（`Ok(0)` = EOF）：`stream_request` 的正文读到末尾是 `Ok(0)`；
+/// - 第 3 条（正文时间片）：中途至少碰一次时间片（读回 `WouldBlock` / `TimedOut`，不许是别的 io 错），
+///   之后连接仍可继续读、正文完整；
+/// - 第 4 条（非 2xx 也是响应）：`status_request` 回 `Ok(TransportResponse)`、`status` 原样（不是 `Err`）；
+/// - 第 5 条（失败带种类）：`unreachable_request` 的失败是 `TransportError` 且 `kind` 是 `Connect`。
 ///
-/// 端口契约第 1 条（等响应头受 `idle_timeout` 约束、不受单个时间片约束）不在这个共享函数里：它需要
-/// 「服务端慢回头」的能力，脚本化实现没有等头（按构造即成立），真实现由
-/// `crates/dsh-transport-ureq/tests/loopback.rs` 的 `loopback_slow_response_headers` 与
-/// `loopback_header_wait_idle_timeout_measured` 断言。
+/// **第 1 条**（等响应头受 `idle_timeout` 约束、不受单个时间片约束；等头期间每个 `read_slice` 查一次
+/// `request.cancel`）不在这个共享函数里：它需要「服务端慢回头」与「取消」的夹具，脚本化实现没有等头
+/// （按构造即成立，已取消的令牌在 `ScriptedTransport::post` 里直接回 `Cancelled`），真实现由
+/// `crates/dsh-transport-ureq/tests/loopback.rs` 的 `loopback_slow_response_headers`、
+/// `loopback_header_wait_idle_timeout_measured` 与 `loopback_header_wait_cancel` 断言。
 ///
 /// 参数：
 /// - `transport`：被测实现；

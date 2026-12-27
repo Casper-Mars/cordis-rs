@@ -273,6 +273,30 @@ fn p103_b38_transport_read_loop() {
         );
         assert_eq!(transport.call_count(), 1);
     }
+
+    // (9) 等响应头阶段被取消（请求带着已触发的取消令牌）⇒ 传输回 Cancelled ⇒ post_checked 归成 ABORTED
+    // （取消的响应延迟上界 = 一个 read_slice；真实现的同一个路径见 dsh-transport-ureq 的
+    // loopback_header_wait_cancel）。
+    let cancelled = CancelToken::new();
+    cancelled.cancel(CancelReason::Caller);
+    let transport = ScriptedTransport::new(vec![ScriptedReply::response(200, b"unused")]);
+    let request =
+        TransportRequest::new("https://transport.invalid/v1/messages", "{}").with_cancel(cancelled);
+    let err = post_checked(&transport, &request)
+        .expect_err("a token cancelled while waiting for headers aborts the call");
+    assert_eq!(err.code(), &LlmFailureCode::Aborted);
+    assert_eq!(err.message(), "request aborted");
+    assert!(
+        err.cause()
+            .is_some_and(|cause| cause.contains("waiting for the response headers")),
+        "the cause names the header wait: {:?}",
+        err.cause()
+    );
+    assert_eq!(transport.call_count(), 1);
+    assert!(
+        transport.requests()[0].cancel.is_some(),
+        "the request carries the cancel token to the transport"
+    );
 }
 
 /// P103-B38（配置守卫）：读循环的时间配置与传输的请求是同一对旋钮（`from_request`）；零片长早拒
