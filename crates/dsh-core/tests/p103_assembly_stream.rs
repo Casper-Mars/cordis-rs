@@ -303,7 +303,7 @@ fn p103_b9_assembler_blocks() {
     assert_eq!(
         message.source.get("replayState"),
         Some(&serde_json::to_value(&envelope).expect("envelope is JSON")),
-        "source.replayState 是 ReplayEnvelope::to_json()"
+        "source.replayState 是 ReplayEnvelope 的 JSON 形状（serde_json::to_value）"
     );
     assert!(!message.id.as_str().is_empty());
     let again = assembler
@@ -313,6 +313,16 @@ fn p103_b9_assembler_blocks() {
         again.id, message.id,
         "message 的 id 由内容与来源派生（纯函数）"
     );
+
+    // 空 provider / model 早拒（落不了账的 model 来源造不出来；INVALID_REQUEST）。
+    let err = assembler
+        .message(ModelSource::new("", "m"))
+        .expect_err("empty provider is rejected");
+    assert_eq!(err.failure.code, LlmFailureCode::InvalidRequest);
+    let err = assembler
+        .message(ModelSource::new("p", ""))
+        .expect_err("empty model is rejected");
+    assert_eq!(err.failure.code, LlmFailureCode::InvalidRequest);
 }
 
 // ---- P103-B10：max-tokens 截断（丢 tool-call 块 + replayState.blocks 同步裁剪） ----
@@ -981,15 +991,6 @@ fn p103_b14_expand_assistant_stream() {
         ]
     );
 
-    // Unknown 里其实形状合规的已知记录：照 TS 的 validateRecord 接受并照样展开。
-    let wrapped = vec![AssistantStreamRecord::Unknown(json!({
-        "type": "text-chunks", "time0": 7, "index": 0, "dt": [], "texts": ["wrapped"]
-    }))];
-    assert_eq!(
-        expand_assistant_stream(&wrapped).expect("a conforming record stored as Unknown expands"),
-        vec![timed(7, text_delta(0, "wrapped"))]
-    );
-
     // 空流展开成空。
     assert!(expand_assistant_stream(&[])
         .expect("empty stream")
@@ -1230,7 +1231,43 @@ fn p103_b15_expand_rejects_malformed() {
         "time must be a safe integer",
     );
 
-    // 11. 整份流里第 2 条坏：消息带下标（点名是哪条）。
+    // 11. Unknown 记录无条件拒：哪怕原始 JSON 形状合规也拒（方案 §5.2 / §6.1 规则 6 的 `Unknown` → 拒）。
+    expect_record_rejection(
+        AssistantStreamRecord::Unknown(json!({
+            "type": "text-chunks", "time0": 7, "index": 0, "dt": [], "texts": ["wrapped"]
+        })),
+        "\"text-chunks\"",
+        "Unknown records are rejected even when the raw JSON shape is valid",
+    );
+    // assemble_assistant_stream 对 Unknown 同样无条件拒（消息点名 record.type；形状不合的给具体原因）。
+    let mut assembler = BlockAssembler::new();
+    let err = assemble_assistant_stream(
+        &[AssistantStreamRecord::Unknown(json!({
+            "type": "text-chunks", "time0": 7, "index": 0, "dt": [], "texts": ["wrapped"]
+        }))],
+        &mut assembler,
+    )
+    .expect_err("Unknown records are rejected when feeding the assembler");
+    assert_eq!(err.failure.code, LlmFailureCode::MalformedResponse);
+    assert!(
+        err.message().contains("\"text-chunks\""),
+        "消息点名 record.type：{}",
+        err.message()
+    );
+    let err = assemble_assistant_stream(
+        &[AssistantStreamRecord::Unknown(json!({
+            "type": "text-chunks", "time0": 1, "index": 0, "dt": [], "texts": []
+        }))],
+        &mut assembler,
+    )
+    .expect_err("malformed Unknown records are rejected with their reason");
+    assert!(
+        err.message().contains("texts must be non-empty"),
+        "消息说明具体原因：{}",
+        err.message()
+    );
+
+    // 12. 整份流里第 2 条坏：消息带下标（点名是哪条）。
     let err = expand_assistant_stream(&[
         decode_record(
             json!({ "type": "text-chunks", "time0": 1, "index": 0, "dt": [], "texts": ["ok"] }),

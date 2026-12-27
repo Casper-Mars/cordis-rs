@@ -55,7 +55,10 @@ struct PartialBlock {
 
 /// [`BlockAssembler::message`] 的入参：消息的 provider / model 归属与可选的 replay 信封（不含
 /// `kind`，`kind = "model"` 由装配器补）。
-#[derive(Debug, Clone, PartialEq, Default)]
+///
+/// 不提供 `Default`：空的 `provider` / `model` 落不了账（`session/validation.rs` 要求 model 来源的
+/// `provider` / `model` 非空），[`BlockAssembler::message`] 也会对空串早拒（`INVALID_REQUEST`）。
+#[derive(Debug, Clone, PartialEq)]
 pub struct ModelSource {
     /// provider 路由键。
     pub provider: String,
@@ -75,7 +78,8 @@ impl ModelSource {
         }
     }
 
-    /// 挂上 replay 信封（`source.replayState` 原样落成 `ReplayEnvelope::to_json()`）。
+    /// 挂上 replay 信封（`source.replayState` 原样落成 `ReplayEnvelope` 的 JSON 形状，走
+    /// `serde_json::to_value`）。
     #[must_use]
     pub fn with_replay_state(mut self, replay_state: ReplayEnvelope) -> Self {
         self.replay_state = Some(replay_state);
@@ -234,6 +238,16 @@ impl BlockAssembler {
     /// 消息 `id` 由内容与来源派生（纯函数，没有随机源：同样的内容与来源 ⇒ 同样的 id）；需要每个
     /// 事件独立身份的调用方可以改写返回值的 `id`。
     pub fn message(&self, source: ModelSource) -> Result<Message, LlmError> {
+        if source.provider.is_empty() || source.model.is_empty() {
+            return Err(LlmError::new(LlmFailure::new(
+                format!(
+                    "model source provider and model must be non-empty (provider len {}, model len {})",
+                    source.provider.len(),
+                    source.model.len()
+                ),
+                LlmFailureCode::InvalidRequest,
+            )));
+        }
         let content = self.blocks()?;
         let mut fields = JsonObject::new();
         fields.insert(
@@ -382,6 +396,9 @@ fn assemble_partial(partial: &PartialBlock) -> Result<ContentBlock, LlmError> {
 }
 
 /// 消息身份的内容指纹：FNV-1a 64（纯、无随机源），覆盖内容块与来源。
+///
+/// 同内容 + 同来源 ⇒ 同 `MessageId`；需要每个事件独立身份的调用方自己改写返回值的 `id`。
+/// 每段先喂它的字节长度再喂字节，多段拼接无歧义（不是裸拼接）。
 fn fingerprint(content: &[ContentBlock], source: &MessageSource) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     let mut feed = |bytes: &[u8]| {
@@ -390,9 +407,14 @@ fn fingerprint(content: &[ContentBlock], source: &MessageSource) -> u64 {
             hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
         }
     };
+    let mut feed_segment = |segment: &str| {
+        let bytes = segment.as_bytes();
+        feed(&(bytes.len() as u64).to_le_bytes());
+        feed(bytes);
+    };
     for block in content {
-        feed(block.to_json().to_string().as_bytes());
+        feed_segment(&block.to_json().to_string());
     }
-    feed(source.to_json().to_string().as_bytes());
+    feed_segment(&source.to_json().to_string());
     hash
 }

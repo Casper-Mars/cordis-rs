@@ -11,8 +11,8 @@
 //!   到的每条记录都要能打开，比 TS 更严会打破跨语言双向可读）；
 //! - 序列化：四个已知记录写回 TS 的形状；`Unknown` 原样写回；
 //! - **严格校验只在** [`expand_assistant_stream`]：它逐条校验并回 `MALFORMED_RESPONSE`（消息点名
-//!   `record.type` 与原因），`Unknown` 也在这里被拒（形状其实合规的 `Unknown` 照 TS 的
-//!   `validateRecord` 接受，能展开的照样展开）。
+//!   `record.type` 与原因）；`Unknown` 记录**无条件被拒**（方案 §5.2 / §6.1 规则 6 的 `Unknown` → 拒，
+//!   不因原始 JSON 形状合规而放行）；[`assemble_assistant_stream`] 对 `Unknown` 同样无条件拒。
 //!
 //! 累加器的打包条件（方案 §6.1 规则 7）：`text-delta` / `reasoning-delta` 合并进上一条 run 的条件 =
 //! 上一条同 type **且** 同 `index` **且** 时间差是可表示的安全整数；`tool-call-delta` 还要 `id` 相同
@@ -407,8 +407,8 @@ fn mergable_gap(previous: u64, next: u64) -> Option<u64> {
 ///
 /// **严格校验在这里**：每条记录按 TS 的 `validateRecord` / `validateRun` 同一套规则判（键集恰好
 /// 等于该记录的键集 / `dt.len == members.len - 1` / 时间与 index 是安全整数 / 成员非空 / `id`
-/// 与 `name` 非空）；`Unknown` 记录被拒（消息点名 `record.type` 与原因）。失败一律
-/// `MALFORMED_RESPONSE`。
+/// 与 `name` 非空）；`Unknown` 记录**无条件被拒**（哪怕原始 JSON 形状合规也不放行；消息点名
+/// `record.type` 与原因）。失败一律 `MALFORMED_RESPONSE`。
 pub fn expand_assistant_stream(
     records: &[AssistantStreamRecord],
 ) -> Result<Vec<TimedStreamChunk>, LlmError> {
@@ -520,13 +520,7 @@ fn expand_record(
             }
             Ok(())
         }
-        AssistantStreamRecord::Unknown(raw) => {
-            let label = record_type_label(raw);
-            match parse_record(raw) {
-                Ok(parsed) => expand_record(position, &parsed, chunks),
-                Err(reason) => Err(record_error(position, &label, &reason)),
-            }
-        }
+        AssistantStreamRecord::Unknown(raw) => Err(unknown_record_error(position, raw)),
     }
 }
 
@@ -597,7 +591,7 @@ fn ensure_safe_time(time: u64, position: usize) -> Result<(), LlmError> {
 /// 拼接，所以与逐成员 delta 装出同样的块），裸 `chunk` 记录按原样喂。
 ///
 /// 记录是可信输入、不在这里做形状校验（durable 边界先用 [`expand_assistant_stream`] 校验）；
-/// 只认不出来的 `Unknown` 记录回 `MALFORMED_RESPONSE`（消息点名 `record.type`）。
+/// `Unknown` 记录**无条件**回 `MALFORMED_RESPONSE`（消息点名 `record.type` 与原因）。
 pub fn assemble_assistant_stream(
     records: &[AssistantStreamRecord],
     into: &mut BlockAssembler,
@@ -648,13 +642,7 @@ fn push_record(
             });
             Ok(())
         }
-        AssistantStreamRecord::Unknown(raw) => {
-            let label = record_type_label(raw);
-            match parse_record(raw) {
-                Ok(parsed) => push_record(position, &parsed, into),
-                Err(reason) => Err(record_error(position, &label, &reason)),
-            }
-        }
+        AssistantStreamRecord::Unknown(raw) => Err(unknown_record_error(position, raw)),
     }
 }
 
@@ -865,6 +853,25 @@ fn record_type_label(value: &JsonValue) -> String {
         Some(other) => other.to_string(),
         None => "undefined".to_string(),
     }
+}
+
+/// [`AssistantStreamRecord::Unknown`] 的拒绝（`MALFORMED_RESPONSE`）：**无条件拒**（方案 §5.2 / §6.1
+/// 规则 6），消息点名 `record.type` 与原因。
+///
+/// 形状不合的原始 JSON（未知 `type`、已知 `type` 但键集 / `dt` 长度 / 安全整数 / 空成员 / 空 `id` /
+/// 空 `name` 违规）由 [`parse_record`] 给出具体原因；原始 JSON 形状其实合规的 `Unknown` 也照拒
+/// （持久化路径的 [`AssistantStreamRecord::from_json`] 只会把未知 `type` / 形状不合的落成 `Unknown`，
+/// 所以 `Unknown(合规 JSON)` 只可能来自手工构造，照统一口径拒）。
+fn unknown_record_error(position: usize, raw: &JsonValue) -> LlmError {
+    let label = record_type_label(raw);
+    let reason = match parse_record(raw) {
+        Err(reason) => reason,
+        Ok(_) => {
+            "Unknown records are rejected even when the raw JSON shape is valid (decode the known record to its strong type)"
+                .to_string()
+        }
+    };
+    record_error(position, &label, &reason)
 }
 
 // ---- 严格解码（宽容层与严格层共用同一套规则）----
