@@ -29,7 +29,10 @@ use crate::session_store::Session;
 pub mod definition;
 pub mod execution;
 pub mod json_schema;
+pub mod layers;
+pub mod registry;
 pub mod result;
+pub mod service;
 
 pub use definition::{
     define_tool, project_tool_schema, try_define_tool, ToolBody, ToolDefinition, ToolGuidance,
@@ -48,4 +51,14 @@ pub use result::{
     aborted_before_dispatch_result, aborted_result, blocked_result, create_success_result,
     denied_result, error_result, timeout_result, CompositionFault, ToolErrorCode, ToolErrorInfo,
     ToolFailure, ToolFailureOutcome, ToolFault, ToolOutcome, ToolSuccess,
+};
+
+pub use layers::{
+    resolve_tool_list, CompiledRestriction, ToolCandidate, ToolGuard, ToolLayer, ToolLayers,
+    ToolNames, RUN_CODE_NAME,
+};
+pub use registry::{NativeToolRegistry, ToolRegistry};
+pub use service::{
+    ToolChangeListener, ToolsDiagnostics, ToolsPlugin, ToolsService, HOOK_CHANGE, HOOK_EXECUTE,
+    HOOK_POST_EXECUTE, HOOK_PRE_EXECUTE, HOOK_RESULT, TOOLS,
 };
