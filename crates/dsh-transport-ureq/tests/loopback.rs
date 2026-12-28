@@ -775,7 +775,7 @@ fn loopback_deepseek_api_key_end_to_end() {
 
     // 装配：api-key provider（注入的来源）+ 适配器 + 真 ureq 传输；连接指向本机回环（显式放行明文）。
     let transport: Rc<dyn Transport> = Rc::new(UreqTransport::new());
-    let options = ApiKeyOptions::new(transport)
+    let options = ApiKeyOptions::new(Rc::clone(&transport))
         .with_api_key_env("DSH_P103_T5_LOOPBACK_KEY")
         .with_connection(
             DeepSeekOptions::default()
@@ -787,10 +787,7 @@ fn loopback_deepseek_api_key_end_to_end() {
         Rc::new(LoopbackKeySource(KEY)) as Rc<dyn ApiKeySource>,
     )
     .expect("the loopback connection resolves");
-    let adapter = DeepSeekAdapter::new(
-        Rc::new(UreqTransport::new()) as Rc<dyn Transport>,
-        Rc::new(provider),
-    );
+    let adapter = DeepSeekAdapter::new(transport, Rc::new(provider));
 
     let mut request = GenerateRequest::new(PROVIDER_ROUTE, MODEL);
     request.messages = vec![RequestMessage::UserInput {

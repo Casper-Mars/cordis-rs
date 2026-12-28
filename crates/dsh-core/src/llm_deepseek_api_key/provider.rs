@@ -64,6 +64,9 @@ impl DeepSeekApiKeyProvider {
     }
 
     /// 取 key 的环境变量名。
+    ///
+    /// 消费者是**装配层与诊断面**（P1-14 的 profile 装配 / `doctor` 一类的自检）：要报「哪个变量没设」
+    /// 时读它，别在别处再抄一遍变量名；provider 自己取 key 用的也是这一个名字。
     pub fn api_key_env(&self) -> &str {
         &self.api_key_env
     }
@@ -133,6 +136,11 @@ impl DeepSeekProvider for DeepSeekApiKeyProvider {
 /// `endpoint` 是否落在该连接的 `base_url` 之下：等于它，或是它后面接 `/...` 的子路径。
 ///
 /// 不做前缀字符串比较（`.../anthropic-evil` 不算「下面」）：只有同一 authority + 同一路径段才算。
+///
+/// **这一层是防御性校验**：当前适配器传进来的 `endpoint` 恒是 `connection.base_url` 本身
+/// （`llm_deepseek::adapter` 的 `generate`），所以在端到端链路上这条判定恒为真；留着它是为了
+/// 「凭据只发往这个连接的端点」这条规则在端口层可断言、将来换调用方（例如发往别的路径）也不会
+/// 把 key 带出去。
 fn endpoint_belongs_to(base_url: &str, endpoint: &str) -> bool {
     if endpoint == base_url {
         return true;

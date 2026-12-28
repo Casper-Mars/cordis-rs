@@ -101,9 +101,16 @@ impl Plugin for DeepSeekApiKeyPlugin {
                         ),
                     )
                 })?;
-            ctx.effect("llm-deepseek-api-key.adapter", move |_scope| {
-                Ok(Disposer::from_fn(move || registration.dispose()))
-            })?;
+            let cleanup = registration.clone();
+            let effect = ctx.effect("llm-deepseek-api-key.adapter", move |_scope| {
+                Ok(Disposer::from_fn(move || cleanup.dispose()))
+            });
+            if let Err(err) = effect {
+                // 挂 `ctx.effect` 失败：把刚注册的路由摘掉（`dispose` 幂等），不留「插件装失败但路由还在」
+                // 的半装状态 —— 否则下一次装载会在 `DUPLICATE_ADAPTER` 上卡住。
+                registration.dispose();
+                return Err(err);
+            }
             Ok(())
         })
     }

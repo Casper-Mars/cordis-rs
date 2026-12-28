@@ -116,6 +116,11 @@ fn p103_b32_api_key_provider() {
         ApiKeyOptions::new(Rc::clone(&payload) as Rc<dyn Transport>).with_api_key_env(ENV_NAME),
     )
     .expect("the default connection resolves");
+    assert_eq!(
+        env_provider.api_key_env(),
+        ENV_NAME,
+        "the provider exposes the variable name for the assembly / diagnostics side"
+    );
     let connection = env_provider.connection();
     assert_eq!(connection.base_url, DEFAULT_BASE_URL);
     let auth = env_provider
@@ -397,6 +402,49 @@ fn p103_b32_api_key_provider() {
         1,
         "an unloaded route never reaches the transport"
     );
+    // ── (9) 缺省的凭据来源（进程环境）走插件那条路：`DeepSeekApiKeyPlugin::new`（不注入替身） ──
+    const ENV_SOURCE: &str = "DSH_P103_B32_ENV_SOURCE";
+    std::env::set_var(ENV_SOURCE, KEY);
+    let env_transport = scripted(vec![ScriptedReply::response(
+        200,
+        ds::sse_text(&ds::text_events()),
+    )]);
+    let env_root = Context::root();
+    let env_llm_fiber = env_root
+        .plugin(LlmServicePlugin, Value::Null)
+        .expect("mount llm plugin");
+    block_on(env_llm_fiber.await_settled()).expect("llm plugin active");
+    let env_plugin = DeepSeekApiKeyPlugin::new(
+        ApiKeyOptions::new(Rc::clone(&env_transport) as Rc<dyn Transport>)
+            .with_api_key_env(ENV_SOURCE),
+    );
+    let env_fiber = env_root
+        .plugin(env_plugin, Value::Null)
+        .expect("mount the api-key plugin with the default (process environment) source");
+    block_on(env_fiber.await_settled()).expect("the process-environment-sourced plugin is active");
+    let env_llm: Rc<LlmRuntime> = env_root.get(&LLM).expect("llm service");
+    let env_info = env_llm
+        .provider_info(PROVIDER_ROUTE)
+        .expect("the deepseek-official route is registered by the default-source plugin");
+    assert_eq!(env_info.id, "deepseek-official");
+    assert_eq!(env_info.name, "DeepSeek API");
+    let mut env_sink = ds::VecSink::default();
+    env_llm
+        .stream(&key_request(), &mut env_sink)
+        .expect("a stream through the default-source plugin");
+    assert_eq!(env_transport.call_count(), 1);
+    assert!(
+        headers_of(&env_transport.requests()[0])
+            .contains(&(API_KEY_HEADER.to_string(), KEY.to_string())),
+        "the default ProcessEnvSource read the variable and injected x-api-key"
+    );
+    assert!(env_sink
+        .chunks
+        .last()
+        .is_some_and(|chunk| chunk.is_finish()));
+    block_on(env_fiber.dispose());
+    block_on(env_llm_fiber.dispose());
+    std::env::remove_var(ENV_SOURCE);
     block_on(llm_fiber.dispose());
 }
 
