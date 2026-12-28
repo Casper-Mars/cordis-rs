@@ -1,0 +1,108 @@
+{
+  "schema": "p1-03-fixtures-v1",
+  "upstream": {
+    "baseline": "e018ed8b99eca2bef24dcd5299146e4e9ab002c4",
+    "package": "@deepseek-ai/dsh-llm-deepseek",
+    "spec": "packages/llm/llm-deepseek/tests/stream.spec.ts",
+    "helpers": "packages/llm/llm-deepseek/tests/helpers.ts"
+  },
+  "note": "全部脚本从上游 stream.spec.ts / helpers.ts 的内联事件脚本固化（不录真实模型响应）。清单一致性（目录 ↔ 清单双向、事件数 = data: 行数）由 tests/p1_03_ac5_replay_offline.rs 守，不另设门禁脚本。",
+  "fixtures": [
+    {
+      "name": "text-basic",
+      "file": "text-basic.sse",
+      "source": "tests/stream.spec.ts · helpers.ts#textEvents（被 streams text already present in the starting block / reports billed usage, then fails a refused response with CONTENT_REFUSED 等用例共用的 text 基线）",
+      "events": 6,
+      "expect": "ok:stop",
+      "description": "message_start → text 块（Hello 世界）→ message_delta(end_turn) → message_stop（6 个事件）"
+    },
+    {
+      "name": "text-with-initial",
+      "file": "text-with-initial.sse",
+      "source": "tests/stream.spec.ts · streams text already present in the starting block",
+      "events": 5,
+      "expect": "ok:stop",
+      "description": "content_block_start 的 text 非空（initial）⇒ 起始块自带文本直接补一条 text-delta"
+    },
+    {
+      "name": "thinking-tool-use",
+      "file": "thinking-tool-use.sse",
+      "source": "tests/stream.spec.ts · emits first-seen blocks, raw tool JSON and cumulative disjoint usage before finish",
+      "events": 13,
+      "expect": "ok:tool-calls",
+      "description": "首见块（线上 index 4 / 9 ⇒ 0 / 1）+ signature 分片累积 + tool_use 的 partial_json 拼接 + 不相交累计 usage（12/5/30/7）"
+    },
+    {
+      "name": "refusal",
+      "file": "refusal.sse",
+      "source": "tests/stream.spec.ts · reports billed usage, then fails a refused response with CONTENT_REFUSED（textEvents.slice(0,4) + end('refusal')）",
+      "events": 6,
+      "expect": "error:CONTENT_REFUSED",
+      "description": "refusal 分支：先发 usage（12/5/17）再抛 CONTENT_REFUSED"
+    },
+    {
+      "name": "max-tokens-truncated",
+      "file": "max-tokens-truncated.sse",
+      "source": "tests/stream.spec.ts · preserves signature-only thinking and prunes truncated tools with their replay entries",
+      "events": 9,
+      "expect": "ok:max-tokens",
+      "description": "只有签名的 thinking 保留；max_tokens 截断的 tool-call 块连同 replay 条目一起被装配器裁掉"
+    },
+    {
+      "name": "tool-args-invalid",
+      "file": "tool-args-invalid.sse",
+      "source": "tests/stream.spec.ts · fails completed non-object tool JSON %s as INVALID_TOOL_ARGUMENTS without repairing it（'[]' 那一行）",
+      "events": 6,
+      "expect": "error:INVALID_TOOL_ARGUMENTS",
+      "description": "闭合的 tool JSON 是 []（不是对象）⇒ INVALID_TOOL_ARGUMENTS，收到原文进消息、不修"
+    },
+    {
+      "name": "malformed-order",
+      "file": "malformed-order.sse",
+      "source": "tests/stream.spec.ts · rejects malformed event ordering or fields %#（[start, start] 那一行）",
+      "events": 2,
+      "expect": "error:MALFORMED_RESPONSE",
+      "description": "重复的 message_start ⇒ MALFORMED_RESPONSE（事件序违规）"
+    },
+    {
+      "name": "malformed-bad-json",
+      "file": "malformed-bad-json.sse",
+      "source": "tests/stream.spec.ts · rejects malformed SSE %#（'data: not-json\\n\\n' 那一行）",
+      "events": 1,
+      "expect": "error:MALFORMED_RESPONSE",
+      "description": "SSE data 不是合法 JSON ⇒ 分帧器 MALFORMED_RESPONSE"
+    },
+    {
+      "name": "malformed-event-mismatch",
+      "file": "malformed-event-mismatch.sse",
+      "source": "tests/stream.spec.ts · rejects malformed SSE %#（'event: ping\\ndata: {\"type\":\"other\"}\\n\\n' 那一行）",
+      "events": 1,
+      "expect": "error:MALFORMED_RESPONSE",
+      "description": "event: 名与 data.type 不一致 ⇒ MALFORMED_RESPONSE"
+    },
+    {
+      "name": "malformed-unterminated",
+      "file": "malformed-unterminated.sse",
+      "source": "tests/stream.spec.ts · does not flush an unterminated terminal event（sse(textEvents).trimEnd()）",
+      "events": 6,
+      "expect": "error:STREAM_CLOSED",
+      "description": "末事件没有空行终止 ⇒ 不派发 message_stop ⇒ STREAM_CLOSED"
+    },
+    {
+      "name": "error-in-band",
+      "file": "error-in-band.sse",
+      "source": "tests/stream.spec.ts · normalizes in-band overloads",
+      "events": 1,
+      "expect": "error:SERVER",
+      "description": "in-band error 事件（overloaded_error / busy）⇒ SERVER 归一"
+    },
+    {
+      "name": "empty-response",
+      "file": "empty-response.sse",
+      "source": "tests/stream.spec.ts · refuses unsupported response content, empty responses and premature EOF（[start, ...end()] 那一行）",
+      "events": 3,
+      "expect": "error:EMPTY_RESPONSE",
+      "description": "零块且 stop ⇒ EMPTY_RESPONSE"
+    }
+  ]
+}
