@@ -40,7 +40,7 @@ pub mod wire;
 
 pub use adapter::{
     normalize_stream_failure, DeepSeekAdapter, DeepSeekProvider, ReplayDegrade, RequestAuth,
-    ANTHROPIC_VERSION, USER_AGENT,
+    ANTHROPIC_VERSION, MAX_ERROR_BODY_BYTES, USER_AGENT,
 };
 pub use catalog::{catalog_model_info, default_models, FLASH_MODEL_ID, PRO_MODEL_ID};
 pub use config::{

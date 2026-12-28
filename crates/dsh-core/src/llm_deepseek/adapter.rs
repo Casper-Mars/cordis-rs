@@ -14,17 +14,19 @@
 //! 本模块**不含凭据实现**（T5 的 `llm_deepseek_api_key`）：它只依赖 [`DeepSeekProvider`] 这个抽象。
 
 use std::fmt;
+use std::io::{self, Read};
 use std::rc::Rc;
 use std::time::Duration;
 
 use serde_json::Value as JsonValue;
 
 use crate::llm::transport::{
-    post_checked, read_body, ReadLoopConfig, Transport, TransportRequest, IDLE_WATCHDOG_LABEL,
+    post_checked, read_body, redacted_headers, ReadLoopConfig, Transport, TransportRequest,
+    TransportResponse, IDLE_WATCHDOG_LABEL,
 };
 use crate::llm::{
-    ChunkSink, GenerateRequest, LlmAdapter, LlmError, ProviderInfo, ResolvedModelInfo,
-    ResolvedRetryPolicy,
+    ChunkSink, GenerateRequest, LlmAdapter, LlmError, LlmFailureCode, ProviderInfo,
+    ResolvedModelInfo, ResolvedRetryPolicy,
 };
 
 use super::catalog::catalog_model_info;
@@ -46,10 +48,40 @@ pub const USER_AGENT: &str = concat!(
 /// 请求头 `anthropic-version` 的值（Messages 协议版本）。
 pub const ANTHROPIC_VERSION: &str = "2023-06-01";
 
+/// 非 2xx 错误体的读取上限：错误体只用来分类与拼 `cause`，不参与任何语义，超出按 EOF 截断。
+pub const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
+
+/// 只交付前 `limit` 字节、其余当 EOF 的读器（错误体的长度上限用；读循环照常按时间片走）。
+struct CappedBody<'a> {
+    inner: &'a mut dyn Read,
+    remaining: usize,
+}
+
+impl<'a> CappedBody<'a> {
+    fn new(inner: &'a mut dyn Read, limit: usize) -> Self {
+        CappedBody {
+            inner,
+            remaining: limit,
+        }
+    }
+}
+
+impl Read for CappedBody<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.remaining == 0 || buf.is_empty() {
+            return Ok(0);
+        }
+        let cap = buf.len().min(self.remaining);
+        let read = self.inner.read(&mut buf[..cap])?;
+        self.remaining -= read;
+        Ok(read)
+    }
+}
+
 /// 一次请求的凭据面：provider 解析出来的请求头（本期只有凭据头；收回 / 失败映射归 T5 之后的面）。
 ///
-/// `Debug` 是手写的：值像凭据的头（名字含 `key` / `token` / `secret` / `authorization` / `cookie`）
-/// 一律打成 `<redacted>`，凭据不会经 `{:?}` / 断言失败输出漏出去（方案 §8 第 9 条的同一条口径）。
+/// `Debug` 是手写的，且**复用** `llm::transport::redacted_headers` 那一条规则（不在本模块再抄一份词表）：
+/// 值像凭据的头一律打成 `<redacted>`，凭据不会经 `{:?}` / 断言失败输出漏出去（方案 §8 第 9 条）。
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct RequestAuth {
     headers: Vec<(String, String)>,
@@ -57,19 +89,7 @@ pub struct RequestAuth {
 
 impl fmt::Debug for RequestAuth {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut list = f.debug_list();
-        for (name, value) in &self.headers {
-            let lower = name.to_ascii_lowercase();
-            let sensitive = ["key", "token", "secret", "authorization", "cookie"]
-                .iter()
-                .any(|needle| lower.contains(needle));
-            if sensitive {
-                list.entry(&(name.as_str(), "<redacted>"));
-            } else {
-                list.entry(&(name.as_str(), value.as_str()));
-            }
-        }
-        list.finish()
+        fmt::Debug::fmt(&redacted_headers(&self.headers), f)
     }
 }
 
@@ -130,7 +150,7 @@ pub trait DeepSeekProvider {
     /// 没有可用凭据时的失败（缺省 `MISSING_CREDENTIAL`；凭据插件可换文案，但**不许带 key 的值**）。
     fn missing_credential(&self, _connection: &DeepSeekConnection, provider: &str) -> LlmError {
         LlmError::with_code(
-            crate::llm::LlmFailureCode::MissingCredential,
+            LlmFailureCode::MissingCredential,
             format!("llm-deepseek: no credential for provider route {provider:?}"),
         )
     }
@@ -228,10 +248,13 @@ impl DeepSeekAdapter {
         let body = serialize(request, connection, &mut degrade)?;
         let body_text = serde_json::to_string(&body.to_json()).map_err(|err| {
             LlmError::with_code(
-                crate::llm::LlmFailureCode::InvalidRequest,
+                LlmFailureCode::InvalidRequest,
                 format!("llm-deepseek: cannot serialize the request body: {err}"),
             )
         })?;
+        // 一份时间配置：建连预算用传输的缺省（10 s），空闲预算用连接的 streamIdleTimeoutMs。
+        // 两者的大小关系由 resolve_options 守住（空闲预算小于建连预算直接 INVALID_CONFIG），
+        // 所以「慢建连被报成空闲超时」这种看不出因果的组合进不来。
         let mut transport_request =
             TransportRequest::new(messages_url(&connection.base_url), body_text)
                 .with_allow_insecure_http(connection.allow_insecure_http)
@@ -254,17 +277,10 @@ impl DeepSeekAdapter {
     ) -> Result<(), LlmError> {
         let mut response = post_checked(self.transport.as_ref(), transport_request)?;
         *identity = response_identity(&response.headers);
+        let config = ReadLoopConfig::from_request(transport_request);
         if !(200..300).contains(&response.status) {
-            let mut text = String::new();
-            let _ = std::io::Read::read_to_string(&mut *response.body, &mut text);
-            let raw = serde_json::from_str::<JsonValue>(&text).unwrap_or(JsonValue::Null);
-            let failure = provider_error(&raw, Some(response.status), &response.headers);
-            return Err(failure.with_cause(text));
+            return Err(self.error_response(request, &mut response, config));
         }
-        let config = ReadLoopConfig {
-            read_slice: transport_request.read_slice,
-            idle_timeout: transport_request.idle_timeout,
-        };
         let mut framer = SseFramer::new();
         let mut translator = Translator::new(&request.model, identity.clone());
         let result = {
@@ -283,6 +299,47 @@ impl DeepSeekAdapter {
         };
         result?;
         translator.check_closed()
+    }
+
+    /// 非 2xx：把**错误体也按读循环读出来**（同一套时间片 / 取消 / 空闲预算，另加长度上限），再按状态码
+    /// 与正文分类。
+    ///
+    /// 为什么不能直接 `read_to_string`：真实传输与脚本化传输的正文读器在片界回 `WouldBlock`，
+    /// 一次直读会被判成读失败，于是 `provider_error` 只剩状态码 —— `QUOTA` /
+    /// `CONTEXT_WINDOW_EXCEEDED` 的文案判定、`message` 与 `cause` 全丢，等错误体期间也观察不到取消。
+    ///
+    /// 读错误体本身失败时的口径：取消 / 空闲到点 ⇒ 原错上抛（上层归一成 `ABORTED` / `TIMEOUT`，
+    /// 状态码不是失败原因）；其它读失败 ⇒ 状态码的分类照旧成立，读失败的原因**并进 `cause`**（不吞）。
+    fn error_response(
+        &self,
+        request: &GenerateRequest,
+        response: &mut TransportResponse,
+        config: ReadLoopConfig,
+    ) -> LlmError {
+        let mut bytes: Vec<u8> = Vec::new();
+        let read_result = {
+            let mut collect = |chunk: &[u8]| -> Result<(), LlmError> {
+                bytes.extend_from_slice(chunk);
+                Ok(())
+            };
+            let mut capped = CappedBody::new(&mut *response.body, MAX_ERROR_BODY_BYTES);
+            read_body(&mut capped, request.cancel.as_ref(), config, &mut collect)
+        };
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        let raw = serde_json::from_str::<JsonValue>(&text).unwrap_or(JsonValue::Null);
+        let failure = provider_error(&raw, Some(response.status), &response.headers);
+        match read_result {
+            Ok(()) => failure.with_cause(text),
+            Err(err)
+                if matches!(
+                    err.code(),
+                    LlmFailureCode::Aborted | LlmFailureCode::Timeout
+                ) =>
+            {
+                err
+            }
+            Err(err) => failure.with_cause(format!("{text} (error body read failed: {err})")),
+        }
     }
 }
 
@@ -328,12 +385,12 @@ pub fn normalize_stream_failure(error: LlmError, identity: &ResponseIdentity) ->
     let original = error.failure.clone();
     let mut failure = original.clone();
     let rewritten = match failure.code {
-        crate::llm::LlmFailureCode::Timeout => {
+        LlmFailureCode::Timeout => {
             failure.message =
                 format!("DeepSeek Messages stream idle timeout (watchdog: {IDLE_WATCHDOG_LABEL})");
             true
         }
-        crate::llm::LlmFailureCode::Aborted => {
+        LlmFailureCode::Aborted => {
             failure.message = "DeepSeek Messages request aborted".to_string();
             true
         }

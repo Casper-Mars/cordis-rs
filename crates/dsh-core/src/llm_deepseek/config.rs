@@ -8,8 +8,6 @@
 //! （凭据是明文头，写到 `http://` 上等于泄漏；回环用例走显式放行）。非 `https` / 带用户名口令 /
 //! 带查询串或片段一律 `INVALID_CONFIG`。
 
-use serde_json::Value as JsonValue;
-
 use crate::llm::{
     resolve_retry_policy, LlmError, LlmFailure, LlmFailureCode, ResolvedRetryPolicy,
     RetryPolicyConfig,
@@ -159,6 +157,9 @@ pub struct DeepSeekConnection {
 impl DeepSeekConnection {
     /// 全缺省的连接事实（官方端点 + 两个内置模型 + 缺省重试策略；不放行明文）。
     ///
+    /// 公开面是给 T5 的凭据 provider 与本模块用例起步用的（`ApiKeyPlugin` 不带连接配置时用的就是它）；
+    /// `tests/support/deepseek.rs` 的缺省连接也走这一条，所以这条路径有用例覆盖。
+    ///
     /// # Errors
     ///
     /// 缺省重试策略解析不出来（不该发生：缺省值合法）。
@@ -276,6 +277,15 @@ pub fn resolve_options(options: &DeepSeekOptions) -> Result<DeepSeekConnection, 
             "llm-deepseek: streamIdleTimeoutMs must be positive",
         ));
     }
+    // 空闲预算不许小于传输的建连预算（`llm::transport` 的字段表写了这条约束）：否则一次慢建连会被报成
+    // 空闲超时（`TIMEOUT` + `MESSAGES_IDLE`）而不是传输失败，配置因果在失败面看不出来。这里早拒成
+    // `INVALID_CONFIG`，把因果留在配置期（适配器把建连预算固定用传输缺省值）。
+    let connect_budget_ms = crate::llm::transport::DEFAULT_CONNECT_TIMEOUT.as_millis() as u64;
+    if stream_idle_timeout_ms < connect_budget_ms {
+        return Err(invalid(format!(
+            "llm-deepseek: streamIdleTimeoutMs {stream_idle_timeout_ms} is below the transport connect budget {connect_budget_ms} ms: a slow connect would be reported as an idle timeout instead of a transport failure"
+        )));
+    }
 
     let models = match &options.models {
         None => crate::llm_deepseek::catalog::default_models(),
@@ -392,32 +402,4 @@ fn validate_base_url(base_url: &str, allow_insecure_http: bool) -> Result<(), Ll
         )));
     }
     Ok(())
-}
-
-/// 目录条目的 JSON 视图（诊断与用例用；`None` 的键不出现）。
-pub fn catalog_model_json(model: &DeepSeekCatalogModel) -> JsonValue {
-    let mut object = serde_json::Map::new();
-    object.insert("id".into(), JsonValue::String(model.id.clone()));
-    if let Some(name) = &model.name {
-        object.insert("name".into(), JsonValue::String(name.clone()));
-    }
-    if let Some(description) = &model.description {
-        object.insert("description".into(), JsonValue::String(description.clone()));
-    }
-    if let Some(context_window) = model.context_window {
-        object.insert("contextWindow".into(), JsonValue::from(context_window));
-    }
-    if let Some(max_tokens) = model.max_tokens {
-        object.insert("maxTokens".into(), JsonValue::from(max_tokens));
-    }
-    if let Some(update) = &model.system_prompt_update {
-        object.insert(
-            "systemPromptUpdate".into(),
-            JsonValue::String(update.clone()),
-        );
-    }
-    if let Some(update) = &model.tool_update {
-        object.insert("toolUpdate".into(), JsonValue::String(update.clone()));
-    }
-    JsonValue::Object(object)
 }

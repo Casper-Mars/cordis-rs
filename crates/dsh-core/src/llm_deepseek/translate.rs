@@ -44,10 +44,25 @@ fn string_field(fields: &JsonMap<String, JsonValue>, key: &str) -> Result<String
     }
 }
 
+/// JS 安全整数语义（上游 `Number.isSafeInteger`）：整数与**整值浮点**（`1.0` / `12.0`）都算，非整数、
+/// 非有限、超安全上界都不算（`as_i64` 会把 `1.0` 拒掉，所以这里自己判）。
+fn safe_integer(value: &JsonValue) -> Option<i64> {
+    if let Some(number) = value.as_i64() {
+        return (-MAX_SAFE_INTEGER..=MAX_SAFE_INTEGER)
+            .contains(&number)
+            .then_some(number);
+    }
+    let number = value.as_f64()?;
+    if !number.is_finite() || number.fract() != 0.0 || number.abs() > MAX_SAFE_INTEGER as f64 {
+        return None;
+    }
+    Some(number as i64)
+}
+
 /// 块的线上 `index`：必须是非负安全整数（否则 `invalid block index`）。
 fn index_of(fields: &JsonMap<String, JsonValue>) -> Result<i64, LlmError> {
-    match fields.get("index").and_then(JsonValue::as_i64) {
-        Some(index) if (0..=MAX_SAFE_INTEGER).contains(&index) => Ok(index),
+    match fields.get("index").and_then(safe_integer) {
+        Some(index) if index >= 0 => Ok(index),
         _ => Err(malformed("invalid block index")),
     }
 }
@@ -59,7 +74,7 @@ fn read_usage_field(
     let Some(value) = fields.get(wire) else {
         return Ok(None);
     };
-    match value.as_i64() {
+    match safe_integer(value) {
         Some(number) if number >= 0 => Ok(Some(number as u64)),
         _ => Err(malformed(format!("invalid {wire}"))),
     }
@@ -146,6 +161,9 @@ fn start_block(fields: &JsonMap<String, JsonValue>, index: u32) -> Result<Block,
             let id = string_field(native, "id")?;
             let name = string_field(native, "name")?;
             // 参数的初值：input 必须是对象（否则 MALFORMED_RESPONSE）；先解析再判空身份（与上游同序）。
+            // 字面量按 serde_json 的键序（字母序）出：上游 `JSON.stringify` 保插入序，所以多键 `input`
+            // 且整条流没有 `input_json_delta` 时，两边字面量可能不同（已登记偏差；键序不影响 JSON 语义，
+            // T8 的 `.sse` 样本避开多键 input）。
             let input = native.get("input").unwrap_or(&null()).clone();
             let input = object(&input, LlmFailureCode::MalformedResponse)?;
             let arguments =

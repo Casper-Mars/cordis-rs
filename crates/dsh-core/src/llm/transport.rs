@@ -150,15 +150,24 @@ impl TransportRequest {
 }
 
 /// 头名像凭据的那几条（`key` / `token` / `secret` / `authorization` / `cookie`）：`Debug` 里把值打成 `<redacted>`。
-fn header_is_sensitive(name: &str) -> bool {
+///
+/// 脱敏规则全仓只有这一份：`TransportRequest` 的 `Debug` 与协议适配层的凭据面
+/// （`RequestAuth`）都从这里取，别处不要再抄第二份词表 —— [`redacted_headers`] 是它对外给的视图。
+pub fn header_is_sensitive(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     ["key", "token", "secret", "authorization", "cookie"]
         .iter()
         .any(|needle| lower.contains(needle))
 }
 
-/// `TransportRequest.headers` 的脱敏 `Debug` 视图（`{:?}` / 断言失败输出都不带凭据值）。
-struct RedactedHeaders<'a>(&'a [(String, String)]);
+/// `headers` 的脱敏 `Debug` 视图：`format!("{:?}", redacted_headers(&headers))` 拿到的串里凭据值恒为
+/// `<redacted>`，非凭据头原样显示。协议适配层的凭据面直接复用这一个视图，不另写规则。
+pub fn redacted_headers(headers: &[(String, String)]) -> RedactedHeaders<'_> {
+    RedactedHeaders(headers)
+}
+
+/// 脱敏后的头列表视图（`Debug` 打 `<redacted>`；只读视图，不改原列表）。
+pub struct RedactedHeaders<'a>(&'a [(String, String)]);
 
 impl fmt::Debug for RedactedHeaders<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -178,7 +187,7 @@ impl fmt::Debug for TransportRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("TransportRequest")
             .field("url", &self.url)
-            .field("headers", &RedactedHeaders(&self.headers))
+            .field("headers", &redacted_headers(&self.headers))
             .field("body", &self.body)
             .field("connect_timeout", &self.connect_timeout)
             .field("read_slice", &self.read_slice)

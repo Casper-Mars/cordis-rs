@@ -1131,6 +1131,24 @@ fn deepseek_config_rejects_invalid_composition() {
         ..DeepSeekOptions::default()
     });
     assert_eq!(error.code(), &LlmFailureCode::InvalidConfig);
+    // 空闲预算小于传输的建连预算（10 s）：慢建连会被报成空闲超时（TIMEOUT），配置期就拒。
+    let error = rejects(DeepSeekOptions {
+        stream_idle_timeout_ms: Some(5_000),
+        ..DeepSeekOptions::default()
+    });
+    assert_eq!(error.code(), &LlmFailureCode::InvalidConfig);
+    assert!(
+        error.message().contains("connect budget"),
+        "{}",
+        error.message()
+    );
+    // 等于建连预算是最小的合法值。
+    let at_budget = resolve_options(&DeepSeekOptions {
+        stream_idle_timeout_ms: Some(10_000),
+        ..DeepSeekOptions::default()
+    })
+    .expect("idle budget at the connect budget");
+    assert_eq!(at_budget.stream_idle_timeout_ms, 10_000);
     let error = rejects(DeepSeekOptions {
         default_context_window: Some(0),
         ..DeepSeekOptions::default()

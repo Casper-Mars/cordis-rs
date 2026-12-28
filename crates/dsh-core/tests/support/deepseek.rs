@@ -188,8 +188,10 @@ pub fn request_only_user_input(content: Vec<ContentBlock>) -> RequestMessage {
     RequestMessage::UserInput { content }
 }
 /// 缺省连接（全缺省：官方端点 + 两个内置模型 + 缺省重试策略）。
+///
+/// 走 `DeepSeekConnection::public_default()` 这一条公开面（T5 的 provider 起步用的就是它）。
 pub fn connection() -> DeepSeekConnection {
-    resolve_options(&DeepSeekOptions::default()).expect("default connection")
+    DeepSeekConnection::public_default().expect("default connection")
 }
 
 /// 带 `systemPromptUpdate = in-history` 的目录的能力连接（native 系统更新用例用）。

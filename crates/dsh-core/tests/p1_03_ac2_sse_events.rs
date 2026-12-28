@@ -312,7 +312,7 @@ fn p103_b20_translate_blocks() {
         assert_eq!(
             serde_json::to_value(&blocks[0]).expect("block json"),
             json!({ "type": "tool-call", "id": "a", "name": "read", "arguments": input.to_string() }),
-            "input {input} 原样落 arguments（不是重排后的 JSON）"
+            "input {input} 落 arguments（字面量按 serde_json 键序出：多键 input 与上游插入序可能不同，已登记偏差）"
         );
     }
 
@@ -338,6 +338,22 @@ fn p103_b20_translate_blocks() {
         replay["blocks"],
         json!([{ "type": "reasoning", "signature": "opaque" }]),
         "replay 条目与块同步裁剪"
+    );
+
+    // ---- index 走 JS 安全整数语义：整值浮点（0.0）也认（上游 Number.isSafeInteger 同） ----
+    let mut float_index = vec![
+        start_event(),
+        json!({ "type": "content_block_start", "index": 0.0, "content_block": { "type": "text", "text": "" } }),
+        json!({ "type": "content_block_delta", "index": 0.0, "delta": { "type": "text_delta", "text": "float" } }),
+        json!({ "type": "content_block_stop", "index": 0.0 }),
+    ];
+    float_index.extend(end_events("end_turn"));
+    let chunks = chunks_of(&float_index);
+    let (blocks, _, _) = assemble(&chunks);
+    assert_eq!(
+        serde_json::to_value(&blocks).expect("blocks json"),
+        json!([{ "type": "text", "text": "float" }]),
+        "index 0.0 按安全整数 0 处理"
     );
 }
 
@@ -423,7 +439,28 @@ fn p103_b21_translate_usage() {
     })]);
     assert_eq!(error.code(), &LlmFailureCode::MalformedResponse);
     assert!(error.message().contains("invalid input_tokens"));
+
+    // ---- 整值浮点的 usage（12.0 / 5.0）按安全整数收（上游 Number.isSafeInteger 同），非整数仍拒 ----
+    let mut float_usage = vec![json!({
+        "type": "message_start",
+        "message": { "id": "msg_1", "model": MODEL, "usage": { "input_tokens": 12.0, "output_tokens": 1.0 } }
+    })];
+    float_usage.extend(text_block_events(0));
+    float_usage.push(json!({ "type": "message_delta", "delta": { "stop_reason": "end_turn" }, "usage": { "output_tokens": 5.0 } }));
+    float_usage.push(json!({ "type": "message_stop" }));
+    let chunks = chunks_of(&float_usage);
+    let usage = chunks
+        .iter()
+        .find_map(|chunk| match chunk {
+            StreamChunk::Usage { usage } => Some(usage.clone()),
+            _ => None,
+        })
+        .expect("usage chunk");
+    assert_eq!(usage.input_tokens, 12, "12.0 按安全整数 12 收");
+    assert_eq!(usage.output_tokens, 5, "5.0 按安全整数 5 收");
+    assert_eq!(usage.total_tokens, Some(17));
 }
+
 #[test]
 fn p103_b22_translate_settlement() {
     // ---- 4 条 stop reason 映射（外加前向兼容的未知事件被忽略） ----
@@ -996,14 +1033,16 @@ fn p103_b28_stream_failures() {
     let hello = || request(vec![RequestMessage::Message(user("hello"))]);
 
     // ---- 1 空闲到点 ⇒ TIMEOUT（点名 MESSAGES_IDLE）+ 响应身份 ----
+    // 空闲预算取传输的建连预算（10 s，见 `llm::transport::DEFAULT_CONNECT_TIMEOUT`）：配置期不许比它小
+    // （否则慢建连会被报成空闲超时）。片长是传输的缺省 1 s，于是 11 片就超预算。
     let idle_connection = resolve_options(&DeepSeekOptions {
-        stream_idle_timeout_ms: Some(1000),
+        stream_idle_timeout_ms: Some(10_000),
         ..DeepSeekOptions::default()
     })
     .expect("idle connection");
     let transport = Rc::new(ScriptedTransport::new(vec![ScriptedReply::with_steps(
         200,
-        vec![ScriptedStep::Slice, ScriptedStep::Slice],
+        (0..11).map(|_| ScriptedStep::Slice).collect::<Vec<_>>(),
     )
     .with_header("x-ds-trace-id", "trace")]));
     let adapter = DeepSeekAdapter::new(
@@ -1177,14 +1216,155 @@ fn p103_b28_stream_failures() {
     assert_eq!(transport.call_count(), 0);
 
     // 凭据不进 Debug 输出（方案 §8 第 9 条口径；T5 的 key 也从这里过）。
-    let auth = dsh_core::llm_deepseek::RequestAuth::new(vec![
+    // 脱敏规则只有一份：`llm::transport::redacted_headers` —— 两侧同一组头名脱敏、非敏感头都保留。
+    let pairs = vec![
         ("x-api-key".to_string(), "sk-secret".to_string()),
+        ("authorization".to_string(), "Bearer sk-token".to_string()),
         ("x-trace-label".to_string(), "visible".to_string()),
-    ]);
+    ];
+    let auth = dsh_core::llm_deepseek::RequestAuth::new(pairs.clone());
     let printed = format!("{auth:?}");
     assert!(
         !printed.contains("sk-secret"),
         "凭据值不许出现在 Debug 里：{printed}"
     );
+    assert!(
+        !printed.contains("sk-token"),
+        "token 值也不许出现：{printed}"
+    );
     assert!(printed.contains("visible"), "非凭据头照常显示：{printed}");
+    let mut request =
+        dsh_core::llm::transport::TransportRequest::new("https://example.com/v1/messages", "{}");
+    request.headers = pairs;
+    let request_printed = format!("{request:?}");
+    for needle in ["sk-secret", "sk-token"] {
+        assert!(
+            !request_printed.contains(needle),
+            "TransportRequest 的 Debug 同样脱敏：{request_printed}"
+        );
+    }
+    assert!(
+        request_printed.contains("visible") && printed.contains("visible"),
+        "两侧都保留非敏感头：{request_printed} / {printed}"
+    );
+}
+
+#[test]
+fn p103_b28_error_body_read_through_loop() {
+    use std::rc::Rc;
+
+    use dsh_core::cancel::{CancelReason, CancelToken};
+    use dsh_core::llm::transport::TransportErrorKind;
+    use dsh_core::llm::{LlmAdapter, RequestMessage};
+    use dsh_core::llm_deepseek::MAX_ERROR_BODY_BYTES;
+    use support::transport::{ScriptedReply, ScriptedStep, ScriptedTransport};
+    let _ = TransportErrorKind::Connect;
+
+    let run = |reply: ScriptedReply, cancel: Option<CancelToken>| -> (LlmError, usize) {
+        let transport = Rc::new(ScriptedTransport::new(vec![reply]));
+        let adapter =
+            DeepSeekAdapter::new(transport.clone(), Rc::new(TestProvider::new(connection())));
+        let mut request_body = request(vec![RequestMessage::Message(user("hello"))]);
+        request_body.cancel = cancel;
+        let mut sink = VecSink::default();
+        let error = adapter
+            .stream(&request_body, &mut sink)
+            .expect_err("a non-2xx response must fail");
+        (error, transport.call_count())
+    };
+
+    // ---- 非 2xx 的正文被时间片切开：仍读得到 ⇒ 按文案分到 QUOTA，message 与 cause 都在 ----
+    let quota = br#"{"error":{"type":"invalid_request_error","message":"insufficient balance"}}"#;
+    let split = 20;
+    let (error, calls) = run(
+        ScriptedReply::with_steps(
+            400,
+            vec![
+                ScriptedStep::Bytes(quota[..split].to_vec()),
+                ScriptedStep::Slice,
+                ScriptedStep::Bytes(quota[split..].to_vec()),
+                ScriptedStep::Slice,
+            ],
+        ),
+        None,
+    );
+    assert_eq!(calls, 1);
+    assert_eq!(error.code(), &LlmFailureCode::Quota, "{}", error.message());
+    assert_eq!(error.failure().status, Some(400));
+    assert_eq!(
+        error.message(),
+        "insufficient balance",
+        "message 正文要保留"
+    );
+    assert!(
+        error
+            .cause()
+            .is_some_and(|cause| cause.contains("insufficient balance")),
+        "正文进 cause: {:?}",
+        error.cause()
+    );
+
+    // ---- 分片的 5xx 普通 message 同理（不靠状态码硬编码的消息） ----
+    let busy = br#"{"error":{"message":"busy now"}}"#;
+    let (error, _) = run(
+        ScriptedReply::with_steps(
+            503,
+            vec![
+                ScriptedStep::Bytes(busy[..5].to_vec()),
+                ScriptedStep::Slice,
+                ScriptedStep::Bytes(busy[5..].to_vec()),
+            ],
+        ),
+        None,
+    );
+    assert_eq!(error.code(), &LlmFailureCode::Server);
+    assert_eq!(error.message(), "busy now");
+
+    // ---- 读错误体本身失败：状态码分类照旧，读失败的原因并进 cause（不吞） ----
+    let (error, _) = run(
+        ScriptedReply::with_steps(
+            429,
+            vec![ScriptedStep::ReadError {
+                kind: std::io::ErrorKind::ConnectionReset,
+                message: "reset by peer".to_string(),
+            }],
+        ),
+        None,
+    );
+    assert_eq!(error.code(), &LlmFailureCode::RateLimit);
+    assert_eq!(error.failure().status, Some(429));
+    let cause = error.cause().unwrap_or_default();
+    assert!(
+        cause.contains("error body read failed"),
+        "读失败要进 cause：{cause}"
+    );
+    assert!(cause.contains("reset by peer"), "{cause}");
+
+    // ---- 等错误体期间被取消：取消优先（原错上抛 ABORTED），不是状态码分类 ----
+    let cancel = CancelToken::new();
+    let (error, _) = run(
+        ScriptedReply::with_steps(
+            429,
+            vec![ScriptedStep::CancelThenSlice {
+                token: cancel.clone(),
+                reason: CancelReason::Caller,
+                delay: std::time::Duration::ZERO,
+            }],
+        ),
+        Some(cancel),
+    );
+    assert_eq!(error.code(), &LlmFailureCode::Aborted);
+    assert_eq!(error.message(), "DeepSeek Messages request aborted");
+
+    // ---- 上限：超长错误体只读前 MAX_ERROR_BODY_BYTES（不把整段塞进 cause） ----
+    let (error, _) = run(
+        ScriptedReply::response(500, vec![b'x'; MAX_ERROR_BODY_BYTES * 2]),
+        None,
+    );
+    assert_eq!(error.code(), &LlmFailureCode::Server);
+    assert_eq!(
+        error.cause().map(str::len),
+        Some(MAX_ERROR_BODY_BYTES),
+        "错误体按上限截断"
+    );
 }
