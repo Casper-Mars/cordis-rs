@@ -137,6 +137,16 @@
 - **影响落点**：`docs/roadmap.md` v0.15（§0 / §1 / §8 / §9 / §11 / §12 第 31–35 条）、`docs/tech/p1-single-session-requirements-v1.2.md` §11、`wiki/ops/roadmap.md`、`AGENTS.md` §1 / §2、`README.md`、issue #86 / #88–#101、PR #87。
 - **来源**：issue #86（https://github.com/Casper-Mars/cordis-rs/issues/86）；需求文档 v1.2；《deepseek-harness 插件全景与 Rust 重写优先级》§14 批次 1。
 
+## D22 P1-03 的传输层：端口在 `dsh-core`、ureq 实现在 `crates/dsh-transport-ureq`（2026-12-26，负责人拍板 B′）
+
+- **结论**：负责人 2026-12-26 批准 **B′**（原话「按照你的建议来吧」）—— ① 传输的**端口** `llm::transport`（`Transport::post` / 请求 / 响应 / 错误种类 + 读循环）留在 `dsh-core`，**实现**（ureq 2.x + rustls）放独立 workspace 成员 `crates/dsh-transport-ureq`；② TLS 根只认 ureq 自带的 **bundled 根**（`webpki-roots`），不认系统根；③ workspace 成员 13 → 15（再加样例 `crates/dsh-provider-echo`），`check-deps.sh` 改 2 处（`check_ureq_reverse` 的允许名单 + 第 6 条 grep 放行 `crates/dsh-transport-ureq/tests/` 的 `std::net`）+ 新增第 19 条（样例 crate 依赖面）与第 20 条（传输 crate 依赖面）—— PASS 24 → 26；④ `dsh-core` 的依赖面一个都不加（第 16 / 18 条不动）。
+- **边界**：`dsh-core` 不碰网络（`std::net` 只在 `crates/dsh-transport-ureq/tests/`）；不引异步运行时；`reqwest` / `hyper` 仍禁；内核四 crate 一行不改（AC-P1-07 / 不变式 6）。
+- **代价**：多一个 workspace 成员与两个门禁条；`dsh-core` 保持策略层（端口）、实现倒置在外部 crate，装配点（P1-14 的 driver）要同时认识端口与实现；被放弃的请求可能长期占一条 I/O 线程 + 一个连接（`ureq` 公开 API 拿不到 socket 做 `shutdown`，见 ADR §6 ⑥）。
+- **可逆度**：中 —— 换客户端是改一个 crate 的实现；换「放在哪一层」才是真决定（它定的是以后每批从哪里拿 HTTP）。
+- **退出条件 / 复核触发**：重试循环上量后线程 / 连接数在涨（ADR §6 ⑥）⇒ 另开 ADR 增量（自己持 socket 才有 `shutdown`）；ADR §6 ① 的判据随 T3 的机制变更（socket 上不设读超时）关闭。
+- **影响落点**：`crates/dsh-transport-ureq/`、`crates/dsh-provider-echo/`、`scripts/check-deps.sh`（第 19 / 20 条 + G1 / G2）、根 `Cargo.toml` 与 `AGENTS.md`（成员 15）、`docs/roadmap.md` §10（风险行）、技术方案 §4.1 / §4.4 / §4.6 / §6.7 / §10.2。
+- **来源**：ADR v1.1（`cordis-rs-issue90-P1-03-传输与TLS选型-ADR-v1.1.md`）；issue #90。
+
 ## 未决问题（Open）
 
 > 2026-12-17 定案（D14）：宿主语言 / 表达式 / preset 归属 / 协议兼容均已结或移出目标；下面只留「现在真的没答案」的几条，每条写清缺什么、谁定、默认怎么走。

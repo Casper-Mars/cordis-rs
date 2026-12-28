@@ -18,7 +18,7 @@
 | HTTP 与 in-band 失败归一、`Retry-After`、响应身份（request / trace id） | `crates/dsh-core/src/llm_deepseek/errors.rs#ResponseIdentity` |
 | 适配器本体（impl `LlmAdapter`）与 provider 依赖袋 | `crates/dsh-core/src/llm_deepseek/adapter.rs#DeepSeekAdapter` |
 | 两个内置模型与 `resolveModel` 的能力字段 | `crates/dsh-core/src/llm_deepseek/catalog.rs#catalog_model_info` |
-| api-key provider（环境变量取 key、注入 `x-api-key`、没设 / 空值两个码）与插件 | `crates/dsh-core/src/llm_deepseek_api_key/provider.rs#DeepSeekApiKeyProvider` |
+| api-key provider（环境变量取 key、注入 `x-api-key`、没设 / 空值两个码）与插件 | `crates/dsh-core/src/llm_deepseek_api_key/provider.rs#DeepSeekApiKeyProvider`（文件：`mod.rs` / `options.rs` / `source.rs` / `provider.rs` / `plugin.rs`——`options.rs` 承接方案 §4.2 原称的 `config.rs`、`source.rs` 是 `ApiKeySource` 接缝落点） |
 | 传输端口的 ureq 实现（工作线程 + 通道、socket 上不设读超时也不设整体超时） | `crates/dsh-transport-ureq/src/lib.rs#UreqTransport` |
 | 扩展点样例：只写 `stream` 的适配器 + 自己的 `Transport` + 注册路由的 `Plugin` | `crates/dsh-provider-echo/src/lib.rs#EchoAdapter`；用例 `crates/dsh-provider-echo/tests/extension_point.rs#p103_b6_adapter_contract` |
 | 行为项账本与例外 | `docs/parity-p1.md#行为项`（P103 组）、`docs/parity-p1.md#例外与差异` |

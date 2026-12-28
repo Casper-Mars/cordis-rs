@@ -241,6 +241,20 @@ fn p103_b25_serialize_request() {
         ])),
         vec!["user", "system"]
     );
+    // [user, developer, user]：两个 user 轮先合并，刷新的系统更新落在它之后（与上游 serialize.ts 同语义）。
+    let body_between = body(vec![
+        RequestMessage::Message(user("first")),
+        RequestMessage::Message(changes.clone()),
+        RequestMessage::Message(user("second")),
+    ]);
+    assert_eq!(roles(&body_between), vec!["user", "system"]);
+    assert_eq!(
+        body_between["messages"][0]["content"],
+        json!([
+            { "type": "text", "text": "first" },
+            { "type": "text", "text": "second" }
+        ])
+    );
 }
 #[test]
 fn p103_b25_serialize_request_system_updates() {
