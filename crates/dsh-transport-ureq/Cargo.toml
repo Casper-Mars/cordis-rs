@@ -1,0 +1,15 @@
+[package]
+name = "dsh-transport-ureq"
+description = "P1-03 传输端口的 ureq 实现（ADR v1.1 / D22：端口在 dsh-core、实现是这个独立 crate；全仓库第二处碰网络与 TLS）"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+# 不进任何发布产物（与 dsh-core 同口径）。
+publish = false
+
+[dependencies]
+# 依赖面按 ADR v1.1 / 技术方案 §8 第 10 条：只到 dsh-core + ureq（+ 它们的传递闭包），
+# 没有 loader / runtime / wasm / 另一个 HTTP 客户端 / 异步运行时（scripts/check-deps.sh 第 20 条守）。
+dsh-core = { path = "../dsh-core" }
+# 与 rscordis 的索引抓取同一套（ureq 2.x + rustls + webpki-roots；不读系统根）。
+ureq = { version = "2", default-features = false, features = ["tls"] }

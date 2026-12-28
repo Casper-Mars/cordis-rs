@@ -5,7 +5,7 @@
 # set -uo pipefail，grep 命中提前退出会把 printf 打成 SIGPIPE、把「名字存在」误判成不存在
 # （P1-02 / T8 顺手收的同型管道，语义 / 输出不变）。
 #
-# 覆盖设计里的依赖边界断言（**脚本实际 PASS 25 条**，逐条见下面 1–19 与每次运行的 PASS 行；
+# 覆盖设计里的依赖边界断言（**脚本实际 PASS 26 条**，逐条见下面 1–20 与每次运行的 PASS 行；
 # 第 15 条内部是 (a) / (b) / (c) 三条子断言、合成一行 PASS —— T2 的 `check_tree rscordis` 那条占的
 # 仍是第 15 条这一个 PASS；P1-01 / T1 补的两条是第 16、17 条）：
 # §5.2 / §9.1 的三条 tree（core / core-macros / loader）+ M3 的插件包与薄壳 tree 断言八条（logger-console /
@@ -15,7 +15,8 @@
 # cordis-runtime，整 workspace 视角的 feature 统一会把 std-watch 打开）+ M4 §9.1 的 wasmtime 两条（反向
 # 只到 cordis-wasm、开了 wasm feature 的 cordis-runtime 与宿主 rscordis；core / loader 的正常依赖树里
 # grep 不到）+ M5 §9.1 / §9.2 的 store 与 rscordis 四条（第 11–14 条）+ rscordis 依赖面三条（第 15 条）
-# + ureq 反向断言一条（T8 引入索引抓取后加，§9.2 第 4 条：ureq 只到 rscordis）：
+# + ureq 反向断言一条（T8 引入索引抓取后加，§9.2 第 4 条：ureq 只到 rscordis；P1-03 / T3 起再加
+# dsh-transport-ureq）+ 传输 crate 依赖面一条（第 20 条，P1-03 / T3 加）：
 #
 #   1. §5.2 / §9.1 的 tree 断言之一：cargo tree -p cordis-core -e normal 无 tokio / 异步运行时 /
 #      HTTP / fs crate；
@@ -36,8 +37,10 @@
 #      要 std::fs，std::net 是留给后续卡的默认拒绝面）；P1-02 §10.2 ① / D-P1-02-02 的白名单 ——
 #      crates/dsh-core/src/session_persistence_jsonl/ 只放行 std::fs（JSONL 后端的 std store 要碰文件
 #      系统；process / net 仍不许进）；crates/dsh-core/tests/ 放行 std::fs + std::process（真实跨进程
-#      用例要起子进程：P1-02 / T4，2026-12-26 用户签的 A 口径；std::net 仍禁）。四处之外的任何命中，
-#      以及 store 里的 process / net、dsh-core 用例里的 net，都判 FAIL。
+#      用例要起子进程：P1-02 / T4，2026-12-26 用户签的 A 口径；std::net 仍禁）；P1-03 / T3 的白名单 ——
+#      crates/dsh-transport-ureq/tests/ 放行 std::net（真 ureq 打本机回环服务；**只有 tests/ 放行，src/ 仍禁**，
+#      这里的 std::fs / std::process 也仍禁）。五处之外的任何命中，以及 store 里的 process / net、dsh-core
+#      用例里的 net、transport-ureq 的 src/ 里的 fs / process / net，都判 FAIL。
 #   7. §9.1 / §5.2 的 hmr 插件包 tree 断言（工作项 4，M3 的最后一条正向断言）：cordis-plugin-hmr 的正常
 #      依赖只到 cordis-core / cordis-loader / cordis-plugin-timer / serde_json 这个范围 —— 深度 1 的直接
 #      依赖确实且只有这四个，整棵正常依赖树里没有别的 cordis-* 成员（不含 runtime / 其它插件），无
@@ -87,7 +90,8 @@
 #            cordis-plugin-timer（不顺手把别的插件包拉进来；也不许反向依赖 rscordis 自己）；
 #        (b) 网络客户端**只放行 ureq**（T8 索引抓取按 §9.2 第 4 条引入；**只允许 ureq**，reqwest /
 #            hyper 仍禁）：正常依赖树里没有 reqwest / hyper；ureq 的**反向**断言另立一条
-#            （check_ureq_reverse：cargo tree -i ureq 只列出 rscordis，即 ureq 只进 rscordis）；
+#            （check_ureq_reverse：cargo tree -i ureq 只列出 rscordis 与 dsh-transport-ureq；P1-03 / T3 起
+#            传输 crate 也是 ureq 的依赖方，见 ADR v1.1 G1）；
 #            T7 的注册来源走外部 `wkg` 工具、没有引任何 HTTP crate；
 #        (c) 没开 std-watch：正常依赖树里**没有** notify / cordis-plugin-hmr（宿主接线不需要文件监听；
 #            rscordis 给 cordis-runtime 关掉了默认 feature、只开 std-fs + wasm，别悄悄靠默认 feature
@@ -110,6 +114,15 @@
 #      （产品层只向上依赖内核；§4.4 第 2 条点名 core / loader，§9.3 的「内核三 crate」在这里取更大面，
 #      把 wasm 也一起看，同 §9.3 的口径不放松）。
 #  19. P1-03 / T1 拆解计划 §5 集成点 6（**PASS 24 → 25 的那一条**）：样例 provider crate `dsh-provider-echo` 的**依赖面** —— 正向：直接依赖确实且只有 dsh-core / cordis-core / serde_json，正常依赖树只到 dsh-core / cordis-core（+ serde_json 与 zstd 一圈的传递闭包），无 tokio / 异步运行时 / wasmtime / HTTP / fs crate（同一份 FORBIDDEN）；反向：内核四 crate 与 dsh-core 的依赖树（含开发依赖 `-e normal,dev`）里都没有 `dsh-provider-echo`（样例夹具不进产品面 / 内核）。
+#  20. P1-03 / T3 拆解计划 §5 集成点 6 + ADR v1.1 的 G4（**PASS 25 → 26 的那一条**）：传输 crate `dsh-transport-ureq` 的**依赖面** —— 正向：直接依赖确实且只有 dsh-core / ureq，正常依赖树只允许 dsh-core 与 ureq 的传递闭包（allowed 白名单按实跑 `cargo tree -p dsh-transport-ureq -e normal`（2026-12-27）落），没有 cordis-loader / cordis-runtime / cordis-wasm / 别的 HTTP 客户端 / 异步运行时 / fs crate（FORBIDDEN 去掉 ureq 的同一份名单）；反向：内核四 crate 与 dsh-core 的依赖树（含开发依赖 `-e normal,dev`）里都没有 `dsh-transport-ureq`（传输实现不进产品面 / 内核）。
+#
+#  **P1-03 / T3 这次改动（ADR v1.1 / D22 的 G1 / G2 / G4，PASS 25 → 26）**：① `check_ureq_reverse` 的
+#  允许名单从「只到 rscordis」改成「rscordis 与 dsh-transport-ureq」（反向树里两处都要在，缺一处判红）；
+#  ② 第 6 条代码面 grep 给 `crates/dsh-transport-ureq/tests/` 放行 `std::net`（真 ureq 打本机回环服务；**只有
+#  tests/ 放行，src/ 仍禁**，dsh-core 的 tests/ 仍不许 `std::net`，transport-ureq/tests/ 里的 std::fs /
+#  std::process 也仍禁）；③ 新增第 20 条 `check_transport_ureq_surface`（传输 crate 的依赖面：正向只到
+#  dsh-core + ureq 的闭包、反向内核四 crate 与 dsh-core 都不依赖它）。第 16 / 18 条（dsh-core 的正向与压缩
+#  依赖面）、其余条目与 `FORBIDDEN` 常量一条未动。
 #
 #  **留给后续卡的**（M5 §9.2 第 4 条的 reqwest 那半）：T3 已把 rscordis 加进第 9 条 wasmtime
 #  反向断言的允许名单、并把第 15 条按宿主依赖面改准（宿主接线归 T3）；T7 的注册来源走外部 `wkg`
@@ -560,9 +573,11 @@ check_rscordis_dependency_surface() {
   ok "rscordis 的依赖面（§9.1 / §9.2 第 4 条，T3 宿主 + T8 索引抓取）：cordis-* 只到 core / core-macros / loader / runtime / wasm / plugin-store / plugin-timer，无 reqwest / hyper（ureq 只放行给 rscordis 的索引抓取），无 notify / cordis-plugin-hmr"
 }
 
-# ureq 的反向断言（T8 / M5 §9.2 第 4 条：索引抓取引入 ureq，**只进 rscordis**）：
-# `cargo tree -i ureq -e normal,dev` 只许列出宿主 rscordis（唯一入口）；反向树空（ureq 在树里却没有
-# 依赖方）与「出现在别的成员里」都判红 —— 与 notify / wasmtime 的反向断言同一口径（含开发依赖）。
+# ureq 的反向断言（T8 / M5 §9.2 第 4 条：索引抓取引入 ureq，只进 rscordis；P1-03 / T3 / ADR v1.1 的 G1
+# 再加传输 crate `dsh-transport-ureq` —— 它是 ureq 的第二个依赖方，端口在 dsh-core、实现在它这里）：
+# `cargo tree -i ureq -e normal,dev` 只许列出宿主 rscordis 与传输 crate dsh-transport-ureq（两处都要在）；
+# 反向树空（ureq 在树里却没有依赖方）、缺任一处、「出现在别的成员里」都判红 —— 与 notify / wasmtime 的
+# 反向断言同一口径（含开发依赖）。
 check_ureq_reverse() {
   local out names unexpected
   if ! tree_run -i ureq -e normal,dev --prefix none --locked; then
@@ -576,16 +591,20 @@ check_ureq_reverse() {
     ng "cargo tree -i ureq 里没有任何依赖方（ureq 在树里却没有 crate 指向它，反向断言变空不算过）"
     return
   fi
-  unexpected=$(printf '%s\n' "$names" | grep -Evx 'rscordis' || true)
+  unexpected=$(printf '%s\n' "$names" | grep -Evx 'rscordis|dsh-transport-ureq' || true)
   if [ -n "$unexpected" ]; then
-    ng "ureq 只允许 rscordis（索引抓取的唯一入口）依赖，但反向树里还列出：$(printf '%s' "$unexpected" | tr '\n' ' ')"
+    ng "ureq 只允许 rscordis（索引抓取）与 dsh-transport-ureq（P1-03 传输实现，ADR v1.1 G1）依赖，但反向树里还列出：$(printf '%s' "$unexpected" | tr '\n' ' ')"
     return
   fi
   if ! grep -qx 'rscordis' <<< "$names"; then
     ng "cargo tree -i ureq 里没有 rscordis（索引抓取的 ureq 依赖被删空不算过）"
     return
   fi
-  ok "ureq 只在 rscordis 的依赖树里（§9.2 第 4 条反向断言，含开发依赖 -e normal,dev）"
+  if ! grep -qx 'dsh-transport-ureq' <<< "$names"; then
+    ng "cargo tree -i ureq 里没有 dsh-transport-ureq（传输 crate 的 ureq 依赖被删空不算过）"
+    return
+  fi
+  ok "ureq 只在 rscordis 与 dsh-transport-ureq 的依赖树里（§9.2 第 4 条 + P1-03 / ADR v1.1 G1 反向断言，含开发依赖 -e normal,dev）"
 }
 
 check_tree cordis-core
@@ -753,12 +772,77 @@ check_echo_provider_surface() {
   ok "dsh-provider-echo：直接依赖确实且只有 dsh-core / cordis-core / serde_json，正常依赖树只到 dsh-core / cordis-core（+ serde_json 与 zstd 一圈的传递闭包），无 tokio / 异步运行时 / wasmtime / HTTP / fs crate；内核四 crate 与 dsh-core 的依赖树（含开发依赖）里都没有 dsh-provider-echo（P1-03 §4.1 / §8 第 10 / 13 条 + 拆解计划 §5 集成点 6）"
 }
 
+# P1-03 / T3（拆解计划 §5 集成点 6 / ADR v1.1 的 G4 / 技术方案 §8 第 10 条，第 20 条）：传输 crate
+# `dsh-transport-ureq` 的依赖面 —— 正向只到 dsh-core + ureq 的传递闭包（没有 cordis-loader / cordis-runtime /
+# cordis-wasm / 别的 HTTP 客户端 / 异步运行时 / fs crate），反向内核四 crate 与 dsh-core 都不依赖它。
+# allowed 白名单按实跑 `cargo tree -p dsh-transport-ureq -e normal`（2026-12-27）落，不猜。
+check_transport_ureq_surface() {
+  local depth1 direct unexpected names stray needed crate names_dev
+  if ! tree_run -p dsh-transport-ureq -e normal --prefix none --depth 1 --locked; then
+    tail -5 "$TREE_ERR" >&2
+    ng "dsh-transport-ureq：cargo tree --depth 1 失败"
+    return
+  fi
+  depth1="$TREE_OUT"
+  direct=$(printf '%s\n' "$depth1" | awk '{print $1}')
+  unexpected=$(printf '%s\n' "$direct" | grep -vx 'dsh-transport-ureq' | grep -Evx 'dsh-core|ureq' | sort -u || true)
+  if [ -n "$unexpected" ]; then
+    ng "dsh-transport-ureq 的直接依赖超出 dsh-core / ureq：$(printf '%s' "$unexpected" | tr '\n' ' ')"
+    return
+  fi
+  for needed in dsh-core ureq; do
+    if ! grep -qx "$needed" <<< "$direct"; then
+      ng "dsh-transport-ureq 的直接依赖里缺 $needed（依赖被删空不算过）"
+      return
+    fi
+  done
+  if ! names=$(tree_names dsh-transport-ureq); then
+    ng "dsh-transport-ureq：cargo tree 失败"
+    return
+  fi
+  if [ -z "$names" ]; then
+    ng "dsh-transport-ureq：依赖树是空的（正向依赖面断言会空转，判红）"
+    return
+  fi
+  local allowed='dsh-transport-ureq|dsh-core|cordis-core|cordis-core-macros|serde|serde_core|serde_derive|serde_json|itoa|memchr|zmij|futures-util|futures-core|futures-task|pin-project-lite|slab|proc-macro2|quote|syn|unicode-ident|zstd|zstd-safe|zstd-sys|ureq|rustls|rustls-pki-types|rustls-webpki|webpki-roots|ring|untrusted|zeroize|subtle|getrandom|libc|cfg-if|once_cell|log|base64|form_urlencoded|percent-encoding|idna|idna_adapter|url|utf8_iter|utf_types|icu_collections|icu_locale_core|icu_normalizer|icu_normalizer_data|icu_properties|icu_properties_data|icu_provider|displaydoc|smallvec|stable_deref_trait|synstructure|tinystr|potential_utf|litemap|writeable|yoke|yoke-derive|zerofrom|zerofrom-derive|zerotrie|zerovec|zerovec-derive'
+  stray=$(printf '%s\n' "$names" | grep -Evx "$allowed" | sort -u || true)
+  if [ -n "$stray" ]; then
+    ng "dsh-transport-ureq 的正常依赖里出现允许面之外的 crate：$(printf '%s' "$stray" | tr '\n' ' ')"
+    return
+  fi
+  # FORBIDDEN 去掉 ureq 那一项（这个 crate 就是为了 ureq 而存在；从上面的 FORBIDDEN 派生，不手抄第二份）：
+  # 其余禁项（另一个 HTTP 客户端 / 异步运行时 / wasmtime / notify / fs crate）一个都不许进树。
+  local forbidden_here="${FORBIDDEN/|ureq/}"
+  stray=$(printf '%s\n' "$names" | grep -Ex "$forbidden_here|wasmtime" | sort -u || true)
+  if [ -n "$stray" ]; then
+    ng "dsh-transport-ureq 的正常依赖里出现禁项：$(printf '%s' "$stray" | tr '\n' ' ')"
+    return
+  fi
+  for crate in cordis-core cordis-loader cordis-runtime cordis-wasm dsh-core; do
+    if ! names_dev=$(tree_names_with_dev "$crate"); then
+      ng "$crate：cargo tree 失败（dsh-transport-ureq 反向断言不空转，判红）"
+      return
+    fi
+    if [ -z "$names_dev" ]; then
+      ng "$crate：依赖树是空的（dsh-transport-ureq 反向断言会空转，判红）"
+      return
+    fi
+    if grep -qx 'dsh-transport-ureq' <<< "$names_dev"; then
+      ng "$crate 的依赖树（含开发依赖 -e normal,dev）里出现 dsh-transport-ureq（传输实现不进产品面 / 内核，不得反向依赖它）"
+      return
+    fi
+  done
+  ok "dsh-transport-ureq：直接依赖确实且只有 dsh-core / ureq，正常依赖树只到 dsh-core 与 ureq 的传递闭包，无 cordis-loader / cordis-runtime / cordis-wasm / 别的 HTTP 客户端 / 异步运行时 / wasmtime / fs crate；内核四 crate 与 dsh-core 的依赖树（含开发依赖）里都没有 dsh-transport-ureq（P1-03 §8 第 10 条 + ADR v1.1 G4 + 拆解计划 §5 集成点 6）"
+}
+
 # P1-01 / T1（方案 §4.4 第 2 / 3 条 + §9.3）：产品层 dsh-core 的两条依赖边界（正向允许面 + 内核不反向依赖）。
 check_dsh_core_tree
 check_dsh_core_compression_surface
 check_kernel_crates_do_not_depend_on_dsh_core
 # P1-03 / T1（拆解计划 §5 集成点 6）：样例 provider crate dsh-provider-echo 的依赖面（第 19 条）。
 check_echo_provider_surface
+# P1-03 / T3（拆解计划 §5 集成点 6 + ADR v1.1 G4）：传输 crate dsh-transport-ureq 的依赖面（第 20 条）。
+check_transport_ureq_surface
 
 # M3 的插件包逐包断言（方案 §9.1：五个插件包各自的正常依赖树同口径，逐卡自带一条）：
 # timer 与 logger-console 都只到 cordis-core（+ serde_json）。
@@ -791,21 +875,26 @@ check_ureq_reverse
 # 再加 P1-02 §10.2 ① / D-P1-02-02 的白名单：crates/dsh-core/src/session_persistence_jsonl/ 只放行 std::fs
 # （JSONL 后端的 std store）；crates/dsh-core/tests/ 放行 std::fs + std::process（真起第二个进程的跨进程用例，
 # P1-02 / T4 的 A 口径）；两处的 std::net 都仍不许进 dsh-core。
+# 再加 P1-03 / T3 / ADR v1.1 的 G2 白名单：crates/dsh-transport-ureq/tests/ 放行 std::net（真 ureq 打本机
+# 回环服务；**只有 tests/ 放行，src/ 仍禁**，这里的 std::fs / std::process 也仍禁）。
 PATTERN='std::(fs|process|net)|std::\{[^}]*\b(fs|process|net)\b'
 FORBIDDEN_KIND='std::(process|net)|std::\{[^}]*\b(process|net)\b'
+FS_PROC_KIND='std::(fs|process)|std::\{[^}]*\b(fs|process)\b'
 NET_KIND='std::net|std::\{[^}]*\bnet\b'
 hits=$(grep -rnE "$PATTERN" crates/ || true)
 others=$(printf '%s\n' "$hits" | grep -v '^crates/cordis-runtime/' | grep -v '^$' || true)
 store_forbidden=$(printf '%s\n' "$others" | grep '^crates/cordis-plugin-store/' | grep -E "$FORBIDDEN_KIND" || true)
 dsh_core_forbidden=$(printf '%s\n' "$others" | grep '^crates/dsh-core/src/session_persistence_jsonl/' | grep -E "$FORBIDDEN_KIND" || true)
 dsh_core_tests_net=$(printf '%s\n' "$others" | grep '^crates/dsh-core/tests/' | grep -E "$NET_KIND" || true)
+transport_tests_forbidden=$(printf '%s\n' "$others" | grep '^crates/dsh-transport-ureq/tests/' | grep -E "$FS_PROC_KIND" || true)
 others=$(printf '%s\n' "$others" | grep -v '^crates/cordis-plugin-store/' | grep -v '^crates/rscordis/' \
-  | grep -v '^crates/dsh-core/src/session_persistence_jsonl/' | grep -v '^crates/dsh-core/tests/' || true)
-if [ -n "$others" ] || [ -n "$store_forbidden" ] || [ -n "$dsh_core_forbidden" ] || [ -n "$dsh_core_tests_net" ]; then
-  ng "std::fs / std::process / std::net 出现在白名单之外（runtime 全部；store 只放行 std::fs；dsh-core 的 session_persistence_jsonl/ 只放行 std::fs、tests/ 放行 std::fs + std::process、std::net 仍禁；rscordis 三者都放行）："
-  printf '%s\n' "$others" "$store_forbidden" "$dsh_core_forbidden" "$dsh_core_tests_net" | grep -v '^$' || true
+  | grep -v '^crates/dsh-core/src/session_persistence_jsonl/' | grep -v '^crates/dsh-core/tests/' \
+  | grep -v '^crates/dsh-transport-ureq/tests/' || true)
+if [ -n "$others" ] || [ -n "$store_forbidden" ] || [ -n "$dsh_core_forbidden" ] || [ -n "$dsh_core_tests_net" ] || [ -n "$transport_tests_forbidden" ]; then
+  ng "std::fs / std::process / std::net 出现在白名单之外（runtime 全部；store 只放行 std::fs；dsh-core 的 session_persistence_jsonl/ 只放行 std::fs、tests/ 放行 std::fs + std::process、std::net 仍禁；dsh-transport-ureq 的 tests/ 只放行 std::net、src/ 三者都禁；rscordis 三者都放行）："
+  printf '%s\n' "$others" "$store_forbidden" "$dsh_core_forbidden" "$dsh_core_tests_net" "$transport_tests_forbidden" | grep -v '^$' || true
 else
-  ok "std::fs 只命中 crates/cordis-runtime/、crates/cordis-plugin-store/、crates/rscordis/ 与 crates/dsh-core/{src/session_persistence_jsonl,tests}/；std::process 只在 crates/cordis-runtime/、crates/rscordis/ 与 crates/dsh-core/tests/（真起第二个进程的跨进程用例，P1-02 / T4 的 A 口径）；std::net 只在 crates/cordis-runtime/ 与 crates/rscordis/（不变式 6 + M5 §9.2 第 2 条 + P1-02 §10.2 ①）"
+  ok "std::fs 只命中 crates/cordis-runtime/、crates/cordis-plugin-store/、crates/rscordis/ 与 crates/dsh-core/{src/session_persistence_jsonl,tests}/；std::process 只在 crates/cordis-runtime/、crates/rscordis/ 与 crates/dsh-core/tests/（真起第二个进程的跨进程用例，P1-02 / T4 的 A 口径）；std::net 只在 crates/cordis-runtime/、crates/rscordis/ 与 crates/dsh-transport-ureq/tests/（真 ureq 打本机回环服务，P1-03 / T3 的 G2；src/ 仍禁）（不变式 6 + M5 §9.2 第 2 条 + P1-02 §10.2 ① + ADR v1.1 G2）"
 fi
 
 echo
