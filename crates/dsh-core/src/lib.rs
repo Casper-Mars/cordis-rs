@@ -17,6 +17,12 @@
 //! | [`session_data_persisted`] | 持久 SessionData（P1-02 T5 / T6）：`create` / `open(Read)` 与 `open(Write)` / `flush` / `close` 句柄绑定、live 收尾的 closers 与 fork（`parentSource` 的前缀读取 + 表面回放先于落字节） |
 //! | [`session_projection`] | 投影接缝（P1-02 T7）：服务端注册表 `sessionProjections`（注册挂 effect、一致快照读 `as_of_seq` + 每键 `StateMeta`、卸载后读拒、**零内置定义**；`wire` / `summary` 只保形不消费） |
 //! | [`session_checkpoint_policy`] | 检查点策略（P1-02 T7）：三个边界入口 `before_model_request` / `before_tool_dispatch` / `before_step`（= 取消检查 → `ctx.sessions.flush` → 取消复查 → 计数，fail-closed）与服务 `sessionCheckpointPolicy`；三处接线点留给 P1-03 / P1-05 / P1-06 |
+//! | [`llm`] | LLM 契约面（P1-03 T1）：Provider 中立的值（7 种 chunk / finish reason / `LlmFailure` + 24 码 / 重试策略 / 请求与模型元数据）、端口（`LlmAdapter` / `ChunkSink` / `StreamGate`）与 `llm` 服务（`LlmRuntime`：路由注册表 + 请求前闸门链 + `prepare_call` + 失败归一） |
+//! | [`llm_checkpoint`] | 请求前闸门的适配器（P1-03 T1）：`CheckpointGate` 实现 `llm::StreamGate`、调 P1-02 的 `before_model_request`（fail-closed，同步驱动是模块内私有函数）；插件把闸门挂进 `ctx.llm` |
+//! | [`llm_deepseek`] | DeepSeek 适配器（P1-03 T4）：Messages API 的 wire 形状与端点根、连接事实与端点安全（`allow_insecure_http`）、两个内置模型与 `resolve_model` 的能力字段、回放信封 `deepseek-messages` v1 的造与读、字节级 SSE 分帧、事件 → 7 种 chunk 的状态机、请求序列化、HTTP 与 in-band 失败归一（含 `Retry-After` 与响应身份）与 `DeepSeekAdapter`；**不含凭据实现**（在 `llm_deepseek_api_key`）与重试循环（在 `llm_retry`） |
+//! | [`llm_deepseek_api_key`] | 凭据与连接事实（P1-03 T5）：环境变量取 key、注入 `x-api-key`、没设 → `MISSING_CREDENTIAL` / 空值 → `INVALID_CREDENTIAL`（消息含变量名与 provider、**不含 key 值**）、连接端点的选项与 `DeepSeekApiKeyProvider` / `DeepSeekApiKeyPlugin` |
+//! | [`llm_retry`] | 按 provider 路由的重试（P1-03 T6）：`llm/retry` 与 `llm/retry-started` 的持久载荷形状（两种 `mode` 的 union、`RetryId`、严格读回）、`policy_key` 转发 `llm::retry_policy` 的 `ResolvedRetryPolicy::policy_key`（整数值退避写整数字面量，跨语言键串相等）、`plan_retry` 纯决策（可重试码 / 次数上界 / `providerRetryAfterMs` 优先与上界 / 指数退避 + 对称抖动 / 注入随机与 `RetryId`）、`RetryState` 状态账与 `apply_llm_retry_event`（按 `(provider, policyKey)` 计次、`step/start` 与 `turn/end` 清零、重放幂等；投影键 `llmRetry` / `stateVersion 1`）；等待与事件 append 归 P1-06，不碰网络 / timer / 投影注册 |
+//! | [`token_meter`] | 可重放计量（P1-03 T7）：固定启发式（4 字符/token、块开销 4、角色开销 4、文本按 **UTF-16 码元**计长）、`tokenMeasurement` 投影单位（`stateVersion 2`）、表面折价、基线三分支（usage 锚 / 估算 / none）与 `TokenMeter` 服务（`measure` / `estimate_message`）；只做上游 `measure` 那一面（分项 / 上下文压力 / 路由定价不做） |
 //!
 //! ## 边界
 //!
@@ -25,8 +31,9 @@
 //! - **本单元不落**：世代与迁移链（v0→v4，另立卡：历史世代照拒 `session.format_unsupported`）、
 //!   消息投影的内置定义（批次 2）、客户端 `wire` / `summary`（评审定不做）。
 //! - **服务名**：`sessions` / `sessionData` / `sessionPersistence` / `sessionProjections` /
-//!   `sessionCheckpointPolicy` 五个服务键分别在 `session_store` / `session_data` / `session_persistence` /
-//!   `session_projection` / `session_checkpoint_policy` 定形（§6.1 / §6.2 / §6.5）。
+//!   `sessionCheckpointPolicy` / `llm` / `tokenMeter` 七个服务键分别在 `session_store` / `session_data` /
+//!   `session_persistence` / `session_projection` / `session_checkpoint_policy` / `llm`（`service.rs` 的
+//!   `LLM`）/ `token_meter`（`TOKEN_METER`）定形（§6.1 / §6.2 / §6.5 / §6.6）。
 //! - 模块与骨架由 P1-01 / T1 定形（D-P1-01-14）：后来者只加模块、不改已有模块的对外导出。
 
 #![deny(missing_docs)]
@@ -36,6 +43,11 @@
 
 pub mod cancel;
 pub mod error;
+pub mod llm;
+pub mod llm_checkpoint;
+pub mod llm_deepseek;
+pub mod llm_deepseek_api_key;
+pub mod llm_retry;
 pub mod scope;
 pub mod session;
 pub mod session_checkpoint_policy;
@@ -45,6 +57,7 @@ pub mod session_persistence;
 pub mod session_persistence_jsonl;
 pub mod session_projection;
 pub mod session_store;
+pub mod token_meter;
 pub mod values;
 
 pub use error::{DshError, ErrorCode};

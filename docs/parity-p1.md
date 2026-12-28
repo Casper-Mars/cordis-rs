@@ -1,21 +1,21 @@
 # P1 行为账本：dsh 产品层 · 批次 1「单会话竖切」
 
-> 状态：v1.1（2026-12-25，P1-01 / T3 建页；2026-12-26 P1-02 / T8 加 P102 组 22 行 + §10 的 P1-02 例外，`EXPECTED_TOTAL` 29 → 51）
+> 状态：v1.2（2026-12-25，P1-01 / T3 建页；2026-12-26 P1-02 / T8 加 P102 组 22 行 + §10 的 P1-02 例外，`EXPECTED_TOTAL` 29 → 51；2026-12-28 P1-03 / T9 加 P103 组 39 行 + §10 的 P1-03 十一条例外，`EXPECTED_TOTAL` 51 → 90）
 >
 > 口径头：**P1 产品层行为账本** · **上游基线 `e018ed8`**（deepseek-harness `e018ed8b99eca2bef24dcd5299146e4e9ab002c4`，dsh v0.4.0-alpha.1，2026-12-23）· 与 `docs/parity.md` 的**范围分工**：`docs/parity.md` 的取数范围是 dsh `vendor/` 的七个包（cordis / loader / include / group / timer / hmr / logger-console），它的范围声明写明**不登记产品层**；本页只登记 dsh 产品层（P1）的行为项，两页互不替代、不交叉登记。`docs/parity.md` 的既有内容与范围声明本页建页时**不动**。
 >
-> 关联：技术方案 `cordis-rs-issue88-P1-01-会话数据模型与事件日志-技术方案-v1.0.md` §9.3（门禁更新）/ 附录 D（本页 §9 的 29 行初稿）/ 附录 E（上游对照基线）· 需求 `docs/tech/p1-single-session-requirements-v1.2.md` · [roadmap.md](roadmap.md) §12 第 31–35 条（D21，P1 立项）· `scripts/check-p1-parity-items.sh`
+> 关联：技术方案 `cordis-rs-issue88-P1-01-会话数据模型与事件日志-技术方案-v1.0.md` §9.3（门禁更新）/ 附录 D（本页 §9 的 29 行初稿）/ 附录 E（上游对照基线）· P1-03 技术方案 `cordis-rs-issue90-P1-03-LLM接口契约与DeepSeek适配器-技术方案-v1.0.md` §10.1 / §10.2（G6 / G7）/ 附录 A（本页 §9.3 的 39 行）· 需求 `docs/tech/p1-single-session-requirements-v1.2.md` · [roadmap.md](roadmap.md) §12 第 31–35 条（D21，P1 立项）· `scripts/check-p1-parity-items.sh`
 
 ## 1. 与 docs/parity.md 的分工
 
 | 页 | 取数范围 | 门禁 |
 | --- | --- | --- |
 | `docs/parity.md` | dsh `vendor/` 七个包（内核与核心插件层）；范围声明写明不登记 dsh 产品层 | `scripts/check-parity-items.sh`（42 条编号） |
-| `docs/parity-p1.md`（本页） | dsh 产品层 · 批次 1「单会话竖切」（P1，issue #86 总览；一单元一 issue #88–#101），组号 `P101` 起 | `scripts/check-p1-parity-items.sh`（P101 组 29 行 + P102 组 22 行 = 51 行） |
+| `docs/parity-p1.md`（本页） | dsh 产品层 · 批次 1「单会话竖切」（P1，issue #86 总览；一单元一 issue #88–#101），组号 `P101` 起 | `scripts/check-p1-parity-items.sh`（P101 组 29 行 + P102 组 22 行 + P103 组 39 行 = 90 行） |
 
-**已知差异（老门 vs 本页门）**：老门 `scripts/check-parity-items.sh`（M 侧 42 条编号）**没有** `EXPECTED_TOTAL` 硬断言（删一行账本它不会红）；本次不动老门 —— 它是 M1–M5 已结单的验收面，改它要单独核对那 42 条里的 2 条豁免（`O1-B5` / `O1-B6`）。本页的 `scripts/check-p1-parity-items.sh` 已有 `EXPECTED_TOTAL=29` / `EXPECTED_EXEMPT=0` 两个硬断言（技术方案 §12.3 第 2 行）。
+**已知差异（老门 vs 本页门）**：老门 `scripts/check-parity-items.sh`（M 侧 42 条编号）**没有** `EXPECTED_TOTAL` 硬断言（删一行账本它不会红）；本次不动老门 —— 它是 M1–M5 已结单的验收面，改它要单独核对那 42 条里的 2 条豁免（`O1-B5` / `O1-B6`）。本页的 `scripts/check-p1-parity-items.sh` 已有 `EXPECTED_TOTAL=90` / `EXPECTED_EXEMPT=0` 两个硬断言（技术方案 §12.3 第 2 行）。
 
-本页的组是「一个需求单元一组」：`P101` = issue #88「会话数据模型与事件日志」（P1-01，技术方案附录 D 的 29 行）；`P102` = issue #89「会话持久化 v4（JSONL）」（P1-02，技术方案附录 A 的 25 行里**本轮落 22 行**：B1–B9、B13–B25；B10–B12 随迁移卡）；后续单元（`P103` …）各自往本页 §9 加一节，编号规则与判据不变。
+本页的组是「一个需求单元一组」：`P101` = issue #88「会话数据模型与事件日志」（P1-01，技术方案附录 D 的 29 行）；`P102` = issue #89「会话持久化 v4（JSONL）」（P1-02，技术方案附录 A 的 25 行里**本轮落 22 行**：B1–B9、B13–B25；B10–B12 随迁移卡）；`P103` = issue #90「LLM 接口契约与 DeepSeek 适配器」（P1-03，技术方案附录 A 的 39 行，B1–B39 全落：流式词汇 / 装配与 compact record / DeepSeek 适配器的 SSE·翻译·replay·序列化 / 重试 / 计量 / 传输与端点安全）；后续单元（`P104` …）各自往本页 §9 加一节，编号规则与判据不变。
 
 ## 2. 口径
 
@@ -23,8 +23,8 @@
 - **列序**与 `docs/parity.md` §9 一致：编号 / 账本里的 dsh 行为 / 处置 / Rust 侧的可观察结果 / 用例 / 判法；末尾另加一列 **来源（`e018ed8`）**，标上游的文件与符号（不写行号）。
 - **处置**三类：**落地** = Rust 侧给出同语义的可观察结果；**形态替换** = 语义保留、机制不同（行里写清替换成什么）；**不适用** = JS / Node / 构建期细节（行里写清原因）。
 - **用例映射**：编号 → 用例名前缀 = **组小写 + `_b<n>_`**（`P101-B4` → `p101_b4_`；一个编号两条用例算命中，同编号多行按一个编号算）。另有**用例列逐字判据**（口径补记 3）：用例列反引号里的每个名字必须**逐字等于** `crates/` 里真实存在的 `#[test]` 函数名（不是前缀匹配）**且以该编号的前缀开头**（归属同一编号，不许张冠李戴）；两条都过才算命中，红时分清「编号没覆盖」与「用例列的名字不存在」。
-- **豁免规则**（按行内容判，不按编号硬编码）：只有**处置列写「不适用」且用例列是 `—`** 的行才没有用例、不算缺项；豁免行的**判法列必须非空**（写明为什么不适用），空则红。当前 P101 组 29 行 + P102 组 22 行 = 51 行**豁免 0 行**（全部落地，全部有具名用例），由 `EXPECTED_EXEMPT=0` 盯着（想豁免一行就要同时改常数，在 PR diff 里显形）。
-- **门禁**：`bash scripts/check-p1-parity-items.sh`（已接进 CI 的 `gates` job 与 `make check-p1-parity`）：读本页 §9 的 `P1xx-B<n>` 表格行 ↔ `crates/` 里 `#[test]` 函数的用例名，差集非空即红；另加两道期望条数硬断言 `EXPECTED_TOTAL=51` / `EXPECTED_EXEMPT=0`（`-eq` 比较，不符即红并打印期望 vs 实际）。抽取范围（只读 §9 的表格行、`#[test]` 后抽不到 `fn` 显式失败、空集显式失败）与当前条数（51 行 / 缺项 0 / 豁免 0）写在脚本头注释；账本增删行时要同步脚本顶部常数与本页「当前结果」。
+- **豁免规则**（按行内容判，不按编号硬编码）：只有**处置列写「不适用」且用例列是 `—`** 的行才没有用例、不算缺项；豁免行的**判法列必须非空**（写明为什么不适用），空则红。当前 P101 组 29 行 + P102 组 22 行 + P103 组 39 行 = 90 行**豁免 0 行**（全部落地，全部有具名用例），由 `EXPECTED_EXEMPT=0` 盯着（想豁免一行就要同时改常数，在 PR diff 里显形）。
+- **门禁**：`bash scripts/check-p1-parity-items.sh`（已接进 CI 的 `gates` job 与 `make check-p1-parity`）：读本页 §9 的 `P1xx-B<n>` 表格行 ↔ `crates/` 里 `#[test]` 函数的用例名，差集非空即红；另加两道期望条数硬断言 `EXPECTED_TOTAL=90` / `EXPECTED_EXEMPT=0`（`-eq` 比较，不符即红并打印期望 vs 实际）。抽取范围（只读 §9 的表格行、`#[test]` 后抽不到 `fn` 显式失败、空集显式失败）与当前条数（90 行 / 缺项 0 / 豁免 0）写在脚本头注释；账本增删行时要同步脚本顶部常数与本页「当前结果」。
 
 ## 3. 上游对照基线（`e018ed8`，技术方案附录 E 的口径）
 
@@ -38,9 +38,11 @@
 
 口径（技术方案附录 E，口径补记 3）：**文件数只数 `*.spec.ts`**（`git ls-tree -r --name-only e018ed8 -- packages/core/<pkg>/tests` 过滤），**不含 `*.type-test.ts`、`tests/support/` 与 fixtures**；用例按行首 `it(` / `test(` 计数、`each` 展开前，合计 433（`git show` 拼接后 `grep -cE '^\s*(it|test)(\.each\([^)]*\))?\('`）；**另有 2 个 `*.type-test.ts`**（session / session-store 各 1）是类型测试，不进用例数。**不要求逐条移植**：账本按行为项收口（§9 下表 = 技术方案附录 D），TS 用例是「这条行为项的来源证据」。
 
-## 9. 行为项（P101 组 29 行 + P102 组 22 行 = 51 行）
+**P103 组的上游基线（`packages/llm/*`，P1-03 技术方案 §3 的 F1，同一口径）**：五个包 `llm` / `llm-deepseek` / `llm-deepseek-api-key` / `llm-retry` / `token-meter` —— `src/` 60 个文件 / 10,510 行（`llm` 14 文件 4,436 行 / `llm-deepseek` 29 文件 3,942 行 / `llm-deepseek-api-key` 2 文件 198 行 / `llm-retry` 3 文件 317 行 / `token-meter` 12 文件 1,617 行）；`tests/` **53 个 `*.spec.ts` 文件 / 725 条用例**（`llm` 207 / `llm-deepseek` 366 / `llm-deepseek-api-key` 19 / `llm-retry` 37 / `token-meter` 96），统计口径同上（`git ls-tree -r --name-only e018ed8 packages/llm/<pkg>/{src,tests}` + 行首 `it(` / `test(` 计数、`each` 展开前）。**逐包的文件数这一轮没有重数**（F1 给的是五包合计的 53 个 spec 文件）；按文件看本期对应约 62%，不进账的行与理由见技术方案 §1 的「不做」表。同样**不要求逐条移植**：账本按行为项收口（§9.3 下表 = 技术方案附录 A），TS 用例是「这条行为项的来源证据」。
 
-每个需求单元一组：`P101` = issue #88「会话数据模型与事件日志」（P1-01）；`P102` = issue #89「会话持久化 v4（JSONL）」（P1-02，**本轮落 22 行**：B1–B9、B13–B25；B10–B12 随迁移卡后补）。列序 / 编号 / 判据 / 豁免规则同 §2。
+## 9. 行为项（P101 组 29 行 + P102 组 22 行 + P103 组 39 行 = 90 行）
+
+每个需求单元一组：`P101` = issue #88「会话数据模型与事件日志」（P1-01）；`P102` = issue #89「会话持久化 v4（JSONL）」（P1-02，**本轮落 22 行**：B1–B9、B13–B25；B10–B12 随迁移卡后补）；`P103` = issue #90「LLM 接口契约与 DeepSeek 适配器」（P1-03，**39 行**：B1–B39，零豁免）。列序 / 编号 / 判据 / 豁免规则同 §2。
 
 ### 9.1 P101 · 会话数据模型与事件日志（29 行）
 
@@ -76,7 +78,7 @@
 | P101-B28 | 消息投影缝：缺投影即拒、投影改内容不改节点、卸载后拒读 | 落地 | 消息投影缝（`SessionMessageProjection`）：日志里有投影事件而没注册投影 → `session.projection_missing` 拒；投影只改消息内容不改节点表；注册被卸载之后读派生 → `session.projection_removed`；重复注册同 id → `session.projection_duplicate` | `p101_b28_message_projection_seam` | 缺投影 / 卸载后 / 重复注册各一条负例断言码；投影改内容段断言节点表不动、消息内容按投影变 | `packages/core/session-store/tests/message-projections.spec.ts` |
 | P101-B29 | 状态表生命周期 + 转移失败停在原位（每键一次 warn） | 落地 | 状态表（`session_data` 的 state map）：`register_state` 注册进 effect、卸载即摘；转移函数抛错时键停在原状态并记 warn（每键一次），错误不打断后续键；未注册读 → `session.state_unregistered`，类型不符 → `session.state_type_mismatch`，版本冲突 → `session.state_version_conflict` | `p101_b29_state_map_lifecycle` | 注册 / 推进 / 卸载各一段断言状态值；转移失败断言停在原位 + 码；未注册 / 类型 / 版本三条负例各断言码 | `packages/core/session-data/tests/state.spec.ts` / `packages/core/session-data/tests/state-map.spec.ts` |
 
-**当前结果（P101 组）**：29 行 / 落地 29 / 不适用豁免 0 / 缺项 0（`bash scripts/check-p1-parity-items.sh` 输出「51 行 / 缺项 0」并 exit 0；`EXPECTED_TOTAL=51` / `EXPECTED_EXEMPT=0` 硬断言与用例列逐字判据同在该脚本；已接进 CI 的 `gates` job 与 `make check-p1-parity`）。
+**当前结果（P101 组）**：29 行 / 落地 29 / 不适用豁免 0 / 缺项 0（`bash scripts/check-p1-parity-items.sh` 输出「90 行 / 缺项 0」并 exit 0；`EXPECTED_TOTAL=90` / `EXPECTED_EXEMPT=0` 硬断言与用例列逐字判据同在该脚本；已接进 CI 的 `gates` job 与 `make check-p1-parity`）。
 
 ### 9.2 P102 · 会话持久化 v4 JSONL（22 行：B1–B9、B13–B25）
 
@@ -105,13 +107,61 @@
 | P102-B24 | checkpoint 三个边界 + fail-closed | 落地 | `session_checkpoint_policy`（`before_model_request` / `before_tool_dispatch` / `before_step` = 取消检查 → `ctx.sessions.flush` → 取消复查 → 计数）：flush 失败 / 已取消 / 服务没挂 → 一律 `Err`（边界体由调用方在 `Ok` 之后才进入）；`CheckpointDiagnostics` 记 `calls` / `failures` / `last_error`；空载 flush 不算失败 | `p102_b24_checkpoint_boundaries` | 三边界各断言放行时刻文件已含全部已提交事件；fail-closed 四条（fsync 失败 / 写失败闩 / 取消 / 服务没挂）各断言入口回 `Err`（边界体由调用方在 `Ok` 之后才进入）+ 计数断言 | `session-checkpoint-policy/src/index.ts#apply` |
 | P102-B25 | 句柄拒绝面（关闭后 / 只读句柄 / 独占写 / 不存在 / 重复 id） | 落地 | `session_persistence_jsonl::backend` 的句柄状态机：关闭后 `read` / `append` / `flush` → `session.persistence_closed`（`close` 幂等）；读句柄 `append` / `flush` → `session.data_readonly`；同 id 第二个写方 → `session.persistence_owned`；`open` 不存在的会话 → `session.persistence_not_found`；`create` 复用已有 id → `session.store_duplicate_id` | `p102_b25_handle_refusals` | 五条负例各断言码 + 消息片段；`close` 幂等与读句柄可读断言 | `session-persistence/src/handle.ts`；`session-persistence-jsonl/src/storage.ts#JsonlSessionHandle` |
 
-**当前结果（P102 组）**：22 行 / 落地 22 / 不适用豁免 0 / 缺项 0（P102-B10–B12 随迁移卡，本轮不进账本；`EXPECTED_TOTAL=51` 是 P101 29 + P102 22 的和，不是含迁移三行的 54）。
+**当前结果（P102 组）**：22 行 / 落地 22 / 不适用豁免 0 / 缺项 0（P102-B10–B12 随迁移卡，本轮不进账本；`EXPECTED_TOTAL=90` 是 P101 29 + P102 22 + P103 39 的和，不是含迁移三行的 93）。
 
-**当前结果（本页合计）**：51 行 / 落地 51 / 不适用豁免 0 / 缺项 0 / 用例列名字不符 0（`bash scripts/check-p1-parity-items.sh` 输出「51 行 / 缺项 0」并 exit 0）。
+### 9.3 P103 · LLM 接口契约与 DeepSeek 适配器（39 行）
+
+`P103` = issue #90「LLM 接口契约与 DeepSeek 适配器」（P1-03；技术方案 `cordis-rs-issue90-P1-03-LLM接口契约与DeepSeek适配器-技术方案-v1.0.md` 附录 A 的 39 行候选表，B1–B39 全部落账）。列序 / 编号 / 判据 / 豁免规则同 §2：**39 行全部「落地」、全部有具名用例、零豁免**（`EXPECTED_TOTAL=90`、`EXPECTED_EXEMPT=0`）；用例名是 `crates/dsh-core/tests/` 与 `crates/dsh-provider-echo/tests/extension_point.rs` 里的 `#[test]` 函数名（逐字，`p103_b<n>_` 前缀）。B6 那一行有两条用例（`p103_b6_adapter_contract` 在 `crates/dsh-provider-echo/tests/extension_point.rs`、`p103_b6_llm_stays_provider_neutral` 在 `crates/dsh-core/tests/p1_03_ac1_vocabulary.rs`）。
+
+| 编号 | 账本里的 dsh 行为 | 处置 | Rust 侧的可观察结果 | 用例 | 判法 | 来源（`e018ed8`） |
+| --- | --- | --- | --- | --- | --- | --- |
+| P103-B1 | 7 种流式 chunk 的形状与 `type` 标签（`block-start` / `text-delta` / `reasoning-delta` / `tool-call-delta` / `block-end` / `usage` / `finish`），块按 `index` 关联 | 落地 | `llm::chunk::StreamChunk` 的 7 个变体，序列化后的 JSON 键与标签逐字等于上游 | `p103_b1_stream_chunk_wire_shape` | 每个变体一条：`to_string` 后与上游形状逐键比；未知 `type` 在词汇层拒 | `packages/llm/llm/src/types.ts#StreamChunk` |
+| P103-B2 | finish reason 四类（`stop` / `tool-calls` / `max-tokens` 带 `maxTokens` / `aborted`·`error` 带 `failure`），可扩展 | 落地 | `llm::chunk::FinishReason` 四类 + `max_tokens` 可选 + `failure` 必带；未知 `kind` 拒 | `p103_b2_finish_reason_vocabulary` | 5 条正例（含 `max-tokens` 带 / 不带 `maxTokens`）+ 1 条未知 `kind` 负例 | `types.ts#FinishReasonMap`；`llm-deepseek/src/translate.ts#stopReason` |
+| P103-B3 | `TokenUsage` 的计数**互不相交**（缓存输入另算），`totalTokens` 只在推导得出时出现 | 落地 | 复用 `values::TokenUsage`；写入 / 读回不改字段；`totalTokens` 缺省不写 | `p103_b3_token_usage_disjoint` | 往返无损 + 只在给定时出现 `totalTokens` + 未知字段保留 | `types.ts#TokenUsage` |
+| P103-B4 | `LlmFailure` 的事实字段（`message` / `code` / `status?` / `providerRetryAfterMs?` / `requestId?` / `traceId?`），**缺的不发明** | 落地 | `llm::failure::LlmFailure`（可序列化，camelCase） | `p103_b4_failure_facts` | 只有 trace id 的 401 ⇒ 不回填 request id；越界 / 非正的可选字段不写 | `types.ts#LlmFailure`；`llm/src/index.ts#LlmError` 的构造校验 |
+| P103-B5 | 失败码词表 + `retryChoice` 集合（9 个）+ 缺省可重试集合（6 个） | 落地 | `llm::failure::LlmFailureCode`（24 内置 + `HTTP_<n>` + `Custom`），`retry_choice()` 与缺省集合常量 | `p103_b5_failure_code_table` | 24 个码的 `as_str` 逐项；9 个 `retry_choice` 逐项；`HTTP_404` 合成；`Custom` 透传 | `llm/src/error.ts#LLM_FAILURE_CODES` / `#RETRY_CHOICES` / `#DEFAULT_RETRYABLE_CODES` |
+| P103-B6 | 适配器契约：`stream` 是唯一的必选方法；`providerInfo` / `providerRetryPolicy` / `resolveModel` 有缺省；**适配器注册表是唯一的扩展点，从 crate 外面就能接** | 落地 | `llm::adapter::LlmAdapter`（4 个方法，3 个有缺省）+ 注册表；样例 provider 是**独立 crate** `crates/dsh-provider-echo`（只依赖 `dsh-core` / `cordis-core` 的 `pub` 面） | `p103_b6_adapter_contract` / `p103_b6_llm_stays_provider_neutral` | 外部 crate 里：只写 `stream` 的适配器能注册并跑通一条流；覆盖 `resolve_model` 与 `provider_retry_policy` 都生效；自己实现的 `Transport` 接得上；`dsh-core` 一行不改、`dsh-core/src/llm/` 里没有服务商字样（源码断言） | `llm/src/index.ts#LlmAdapter` / `#LlmRuntime.registerAdapter` |
+| P103-B7 | prepared call 绑定「配置 + 注册」，只许分派一次；分派前配置变了就拒 | 落地 | `llm::adapter::PreparedCall`（`config` / `retry_policy` / `model` / `adapter_defaults` / 一次性分派） | `p103_b7_prepared_call_once` | 二次分派 ⇒ `INVALID_PREPARED_CALL`；改 `CallConfig` 的 6 个字段之一 ⇒ 同码；改未知字段不触发 | `llm/src/index.ts#PreparedLlmCall` / `#prepareStream` |
+| P103-B8 | 运行把适配器抛出的失败**归一**成终态 `error` / `aborted` finish | 落地 | `LlmRuntime::stream`：失败 ⇒ 恰好一次终态 finish（`ABORTED` ⇒ `aborted`，其余 ⇒ `error`） | `p103_b8_runtime_normalizes_failure` | 抛错的适配器 ⇒ sink 收到的最后一个 chunk 是 `finish`，且 `finish` 出现次数 == 1；success 路径同样恰好一次 | `llm/src/index.ts` 的 `stream`（归一注释） |
+| P103-B9 | 装配：按 index 累积、`block-end` 冻结（第一次赢）、迟到 delta 忽略、只发 delta 的协议也认 | 落地 | `llm::assembler::BlockAssembler::push` / `blocks` | `p103_b9_assembler_blocks` | 先见块顺序；`block-end` 后追加 delta 不改块；无 `block-start` 的 delta 也能成块；未知块类型未闭合 ⇒ 装配报错 | `llm/src/assembler.ts#BlockAssembler.push` / `#assemble` |
+| P103-B10 | `max-tokens` 截断：丢 `tool-call` 块，`replayState.blocks` 同步裁剪；块数不符整封丢弃 | 落地 | `assembled()` 的同一处 keep/drop，`blocks()` 与 `replay_state()` 共用 | `p103_b10_assembler_max_tokens_prunes_tool_calls` | `finish = max-tokens` ⇒ tool-call 块消失且 replay 的对应条目消失；`blocks` 长度不符 ⇒ `replay_state() == None` | `assembler.ts#assembled` |
+| P103-B11 | 中断前缀：只留已闭合 / 可闭合的 text·reasoning 且非空白；tool-call 与未闭合未知块都丢 | 落地 | `interrupted_blocks()` | `p103_b11_interrupted_blocks` | 空白文本被丢；闭合的 text 保留；tool-call 丢；未知块未闭合丢 | `assembler.ts#interruptedBlocks` |
+| P103-B12 | compact record 四类形状（`text-chunks` / `reasoning-chunks` / `tool-call-chunks` / `chunk`） | 落地（+ 透传臂） | `llm::assistant_stream::AssistantStreamRecord`（四类 + `Unknown`） | `p103_b12_assistant_stream_record_shape` | 四类往返逐键相等；未知记录原样往返；`values::AssistantStreamRecord` 与它同类型（`TypeId` 相等） | `assistant-stream.ts#AssistantStreamRecord` |
+| P103-B13 | 累加器打包条件：同 type / 同 index / 时间差可表示；tool 还要同 id 且 `name` 有无与取值相同；空 id / 空 name 落成裸 chunk | 落地 | `AssistantStreamAccumulator::push` / `snapshot` | `p103_b13_accumulator_packs_runs` | 四条正例（相邻合并）+ 五条负例（换 index / 换 id / name 出现或消失 / 时间差不可表示 / 空 id）；**合并要就地改上一记录**（`assembleAssistantStream` 用它） | `assistant-stream.ts#AssistantStreamAccumulator.push` |
+| P103-B14 | 展开：`expandAssistantStream` 还原逐 chunk，保留每个 delta 的边界与重构时间戳 | 落地 | `expand_assistant_stream(&[AssistantStreamRecord]) -> Result<Vec<TimedStreamChunk>, LlmError>` | `p103_b14_expand_assistant_stream` | 时间戳按 `time0 + csum(dt)` 逐成员重构；chunk 记录原样；事件总数等于各 run 成员数之和 | `assistant-stream.ts#expandAssistantStream` |
+| P103-B15 | 非法 record 被拒（类型不认 / 键多键少 / `dt` 长度 / 负数 index / 非安全整数时间 / 空成员） | 落地 | `expand_assistant_stream` 的校验 + `MALFORMED_RESPONSE`（消息点名 `record.type` 与原因） | `p103_b15_expand_rejects_malformed` | 每条一条负例（照 `validateRecord` 的分支）；`Unknown` 记录一条负例 | `assistant-stream.ts#validateRecord` / `#validateRun` |
+| P103-B16 | 读取器：`isTokenDelta` / `isVisibleChunk` / `chunkHasVisibleText` / `joinAssistantStreamText` / 首 token 时间 / 末 chunk / 同类 chunk 列举 | 落地 | `assistant_stream` 的 8 个纯函数 | `p103_b16_stream_readers` | 每个函数 2–4 条（空白 vs 非空白、空 delta vs 带 name 的 tool delta、run 的首 token 时间跳过空成员、`lastAssistantStreamChunk` 从后往前） | `assistant-stream.ts` 的 8 个导出 |
+| P103-B17 | 往返一致：chunk 流 → 装配 == compact record → 展开 / 合并 → 装配 | 落地 | `assemble_assistant_stream` + `expand_assistant_stream` + `BlockAssembler` | `p103_b17_roundtrip_chunks_through_records` | 两条路径的 `blocks()` / `usage()` / `finish()` / `replay_state()` 相等；`replayState` 的 `blocks` 也相等 | `assistant-stream.ts#assembleAssistantStream`；`assembler.spec.ts` / `assistant-stream.spec.ts` |
+| P103-B18 | SSE 分帧：`event:` / `data:` / 注释心跳 / CRLF / 逐字节切分 / 多字节字符被切开 / 未终止的尾不刷出 | 落地（机制替换） | `llm_deepseek::sse` 的分帧器（字节缓冲 + 行缓冲） | `p103_b18_sse_framing` | 逐字节喂一遍与整块喂的结果相等；心跳注释不产出事件但刷新活动；尾没空行 ⇒ 不产出 | `llm-deepseek/src/sse.ts#parseSse`；`tests/stream.spec.ts` 的分帧 5 条 |
+| P103-B19 | SSE 畸形：坏 JSON / 非对象 / 事件名与 `data.type` 不符 / in-band `error`（按状态码分类） | 落地 | 分帧器 + 分类器 | `p103_b19_sse_malformed` | 4 类各一条（`MALFORMED_RESPONSE`）；`overloaded_error` ⇒ `SERVER` | `sse.ts`；`tests/stream.spec.ts` 的 malformed 4 条 |
+| P103-B20 | 翻译：text / thinking（含 signature 累积）/ tool_use（`input_json_delta` 拼接）/ 块按首见序号 / 起始文本非空先发 delta / tool 块先发带 name 的空 delta | 落地 | `llm_deepseek::translate` | `p103_b20_translate_blocks` | 上游「先见块 + 原始 tool JSON + 累计 usage」那条逐 chunk 比；signature 只进 replay 不发 chunk；`block-start` 的 index 是首见序号 | `llm-deepseek/src/translate.ts#startBlock` / `#deltaChunk` |
+| P103-B21 | usage 累计：`message_start.message.usage` 与 `message_delta.usage` 都按字段覆盖；`totalTokens` = 四桶之和 | 落地 | `update_usage` + `message_stop` 的 totalTokens 推导 | `p103_b21_translate_usage` | 两条字段覆盖各一条；`totalTokens = 12+5+30+7 = 54`（上游同一条用例的数）；负数 / 非整数 ⇒ `MALFORMED_RESPONSE` | `translate.ts#updateUsage` |
+| P103-B22 | 结算：stop reason 映射（`end_turn`·`stop_sequence` → stop、`tool_use` → tool-calls、`max_tokens` → max-tokens）、`refusal` 先报 usage 再抛、空响应、提前 EOF、事件序违规 | 落地 | `message_delta` / `message_stop` 分支 + 5 类拒绝 | `p103_b22_translate_settlement` | 4 条映射 + refusal（usage 已发 + `CONTENT_REFUSED` + explanation 进消息）+ `EMPTY_RESPONSE` + `STREAM_CLOSED` + **15 条**序违规（上游 `each` 表逐条） | `translate.ts#stopReason` / `#refusal` / `#message_stop`；`stream.spec.ts` 的 **15 条**序违规（`it.each` 表 15 行） |
+| P103-B23 | 闭合的 tool call 参数必须**是一个 JSON 对象**，不修；`max-tokens` 时不校验（会被裁） | 落地 | `check_tool_arguments` | `p103_b23_invalid_tool_arguments` | 上游 4 条（截断的 JSON / `{` / `[]` / `null`）逐条比消息（带工具名与收到的原文）；`max_tokens` 下同输入不抛 | `translate.ts#checkToolArguments` |
+| P103-B24 | replay 信封：`deepseek-messages` v1 + 按块对齐的元数据；跨模型丢弃；不可用就降级（回调 + 返回无 replay） | 落地 | `llm_deepseek::replay` 的 `replay_state` / `read_replay` | `p103_b24_replay_state` | 形状逐键；`blocks` 数与 `content` 不符 ⇒ 降级；`model` 不匹配 ⇒ 不报错、返回无 replay；`signature` 只许在 reasoning 上 | `llm-deepseek/src/replay.ts#replayState` / `#readReplay` |
+| P103-B25 | 请求序列化：相邻同 role 合并 / system / developer → 系统更新 / tool 变更块 / thinking + output_config / tools（`defer_loading`）/ tool_result 配对与顺序校验 | 落地 | `llm_deepseek::serialize` | `p103_b25_serialize_request` | 上游 `serialize.spec.ts` 的请求体逐例比（不含图片类）；`effort = off` 不带 `output_config`；developer 的系统更新必须紧跟 user 轮 | `llm-deepseek/src/serialize.ts#serialize` |
+| P103-B26 | 序列化拒绝面：不支持的块 / 位置不对 / 配对不符 / 推理档位不支持 | 落地 | `UNSUPPORTED_CONTENT` / `INVALID_REQUEST` / `UNSUPPORTED_REASONING_EFFORT` | `p103_b26_serialize_rejects` | image / file / 未知块各一条；tool 与 system 混排、id 重复、结果找不到调用、调用没结果、历史以未完成调用结尾各一条；档位与 `thinking: disabled` 冲突 | `serialize.ts#unsupported` / 配对循环 |
+| P103-B27 | HTTP 失败归一：状态码 → 码、`Retry-After`（秒与 HTTP-date）、request / trace id（优先级与空值跳过） | 落地 | `llm_deepseek::errors` 的 `provider_error` / `retry_after_ms` / `response_identity` | `p103_b27_provider_error_classification` | 上游 `stream.spec.ts` 的 15 格状态表逐格；3 条身份用例；3 条 Retry-After 用例（数字 / HTTP-date / 非法） | `llm-deepseek/src/transport.ts#providerError` / `#retryAfterMs` / `#responseIdentity` |
+| P103-B28 | 流内失败归一：空闲 ⇒ `TIMEOUT`（点名 `MESSAGES_IDLE`）、取消 ⇒ `ABORTED`、非 `LlmError` ⇒ `TRANSPORT`、身份并入 `failure` | 落地（机制替换） | `DeepSeekAdapter::generate` 的边界 catch | `p103_b28_stream_failures` | 4 条各一（脚本化传输造 WouldBlock / 取消 / 坏响应 / 带身份的 429）；身份不重复写 | `llm-deepseek/src/adapter.ts#generate` |
+| P103-B29 | 重试策略：normal / always 两种模式、缺省值、校验（未知键 / 交叉字段 / 重复码）、策略键 | 落地 | `llm::retry_policy::resolve_retry_policy` | `p103_b29_retry_policy_resolve` | 无配置 ⇒ 缺省（5 次 / 6 码 / 500 / 10000 / 0.1）；每种非法各一条；`policyKey` 的规范化（码排序） | `llm/src/retry-policy.ts#resolveRetryPolicy` |
+| P103-B30 | 重试计划：可重试码判断、次数上限、`providerRetryAfterMs` 优先与上界、指数退避 + 抖动（注入随机）、always 模式 | 落地 | `llm_retry::plan_retry` | `p103_b30_retry_plan` | 10 条：normal 命中 / 不命中、次数到顶、`Retry-After` 在上界内直接用、超上界 normal 停 / always 退回本地、抖动两条（固定随机源 → 固定值）、id 复用与新建 | `llm-retry/src/index.ts#recover` / `#localDelay` |
+| P103-B31 | 重试状态账：`llm/retry` / `llm/retry-started` 的持久载荷形状；按 `(provider, policyKey)` 计次；`step/start` / `turn/end` 清零 | 落地 | `llm_retry::payload` + `apply_llm_retry_event` | `p103_b31_retry_state_projection` | 两种模式的载荷逐键（normal 带 `maxRetries`、always 不带）；同事件重放幂等（同 retryId 不重复计数）；清零条件 | `llm-retry/src/types.ts#LlmRetryEventData`；`index.ts#apply` 的投影 |
+| P103-B32 | api-key provider：环境变量取 key、注入 `x-api-key`、没设 ⇒ `MISSING_CREDENTIAL`、空值 ⇒ `INVALID_CREDENTIAL` | 落地 | `llm_deepseek_api_key` 的 provider + 插件 | `p103_b32_api_key_provider` | 4 条；错误消息里含变量名与 provider、**不含 key 值**（`Debug` 也断言）；key 只加在该连接端点上的请求 | `llm-deepseek-api-key/src/index.ts#resolveAuth` / `#missingCredential` |
+| P103-B33 | 模型目录与 `resolveModel` 的能力字段（contextWindow / defaultMaxTokens / reasoning efforts / systemPromptUpdate / toolUpdate） | 落地（不做 listing） | `llm_deepseek::catalog` 的两个内置模型 + `catalog_model_info` | `p103_b33_catalog_model_info` | 两个模型的 id / name / contextWindow / `systemPromptUpdate` / `toolUpdate` 逐项；缺省值（`maxTokens` 回落到连接值） | `llm-deepseek/src/models.ts#DEFAULT_MODELS`；`model-info.ts#modelInfo` |
+| P103-B34 | 固定启发式估算（4 字符/token、块开销 4、角色开销 4、工具 schema、system 的空行分隔） | 落地 | `token_meter::estimate`（`estimate_message` / `estimate_tools_tokens` / `estimate_content`） | `p103_b34_estimate_heuristics` | 四类块的计价逐项（text / reasoning / tool-call / 未知块结构价）；空 system ⇒ 0；`estimate_tools_tokens` 空 ⇒ 0 | `token-meter/src/estimate.ts` |
+| P103-B35 | 计量：基线三分支（usage 锚 / 估算 / none）、表面折价、节点表、`totalTokens` 非负 | 落地 | `TokenMeter::measure` | `p103_b35_measure_baseline` | 三分支各一条 + `totalTokens = max(0, baseline + delta)`；锚点价用 `assemble_assistant_stream` 的结果；`request_header` 覆盖最新 envelope | `token-meter/src/index.ts#measure` |
+| P103-B36 | 计量可重放（同一日志两次计量一致） | 落地 | 同上（纯函数 + 可重建缓存） | `p103_b36_measure_is_replayable` | 三种读法（重复调 / 新实例 / 重开会话）逐字段相等；打乱调用顺序不影响结果 | `index.ts#_sync` 的投影一致性与「不一致就丢弃重算」 |
+| P103-B37 | measurement 单位的边界与首个失败位置（headerSeq / stepStart / anchor / invalidSeq） | 落地 | `token_meter::measurement_projection` | `p103_b37_measurement_projection` | 正常序列的四个字段；`step/end` 没有匹配的 `step/start` ⇒ 记首个失败位置并让 `measure` 在该处报原错 | `token-meter/src/measurement-projection.ts#advanceMeasurement` |
+| P103-B38 | 流的超时与取消语义（空闲 300 s ⇒ `TIMEOUT`；取消 ⇒ `ABORTED`；心跳与事件都算活动） | 落地（机制替换：时间为读切片 + 累计空闲预算） | `llm::transport` 的读循环 + `dsh-transport-ureq` 的时间片配置 | `p103_b38_transport_read_loop` | 时间片到点但未超预算 ⇒ 继续（后续事件完整）；超预算 ⇒ `TIMEOUT` 且消息含 `MESSAGES_IDLE`；取消在片内被观察到 ⇒ `ABORTED`；心跳刷新预算；**同一组端口契约断言在两个 `Transport` 实现（脚本化 / 真 ureq）上各跑一遍**（§4.6 LSP 那条） | `llm-deepseek/src/adapter.ts#generate` 的 `idleWatchdog`；`defaults.ts#DEFAULT_STREAM_IDLE_TIMEOUT_MS` |
+| P103-B39 | 端点安全：`http://` 默认拒（凭据头不落明文链路），显式放行才发 | 落地 | `llm::transport` + `DeepSeekConnection::allow_insecure_http` | `p103_b39_secure_endpoint` | 缺省 `http://127.0.0.1:…` ⇒ `INVALID_CONFIG` 且传输零调用；放行后同 URL 能发（回环用例用它） | 本单元的决定（`D-P1-03-19`）；同口径先例 `scripts/check-deps.sh` 的 `--insecure-http`（`crates/rscordis/src/cli.rs`） |
+
+**当前结果（P103 组）**：39 行 / 落地 39 / 不适用豁免 0 / 缺项 0 / 用例列名字不符 0。
+
+**当前结果（本页合计）**：90 行 / 落地 90 / 不适用豁免 0 / 缺项 0 / 用例列名字不符 0（`bash scripts/check-p1-parity-items.sh` 输出「90 行 / 缺项 0」并 exit 0）。
 
 ## 10. 例外与差异（§9 之外）
 
-不在行为项编号里、但需要记账的口径差异：P1-01 的一条（技术方案 §12.1 口径补记 1；P1-02 不要求修）+ P1-02 的一组（方案 §5.11 的实现手段差异 + 各实现卡登记到 T8 的差异项，T8 收口时逐条固化）。这些是**实现手段差异 / 已拍板的不做**，不是漏做：Rust 侧的可观察结果与 TS 的差处都写在口径列里。
+不在行为项编号里、但需要记账的口径差异：P1-01 的一条（技术方案 §12.1 口径补记 1；P1-02 不要求修）+ P1-02 的一组（方案 §5.11 的实现手段差异 + 各实现卡登记到 T8 的差异项，T8 收口时逐条固化）+ P1-03 的十一条（P1-03 技术方案 §10.1 / §10.2 G7 与附录里点名要登记的差异项，T9 收口时逐条固化；**G1「`LlmFailure` 同名两份」尚未拍板，本卡不为它登记行**）。这些是**实现手段差异 / 已拍板的不做**，不是漏做：Rust 侧的可观察结果与 TS 的差处都写在口径列里。
 
 | 例外 | 口径 | 依据 |
 | --- | --- | --- |
@@ -130,3 +180,14 @@
 | `check-test-shards.sh check` 的 PASS 数口径 | agent 容器（PATH 里没有 cargo）输出 `PASS 22`（跳过 cargo metadata 交叉核对那一项）；项目容器（有 cargo）输出 `PASS 23`；两个都是 exit 0、判据相同 | 拆解计划 v1.2 §5 第 5 条 + T8 实测 |
 | 历史世代照拒、迁移链不在本轮 | 只看文件名与 header 的 `version` 判 `formatStatus = migration-required`，打开给 `session.format_unsupported`（消息点明「迁移待另立」）；不写、不发布、不删历史世代；AC-P1-02-AC7 无卡（未覆盖），账本 P102-B10–B12 随迁移卡 | 方案 §14 / 拆解计划 v1.2 §6 |
 | `at line N` 用**文件行号**（与 TS 的事件行序号差 1） | 行扫描 / 关系账本 / 事件信封等消息里的 `at line N` 是**文件行号**（header 是第 1 行、事件从 2 起）；上游 TS 报的是事件行序号 = 行号 − 1。**保留文件行号，不改实现**：读者按编辑器 / `sed -n Np` 直接定位，zstd 档下（一帧多行）物理行与事件序号本来也没有稳定对应。断言口径是**码 + 消息片段**（行号属文案，码稳定、文案可变），不整句比 | 收尾拍板 v1.0 §3（2026-12-26 已拍：保留文件行号，补登记 §10）；方案 §5.6 / §6.6 |
+| `llm` 的会话面只有一行纯值 import | `crates/dsh-core/src/llm/` 里含 `crate::session` 的行只有 `llm/request.rs:11` 的 `use crate::session::SessionId;`（`GenerateRequest.session_id: Option<SessionId>`，`SessionId` 是 `session/types.rs:98` 的无行为 newtype）；`llm` 不 import 任何会话运行时 / 服务模块（`session_store` / `session_data*` / `session_persistence*` / `session_projection` / `session_checkpoint_policy` / `llm_checkpoint`），耦合在 `llm_checkpoint` 一侧 | 技术方案 §6.2 / §8 第 13 条 / D-P1-03-23；口径裁定方案 v1.0 §2 的「方案 1」；守它的用例 `p103_b6_llm_stays_provider_neutral` |
+| U-P1-03-02 的判据随机制变更作废（socket 上不设读超时） | 明文回环实测通过（250 ms 片长 / 1.5 s 停顿 → 5 次片界超时、2/2 事件完整、字节零丢失）；**T3 返工后** `UreqTransport` 起一条工作线程发请求 / 读正文，socket 上**不设读超时也不设整体超时**，时间语义全在消费者侧的通道等待（`recv_timeout(read_slice)` / `ChannelReader`）⇒「`timeout_read` 在 rustls 流上超时之后能否续读」这个判据的对象不存在了，**ADR §6 ① 因机制变更关闭**（不是靠实测排除）；明文回环那条用例留作回归判据（现在验的是通道片界 + `chunked` 分帧）。rustls 记录层依旧没实测，但它与判据无关。**取代 ① 的残余风险**：被放弃的请求可能长期占一条 I/O 线程 + 一个连接（ADR §6 ⑥） | 技术方案 §5.6 / §6.7 / §12.1 / §12.4 ②；ADR v1.1 §4 的 E8 / E9 与 §6 ① / ⑥；T3 回执 + `crates/dsh-transport-ureq/src/lib.rs` 的模块文档 |
+| `delayMs` 用整毫秒向上取整 | 本地退避的浮点结果向上取整到整毫秒（`delay_ms: u64`）；上游记浮点毫秒、差 < 1 ms（例：jitter 0.1 / random 0.25 → 上游 `475.00000000000006` vs Rust `476`）。**`policyKey` 不是例外**：整数值已归一成与 `JSON.stringify` 同形（`500` / `10000` / `0`），跨语言键串相等（Leader 授权改了 `llm/retry_policy.rs` 的 `policy_key` 一处） | 技术方案 §6.5；T6 回执；`crates/dsh-core/src/llm/retry_policy.rs` 的 `policy_key_number` |
+| `BlockAssembler::message(source)` 的 `MessageId` 由内容 + 来源派生 | `assistant-<16 位十六进制>`（FNV-1a、段长分隔）—— 同内容同来源 ⇒ 同 id；上游 `createMessage` 用 `randomUUID()`（每条消息一个新鲜身份）。跨语言不逐字对齐；需要每事件独立身份的调用方（P1-06 落盘时）自己改写 `id` | 技术方案 §6.1；T2 回执；`crates/dsh-core/src/llm/assembler.rs` 的 `message()`；上游 `packages/llm/llm/src/message.ts#createMessage` |
+| 裸 `chunk` 记录的 `chunk` 载荷里多带的键读回会丢 | `parse_raw_chunk` 只校验记录层键集（`type` / `time` / `chunk`），`chunk` 用 serde 解成 `StreamChunk`（无 extra 透传）⇒ 多余键被静默丢弃、不报错；其余记录仍按键集严格校验。§5.2 强类型的直接后果，记为已知取舍 | 技术方案 §5.2 / §6.1 规则 6；T2 回执；`crates/dsh-core/src/llm/assistant_stream.rs` 的 `parse_raw_chunk` |
+| T1 的类型面比 TS 严（`ToolCallId` 非空 / `index` 上限 u32） | `ToolCallDelta.id` 是 `ToolCallId`（非空 newtype）⇒「空 id 落成裸 `chunk` 记录」在 Rust 不可达（TS 那条分支在 Rust 表示不出来；空 `name` 那条可达且有用例）；`index: u32` ⇒ 超过 u32 的安全整数不认（落 `Unknown`，再被 `expand` 拒），TS 可到 `MAX_SAFE_INTEGER`。`ReplayEnvelope` 没有 `to_json()` 只是取证方式不同（用 `serde_json::to_value`），不算跨语言差异 | 技术方案 §5.2 / §6.1；T1 回执与 T2 回执 |
+| 传输用「工作线程 + 通道」表达两个等待阶段（被放弃的请求可能不回收） | `UreqTransport::post` 起工作线程发请求 / 读正文，socket 上不设读超时也不设整体超时；等响应头与读正文都由消费者侧按 `read_slice` 在通道上分片等（`recv_timeout`），取消在片界查、延迟上界 = 一个 `read_slice`（**两阶段都是**）。上游是 `fetch` + `AbortSignal` + `idleWatchdog`。**残余代价**：被放弃的请求（取消 / 空闲到点 / 丢弃读器）可能长期占一条 I/O 线程 + 一个连接（ureq 公开 API 拿不到 socket 做 `shutdown`），重试循环下会累积（ADR §6 ⑥） | 技术方案 §5.6 / §6.7 / §12.1；ADR v1.1 §4 E9 与 §6 ⑥；`crates/dsh-transport-ureq/src/lib.rs` 的模块文档 |
+| token-meter 的文本计量按 **UTF-16 码元**计长（T7） | `token_meter::estimate` 的 `text_units` = `text.encode_utf16().count()`，与 JS `String.length` / `JSON.stringify().length` 逐码元等长（非 BMP 一个字符算 2）；Rust 侧「看起来等价」的 `chars().count()` / `str::len()` 会改数（非 BMP 差一倍），直接改 P103-B34 的数值。已补非 BMP 用例（emoji 2 码元 ⇒ 5、未知块 34 码元 ⇒ 13、工具 schema 含 emoji） | 技术方案 §5.5；T7 回执；`crates/dsh-core/src/token_meter/estimate.rs` 的 `text_units` |
+| `llm::transport` 新增 3 个 `pub` 项（D-P1-01-14「不改既有模块对外导出」的例外，T4） | `header_is_sensitive` / `redacted_headers` / `RedactedHeaders` 由私提 `pub`（17 行、无行为变化）—— 为把凭据脱敏收成一份、让 `llm_deepseek` 复用；`transport.rs` 的 `Debug` 仍是手写、脱敏规则只 5 类头名（见 §12.1 风险行） | 技术方案 §4.2 的「例外两处」与 §5.6；T4 回执；D-P1-01-14 |
+| `Retry-After` 只认秒数与 IMF-fixdate（不认 RFC 850 / asctime，T4） | `retry_after_ms(headers)` 认「非负整数秒」与 IMF-fixdate 两种（非法 / 过去时间 ⇒ 不出值）；TS 侧 `new Date()` 认的格式更多 —— 遇到 RFC 850 / asctime 的 `Retry-After` 时 Rust 侧不出值（退回本地退避），不发错值 | 技术方案 §6.3 的「两个已知边界」；T4 回执 |
+| 工具 `input` 的多键字面量按 serde_json 的字母序（TS 是插入序，T4） | `serialize` 把 `tool_use.input` 重新序列化时多键对象按字母序（键序跨语言不同、语义相同）；T8 的 `.sse` 样本避开多键 `input`；与 P1-02 §10「JSON 键序字母序」同一条口径 | 技术方案 §6.3 的「两个已知边界」；T4 回执 |

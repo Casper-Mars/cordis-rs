@@ -24,7 +24,9 @@ use crate::session::validation::{
 use crate::session::vocabulary::{
     is_core_event_type, is_known_event_type, is_plugin_record_type, is_surface_event_type,
 };
-use crate::values::{object_without, EpochHeader, JsonObject, Message, TokenUsage};
+use crate::values::{
+    object_without, AssistantStreamRecord, EpochHeader, JsonObject, Message, TokenUsage,
+};
 
 /// 信封键白名单（§5.3）：多出任何键即拒（与 TS 的 `assertSessionEventEnvelope` 一致）。
 pub const ENVELOPE_KEYS: [&str; 7] = [
@@ -486,8 +488,8 @@ pub struct AssistantMessageEvent {
     pub step: u64,
     /// 组装好的 assistant 消息（`source.kind = model` + provider / model）。
     pub message: Message,
-    /// 精确的模型流记录（按 P1-03 的形状透传；本单元不解释）。
-    pub stream: Vec<JsonValue>,
+    /// 精确的模型流记录（P1-03 的 `AssistantStreamRecord`；未知记录原样保留，本单元不解释）。
+    pub stream: Vec<AssistantStreamRecord>,
     /// 本步的 token 计数（适配器报了才有）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<TokenUsage>,
@@ -507,8 +509,8 @@ pub struct AssistantAttemptEvent {
     pub turn: u64,
     /// 步号。
     pub step: u64,
-    /// 未提交的模型流记录。
-    pub stream: Vec<JsonValue>,
+    /// 未提交的模型流记录（P1-03 的 `AssistantStreamRecord`；未知记录原样保留）。
+    pub stream: Vec<AssistantStreamRecord>,
     /// 未知字段（原样保留）。
     #[serde(flatten)]
     pub extra: JsonObject,

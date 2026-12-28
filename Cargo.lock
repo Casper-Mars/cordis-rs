@@ -523,6 +523,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "dsh-provider-echo"
+version = "0.1.0"
+dependencies = [
+ "cordis-core",
+ "dsh-core",
+ "serde_json",
+]
+
+[[package]]
+name = "dsh-transport-ureq"
+version = "0.1.0"
+dependencies = [
+ "dsh-core",
+ "ureq",
+]
+
+[[package]]
 name = "either"
 version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
