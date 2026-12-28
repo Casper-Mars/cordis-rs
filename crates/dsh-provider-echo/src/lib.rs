@@ -45,6 +45,9 @@ use dsh_core::llm::{
 use serde_json::{json, Value};
 
 /// 样例协议的请求形状（官方不存在的 `echo` 协议：一行交换）。
+///
+/// 请求体的 JSON 键就是这两个字段（`model` / `text`，无别的键）；编码在 `EchoAdapter::stream`
+/// 一处完成（`TransportRequest::body` 是 JSON 文本），本类型不另外派生序列化。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EchoWireRequest {
     /// 模型 id（原样转写进请求）。
@@ -72,11 +75,12 @@ pub struct ScriptedReply {
 }
 
 impl ScriptedReply {
-    /// 一条 200 的成功响应（`content-type: application/json`）。
+    /// 一条 200 的成功响应（`content-type: text/plain`——echo 成功正文是纯文本；适配器不读
+    /// `content-type`，只把 `read_body` 读到的字节当回复）。
     pub fn ok(body: impl Into<String>) -> Self {
         ScriptedReply {
             status: 200,
-            headers: vec![("content-type".to_string(), "application/json".to_string())],
+            headers: vec![("content-type".to_string(), "text/plain".to_string())],
             body: body.into(),
         }
     }
@@ -227,6 +231,14 @@ impl LlmAdapter for EchoAdapter {
     /// 走 `dsh_core::llm::transport` 端口的标准形状：`TransportRequest::new(url, body).with_header(..)`
     /// → `post_checked`（端点安全 + 传输失败归一）→ `read_body`（时间片 / 取消 / 空闲预算）把正文读成字节。
     ///
+    /// 状态码：只看 2xx 为成功（与端口「非 2xx 由调用方按状态码分类」同一口径；echo 协议不定义别的成功码），
+    /// 非 2xx 归 `TRANSPORT`。**样例有意不读 / 不排空错误体**（echo 协议没有错误体分类）；接真实传输时用
+    /// `read_body` 把错误体读出来（另加长度上限）再按状态码分类，见 `llm_deepseek/adapter.rs` 的
+    /// `error_response`。
+    ///
+    /// 正文：样例把整段正文当回复、**不设长度上限**（`bytes` 随读随涨）；接真实传输前要加上限（同 `read_body`
+    /// 的 `CappedBody` 做法）。
+    ///
     /// 契约（与所有适配器相同）：`usage` 在 `finish` 之前、`finish` 恰好一次、`finish` 之后不
     /// 再发 chunk。传输失败回 `Err`（运行把它归一成终态 `error` finish）。
     fn stream(&self, request: &GenerateRequest, sink: &mut dyn ChunkSink) -> Result<(), LlmError> {
@@ -243,13 +255,15 @@ impl LlmAdapter for EchoAdapter {
         }
 
         let mut response = post_checked(self.transport.as_ref(), &transport_request)?;
-        if response.status != 200 {
+        // 非 2xx 由调用方按状态码分类（端口契约）；echo 只以 2xx 为成功，错误体有意不读（不排空）。
+        if !(200..300).contains(&response.status) {
             return Err(LlmError::with_code(
                 LlmFailureCode::Transport,
                 format!("echo endpoint returned status {}", response.status),
             ));
         }
         let config = ReadLoopConfig::from_request(&transport_request);
+        // 样例不设长度上限（整段正文当回复）；接真实传输前按 `CappedBody` 的做法加上限。
         let mut bytes: Vec<u8> = Vec::new();
         {
             let mut collect = |chunk: &[u8]| -> Result<(), LlmError> {

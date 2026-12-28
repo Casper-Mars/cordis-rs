@@ -19,6 +19,7 @@ use std::rc::Rc;
 use std::task::{Context as TaskContext, Poll, Waker};
 
 use cordis_core::Context;
+use dsh_core::cancel::{CancelReason, CancelToken};
 use dsh_core::llm::{
     ChunkSink, ContentBlock, ContentBlockType, FinishReason, GenerateRequest, LlmAdapter, LlmError,
     LlmFailureCode, LlmRuntime, LlmServicePlugin, ProviderInfo, ReplayEnvelope, RequestMessage,
@@ -356,6 +357,36 @@ fn p103_b6_adapter_contract() {
         },
         other => panic!("expected the last chunk to be a finish, got {other:?}"),
     }
+
+    // ---- 取消传播：`request.cancel` 挂到 `TransportRequest` 上；已取消 ⇒ ABORTED 且一次传输都不调 ----
+    let cancel = CancelToken::new();
+    let live_probe = Rc::new(ScriptedTransport::new(vec![Ok(ScriptedReply::ok("pong"))]));
+    let live_adapter = EchoAdapter::new(live_probe.clone());
+    let mut cancellable = GenerateRequest::new("echo", "echo-large");
+    cancellable.cancel = Some(cancel.clone());
+    let mut sink = RecordingSink::default();
+    live_adapter
+        .stream(&cancellable, &mut sink)
+        .expect("an uncancelled request runs the echo exchange");
+    assert_eq!(live_probe.calls(), 1);
+    assert!(
+        live_probe.requests()[0].cancel.is_some(),
+        "the request's cancel token is wired onto the TransportRequest"
+    );
+
+    cancel.cancel(CancelReason::Caller);
+    let cancelled_probe = Rc::new(ScriptedTransport::new(vec![Ok(ScriptedReply::ok("pong"))]));
+    let cancelled_adapter = EchoAdapter::new(cancelled_probe.clone());
+    let mut sink = RecordingSink::default();
+    let err = cancelled_adapter
+        .stream(&cancellable, &mut sink)
+        .expect_err("a cancelled request is aborted before the transport is called");
+    assert_eq!(err.code(), &LlmFailureCode::Aborted);
+    assert_eq!(
+        cancelled_probe.calls(),
+        0,
+        "post_checked aborts a cancelled request without touching the transport"
+    );
 
     // ---- 只写 `stream` 的最小适配器：三个可选钩子全走缺省，照样能注册并跑通 ----
     llm.register_adapter(vec!["minimal".to_string()], Rc::new(MinimalAdapter))
