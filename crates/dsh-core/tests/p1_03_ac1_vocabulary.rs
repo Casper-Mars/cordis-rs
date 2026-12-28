@@ -1768,6 +1768,8 @@ fn p1_03_ac1_retry_policy_resolution() {
     assert_eq!(resolved.backoff().max_delay_ms, 20.0);
     assert_eq!(resolved.backoff().jitter_ratio, 0.0);
     // policyKey：normal 六元组，码排序（配置顺序与排序后的不同 ⇒ 键只认排序后的）。
+    // 整数值的退避写成整数字面量（`10` / `20` / `0`，与上游 `JSON.stringify` 的写法一致：
+    // 跨语言的键串相等；`10.0` 与 `10` 会把同一条策略拆成两个键）。
     let unsorted = RetryPolicyConfig::from_json(&json!({
         "mode": "normal",
         "maxRetries": 2,
@@ -1779,11 +1781,11 @@ fn p1_03_ac1_retry_policy_resolution() {
     assert_eq!(resolved.policy_key(), unsorted_resolved.policy_key());
     assert_eq!(
         resolved.policy_key(),
-        json!(["normal", 2, ["RATE_LIMIT", "TIMEOUT"], 10.0, 20.0, 0.0]).to_string()
+        json!(["normal", 2, ["RATE_LIMIT", "TIMEOUT"], 10, 20, 0]).to_string()
     );
     assert_eq!(
         always.policy_key(),
-        json!(["always", 500.0, 10000.0, 0.1]).to_string()
+        json!(["always", 500, 10000, 0.1]).to_string()
     );
 
     // 拒绝面（码恒 INVALID_CONFIG）。
