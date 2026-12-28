@@ -113,6 +113,9 @@ fn assert_settled(chunks: &[StreamChunk], expected: &str, name: &str) {
 /// 落盘脚本的逐份期望（成功流：块 / usage / replay；失败流：码与一条可辨认的文案）。
 ///
 /// 与 `manifest.json` 的 `expect` 一起构成两份判据：这里钉语义，清单钉计数与来源。
+///
+/// 这些期望与 `crates/dsh-core/tests/p1_03_ac2_sse_events.rs` 的脚本同源（同一组上游事实两处正文）：
+/// 改一处要同步另一处。
 fn assert_fixture_semantics(name: &str, chunks: &[StreamChunk], result: &Result<(), LlmError>) {
     match name {
         "text-basic" => {

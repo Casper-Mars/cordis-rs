@@ -27,7 +27,9 @@ use dsh_core::llm::{
     ChunkSink, GenerateRequest, LlmAdapter, LlmError, LlmFailureCode, RequestMessage, StreamChunk,
 };
 use dsh_core::llm_deepseek::{DeepSeekAdapter, FLASH_MODEL_ID};
-use dsh_core::llm_deepseek_api_key::{ApiKeyOptions, DeepSeekApiKeyProvider, PROVIDER_ROUTE};
+use dsh_core::llm_deepseek_api_key::{
+    ApiKeyOptions, DeepSeekApiKeyProvider, DEFAULT_API_KEY_ENV, PROVIDER_ROUTE,
+};
 use dsh_core::values::{ContentBlock, TextBlock};
 use dsh_transport_ureq::UreqTransport;
 
@@ -36,7 +38,7 @@ const RUN_COMMAND: &str = "DEEPSEEK_API_KEY=… cargo test -p dsh-transport-ureq
 
 /// 取 key：给了非空值才放行，否则 **panic**（不静默跳过）并打印那条完整命令。
 ///
-/// 参数是「读到的值」而不是直接读进程环境：联网用例传 `env::var("DEEPSEEK_API_KEY").ok()`，
+/// 参数是「读到的值」而不是直接读进程环境：联网用例传 `env::var(DEFAULT_API_KEY_ENV).ok()`，
 /// 离线用例传 `None` 来断言 panic 文案（`p1_03_ac5_live_deepseek_requires_key`，不起进程）。
 fn require_key(value: Option<String>) -> String {
     match value {
@@ -87,7 +89,7 @@ fn p1_03_ac5_live_deepseek_requires_key() {
 #[test]
 #[ignore = "真联网：需 DEEPSEEK_API_KEY（DEEPSEEK_API_KEY=… cargo test -p dsh-transport-ureq --test p1_03_live_deepseek -- --ignored --nocapture）"]
 fn p1_03_ac5_live_deepseek_stream() {
-    let key = require_key(env::var("DEEPSEEK_API_KEY").ok());
+    let key = require_key(env::var(DEFAULT_API_KEY_ENV).ok());
 
     // 三件同时在场：传输实现（ureq）+ 适配器 + 凭据（环境变量 `DEEPSEEK_API_KEY`）。
     let transport: Rc<dyn Transport> = Rc::new(UreqTransport::new());
@@ -111,10 +113,13 @@ fn p1_03_ac5_live_deepseek_stream() {
 
     if let Err(err) = result {
         // 任何失败输出都不许带出 key 的值（key 只进 `x-api-key` 头，绝不进消息 / Debug）。
+        // 断言消息本身也要先脱敏：万一这条断言真的挂了，panic 也不能把 key 原样打到终端 / 日志。
         let rendered = format!("{err} {err:?}");
+        let leaked = rendered.contains(&key);
+        let redacted = rendered.replace(&key, "<redacted>");
         assert!(
-            !rendered.contains(&key),
-            "failure output must never contain the key value: {rendered}"
+            !leaked,
+            "failure output must never contain the key value: {redacted}"
         );
         let status = err.failure().status;
         match err.code() {
