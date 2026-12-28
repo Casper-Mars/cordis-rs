@@ -30,6 +30,10 @@ pub const ABORT_ERROR_NAME: &str = "AbortError";
 pub const TIMEOUT_ERROR_NAME: &str = "ToolTimeoutError";
 /// 输出违约的 `error.name`（§5.5 的表）。
 pub const OUTPUT_ERROR_NAME: &str = "ToolOutputError";
+/// 未知工具（没有可见定义 / 步没声明 / 派发时被撤）的 `error.name`：上游 `ToolNotFoundError` 显式把
+/// `name` 设为 `ToolNotFoundError`（`contracts.ts:407-423`），管线 `errorInfo()` 取 `{ name, code }`；
+/// 本仓库 P1-01 的 `tool/result` 载荷 `ToolResultError.name` 是必填 String，所以这里**不能留空串**。
+pub const TOOL_NOT_FOUND_ERROR_NAME: &str = "ToolNotFoundError";
 /// 组合失败（歧义 / 环）的 `error.name`（§5.5 的表）。
 pub const COMPOSITION_ERROR_NAME: &str = "ToolCompositionError";
 /// 注册表不可用的 `error.name`（§5.5 的表）。
@@ -125,7 +129,8 @@ impl fmt::Display for ToolErrorCode {
 /// 结构化错误身份（§5.4；同时就是 `tool/result` 载荷 `error{name, code, reason?}` 的源）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolErrorInfo {
-    /// `error.name`（§5.5 的表；未知工具那条没有名字，用空串保持字段形状）。
+    /// `error.name`（§5.5 的表；未知工具也是 `ToolNotFoundError` —— 它进 `tool/result` 的持久日志，
+    /// 必填、不留空串）。
     pub name: String,
     /// `error.code`（`ToolErrorCode::as_str()` 或 `session.*` 码）。
     pub code: String,
@@ -369,7 +374,12 @@ fn blocked_message(content: &[ContentBlock]) -> String {
 /// - 成功值过 `output.schema`、`render(args, value)` 给出内容块（顺序原样保留）；
 /// - 值违约 ⇒ `Err(ToolFailure)`（消息 `tool "<name>" returned invalid output: <违规清单>`，
 ///   `info = { name: "ToolOutputError", code: "INVALID_TOOL_OUTPUT" }`）；
-/// - `render` 抛 panic ⇒ 同码的 `Err`，消息点名 `output.render failed`（不外泄栈 / 路径）。
+/// - `render` 抛 panic ⇒ 同码的 `Err`，消息点名 `output.render failed`（不外泄栈 / 路径；前提是
+///   unwind profile，见函数体里的注释）；
+/// - 上游 `createSuccessResult` 在 `render` 之后还有一步 `snapshotProjection`（`render` 的结果必须是
+///   无损 JSON，`pipeline.ts:728-740`）：Rust 侧的 `render` 返回 `Vec<ContentBlock>`（强类型，
+///   `ContentBlock` 自身就是无损 JSON 的形状），那一步**不可达**，所以这里没有对应的运行时检查
+///   （T6 记账本的口径）。
 pub fn create_success_result(
     tool_name: &str,
     output: &ToolOutputDefinition,
@@ -380,6 +390,9 @@ pub fn create_success_result(
     if !violations.is_empty() {
         return Err(invalid_output_failure(tool_name, &violations));
     }
+    // 前提：依赖 unwind profile（工作区没有 `panic = "abort"` 配置）；若将来把 profile 改成
+    // `panic = "abort"`，这里的 `catch_unwind` 会退化成进程中止 —— `render` panic 不再落成
+    // `INVALID_TOOL_OUTPUT`，而是直接杀掉进程。
     let rendered = match catch_unwind(AssertUnwindSafe(|| (output.render)(args, &value))) {
         Ok(rendered) => rendered,
         Err(payload) => {
@@ -487,6 +500,16 @@ impl fmt::Display for CompositionFault {
 
 impl std::error::Error for CompositionFault {}
 
+/// `ToolFault::InvalidDefinition` 的「工具名空」消息（`try_define_tool` 的第一档拒绝；T2 / T3 断言
+/// 直接用这个常量，不手抄文案）。
+pub const EMPTY_TOOL_NAME_MESSAGE: &str = "tool name must not be empty";
+
+/// `ToolFault::InvalidDefinition` 的「`parameters` 不是 JSON 对象」消息（`try_define_tool` 的第二档
+/// 拒绝；格式 `tool "<name>" parameters must be a JSON Schema object`）。
+pub fn non_object_parameters_message(name: &str) -> String {
+    format!("tool \"{name}\" parameters must be a JSON Schema object")
+}
+
 /// 服务与管线面的失败（§5.5；不外泄成模型可见码）。服务面的返回一律 `ToolFault`；
 /// 组合失败以 `ToolFault::Composition` 原样带着走（`From<CompositionFault>` 就是这一个变体）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -498,9 +521,11 @@ pub enum ToolFault {
         /// 判定的消息（如 `post-execute cannot replace both content and value`）。
         message: String,
     },
-    /// 定义构造期：名字空 / `parameters` 不是对象。
+    /// 定义构造期：名字空（[`ToolFault::empty_tool_name`]）/ `parameters` 不是对象
+    /// （[`ToolFault::non_object_parameters`]）。两档的稳定消息见 [`EMPTY_TOOL_NAME_MESSAGE`] 与
+    /// [`non_object_parameters_message`]。
     InvalidDefinition {
-        /// 判定的消息。
+        /// 判定的消息（用上面两个构造器造，不手写）。
         message: String,
     },
     /// 原始 schema 违约关键字闭集（消息逐条列 `路径.关键字`）。
@@ -533,6 +558,22 @@ impl fmt::Display for ToolFault {
 }
 
 impl std::error::Error for ToolFault {}
+
+impl ToolFault {
+    /// 构造期拒绝（一）：工具名空（消息 = [`EMPTY_TOOL_NAME_MESSAGE`]）。
+    pub fn empty_tool_name() -> Self {
+        ToolFault::InvalidDefinition {
+            message: EMPTY_TOOL_NAME_MESSAGE.to_string(),
+        }
+    }
+
+    /// 构造期拒绝（二）：`parameters` 不是 JSON 对象（消息 = [`non_object_parameters_message`]）。
+    pub fn non_object_parameters(name: &str) -> Self {
+        ToolFault::InvalidDefinition {
+            message: non_object_parameters_message(name),
+        }
+    }
+}
 
 impl From<CompositionFault> for ToolFault {
     fn from(fault: CompositionFault) -> Self {

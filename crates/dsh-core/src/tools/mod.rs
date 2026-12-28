@@ -20,6 +20,10 @@
 //! 工具错误码是**第三个错误族**（D-P1-05-08）：`ToolErrorCode` 大写词，与上游逐字；`error.rs` 的
 //! 37 条 `session.*` 一行不改。
 
+// 值层唯一的会话转手：D-P1-05-09 的妥协面（`tools` 认识 `session_store`）只落在模块根这一行；
+// definition / json_schema / result / execution 四个值层文件的正文一个 `session_store` 都不出现
+// （`p105_b1` 的源码断言按「四文件正文不含 session_store 子串」+「本文件恰有一处
+// `use crate::session_store::Session;`」守）。
 use crate::session_store::Session;
 
 pub mod definition;

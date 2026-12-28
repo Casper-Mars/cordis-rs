@@ -135,12 +135,15 @@ impl ToolDefinition {
 }
 
 /// 构造工具定义（链式，纯，不查服务、不注册）。**失败即 panic**：这是 [`try_define_tool`] 的
-/// `expect` 版本，给「定义写死在代码里」的调用方（P1-13 的六个工具）。
+/// panic 版本，给「定义写死在代码里」的调用方（P1-13 的六个工具）。
 ///
 /// # Panics
 ///
 /// 当 [`try_define_tool`] 会回 `Err(ToolFault)` 时（名字空 / `parameters` 不是对象 /
-/// `parameters` 或 `output.schema` 违约关键字闭集）panic，消息带逐条违规。
+/// `parameters` 或 `output.schema` 违约关键字闭集）panic，消息是
+/// `tool definition is invalid: <ToolFault 的 Display>` —— 例如
+/// `tool definition is invalid: unsupported JSON schema: schema.pattern is not a supported keyword (...)`
+/// （走 Display，不是 Debug 形态；逐条违规都在里面）。
 pub fn define_tool(
     name: &str,
     description: &str,
@@ -148,16 +151,24 @@ pub fn define_tool(
     output: ToolOutputDefinition,
     body: Rc<dyn ToolBody>,
 ) -> ToolDefinition {
-    try_define_tool(name, description, parameters, output, body)
-        .expect("tool definition is invalid (use try_define_tool to handle the fault)")
+    match try_define_tool(name, description, parameters, output, body) {
+        Ok(definition) => definition,
+        Err(fault) => panic!("tool definition is invalid: {fault}"),
+    }
 }
 
-/// 构造工具定义并回构造期失败（§6.1）：名字空、`parameters` 不是对象 ⇒ `InvalidDefinition`；
-/// `parameters` 或 `output.schema` 违约关键字闭集 ⇒ `UnsupportedSchema`（消息逐条列 `路径.关键字`）。
+/// 构造工具定义并回构造期失败（§6.1）。三档拒绝的变体与**稳定消息**（T2 / T3 断言时直接用常量 /
+/// 构造器，不手抄文案）：
+///
+/// | 触发 | 变体 | 消息 |
+/// |---|---|---|
+/// | 名字空 | `ToolFault::InvalidDefinition`（[`ToolFault::empty_tool_name`]） | `EMPTY_TOOL_NAME_MESSAGE`：`tool name must not be empty` |
+/// | `parameters` 不是 JSON 对象 | `ToolFault::InvalidDefinition`（[`ToolFault::non_object_parameters`]） | `non_object_parameters_message(name)`：`tool "<name>" parameters must be a JSON Schema object` |
+/// | `parameters` 或 `output.schema` 违约关键字闭集 | `ToolFault::UnsupportedSchema { violations }` | Display = `unsupported JSON schema: <违规以 "; " 拼接>`（违规逐条是 `路径.关键字 ...`） |
 ///
 /// # Errors
 ///
-/// `ToolFault::InvalidDefinition`：名字空 / `parameters` 不是 JSON 对象。
+/// `ToolFault::InvalidDefinition`：名字空 / `parameters` 不是 JSON 对象（消息见上表）。
 /// `ToolFault::UnsupportedSchema`：schema 违约关键字闭集（`assert_supported_schema` 的违规原样带上）。
 pub fn try_define_tool(
     name: &str,
@@ -167,14 +178,10 @@ pub fn try_define_tool(
     body: Rc<dyn ToolBody>,
 ) -> Result<ToolDefinition, ToolFault> {
     if name.is_empty() {
-        return Err(ToolFault::InvalidDefinition {
-            message: "tool name must not be empty".to_string(),
-        });
+        return Err(ToolFault::empty_tool_name());
     }
     if !parameters.is_object() {
-        return Err(ToolFault::InvalidDefinition {
-            message: format!("tool \"{name}\" parameters must be a JSON Schema object"),
-        });
+        return Err(ToolFault::non_object_parameters(name));
     }
     if let Err(violations) = assert_supported_schema(&parameters) {
         return Err(ToolFault::UnsupportedSchema { violations });

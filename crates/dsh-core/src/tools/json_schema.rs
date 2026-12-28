@@ -10,7 +10,11 @@
 //!   `properties` / `required` / `additionalProperties` / `items` / `enum` / `const` 同级同现、
 //!   `type` 不在 7 种里，都是违规；每条违规带 `路径.关键字`（根路径是 `schema`），全部给出（不在第一条停）。
 //! - [`validate_value`]：**结算时**调（`create_success_result` 里）。违规按**遍历顺序**给出：先父后子、
-//!   先键序后数组下标；顺序本身是契约（上游 `violations` 的顺序）。
+//!   先键序后数组下标；顺序本身是契约（上游 `violations` 的顺序）。一个对象节点的确切次序是：
+//!   `required` 缺项（按 `required` 的列表序）→ **子节点**（按 `properties` 的键序，只走值里出现的键）→
+//!   `additionalProperties` 的未声明键（按值里的键序）→ 无损 JSON 兜底（只在前面都无违规时看）；
+//!   数组按**下标升序**；`oneOf` 只报「恰好一支（matched N）」这一条，分支内的违规不外泄；标量先判
+//!   `type`（`number` 的有限性 / `integer` 的整数值），再判 `enum`，再判 `const`。
 //!
 //! 两个函数都不读时钟、不查服务、不写状态。Rust 侧的对象键序是 `serde_json` 的按键字典序（没有
 //! `preserve_order` feature），所以「先键序」就是字典序；数组按下标升序。

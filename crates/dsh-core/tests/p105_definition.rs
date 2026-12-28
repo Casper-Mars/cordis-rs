@@ -17,6 +17,9 @@ use std::rc::Rc;
 
 use dsh_core::cancel::CancelToken;
 use dsh_core::error::ErrorCode;
+use dsh_core::tools::result::{
+    non_object_parameters_message, EMPTY_TOOL_NAME_MESSAGE, TOOL_NOT_FOUND_ERROR_NAME,
+};
 use dsh_core::tools::{
     aborted_result, assert_supported_schema, create_success_result, define_tool, is_lossless_json,
     project_tool_schema, shape_arguments, try_define_tool, validate_arguments, validate_value,
@@ -62,9 +65,11 @@ fn use_statements(source: &str) -> Vec<String> {
     statements
 }
 
-/// 值层四文件（方案 §4.2 规则 ①）不得 import 的模块路径片段：服务 / 管线 / 钩子 / 会话运行时。
-const FORBIDDEN_VALUE_IMPORTS: [&str; 7] = [
-    "session_store",
+/// 值层四文件（方案 §4.2 规则 ①）的**正文（含注释）**里不得出现的会话运行时模块名。
+const FORBIDDEN_VALUE_BODY: &str = "session_store";
+
+/// 值层四文件（方案 §4.2 规则 ①）不得 import 的模块路径片段：服务 / 管线 / 钩子。
+const FORBIDDEN_VALUE_IMPORTS: [&str; 6] = [
     "::service",
     "::pipeline",
     "::hooks",
@@ -72,6 +77,9 @@ const FORBIDDEN_VALUE_IMPORTS: [&str; 7] = [
     "pipeline::",
     "hooks::",
 ];
+
+/// `tools/mod.rs` 里唯一的会话转手（D-P1-05-09 的妥协面；值层文件正文一个 `session_store` 都不出现）。
+const SESSION_RELAY_IMPORT: &str = "use crate::session_store::Session;";
 
 // ---- P105-B1：工具定义 = schema + 输出声明 + 执行体 + 可选 timeoutMs / guidance ----
 
@@ -166,7 +174,8 @@ fn p105_b1_tool_definition_shape() {
         "non-object parameters => InvalidDefinition, got {bad_parameters:?}"
     );
 
-    // 值层源码断言（方案 §4.2 规则 ①）：四文件不 use 服务 / 管线 / 钩子 / 会话运行时模块。
+    // 值层源码断言（方案 §4.2 规则 ①，收紧到正文）：四个值层文件的正文（含注释）一个
+    // `session_store` 子串都不出现；服务 / 管线 / 钩子在 `use` 语句里也不出现。
     let tools_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/tools");
     let mod_source = fs::read_to_string(tools_dir.join("mod.rs")).expect("read src/tools/mod.rs");
     for module in ["definition", "json_schema", "result", "execution"] {
@@ -176,6 +185,10 @@ fn p105_b1_tool_definition_shape() {
         );
         let path = tools_dir.join(format!("{module}.rs"));
         let source = fs::read_to_string(&path).unwrap_or_else(|err| panic!("read {path:?}: {err}"));
+        assert!(
+            !source.contains(FORBIDDEN_VALUE_BODY),
+            "src/tools/{module}.rs is the value layer: its body (comments included) must not contain {FORBIDDEN_VALUE_BODY}"
+        );
         for statement in use_statements(&source) {
             for forbidden in FORBIDDEN_VALUE_IMPORTS {
                 assert!(
@@ -185,6 +198,15 @@ fn p105_b1_tool_definition_shape() {
             }
         }
     }
+    // 会话句柄只在模块根转一手：`tools/mod.rs` 恰有一处 `use crate::session_store::Session;`。
+    assert_eq!(
+        mod_source
+            .lines()
+            .filter(|line| line.trim() == SESSION_RELAY_IMPORT)
+            .count(),
+        1,
+        "src/tools/mod.rs carries exactly one relay import ({SESSION_RELAY_IMPORT}); the value layer itself never names session_store"
+    );
 
     // error.rs 的 37 条 session.* 码表仍成立；工具侧 14 码是独立的第三个错误族。
     assert_eq!(
@@ -192,11 +214,64 @@ fn p105_b1_tool_definition_shape() {
         37,
         "error.rs keeps the 37 session.* codes (the tool side is the third error family)"
     );
+    // ToolErrorCode::ALL 与 as_str() 逐项一致（覆盖全部 14 个变体，码 = 变体名的大写蛇形）。
     assert_eq!(ToolErrorCode::ALL.len(), 14);
-    assert_eq!(
-        ToolErrorCode::UnsupportedSchema.as_str(),
-        "UNSUPPORTED_SCHEMA"
+    let mut machine_codes = Vec::new();
+    for code in ToolErrorCode::ALL {
+        let expected = match code {
+            ToolErrorCode::Aborted => "ABORTED",
+            ToolErrorCode::AbortedBeforeDispatch => "ABORTED_BEFORE_DISPATCH",
+            ToolErrorCode::UnknownTool => "UNKNOWN_TOOL",
+            ToolErrorCode::InvalidToolOutput => "INVALID_TOOL_OUTPUT",
+            ToolErrorCode::InvalidToolComposition => "INVALID_TOOL_COMPOSITION",
+            ToolErrorCode::ToolContextUnavailable => "TOOL_CONTEXT_UNAVAILABLE",
+            ToolErrorCode::ToolTimeout => "TOOL_TIMEOUT",
+            ToolErrorCode::ToolRegistryUnavailable => "TOOL_REGISTRY_UNAVAILABLE",
+            ToolErrorCode::UnsupportedSchema => "UNSUPPORTED_SCHEMA",
+            ToolErrorCode::ApprovalRejected => "APPROVAL_REJECTED",
+            ToolErrorCode::ApprovalCancelled => "APPROVAL_CANCELLED",
+            ToolErrorCode::ApprovalUnavailable => "APPROVAL_UNAVAILABLE",
+            ToolErrorCode::CodeRunUnavailable => "CODE_RUN_UNAVAILABLE",
+            ToolErrorCode::CodeRunFailed => "CODE_RUN_FAILED",
+        };
+        assert_eq!(code.as_str(), expected, "as_str() matches the variant name");
+        assert_eq!(code.to_string(), expected, "Display matches as_str()");
+        machine_codes.push(code.as_str());
+    }
+    machine_codes.sort_unstable();
+    machine_codes.dedup();
+    assert_eq!(machine_codes.len(), 14, "the 14 machine codes are distinct");
+
+    // 未知工具的 error.name 是 ToolNotFoundError（上游 ToolNotFoundError；持久日志里不能留空串）。
+    assert_eq!(TOOL_NOT_FOUND_ERROR_NAME, "ToolNotFoundError");
+    let unknown_tool = ToolErrorInfo::new(
+        TOOL_NOT_FOUND_ERROR_NAME,
+        ToolErrorCode::UnknownTool.as_str(),
     );
+    assert_eq!(unknown_tool.name, "ToolNotFoundError");
+    assert_eq!(unknown_tool.code, "UNKNOWN_TOOL");
+
+    // 构造期 InvalidDefinition 两档的稳定消息有常量 / 构造器（T2 / T3 不靠手抄文案）。
+    let empty_name_fault = ToolFault::empty_tool_name();
+    assert_eq!(
+        empty_name_fault,
+        ToolFault::InvalidDefinition {
+            message: EMPTY_TOOL_NAME_MESSAGE.to_string()
+        }
+    );
+    assert_eq!(empty_name_fault.to_string(), "tool name must not be empty");
+    let non_object_fault = ToolFault::non_object_parameters("bad-params");
+    assert_eq!(
+        non_object_fault.to_string(),
+        non_object_parameters_message("bad-params")
+    );
+    assert_eq!(
+        non_object_fault.to_string(),
+        "tool \"bad-params\" parameters must be a JSON Schema object"
+    );
+    // 走 try_define_tool 的两档拒绝与上面的构造器逐字一致（消息是契约，不是凑出来的）。
+    assert_eq!(empty_name, empty_name_fault);
+    assert_eq!(bad_parameters, non_object_fault);
 }
 
 // ---- P105-B2：输出声明 { schema, render } ----
