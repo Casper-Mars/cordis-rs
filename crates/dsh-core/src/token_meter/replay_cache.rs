@@ -9,7 +9,14 @@
 //! - 投影状态与本地折叠对不上（`headerSeq` / `anchor.headerSeq` 与缓存里的 header 引用不一致）⇒
 //!   **丢弃缓存、从头再算**（上游同），所以缓存不承载任何恢复事实。本期投影不落检查点（P1-02 不
 //!   持久化投影状态），这条守卫在正常路径上不触发；保留它是因为方案写明、且检查点恢复一上来就要它；
-//! - 会话身份用 `Weak<Session>` + 指针相等判（上游的 `WeakMap<Session, …>`）；会话释放后条目自然失效。
+//! - **锚点记录的不变量**（`fold_event` 与 `measurement_projection::advance_measurement` 的隐蔽耦合）：
+//!   缓存里的 `anchor_nodes` / `anchor_header` 只在 `assistant/message` 那一臂记，判据是**该事件的计量
+//!   转移被接受**（`stepStart` 对得上）：`catch_up` 在 `invalidSeq == event.seq` 时先把 `advance_measurement`
+//!   跑一遍（失败就抛原错）才进 `fold_event`，所以被拒的 `assistant/message` 既不改表面节点、也不记锚点；
+//!   被接受的则两边一起记。也就是说「缓存记了锚点」⇔「投影的 `anchor` 来自这条 `assistant/message`」，
+//!   两边记的 `header_seq` 同源（`request/header` 换 header 时一起换），`sync` 的一致性检查才判得出对不上；
+//! - 会话身份用 `Weak<Session>` + 指针相等判（上游的 `WeakMap<Session, …>`）。会话释放后条目自然失效：
+//!   每次 `store_state` 先 `retain` 掉 `Weak` 已升不回来的条目（不同地址再取时不会留下孤儿）；
 //!   绝不读时钟 / 随机 / 环境：结果只是日志前缀与 `request_header` 的函数。
 
 use std::cell::RefCell;
@@ -162,9 +169,10 @@ impl ReplayCache {
     }
 
     fn store_state(&self, session: &Rc<Session>, state: ReplayState) {
-        self.states
-            .borrow_mut()
-            .insert(Self::session_key(session), (Rc::downgrade(session), state));
+        let mut states = self.states.borrow_mut();
+        // 会话已经释放的条目顺手清掉（`Weak` 升不回来就留不住身份，残留只在两次写入之间短暂存在）。
+        states.retain(|_, (weak, _)| weak.strong_count() > 0);
+        states.insert(Self::session_key(session), (Rc::downgrade(session), state));
     }
 
     /// 把缓存追到会话日志的尾部（上游的 `_sync`）。

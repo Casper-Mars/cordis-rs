@@ -53,7 +53,7 @@ use measurement_projection::{
     measurement_projection_definition, MeasurementState, TOKEN_MEASUREMENT_PROJECTION_KEY,
 };
 use replay_cache::{cached_header, ReplayCache};
-use surface_fold::price_surface;
+use surface_fold::{price_surface, surface_tokens};
 
 /// 服务键：`tokenMeter`（方案 §6.6）。
 pub const TOKEN_METER: ServiceKey<TokenMeter> = ServiceKey::new("tokenMeter");
@@ -169,8 +169,9 @@ impl TokenMeter {
     /// 量一次当前请求压力与表面（方案 §6.6 / §7.6）：把可重建的价格缓存追到日志尾部、折出表面与
     /// 锚点、按三分支选基线、组装 [`TokenMeasurement`]。
     ///
-    /// `request_header` 给了就**替换**最新日志里的 envelope（压力与节点价都用它）；节点集合永远是当前
-    /// 会话表面。每次调用都把节点克隆一份，所以 `measure` 是 O(表面)。
+    /// `request_header` 给了就**替换**最新日志里的 envelope：**工具 schema 价**（`estimate_tools_tokens`）
+    /// 与**基线分支**（锚点 header 与它的比较）用它；节点价由节点自己的派生消息定、与 envelope 无关，
+    /// 节点集合永远是当前会话表面。每次调用把节点克隆一份（O(表面)）；锚点前的表面只求和、不构造节点表。
     ///
     /// 结果只由 `(日志前缀, request_header)` 决定：不读时钟 / 随机 / 环境；重复调用、新实例、重开会话
     /// 逐字段相等（AC4）。
@@ -191,7 +192,7 @@ impl TokenMeter {
             None => cached_header(prices, outcome.measurement.header_seq),
         };
         let surface = price_surface(&prices.surface);
-        let anchor_surface_tokens = price_surface(&prices.anchor_nodes).surface_tokens;
+        let anchor_surface_tokens = surface_tokens(&prices.anchor_nodes);
         let anchor = outcome
             .measurement
             .anchor

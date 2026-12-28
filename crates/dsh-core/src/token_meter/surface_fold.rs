@@ -146,19 +146,101 @@ pub struct SurfacePricing {
     pub surface_tokens: u64,
 }
 
+/// 节点表的总价（只求和：锚点前的表面只要总价，不用构造一整张 [`TokenSurfaceNode`] 表）。
+pub fn surface_tokens(nodes: &[MeterSurfaceNode]) -> u64 {
+    nodes.iter().fold(0u64, |total, node| {
+        total.saturating_add(node.heuristic_tokens)
+    })
+}
+
 /// 给整张节点表定价（本期节点的 `tokens` 就是固定启发式价）。
 pub fn price_surface(nodes: &[MeterSurfaceNode]) -> SurfacePricing {
-    let mut surface_tokens = 0u64;
-    let mut priced = Vec::with_capacity(nodes.len());
-    for node in nodes {
-        surface_tokens = surface_tokens.saturating_add(node.heuristic_tokens);
-        priced.push(TokenSurfaceNode {
-            seq: node.seq,
-            tokens: node.heuristic_tokens,
-        });
-    }
     SurfacePricing {
-        nodes: priced,
-        surface_tokens,
+        nodes: nodes
+            .iter()
+            .map(|node| TokenSurfaceNode {
+                seq: node.seq,
+                tokens: node.heuristic_tokens,
+            })
+            .collect(),
+        surface_tokens: surface_tokens(nodes),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{plan_surface_tokens, surface_tokens, MeterSurfaceNode};
+    use crate::error::ErrorCode;
+    use crate::session::{
+        CoreEvent, EventInput, EventPayload, SessionEvent, SessionSeq, SurfaceIntent, UnixMillis,
+    };
+    use crate::values::{ContentBlock, Message, MessageId, MessageRole, MessageSource, TextBlock};
+
+    fn node(seq: u64, heuristic_tokens: u64) -> MeterSurfaceNode {
+        MeterSurfaceNode {
+            seq: SessionSeq::new(seq),
+            heuristic_tokens,
+        }
+    }
+
+    /// 一条 `user/message` 的 replace 事件（声明范围 `start..end`）。
+    fn replace_event(seq: u64, start: u64, end: u64) -> SessionEvent {
+        let message = Message {
+            id: MessageId::new("m-replace").expect("message id"),
+            role: MessageRole::User,
+            content: vec![ContentBlock::Text(TextBlock {
+                text: "x".to_string(),
+                extra: Default::default(),
+            })],
+            source: MessageSource::of_kind("user").expect("source"),
+            tool_call_id: None,
+            is_error: None,
+            extra: Default::default(),
+        };
+        let input = EventInput::new(
+            EventPayload::Core(CoreEvent::UserMessage(message)),
+            Some(SurfaceIntent::replace(
+                SessionSeq::new(start),
+                SessionSeq::new(end),
+                vec![SessionSeq::new(start)],
+            )),
+        )
+        .expect("a user/message replace carries its surface intent");
+        input.into_event(SessionSeq::new(seq), UnixMillis::new(1))
+    }
+
+    /// `replace` 的当前范围在节点表里找不到 / 次序颠倒 ⇒ `session.log_corrupt`（提交时已过表面校验，
+    /// 走到这里说明日志坏了，响亮失败而不是跳过）。这条路径在真实会话上不可达（`Session` 的写入与
+    /// 回放都会先拒掉坏 replace），所以只有纯函数这一条断言。
+    #[test]
+    fn plan_rejects_a_replace_range_absent_from_the_node_table() {
+        let nodes = vec![node(0, 8)];
+        let err = plan_surface_tokens(&nodes, &replace_event(6, 3, 5))
+            .expect_err("a replace range absent from the node table is log corruption");
+        assert_eq!(err.code(), ErrorCode::LogCorrupt);
+        assert!(
+            err.message()
+                .contains("token surface: replace at seq 6 has invalid current range 3-5"),
+            "the message names the event, seq and the declared range: {}",
+            err.message()
+        );
+
+        let reversed = vec![node(3, 8), node(5, 8)];
+        let err = plan_surface_tokens(&reversed, &replace_event(6, 5, 3))
+            .expect_err("a reversed replace range is refused");
+        assert_eq!(err.code(), ErrorCode::LogCorrupt);
+        assert!(
+            err.message().contains("invalid current range 5-3"),
+            "the reversed range is named: {}",
+            err.message()
+        );
+    }
+
+    /// 总价只求和：节点数不影响结果，价格相加（锚点前的表面用得到）。
+    #[test]
+    fn surface_tokens_sums_node_prices() {
+        assert_eq!(surface_tokens(&[]), 0);
+        assert_eq!(surface_tokens(&[node(1, 8)]), 8);
+        assert_eq!(surface_tokens(&[node(1, 8), node(2, 10), node(5, 12)]), 30);
     }
 }

@@ -87,11 +87,11 @@ pub fn estimate_content(blocks: &[ContentBlock]) -> u64 {
 pub fn estimate_system_message(message: &Message) -> u64 {
     let mut characters = 0u64;
     for block in &message.content {
-        let text = match block {
-            ContentBlock::Text(text) => text.text.trim().to_string(),
-            _ => serde_json::to_string(block).unwrap_or_default(),
+        // 文本块按 `trim()` 后的正文计；非文本块按同一条结构价（`json_units`，与 `JSON.stringify` 同口径）。
+        let units = match block {
+            ContentBlock::Text(text) => text_units(text.text.trim()),
+            _ => json_units(block),
         };
-        let units = text_units(&text);
         if units == 0 {
             continue;
         }

@@ -398,6 +398,40 @@ fn p103_b34_estimate_heuristics() {
         "9 chars -> ceil(9/4)=3 + 4"
     );
 
+    // 2b. 非 BMP 字符按 UTF-16 码元计（= JS `String.length`）：😀 是 2 个码元，不是 1 个字符也不是 4 个字节。
+    assert_eq!(
+        estimate_content(&[text_block("😀")]),
+        5,
+        "one astral char is 2 UTF-16 units -> ceil(2/4)+4 = 5"
+    );
+    assert_eq!(
+        estimate_content(&[text_block("😀😀")]),
+        5,
+        "two astral chars are 4 units -> ceil(4/4)+4 = 5"
+    );
+    let astral_unknown = ContentBlock::Other(json!({ "type": "mystery", "note": "😀😀😀" }));
+    let astral_json = r#"{"type":"mystery","note":"😀😀😀"}"#;
+    assert_eq!(
+        astral_json.encode_utf16().count(),
+        34,
+        "fixture UTF-16 length"
+    );
+    assert_eq!(
+        astral_json.chars().count(),
+        31,
+        "chars().count() would under-price astral text"
+    );
+    assert_eq!(
+        astral_json.len(),
+        40,
+        "byte length would over-price astral text"
+    );
+    assert_eq!(
+        estimate_structural_block(&astral_unknown),
+        13,
+        "structural JSON price counts UTF-16 units: 4 + ceil(34/4) = 13 (chars: 12, bytes: 14)"
+    );
+
     // 3. tool-call：ceil(name/4) + ceil(arguments/4) + 块开销。
     assert_eq!(
         estimate_content(&[tool_call_block("call-1", "probe", r#"{"a":1}"#)]),
@@ -528,6 +562,28 @@ fn p103_b34_estimate_heuristics() {
     assert_eq!(stack.meter.estimate_message(&user), estimate_message(&user));
     assert_eq!(stack.meter.estimate_message(&system_hello), 6);
     assert_eq!(tools.len(), 1, "fixture holds one tool schema");
+
+    // 10. 工具 schema 的 JSON 结构价也按 UTF-16 码元计（非 BMP 在 schema 里照样算 2 个码元）。
+    let astral_tool = ToolSchema {
+        defer_loading: None,
+        name: "probe".to_string(),
+        description: Some("emoji 😀😀😀".to_string()),
+        parameters: Some(json!({ "type": "object" })),
+        extra: Default::default(),
+    };
+    let astral_header = epoch_header("p", "m", vec![astral_tool]);
+    let astral_tools_json =
+        serde_json::to_string(astral_header.tools.as_ref().expect("tools")).expect("tools json");
+    assert_ne!(
+        astral_tools_json.len(),
+        astral_tools_json.encode_utf16().count(),
+        "the fixture carries astral text so bytes != UTF-16 units"
+    );
+    assert_eq!(
+        estimate_tools_tokens(Some(&astral_header)),
+        4 + (astral_tools_json.encode_utf16().count() as u64).div_ceil(CHARS_PER_TOKEN),
+        "tool-schema JSON price counts UTF-16 units"
+    );
 }
 
 // ---- B35：基线三分支 / 表面折价 / 节点表 ----
@@ -932,6 +988,106 @@ fn p103_b35_measure_baseline() {
     assert_eq!(
         anchor.assistant_tokens, 10,
         "falls back to the derived message"
+    );
+
+    // ---- 9. TokenMeasurement 的读回：三条基线各一条 from_value 往返（camelCase、logRevision、usage?）----
+    let none_json = json!({
+        "logRevision": 0,
+        "baseline": { "kind": "none", "tokens": 0 },
+        "surfaceDeltaTokens": 0,
+        "totalTokens": 0,
+        "surfaceTokens": 0,
+        "nodes": []
+    });
+    let none: TokenMeasurement =
+        serde_json::from_value(none_json.clone()).expect("the none baseline round-trips");
+    assert_eq!(
+        none.log_revision,
+        SessionLogOffset::new(0),
+        "logRevision reads back"
+    );
+    assert_eq!(none.baseline, TokenMeasurementBaseline::None { tokens: 0 });
+    assert_eq!(none.surface_delta_tokens, 0);
+    assert_eq!(none.total_tokens, 0);
+    assert_eq!(none.surface_tokens, 0);
+    assert!(none.nodes.is_empty());
+    assert_eq!(
+        serde_json::to_value(&none).expect("the none measurement serializes"),
+        none_json,
+        "the none measurement round-trips back to the same JSON"
+    );
+
+    let estimated_json = json!({
+        "logRevision": 7,
+        "baseline": { "kind": "estimated", "tokens": 40 },
+        "surfaceDeltaTokens": -13,
+        "totalTokens": 27,
+        "surfaceTokens": 17,
+        "nodes": [ { "seq": 1, "tokens": 8 }, { "seq": 9, "tokens": 9 } ]
+    });
+    let estimated: TokenMeasurement = serde_json::from_value(estimated_json.clone())
+        .expect("the estimated baseline round-trips (no usage field needed)");
+    assert_eq!(estimated.log_revision, SessionLogOffset::new(7));
+    assert_eq!(
+        estimated.baseline,
+        TokenMeasurementBaseline::Estimated { tokens: 40 },
+        "the estimated branch carries no usage"
+    );
+    assert_eq!(
+        estimated.surface_delta_tokens, -13,
+        "the signed delta reads back negative"
+    );
+    assert_eq!(estimated.total_tokens, 27);
+    assert_eq!(estimated.surface_tokens, 17);
+    assert_eq!(estimated.nodes, vec![node(1, 8), node(9, 9)]);
+    assert_eq!(
+        serde_json::to_value(&estimated).expect("the estimated measurement serializes"),
+        estimated_json
+    );
+
+    let usage_json = json!({
+        "logRevision": 6,
+        "baseline": {
+            "kind": "usage",
+            "tokens": 150,
+            "usage": { "inputTokens": 100, "outputTokens": 50 }
+        },
+        "surfaceDeltaTokens": 0,
+        "totalTokens": 150,
+        "surfaceTokens": 30,
+        "nodes": [
+            { "seq": 1, "tokens": 8 },
+            { "seq": 2, "tokens": 10 },
+            { "seq": 5, "tokens": 12 }
+        ]
+    });
+    let recorded: TokenMeasurement =
+        serde_json::from_value(usage_json.clone()).expect("the usage baseline round-trips");
+    assert_eq!(recorded.log_revision, SessionLogOffset::new(6));
+    assert_eq!(
+        recorded.baseline,
+        TokenMeasurementBaseline::Usage {
+            tokens: 150,
+            usage: usage(100, 50),
+        },
+        "the usage object reads back (camelCase buckets; absent optionals stay absent)"
+    );
+    assert_eq!(
+        serde_json::to_value(&recorded).expect("the usage measurement serializes"),
+        usage_json,
+        "the usage measurement round-trips back to the same JSON"
+    );
+
+    // usage 只在 usage 分支出现（缺它即拒、不发明）；未知 kind 也拒。
+    let missing_usage = json!({ "kind": "usage", "tokens": 150 });
+    assert!(
+        serde_json::from_value::<TokenMeasurementBaseline>(missing_usage).is_err(),
+        "a usage baseline without usage is refused"
+    );
+    let unknown_kind = json!({ "kind": "guessed", "tokens": 1 });
+    assert!(
+        serde_json::from_value::<TokenMeasurementBaseline>(unknown_kind).is_err(),
+        "an unknown baseline kind is refused"
     );
 }
 
@@ -1359,6 +1515,31 @@ fn p1_03_ac4_unit_registration() {
     assert!(
         registry.diagnostics().unloaded,
         "unloading session-projection unloads the projection seam"
+    );
+}
+
+/// 装载顺序错的 fail-closed：不装 `session-projection` 就装 `token-meter` ⇒ `PluginInvalid` 且 `tokenMeter` 未提供。
+#[test]
+fn p1_03_ac4_plugin_requires_session_projections() {
+    let root = cordis_core::Context::root();
+    let fiber = root
+        .plugin(TokenMeterPlugin, Value::Null)
+        .expect("the fiber spawns; the failure shows up in its settle result");
+    let err = block_on(fiber.await_settled())
+        .expect_err("token-meter without the sessionProjections service fails the plugin");
+    assert_eq!(
+        err.code,
+        cordis_core::ErrorCode::PluginInvalid,
+        "the missing service is reported as PluginInvalid: {err}"
+    );
+    assert!(
+        err.message.contains("sessionProjections"),
+        "the message names the missing service: {}",
+        err.message
+    );
+    assert!(
+        root.get(&TOKEN_METER).is_none(),
+        "a failed token-meter plugin provides no tokenMeter service"
     );
 }
 
