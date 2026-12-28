@@ -698,3 +698,263 @@ fn loopback_https_only_default() {
     assert_eq!(response.status, 200);
     assert_eq!(harness.captured().len(), 1);
 }
+
+// ---- P1-03 / T5 的回环端到端（只追加，T3 的用例一条不动） ----
+
+use dsh_core::llm::assembler::{BlockAssembler, ModelSource};
+use dsh_core::llm::{ChunkSink, ContentBlockType, FinishReason, GenerateRequest, LlmAdapter};
+use dsh_core::llm::{RequestMessage, StreamChunk};
+use dsh_core::llm_deepseek::{DeepSeekAdapter, DeepSeekOptions};
+use dsh_core::llm_deepseek_api_key::{
+    ApiKeyOptions, ApiKeySource, DeepSeekApiKeyProvider, API_KEY_HEADER, PROVIDER_ROUTE,
+};
+use dsh_core::values::{ContentBlock, MessageRole, TextBlock};
+use std::rc::Rc;
+
+/// 回环端到端用例的 chunk 收集器（真 `UreqTransport` 的 chunk 面）。
+#[derive(Debug, Default)]
+struct LoopbackSink {
+    chunks: Vec<StreamChunk>,
+}
+
+impl ChunkSink for LoopbackSink {
+    fn chunk(&mut self, chunk: StreamChunk) -> Result<(), LlmError> {
+        self.chunks.push(chunk);
+        Ok(())
+    }
+}
+
+/// 注入的凭据来源（不碰进程环境：key 固定在内存里）。
+struct LoopbackKeySource(&'static str);
+
+impl ApiKeySource for LoopbackKeySource {
+    fn read(&self, _name: &str) -> Option<String> {
+        Some(self.0.to_string())
+    }
+}
+
+/// P1-03 / T5 的回环端到端（离线、只碰 127.0.0.1）：`DeepSeekApiKeyProvider` + `DeepSeekAdapter` +
+/// 真 `UreqTransport` 打本机回环服务（`http://` 明文、`allow_insecure_http = true`）：
+/// 请求带 `x-api-key` → 真 SSE（`chunked`，段界落在一个事件中间）→ 翻译出 chunk →
+/// `BlockAssembler` 装配出消息；响应事件完整、usage / finish / 块逐项对得上。
+#[test]
+fn loopback_deepseek_api_key_end_to_end() {
+    const KEY: &str = "sk-loopback-t5-api-key";
+    const MODEL: &str = "deepseek-flash";
+
+    // 一条完整成功流的 SSE 脚本（message_start → text 块 → message_delta → message_stop）。
+    let sse = concat!(
+        "event: message_start\n",
+        "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"model\":\"deepseek-flash\",\"usage\":{\"input_tokens\":12,\"output_tokens\":1}}}\n\n",
+        "event: content_block_start\n",
+        "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+        "event: content_block_delta\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hello 世界\"}}\n\n",
+        "event: content_block_stop\n",
+        "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+        "event: message_delta\n",
+        "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":5}}\n\n",
+        "event: message_stop\n",
+        "data: {\"type\":\"message_stop\"}\n\n",
+    );
+    // 分两段发：段界落在一个事件中间，真 ureq 的 chunked 分帧要把状态接起来（事件仍完整）。
+    let cut = sse
+        .find("event: content_block_stop")
+        .expect("the cut point exists");
+    let head_part = sse[..cut].to_string();
+    let tail_part = sse[cut..].to_string();
+    let server = LoopbackServer::new().with_response(
+        LoopbackResponse::chunked(
+            200,
+            vec![LoopbackChunk::now(head_part), LoopbackChunk::now(tail_part)],
+        )
+        .with_header("content-type", "text/event-stream")
+        .with_header("x-ds-request-id", "req-loopback-1"),
+    );
+    let harness = LoopbackHarness::start(server);
+
+    // 装配：api-key provider（注入的来源）+ 适配器 + 真 ureq 传输；连接指向本机回环（显式放行明文）。
+    let transport: Rc<dyn Transport> = Rc::new(UreqTransport::new());
+    let options = ApiKeyOptions::new(Rc::clone(&transport))
+        .with_api_key_env("DSH_P103_T5_LOOPBACK_KEY")
+        .with_connection(
+            DeepSeekOptions::default()
+                .with_base_url(harness.url(""))
+                .with_allow_insecure_http(true),
+        );
+    let provider = DeepSeekApiKeyProvider::with_source(
+        options,
+        Rc::new(LoopbackKeySource(KEY)) as Rc<dyn ApiKeySource>,
+    )
+    .expect("the loopback connection resolves");
+    let adapter = DeepSeekAdapter::new(transport, Rc::new(provider));
+
+    let mut request = GenerateRequest::new(PROVIDER_ROUTE, MODEL);
+    request.messages = vec![RequestMessage::UserInput {
+        content: vec![ContentBlock::Text(TextBlock {
+            text: "hi".to_string(),
+            extra: Default::default(),
+        })],
+    }];
+    let mut sink = LoopbackSink::default();
+    adapter
+        .stream(&request, &mut sink)
+        .expect("the loopback stream completes");
+
+    // 请求面：真请求打到本机回环服务，路径与头对得上（凭据只在头里）。
+    let captured = harness.captured();
+    assert_eq!(
+        captured.len(),
+        1,
+        "exactly one request reached the loopback server"
+    );
+    let seen = &captured[0];
+    assert_eq!(seen.method, "POST");
+    assert_eq!(seen.target, "/v1/messages");
+    assert_eq!(
+        seen.header(API_KEY_HEADER),
+        Some(KEY),
+        "the request carries x-api-key"
+    );
+    assert_eq!(seen.header("content-type"), Some("application/json"));
+    assert_eq!(seen.header("accept"), Some("text/event-stream"));
+    assert_eq!(seen.header("anthropic-version"), Some("2023-06-01"));
+    assert!(
+        seen.header("user-agent")
+            .is_some_and(|agent| agent.starts_with("dsh-rs/")),
+        "the fixed user agent goes out: {:?}",
+        seen.header("user-agent")
+    );
+    let body = String::from_utf8(seen.body.clone()).expect("the request body is utf-8 json");
+    assert!(body.contains("\"model\":\"deepseek-flash\""), "{body}");
+    assert!(body.contains("\"stream\":true"), "{body}");
+    assert!(
+        body.contains("\"text\":\"hi\""),
+        "the user input is serialized: {body}"
+    );
+
+    // 响应事件完整：一条 text 流翻译出 block-start / text-delta / block-end / usage / finish。
+    assert_eq!(
+        sink.chunks.len(),
+        5,
+        "block-start / text-delta / block-end / usage / finish, got: {:?}",
+        sink.chunks
+    );
+    assert!(matches!(
+        &sink.chunks[0],
+        StreamChunk::BlockStart {
+            index: 0,
+            block_type: ContentBlockType::Text,
+        }
+    ));
+    match &sink.chunks[1] {
+        StreamChunk::TextDelta { index, text } => {
+            assert_eq!(*index, 0);
+            assert_eq!(text, "Hello 世界");
+        }
+        other => panic!("expected a text-delta, got {other:?}"),
+    }
+    match &sink.chunks[2] {
+        StreamChunk::BlockEnd { index, block } => {
+            assert_eq!(*index, 0);
+            assert_eq!(
+                block,
+                &ContentBlock::Text(TextBlock {
+                    text: "Hello 世界".to_string(),
+                    extra: Default::default(),
+                })
+            );
+        }
+        other => panic!("expected a block-end, got {other:?}"),
+    }
+    let usage = match &sink.chunks[3] {
+        StreamChunk::Usage { usage } => usage.clone(),
+        other => panic!("expected a usage chunk before the finish, got {other:?}"),
+    };
+    assert_eq!(usage.input_tokens, 12);
+    assert_eq!(
+        usage.output_tokens, 5,
+        "message_delta overwrites the output count"
+    );
+    assert_eq!(
+        usage.total_tokens,
+        Some(17),
+        "message_stop derives the total from the buckets (12 + 5)"
+    );
+    match &sink.chunks[4] {
+        StreamChunk::Finish {
+            reason,
+            replay_state,
+            request_id,
+            trace_id,
+        } => {
+            assert_eq!(reason, &FinishReason::Stop);
+            assert!(
+                replay_state.is_some(),
+                "a successful finish carries a replay envelope"
+            );
+            assert_eq!(
+                request_id.as_deref(),
+                Some("req-loopback-1"),
+                "the response identity reaches the finish chunk"
+            );
+            assert!(
+                trace_id.is_none(),
+                "no trace id was given, so none is invented"
+            );
+        }
+        other => panic!("expected the terminal finish, got {other:?}"),
+    }
+    assert_eq!(
+        sink.chunks.iter().filter(|chunk| chunk.is_finish()).count(),
+        1,
+        "finish is emitted exactly once"
+    );
+    let usage_at = sink
+        .chunks
+        .iter()
+        .position(|chunk| matches!(chunk, StreamChunk::Usage { .. }))
+        .expect("a usage chunk");
+    let finish_at = sink
+        .chunks
+        .iter()
+        .position(StreamChunk::is_finish)
+        .expect("a finish chunk");
+    assert!(usage_at < finish_at, "usage precedes finish");
+
+    // 装配：chunk 流 → 块 / usage / finish / assistant 消息。
+    let mut assembler = BlockAssembler::new();
+    for chunk in &sink.chunks {
+        assembler.push(chunk.clone());
+    }
+    let blocks = assembler.blocks().expect("the text block assembles");
+    assert_eq!(
+        blocks,
+        vec![ContentBlock::Text(TextBlock {
+            text: "Hello 世界".to_string(),
+            extra: Default::default(),
+        })]
+    );
+    assert_eq!(assembler.finish(), FinishReason::Stop);
+    let assembled_usage = assembler
+        .usage()
+        .expect("the usage chunk reached the assembler");
+    assert_eq!(assembled_usage.input_tokens, 12);
+    assert_eq!(assembled_usage.output_tokens, 5);
+    assert_eq!(assembled_usage.total_tokens, Some(17));
+    assert!(
+        assembler
+            .replay_state()
+            .expect("replay state builds")
+            .is_some(),
+        "the text block's replay envelope survives assembly"
+    );
+    let message = assembler
+        .message(ModelSource::new(PROVIDER_ROUTE, MODEL))
+        .expect("the assembler builds the assistant message");
+    assert_eq!(message.role, MessageRole::Assistant);
+    assert_eq!(message.content, blocks);
+    assert_eq!(message.source.kind(), "model");
+    assert_eq!(message.source.provider(), Some(PROVIDER_ROUTE));
+    assert_eq!(message.source.model(), Some(MODEL));
+}
