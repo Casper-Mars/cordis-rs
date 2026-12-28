@@ -15,6 +15,7 @@ members = [
     "crates/rscordis",
     "crates/dsh-core",
     "crates/dsh-provider-echo",
+    "crates/dsh-transport-ureq",
 ]
 
 [workspace.package]
