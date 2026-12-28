@@ -6,6 +6,9 @@
 //!   与 24 码 + `HTTP_<n>` + `Custom`）、[`retry_policy`]（两种模式 + 解析）、[`request`]
 //!   （`GenerateRequest` / `RequestMessage`）、[`model_info`]（`ProviderInfo` / `ResolvedModelInfo`）；
 //! - **纯算法**：[`classify`]（失败文案的词法判定）、[`content`]（唯一的文本读取器）；
+//! - **装配**：[`assembler`]（`BlockAssembler`：按 `index` 累积、`block-end` 冻结、`max-tokens`
+//!   裁剪、中断前缀）、[`assistant_stream`]（compact record 的四类 + `Unknown` 透传臂、累加器 /
+//!   展开 / 读取器 / `assemble_assistant_stream`）；
 //! - **端口**：[`adapter`]（`LlmAdapter` 接缝 + prepared call）、[`sink`]（`ChunkSink`）、
 //!   [`service::StreamGate`]（请求前闸门）、[`transport`]（`Transport` 传输接缝 + 读循环的时间语义 +
 //!   端点安全；实现不在本 crate，在独立 crate `dsh-transport-ureq`）；
