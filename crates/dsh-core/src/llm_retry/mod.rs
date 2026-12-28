@@ -28,7 +28,8 @@
 //!    仍是 `u32`（草图形状）。
 //! 2. `delay_ms` 是 `u64`（草图形状）：本地退避的浮点结果**向上取整**到整毫秒（与 T1 的
 //!    `LlmFailure::with_provider_retry_after_ms` 同口径）；上游记的是浮点毫秒，差 < 1 ms
-//!    （与 `policyKey` 归一共记一条 §10 例外，交 T9）。
+//!    （`delayMs` 取整单记一条 §10 例外 —— 账本第 18 行；`policyKey` 已与 `JSON.stringify` 同形，
+//!    不是例外，T9 已登记）。
 //! 3. `apply_llm_retry_event` 是 §6.5 的签名（回 `RetryState`，读不懂的载荷原样返回）；另给
 //!    [`try_apply_llm_retry_event`] 为严格版（坏载荷回 `session.log_corrupt`，与 P1-02 关系账本
 //!    对 `llm/retry` 坏载荷的码同口径，不新增码）。
@@ -38,8 +39,8 @@
 //! [`policy_key`] 只是转发。**整数值的退避写成整数字面量**（`500` / `10000` / `0`）、小数
 //! 沿用 serde_json 写法（`0.1`）——与上游 `JSON.stringify` 的写法一致，跨语言键串相等（这条
 //! 归一经 Leader 授权改了 `llm/retry_policy.rs` 的 `policy_key` 这一处）。`delay_ms` 仍是整
-//! 毫秒（向上取整，上游记浮点毫秒，差 < 1 ms）：**与 `policyKey` 归一共记一条 §10 例外**，交
-//! T9 登记 / CTO 同步。
+//! 毫秒（向上取整，上游记浮点毫秒，差 < 1 ms）：**`delayMs` 取整单独记一条 §10 例外**（账本
+//! `docs/parity-p1.md` §10 第 18 行，T9 已登记）；`policyKey` 不是例外。
 
 pub mod payload;
 pub mod plan;
