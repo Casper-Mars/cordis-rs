@@ -13,7 +13,7 @@
 | `docs/parity.md` | dsh `vendor/` 七个包（内核与核心插件层）；范围声明写明不登记 dsh 产品层 | `scripts/check-parity-items.sh`（42 条编号） |
 | `docs/parity-p1.md`（本页） | dsh 产品层 · 批次 1「单会话竖切」（P1，issue #86 总览；一单元一 issue #88–#101），组号 `P101` 起 | `scripts/check-p1-parity-items.sh`（P101 组 29 行 + P102 组 22 行 + P103 组 39 行 = 90 行） |
 
-**已知差异（老门 vs 本页门）**：老门 `scripts/check-parity-items.sh`（M 侧 42 条编号）**没有** `EXPECTED_TOTAL` 硬断言（删一行账本它不会红）；本次不动老门 —— 它是 M1–M5 已结单的验收面，改它要单独核对那 42 条里的 2 条豁免（`O1-B5` / `O1-B6`）。本页的 `scripts/check-p1-parity-items.sh` 已有 `EXPECTED_TOTAL=29` / `EXPECTED_EXEMPT=0` 两个硬断言（技术方案 §12.3 第 2 行）。
+**已知差异（老门 vs 本页门）**：老门 `scripts/check-parity-items.sh`（M 侧 42 条编号）**没有** `EXPECTED_TOTAL` 硬断言（删一行账本它不会红）；本次不动老门 —— 它是 M1–M5 已结单的验收面，改它要单独核对那 42 条里的 2 条豁免（`O1-B5` / `O1-B6`）。本页的 `scripts/check-p1-parity-items.sh` 已有 `EXPECTED_TOTAL=90` / `EXPECTED_EXEMPT=0` 两个硬断言（技术方案 §12.3 第 2 行）。
 
 本页的组是「一个需求单元一组」：`P101` = issue #88「会话数据模型与事件日志」（P1-01，技术方案附录 D 的 29 行）；`P102` = issue #89「会话持久化 v4（JSONL）」（P1-02，技术方案附录 A 的 25 行里**本轮落 22 行**：B1–B9、B13–B25；B10–B12 随迁移卡）；`P103` = issue #90「LLM 接口契约与 DeepSeek 适配器」（P1-03，技术方案附录 A 的 39 行，B1–B39 全落：流式词汇 / 装配与 compact record / DeepSeek 适配器的 SSE·翻译·replay·序列化 / 重试 / 计量 / 传输与端点安全）；后续单元（`P104` …）各自往本页 §9 加一节，编号规则与判据不变。
 
