@@ -3,6 +3,7 @@
 
 #![allow(dead_code)]
 
+pub mod deepseek;
 pub mod exchange;
 pub mod jsonl;
 pub mod loopback;
