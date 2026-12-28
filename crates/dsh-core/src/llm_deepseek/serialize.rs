@@ -4,8 +4,10 @@
 //!
 //! - **相邻同 role 合并**；`tool` role 落成 user 的 `tool_result` 块；空的 user / assistant 消息丢弃；
 //!   空的 assistant 文本块丢弃；空 tool_result 保留 call id；
-//! - **developer 消息**投影成紧跟在前一个 user 轮之后的 `system` 更新；没有前一个 user 轮就带系统
-//!   更新 ⇒ `UNSUPPORTED_CONTENT`；
+//! - **developer 消息**先进一个待刷的 `system` 更新队列，在**遇到 assistant 或历史结束**时刷新——
+//!   刷新时最后一条必须是 user（含 `tool_result`）轮，否则 `UNSUPPORTED_CONTENT`；因此
+//!   `[developer, user]` → `['user', 'system']`、`[user, developer, user]` → 两个 user 轮先合并再跟
+//!   `system`、单独 `[developer]` → 拒（与上游 `serialize.ts` 的延迟刷新同语义）；
 //! - **历史里的 tool 配对**四条拒绝（重复调用 id / 结果找不到调用 / 调用没结果 / 历史以未完成调用结尾）
 //!   都是 `INVALID_REQUEST`；
 //! - **推理档位**四值之一，且 `thinking = disabled` 时只能是 `off`（否则

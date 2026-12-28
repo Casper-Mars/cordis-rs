@@ -264,6 +264,7 @@ P1 之后的边界口径（2026-12-25，D21）：dsh 名词只允许出现在**�
 | 宿主语言（已定，D12） | 不再有摇摆 | Rust 内核 + wasmtime；Go 路线不在范围内 |
 | YAML 解析器的位置 / alias 能力不满足 L8 | 源码位置或两条写回路径的 alias 策略落不下来 | 判据写进设计 §9.1（四条）+ spike 先行（`yaml-rust2` 0.13.2 过 ①②③，④ 由 loader 自建 emitter 满足）+ 能力断言成用例（S-YML-01–04，`crates/cordis-loader/tests/{yaml,emit}.rs`） |
 | `ScopeCell` 给上下文开了可变口子 | 后人不小心把别的节点也改活 | 只挂 entry 节点、整表替换、父链与祖先覆盖链不可变（设计 §5.3 / D-M2-15）；入口只有 `loader/patch-context` 一处，换表对已存在的子上下文立即可见由 `crates/cordis-loader/tests/isolation.rs` 钉住 |
+| 多一个传输 crate 的装配点（端口在 `dsh-core`、ureq 实现在 `crates/dsh-transport-ureq`，D22） | 装配层（P1-14 的 driver / 用例）要同时认识端口与实现；两个新成员要进成员表、clippy 集与发布排除 | 端口 / 实现分层（D22）；成员数 / 依赖面 / `CLIPPY_*` 并集由门禁守（成员 15、`check-deps.sh` 第 19 / 20 条）；装配只在组合根一处；两个新 crate 都 `publish = false` |
 
 ## 11 当前状态与下一步
 

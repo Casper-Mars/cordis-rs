@@ -573,6 +573,12 @@ impl LlmRuntime {
     /// （`adapter_defaults` 标记 `reasoningEffort` / `maxTokens` 哪些是适配器补的）、注册时捕获的
     /// 重试策略，以及绑着该注册的一次性分派闭包。
     ///
+    /// **调用方契约**：`PreparedCall::stream` 会拿 `GenerateRequest::call_config()` 与捕获的配置比
+    /// （6 个字段，不等 ⇒ `INVALID_PREPARED_CALL`）；捕获的配置**已把适配器的缺省物化进去**
+    /// （`default_max_tokens` / `default_effort`，`adapter_defaults` 标位）。所以 `GenerateRequest` 的
+    /// `reasoning_effort` / `max_tokens` 必须带 `prepared.config()` 里的那两个值（`CallConfig.max_tokens`
+    /// 是 `JsonValue`、`GenerateRequest.max_tokens` 是 `Option<u64>`，调用方自己转一下）。
+    ///
     /// # Errors
     ///
     /// `NO_ADAPTER`、适配器 `resolve_model` 的失败、`UNSUPPORTED_REASONING_EFFORT`（档位不支持）。
