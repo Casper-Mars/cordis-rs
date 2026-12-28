@@ -1,10 +1,12 @@
 //! P103-B6 · 适配器契约（样例 crate 外面）：只依赖 `dsh-core` / `cordis-core` 的 `pub` 面，
-//! 自己实现官方不存在的 `echo` 协议 + 自己的 `Transport` + 注册路由的 `Plugin`。
+//! 自己实现官方不存在的 `echo` 协议 + `dsh_core::llm::transport::Transport` 端口的样例实现 +
+//! 注册路由的 `Plugin`。
 //!
 //! 判据（B6 的「外部 crate 里」那半）：
 //! 1. 只写 `stream` 的适配器能注册并跑通一条流（另外三个钩子走缺省）；
 //! 2. 覆盖 `resolve_model` 与 `provider_retry_policy` 都生效；
-//! 3. 自己实现的 `Transport` 接得上（传输实现不来自 `dsh-core`）且被调到 / 没被调可断言；
+//! 3. 样例传输实现的是 `dsh-core` 的 `Transport` 端口（经 `post_checked` + `read_body` 接上），
+//!    被调到 / 没被调、收到的 `TransportRequest`（url / headers / body）都可断言；
 //! 4. 插件注册的路由在卸载时摘掉。
 
 // 夹具实现 `ChunkSink` / `LlmAdapter`（端口回 `Result<_, LlmError>`）；`LlmError` 的大小由方案 §5.3
@@ -19,11 +21,12 @@ use std::task::{Context as TaskContext, Poll, Waker};
 use cordis_core::Context;
 use dsh_core::llm::{
     ChunkSink, ContentBlock, ContentBlockType, FinishReason, GenerateRequest, LlmAdapter, LlmError,
-    LlmFailure, LlmFailureCode, LlmRuntime, LlmServicePlugin, ProviderInfo, ReplayEnvelope,
-    RequestMessage, ResolvedModelInfo, StreamChunk, TokenUsage, DEFAULT_RETRYABLE_CODES, LLM,
+    LlmFailureCode, LlmRuntime, LlmServicePlugin, ProviderInfo, ReplayEnvelope, RequestMessage,
+    ResolvedModelInfo, StreamChunk, TokenUsage, TransportError, TransportErrorKind,
+    DEFAULT_RETRYABLE_CODES, LLM,
 };
 use dsh_core::values::{CallConfig, TextBlock};
-use dsh_provider_echo::{EchoPlugin, EchoWireRequest, ScriptedTransport};
+use dsh_provider_echo::{EchoAdapter, EchoPlugin, ScriptedReply, ScriptedTransport};
 use serde_json::{json, Value};
 
 /// 最小同步驱动（与仓内测试同一写法：noop-waker 轮询）。
@@ -89,14 +92,20 @@ fn p103_b6_adapter_contract() {
         .expect("mount llm plugin");
     block_on(llm_fiber.await_settled()).expect("llm plugin active");
 
-    // 脚本化传输：两次成功（prepare 那条 + 普通 stream 那条）+ 一次失败（归一那条）。
+    // 脚本化传输（`Transport` 端口）：两次成功（prepare 那条 + 普通 stream 那条）+ 一次传输失败
+    // （归一那条）+ 一次非 2xx（状态码那条）。
     let transport = Rc::new(ScriptedTransport::new(vec![
-        Ok("pong".to_string()),
-        Ok("pong-2".to_string()),
-        Err(LlmError::new(LlmFailure::new(
+        Ok(ScriptedReply::ok("pong")),
+        Ok(ScriptedReply::ok("pong-2")),
+        Err(TransportError::new(
+            TransportErrorKind::Read,
             "echo link reset",
-            "TRANSPORT",
-        ))),
+        )),
+        Ok(ScriptedReply {
+            status: 503,
+            headers: vec![("content-type".to_string(), "text/plain".to_string())],
+            body: "overloaded".to_string(),
+        }),
     ]));
     let echo_fiber = root
         .plugin(EchoPlugin::new(transport.clone()), Value::Null)
@@ -190,14 +199,25 @@ fn p103_b6_adapter_contract() {
     assert_eq!(
         transport.calls(),
         1,
-        "the transport seam is used by the adapter"
+        "the Transport port implementation is used by the adapter"
+    );
+    let requests = transport.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        requests[0].url, "https://echo.invalid/v1/echo",
+        "the echo adapter posts to its own endpoint through the Transport port"
     );
     assert_eq!(
-        transport.requests(),
-        vec![EchoWireRequest {
-            model: "echo-large".to_string(),
-            text: "ping".to_string()
-        }],
+        requests[0].headers,
+        vec![
+            ("content-type".to_string(), "application/json".to_string()),
+            ("x-echo-protocol".to_string(), "echo-v1".to_string()),
+        ],
+        "the echo protocol headers reach the Transport port unchanged"
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&requests[0].body).expect("the echo wire body is JSON"),
+        json!({"model": "echo-large", "text": "ping"}),
         "the echo wire request carries the model and the last user text"
     );
     assert_eq!(
@@ -269,11 +289,15 @@ fn p103_b6_adapter_contract() {
         .expect("the unified stream call runs the echo adapter");
     assert_eq!(transport.calls(), 2);
     assert_eq!(
-        transport.requests()[1],
-        EchoWireRequest {
-            model: "echo-small".to_string(),
-            text: "hi".to_string()
-        }
+        serde_json::from_str::<Value>(&transport.requests()[1].body)
+            .expect("the echo wire body is JSON"),
+        json!({"model": "echo-small", "text": "hi"}),
+        "the second request carries the second model and user text"
+    );
+    assert_eq!(
+        transport.requests()[1].headers,
+        requests[0].headers,
+        "every echo request carries the same protocol headers"
     );
     assert_eq!(sink.finish_count(), 1);
 
@@ -287,7 +311,46 @@ fn p103_b6_adapter_contract() {
         Some(StreamChunk::Finish { reason, .. }) => match reason {
             FinishReason::Error { failure } => {
                 assert_eq!(failure.code, LlmFailureCode::Transport);
-                assert_eq!(failure.message, "echo link reset");
+                assert_eq!(
+                    failure.message, "transport failed",
+                    "post_checked normalizes the port error into a TRANSPORT failure"
+                );
+            }
+            other => panic!("expected an error finish, got {other:?}"),
+        },
+        other => panic!("expected the last chunk to be a finish, got {other:?}"),
+    }
+    // 端口错误的原文经 post_checked 进 cause（适配器层看得到，运行归一成终态时只留失败事实）。
+    let probe = Rc::new(ScriptedTransport::new(vec![Err(TransportError::new(
+        TransportErrorKind::Read,
+        "echo link reset",
+    ))]));
+    let adapter = EchoAdapter::new(probe.clone());
+    let mut probe_sink = RecordingSink::default();
+    let err = adapter
+        .stream(&second, &mut probe_sink)
+        .expect_err("the port error surfaces as the adapter's LlmError");
+    assert_eq!(probe.calls(), 1);
+    assert_eq!(err.code(), &LlmFailureCode::Transport);
+    assert_eq!(err.message(), "transport failed");
+    assert!(
+        err.cause()
+            .is_some_and(|cause| cause.contains("echo link reset")),
+        "the port error's message is carried in cause, got {:?}",
+        err.cause()
+    );
+
+    // ---- 非 2xx 响应：脚本回 503，适配器按 TRANSPORT 失败归一成终态 error finish ----
+    let mut sink = RecordingSink::default();
+    llm.stream(&second, &mut sink)
+        .expect("a non-2xx reply is normalized into a terminal finish");
+    assert_eq!(transport.calls(), 4);
+    assert_eq!(sink.finish_count(), 1);
+    match sink.chunks.last() {
+        Some(StreamChunk::Finish { reason, .. }) => match reason {
+            FinishReason::Error { failure } => {
+                assert_eq!(failure.code, LlmFailureCode::Transport);
+                assert_eq!(failure.message, "echo endpoint returned status 503");
             }
             other => panic!("expected an error finish, got {other:?}"),
         },

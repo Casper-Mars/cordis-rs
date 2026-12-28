@@ -9,14 +9,16 @@
 //!
 //! - [`EchoAdapter`]：`LlmAdapter` 的实现——只写 `stream`（必选），另外**覆盖** `resolve_model` 与
 //!   `provider_retry_policy` 两个可选钩子（`provider_info` 沿用缺省）；
-//! - [`Transport`] / [`ScriptedTransport`]：本样例自己的传输接缝（脚本化的一行交换）——传输不进
-//!   `dsh-core` 也能从外面接上；
+//! - [`ScriptedTransport`]：`dsh_core::llm::transport::Transport` **端口**的样例实现（脚本化的一行交换，
+//!   按脚本回状态 / 响应头 / 正文读器）；适配器的 `stream` 经 `post_checked` + `read_body` 调它，与官方
+//!   `llm_deepseek` 适配器同形（端口在 `dsh-core`，样例只实现它）；
 //! - [`EchoPlugin`]：`cordis_core::Plugin`，把路由 `echo` 注册进 `ctx.llm`（挂 `ctx.effect`，卸载摘路由）；
 //! - [`EchoWireRequest`]：`echo` 协议的请求形状（官方不存在的那个协议）。
 //!
-//! 协议（一行交换）：请求 = `model` + 最后一条用户消息的文本；响应 = 传输回的一段文本，适配器把它
-//! 作为一条 text 块推成 chunk 流（`block-start` → `text-delta` → `block-end` → `usage` → `finish`），
-//! `finish` 带一份 `replayState`（`response` 是这次交换的 JSON，`blocks` 不填）。
+//! 协议（一行交换）：请求 = `model` + 最后一条用户消息的文本（JSON 请求体，POST 到 `echo` 端点）；响应 =
+//! 传输回的一段文本，适配器把它作为一条 text 块推成 chunk 流（`block-start` → `text-delta` →
+//! `block-end` → `usage` → `finish`），`finish` 带一份 `replayState`（`response` 是这次交换的 JSON，
+//! `blocks` 不填）。
 
 #![deny(missing_docs)]
 #![deny(missing_debug_implementations)]
@@ -29,14 +31,16 @@
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::fmt;
+use std::io::Cursor;
 use std::rc::Rc;
 
 use cordis_core::{Context, CordisError, Disposer, LocalBoxFuture, Plugin};
 use dsh_core::llm::{
-    extract_text_content, resolve_retry_policy, ChunkSink, ContentBlock, ContentBlockType,
-    FinishReason, GenerateRequest, LlmAdapter, LlmError, LlmFailure, LlmFailureCode, LlmRuntime,
-    ReasoningEffortInfo, ReasoningInfo, ReplayEnvelope, RequestMessage, ResolvedModelInfo,
-    ResolvedRetryPolicy, RetryPolicyConfig, StreamChunk, TokenUsage,
+    extract_text_content, post_checked, read_body, resolve_retry_policy, ChunkSink, ContentBlock,
+    ContentBlockType, FinishReason, GenerateRequest, LlmAdapter, LlmError, LlmFailureCode,
+    LlmRuntime, ReadLoopConfig, ReasoningEffortInfo, ReasoningInfo, ReplayEnvelope, RequestMessage,
+    ResolvedModelInfo, ResolvedRetryPolicy, RetryPolicyConfig, StreamChunk, TokenUsage, Transport,
+    TransportError, TransportErrorKind, TransportRequest, TransportResponse,
 };
 use serde_json::{json, Value};
 
@@ -49,29 +53,47 @@ pub struct EchoWireRequest {
     pub text: String,
 }
 
-/// 样例自己的传输接缝（真实 provider 的传输是 HTTP；本样例是脚本化的一行交换）。
-///
-/// 这个 trait 故意不来自 `dsh-core`：传输的实现在 crate 外面自己接（样例只有 `dsh-core` 的公开面）。
-pub trait Transport {
-    /// 发一次 `echo` 请求，回一段响应文本；失败回 `LlmError`（适配器把它交给运行归一）。
-    ///
-    /// # Errors
-    ///
-    /// 传输自己的失败（脚本耗尽 / 想演的连接错误）。
-    fn exchange(&self, request: &EchoWireRequest) -> Result<String, LlmError>;
+/// `echo` 协议的端点 URL（本样例的传输是脚本化的、不联网：它只是 `TransportRequest` 的 `url` 字段；
+/// `post_checked` 只认 `http` / `https`，缺省拒绝明文，所以这里用 `https`）。
+const ECHO_ENDPOINT: &str = "https://echo.invalid/v1/echo";
+
+/// `echo` 协议声明自己版本的请求头（名字与值都按原样发给传输）。
+const ECHO_PROTOCOL_HEADER: (&str, &str) = ("x-echo-protocol", "echo-v1");
+
+/// `ScriptedTransport` 的一条预置响应：状态 / 响应头 / 正文文本（传输把它包成 `Box<dyn Read>`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScriptedReply {
+    /// HTTP 状态码（`ScriptedReply::ok` 给 200；别的值照原样返回，由适配器按状态码分类）。
+    pub status: u16,
+    /// 响应头（名字与值按原样保留）。
+    pub headers: Vec<(String, String)>,
+    /// 响应正文（UTF-8 文本；传输包成 `Box<dyn Read>` 交给 `read_body`）。
+    pub body: String,
 }
 
-/// 脚本化传输：按顺序吐出预置的响应（或失败），并记下调用次数与收到的请求。
+impl ScriptedReply {
+    /// 一条 200 的成功响应（`content-type: application/json`）。
+    pub fn ok(body: impl Into<String>) -> Self {
+        ScriptedReply {
+            status: 200,
+            headers: vec![("content-type".to_string(), "application/json".to_string())],
+            body: body.into(),
+        }
+    }
+}
+
+/// 脚本化传输：`dsh_core::llm::transport::Transport` 端口的样例实现——按顺序吐出预置的响应（或失败），
+/// 并记下调用次数与收到的 `TransportRequest`。
 #[derive(Debug)]
 pub struct ScriptedTransport {
-    responses: RefCell<VecDeque<Result<String, LlmError>>>,
-    requests: RefCell<Vec<EchoWireRequest>>,
+    responses: RefCell<VecDeque<Result<ScriptedReply, TransportError>>>,
+    requests: RefCell<Vec<TransportRequest>>,
     calls: Cell<usize>,
 }
 
 impl ScriptedTransport {
     /// 用一串预置响应造一个脚本化传输（按顺序消费）。
-    pub fn new(responses: Vec<Result<String, LlmError>>) -> Self {
+    pub fn new(responses: Vec<Result<ScriptedReply, TransportError>>) -> Self {
         ScriptedTransport {
             responses: RefCell::new(responses.into()),
             requests: RefCell::new(Vec::new()),
@@ -84,27 +106,32 @@ impl ScriptedTransport {
         self.calls.get()
     }
 
-    /// 收到的请求（按到达顺序）。
-    pub fn requests(&self) -> Vec<EchoWireRequest> {
+    /// 收到的请求（按到达顺序，`TransportRequest` 原样留档：url / headers / body）。
+    pub fn requests(&self) -> Vec<TransportRequest> {
         self.requests.borrow().clone()
     }
 
     /// 再追加一条预置响应。
-    pub fn push(&self, response: Result<String, LlmError>) {
+    pub fn push(&self, response: Result<ScriptedReply, TransportError>) {
         self.responses.borrow_mut().push_back(response);
     }
 }
 
 impl Transport for ScriptedTransport {
-    fn exchange(&self, request: &EchoWireRequest) -> Result<String, LlmError> {
+    fn post(&self, request: &TransportRequest) -> Result<TransportResponse, TransportError> {
         self.calls.set(self.calls.get() + 1);
         self.requests.borrow_mut().push(request.clone());
         match self.responses.borrow_mut().pop_front() {
-            Some(response) => response,
-            None => Err(LlmError::new(LlmFailure::new(
+            Some(Ok(reply)) => Ok(TransportResponse {
+                status: reply.status,
+                headers: reply.headers,
+                body: Box::new(Cursor::new(reply.body.into_bytes())),
+            }),
+            Some(Err(error)) => Err(error),
+            None => Err(TransportError::new(
+                TransportErrorKind::Read,
                 "echo script exhausted",
-                LlmFailureCode::Transport,
-            ))),
+            )),
         }
     }
 }
@@ -115,7 +142,7 @@ pub struct EchoAdapter {
 }
 
 impl EchoAdapter {
-    /// 用一个传输实现造适配器（路由注册由 [`EchoPlugin`] 做）。
+    /// 用一个 `Transport` 端口的实现造适配器（路由注册由 [`EchoPlugin`] 做）。
     pub fn new(transport: Rc<dyn Transport>) -> Self {
         EchoAdapter { transport }
     }
@@ -197,6 +224,9 @@ impl LlmAdapter for EchoAdapter {
 
     /// 唯一必选的 `stream`：一次 `echo` 交换 → 一段文本的 chunk 流。
     ///
+    /// 走 `dsh_core::llm::transport` 端口的标准形状：`TransportRequest::new(url, body).with_header(..)`
+    /// → `post_checked`（端点安全 + 传输失败归一）→ `read_body`（时间片 / 取消 / 空闲预算）把正文读成字节。
+    ///
     /// 契约（与所有适配器相同）：`usage` 在 `finish` 之前、`finish` 恰好一次、`finish` 之后不
     /// 再发 chunk。传输失败回 `Err`（运行把它归一成终态 `error` finish）。
     fn stream(&self, request: &GenerateRequest, sink: &mut dyn ChunkSink) -> Result<(), LlmError> {
@@ -204,7 +234,36 @@ impl LlmAdapter for EchoAdapter {
             model: request.model.clone(),
             text: Self::last_user_text(request),
         };
-        let response = self.transport.exchange(&wire)?;
+        let body = json!({"model": wire.model, "text": wire.text}).to_string();
+        let mut transport_request = TransportRequest::new(ECHO_ENDPOINT, body)
+            .with_header("content-type", "application/json")
+            .with_header(ECHO_PROTOCOL_HEADER.0, ECHO_PROTOCOL_HEADER.1);
+        if let Some(cancel) = &request.cancel {
+            transport_request = transport_request.with_cancel(cancel.clone());
+        }
+
+        let mut response = post_checked(self.transport.as_ref(), &transport_request)?;
+        if response.status != 200 {
+            return Err(LlmError::with_code(
+                LlmFailureCode::Transport,
+                format!("echo endpoint returned status {}", response.status),
+            ));
+        }
+        let config = ReadLoopConfig::from_request(&transport_request);
+        let mut bytes: Vec<u8> = Vec::new();
+        {
+            let mut collect = |chunk: &[u8]| -> Result<(), LlmError> {
+                bytes.extend_from_slice(chunk);
+                Ok(())
+            };
+            read_body(
+                &mut *response.body,
+                request.cancel.as_ref(),
+                config,
+                &mut collect,
+            )?;
+        }
+        let response = String::from_utf8_lossy(&bytes).into_owned();
         let text = ContentBlock::Text(dsh_core::values::TextBlock {
             text: response.clone(),
             extra: Default::default(),
