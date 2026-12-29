@@ -1,0 +1,745 @@
+//! `ctx.tools` 服务（门面；方案 §6.3 / D-P1-05-21；账本 P105-B13 / B18 / B33）。
+//!
+//! [`ToolsService`] 是**门面**：数据在 [`ToolLayers`]（作用域层表）/ 根表 / 变更监听三块里，
+//! 判定规则（谁能看见、谁该被拒、限制怎么编、根怎么解析）一律在 [`crate::tools::layers`] 与
+//! [`crate::tools::registry`]；本文件只做两件事 —— `scope_of(ctx)` 取调用方作用域、把调用委托给
+//! 那几块，并用 `ctx.effect` 管生命周期（卸载即摘）。
+//!
+//! **Rust 侧签名与方案 §6.3 的差别（照实说）**：方案 §6.3 的签名是从上游 `Service`（per-context
+//! proxy：`ctx.tools` 自带调用方 ctx）抄的形。Rust 侧没有这个 proxy，所以 `register` / `include` /
+//! `restrict` / `guard` / `set_root` / `on_change` 各多一个 `ctx: &Context` 参数 —— 作用域
+//! （`scope_of(ctx)`）与 effect 归属（`ctx.effect`，卸载即摘）都从调用方 ctx 取，与方案 §6.3 正文
+//! 「作用域取自调用方的 `scope_of(ctx)`」「注册走 `ctx.effect`」一致；`get` / `get_all` /
+//! `diagnostics` 不带 ctx（调用方显式给 `Option<&ScopeKey>`）。
+//!
+//! **两层失败的关系**（方案 §5.5 / §6.3）：注册表 / 可见性面只产 [`CompositionFault`]；服务面统一回
+//! [`ToolFault`]，其中 `ToolFault::Composition(f)` 就是「原样带着漏下去的组合失败」；没有活根回
+//! `ToolFault::RegistryUnavailable`（码 `TOOL_REGISTRY_UNAVAILABLE`，上游 `ToolRegistryUnavailableError`）。
+//!
+//! **根**：`set_root` 按作用域（`None` = 无作用域那张）记一条选择；一个作用域只许一个活根（再设 ⇒
+//! `ToolFault::Composition(CompositionFault::NotComposable)`）；根被选中时把「每个作用域看得见的注册」
+//! 视图 `include` 进根；**卸载的根仍留在表里**（记成 `registry: None`），不落到别的根上去；
+//! 没有活根时 `get` / `get_all` 回 `ToolFault::RegistryUnavailable`。本服务**不自动装根** —— 根由
+//! `tool_registry_native`（或批次 2 的 PTC）的插件装。
+//!
+//! **`tools/change`**：注册 / 包含 / 限制 / 选根（含它们的退役）各发一次；监听抛错（panic）**只记一条
+//! warn**、贡献仍在（不回滚，D-P1-05-13 / 账本 §10 例外 E8）；守卫不发（上游 guards 层无变更通知）。
+
+use std::cell::{Cell, RefCell};
+use std::fmt;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::rc::{Rc, Weak};
+
+use cordis_core::{Context, CordisError, Disposer, LocalBoxFuture, Logger, Plugin, ServiceKey};
+use serde_json::Value;
+
+use crate::scope::{scope_chain_of, scope_of, ScopeKey};
+use crate::tools::definition::ToolDefinition;
+use crate::tools::execution::ToolRestriction;
+use crate::tools::layers::{resolve_tool_list, ToolGuard, ToolLayers};
+use crate::tools::registry::ToolRegistry;
+use crate::tools::result::{CompositionFault, ToolFault};
+
+/// 服务键：`tools`（P1-05 / T2 定形；标量名 `"tools"`）。
+pub const TOOLS: ServiceKey<ToolsService> = ServiceKey::new("tools");
+
+/// `diagnostics().hooks` 的下标：`tools/pre-execute`（T3 填）。
+pub const HOOK_PRE_EXECUTE: usize = 0;
+/// `diagnostics().hooks` 的下标：`tools/execute`（T3 填）。
+pub const HOOK_EXECUTE: usize = 1;
+/// `diagnostics().hooks` 的下标：`tools/post-execute`（T3 填）。
+pub const HOOK_POST_EXECUTE: usize = 2;
+/// `diagnostics().hooks` 的下标：`tools/result`（T3 填）。
+pub const HOOK_RESULT: usize = 3;
+/// `diagnostics().hooks` 的下标：`tools/change`（T2 起：变更监听的条数）。
+pub const HOOK_CHANGE: usize = 4;
+
+/// `tools/change` 的监听者（方案 §6.4 / §11）：贡献变化（注册 / 包含 / 限制 / 选根）时被通知。
+///
+/// 监听失败（panic）被隔离成一条 warn、**不回滚**那次贡献（D-P1-05-13）；监听里再挂监听只记一条
+/// warn、不观察嵌套注册。
+pub trait ToolChangeListener {
+    /// 一次变化通知（没有载荷；上游 `tools/change` 是空载荷 emit）。
+    fn on_change(&self);
+}
+
+/// 服务诊断计数（方案 §11 的表；与 `CheckpointDiagnostics` / `SessionsDiagnostics` 同形）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ToolsDiagnostics {
+    /// 当前活着的注册数（含包含来的条目）。
+    pub registrations: usize,
+    /// 当前活着的包含数。
+    pub includes: usize,
+    /// 当前活着的限制数。
+    pub restrictions: usize,
+    /// 当前活着的守卫数。
+    pub guards: usize,
+    /// 五个事件各有多少钩子 / 监听（下标见 [`HOOK_PRE_EXECUTE`] … [`HOOK_CHANGE`]；卸载后应归零）。
+    pub hooks: [usize; 5],
+    /// 根表条数（活的 + 卸载后留下的空槽）。
+    pub roots: usize,
+    /// 走过的调用数（管线 T3 / T4 填）。
+    pub executions: u64,
+    /// 结果 `is_error` 的调用数（管线 T3 / T4 填）。
+    pub failures: u64,
+    /// 取消结算的调用数（两个码合计；管线 T3 / T4 填）。
+    pub cancellations: u64,
+    /// 超时结算的调用数（管线 T4 填）。
+    pub timeouts: u64,
+    /// 被策略 / 守卫 / 审批拒绝的调用数（管线 T3 填）。
+    pub denials: u64,
+}
+
+/// 门面持有的共享层表 + 重入闸（`viewing`：读贡献时再读 `ctx.tools` ⇒ 包含成环）。
+struct Shared {
+    layers: RefCell<ToolLayers>,
+    viewing: Cell<bool>,
+}
+
+/// `viewing` 的 RAII 守卫：离开作用域时复位（出错 / panic 路径都不留脏状态）。
+struct ViewingGuard<'a> {
+    flag: &'a Cell<bool>,
+}
+
+impl Drop for ViewingGuard<'_> {
+    fn drop(&mut self) {
+        self.flag.set(false);
+    }
+}
+
+impl<'a> ViewingGuard<'a> {
+    /// 读贡献的重入闸：已在读贡献时再读 ⇒ `Err(Cycle)`；否则占住这一轮（离开作用域自动复位）。
+    fn enter(flag: &'a Cell<bool>) -> Result<Self, CompositionFault> {
+        (!flag.get()).then_some(()).ok_or(CompositionFault::Cycle)?;
+        flag.set(true);
+        Ok(Self { flag })
+    }
+}
+
+impl Shared {
+    fn new() -> Self {
+        Self {
+            layers: RefCell::new(ToolLayers::new()),
+            viewing: Cell::new(false),
+        }
+    }
+
+    /// 一次「读贡献」：重入（读贡献时又读贡献，等价于包含成环）⇒ `Err(Cycle)`。
+    fn read<T>(
+        &self,
+        read: impl FnOnce(&ToolLayers) -> Result<T, CompositionFault>,
+    ) -> Result<T, CompositionFault> {
+        let guard = ViewingGuard::enter(&self.viewing)?;
+        let out = read(&self.layers.borrow());
+        drop(guard);
+        out
+    }
+}
+
+/// 根收到的「每个作用域看得见的注册」视图（上游 `ToolsService.registrations` 那个 `ToolSource`）：
+/// `get` / `get_all` 读层表的活视图；`register` / `include` 不可用（根不该往视图里写）。
+struct RegistrationsView {
+    shared: Rc<Shared>,
+}
+
+impl ToolRegistry for RegistrationsView {
+    fn register(&self, _tool: Rc<ToolDefinition>) -> Result<Disposer, CompositionFault> {
+        Err(CompositionFault::NotComposable)
+    }
+
+    fn include(&self, _registry: Rc<dyn ToolRegistry>) -> Result<Disposer, CompositionFault> {
+        Err(CompositionFault::NotComposable)
+    }
+
+    fn get(
+        &self,
+        name: &str,
+        scope: Option<&ScopeKey>,
+    ) -> Result<Option<Rc<ToolDefinition>>, CompositionFault> {
+        self.shared.read(|layers| layers.registered(name, scope))
+    }
+
+    fn get_all(
+        &self,
+        scope: Option<&ScopeKey>,
+    ) -> Result<Vec<Rc<ToolDefinition>>, CompositionFault> {
+        self.shared.read(|layers| layers.visible_list(scope))
+    }
+}
+
+/// 根表里的一条选择（`registry: None` = 根已卸载，槽仍留着 —— 不落到别的根上去）。
+struct RootSelection {
+    scope: Option<ScopeKey>,
+    registry: RefCell<Option<Rc<dyn ToolRegistry>>>,
+}
+
+impl fmt::Debug for RootSelection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RootSelection")
+            .field("scope", &self.scope)
+            .field("loaded", &self.registry.borrow().is_some())
+            .finish()
+    }
+}
+
+struct ChangeState {
+    listeners: RefCell<Vec<(u64, Rc<dyn ToolChangeListener>)>>,
+    next_id: Cell<u64>,
+    emitting: Cell<bool>,
+    logger: Logger,
+}
+
+/// `tools/change` 的登记与派发（监听失败只记 warn；嵌套注册只记 warn）。
+#[derive(Clone)]
+struct ChangeEmitter {
+    state: Rc<ChangeState>,
+}
+
+impl ChangeEmitter {
+    fn new(logger: Logger) -> Self {
+        Self {
+            state: Rc::new(ChangeState {
+                listeners: RefCell::new(Vec::new()),
+                next_id: Cell::new(1),
+                emitting: Cell::new(false),
+                logger,
+            }),
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.state.listeners.borrow().len()
+    }
+
+    fn push(&self, listener: Rc<dyn ToolChangeListener>) -> u64 {
+        when(self.state.emitting.get(), || {
+            self.state
+                .logger
+                .warn("tools/change listener registered another listener; nesting is not observed");
+        });
+        let id = self.state.next_id.get();
+        self.state.next_id.set(id + 1);
+        self.state.listeners.borrow_mut().push((id, listener));
+        id
+    }
+
+    fn remove(&self, id: u64) {
+        self.state
+            .listeners
+            .borrow_mut()
+            .retain(|(existing, _)| *existing != id);
+    }
+
+    /// 发一次 `tools/change`：逐个监听；监听 panic 被兜住、只记一条 warn（贡献不回滚）。
+    fn emit(&self) {
+        let _ = (!self.state.emitting.get()).then(|| self.emit_once());
+    }
+
+    fn emit_once(&self) {
+        self.state.emitting.set(true);
+        let _guard = EmittingGuard {
+            flag: &self.state.emitting,
+        };
+        let listeners: Vec<(u64, Rc<dyn ToolChangeListener>)> =
+            self.state.listeners.borrow().clone();
+        for (_, listener) in listeners {
+            let outcome = catch_unwind(AssertUnwindSafe(|| listener.on_change()));
+            match outcome {
+                Ok(()) => {}
+                Err(payload) => self.state.logger.warn(format!(
+                    "tools/change listener failed: {}; the contribution stays registered",
+                    panic_message(payload.as_ref())
+                )),
+            }
+        }
+    }
+}
+
+/// `emitting` 的 RAII 守卫：离开作用域时复位（派发中途 panic 也不留脏状态，后续通知不会恒被跳过）。
+struct EmittingGuard<'a> {
+    flag: &'a Cell<bool>,
+}
+
+impl Drop for EmittingGuard<'_> {
+    fn drop(&mut self) {
+        self.flag.set(false);
+    }
+}
+
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    payload
+        .downcast_ref::<&str>()
+        .map(|text| (*text).to_string())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "listener panicked".to_string())
+}
+
+/// `ToolsService` 的计数（T2 只落字段；管线卡 T3 / T4 往上加数）。
+#[derive(Default)]
+struct Counters {
+    executions: Cell<u64>,
+    failures: Cell<u64>,
+    cancellations: Cell<u64>,
+    timeouts: Cell<u64>,
+    denials: Cell<u64>,
+}
+
+/// `ctx.tools` 服务（方案 §6.3 的门面）。
+///
+/// 方法表（Rust 侧签名见模块文档）：
+///
+/// | 方法 | 作用 |
+/// |---|---|
+/// | `register` / `include` / `restrict` / `guard` | 往调用方作用域层加贡献（`ctx.effect`，卸载即摘，回精确 disposer） |
+/// | `set_root` | 给调用方作用域选根（一个作用域只许一个活根；卸载留空槽） |
+/// | `on_change` | 挂一个 `tools/change` 监听（`ctx.effect`） |
+/// | `get` / `get_all` | 问选中根的条目（没有活根 ⇒ `RegistryUnavailable`） |
+/// | `diagnostics` | 计数快照 |
+///
+/// 管线卡（T3 / T4）在同一类型上追加 `on_pre_execute` / `on_execute` / `on_post_execute` /
+/// `on_result` / `execute_call` / `execute_batch`（同一文件、先后有序）。
+pub struct ToolsService {
+    shared: Rc<Shared>,
+    roots: Rc<RefCell<Vec<Rc<RootSelection>>>>,
+    included_roots: Rc<RefCell<Vec<Weak<dyn ToolRegistry>>>>,
+    change: ChangeEmitter,
+    calling_root: Cell<bool>,
+    counters: Counters,
+}
+
+impl fmt::Debug for ToolsService {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ToolsService")
+            .field("layers", &self.shared.layers.borrow())
+            .field("roots", &self.roots.borrow().len())
+            .field("change_listeners", &self.change.len())
+            .finish()
+    }
+}
+
+impl ToolsService {
+    /// 造一份空服务（没有任何贡献、没有根；`logger` 用于 `tools` 的 warn）。
+    pub fn new(ctx: &Context) -> Self {
+        Self {
+            shared: Rc::new(Shared::new()),
+            roots: Rc::new(RefCell::new(Vec::new())),
+            included_roots: Rc::new(RefCell::new(Vec::new())),
+            change: ChangeEmitter::new(ctx.logger("tools")),
+            calling_root: Cell::new(false),
+            counters: Counters::default(),
+        }
+    }
+
+    /// 在调用方 ctx 的作用域层注册一个工具（无作用域 ctx ⇒ 全局层）。
+    ///
+    /// # Errors
+    ///
+    /// `ToolFault::Composition`：`Duplicate`（本层重名）/ `Ambiguous`（本层包含的注册表已经给了
+    /// 同名的另一个定义）；`ToolFault::Invariant`：`ctx.effect` 的注册门拒绝（fiber 正在卸载）。
+    pub fn register(&self, ctx: &Context, tool: Rc<ToolDefinition>) -> Result<Disposer, ToolFault> {
+        let scope = scope_of(ctx);
+        self.shared
+            .read(|layers| layers.prepare_register(scope.as_ref(), &tool))?;
+        let shared = self.shared.clone();
+        let change = self.change.clone();
+        let init_scope = scope.clone();
+        let init_change = change.clone();
+        let disposer = ctx
+            .effect("tools.register()", move |_scope| {
+                shared
+                    .layers
+                    .borrow_mut()
+                    .add_tool(init_scope.as_ref(), tool.clone());
+                let cleanup_layers = shared.clone();
+                let cleanup_scope = init_scope;
+                let cleanup_name = tool.name.clone();
+                let cleanup_change = init_change;
+                Ok(Disposer::from_fn(move || {
+                    cleanup_layers
+                        .layers
+                        .borrow_mut()
+                        .remove_tool(cleanup_scope.as_ref(), &cleanup_name);
+                    cleanup_change.emit();
+                }))
+            })
+            .map_err(effect_fault)?;
+        change.emit();
+        Ok(disposer)
+    }
+
+    /// 把另一个注册表包含进调用方 ctx 的作用域层（每次查询读它的活视图）。
+    ///
+    /// # Errors
+    ///
+    /// `ToolFault::Composition`：`Ambiguous`（同名不同定义）/ `Cycle`（源自己成环 / 源读
+    /// `ctx.tools`）；`ToolFault::Invariant`：注册门拒绝。
+    pub fn include(
+        &self,
+        ctx: &Context,
+        registry: Rc<dyn ToolRegistry>,
+    ) -> Result<Disposer, ToolFault> {
+        let scope = scope_of(ctx);
+        self.shared
+            .read(|layers| layers.prepare_include(scope.as_ref(), &registry))?;
+        let shared = self.shared.clone();
+        let change = self.change.clone();
+        let init_scope = scope.clone();
+        let init_change = change.clone();
+        let disposer = ctx
+            .effect("tools.include()", move |_scope| {
+                shared
+                    .layers
+                    .borrow_mut()
+                    .add_include(init_scope.as_ref(), registry.clone());
+                let cleanup_layers = shared.clone();
+                let cleanup_scope = init_scope;
+                let cleanup_registry = registry;
+                let cleanup_change = init_change;
+                Ok(Disposer::from_fn(move || {
+                    cleanup_layers
+                        .layers
+                        .borrow_mut()
+                        .remove_include(cleanup_scope.as_ref(), &cleanup_registry);
+                    cleanup_change.emit();
+                }))
+            })
+            .map_err(effect_fault)?;
+        change.emit();
+        Ok(disposer)
+    }
+
+    /// 给调用方 ctx 的作用域挂一份限制（`allow` / `deny` 求交；本层注册豁免）。
+    ///
+    /// # Errors
+    ///
+    /// `ToolFault::Composition`：`Unscoped`（无作用域 ctx）/ `EmptyFilter`（`allow` 与 `deny` 都
+    /// 没给）/ `ReservedName`（点名 `run_code`）/ `UnknownAllowName`（`allow` 点名了不在继承名集合
+    /// 里的名字）；`ToolFault::Invariant`：注册门拒绝。
+    pub fn restrict(&self, ctx: &Context, filter: ToolRestriction) -> Result<Disposer, ToolFault> {
+        let scope = scope_of(ctx);
+        let compiled = self
+            .shared
+            .read(|layers| layers.compile_restriction(scope.as_ref(), &filter))?;
+        let shared = self.shared.clone();
+        let change = self.change.clone();
+        let init_scope = scope.clone();
+        let init_compiled = compiled.clone();
+        let init_change = change.clone();
+        let disposer = ctx
+            .effect("tools.restrict()", move |_scope| {
+                shared
+                    .layers
+                    .borrow_mut()
+                    .add_restriction(init_scope.as_ref(), init_compiled.clone());
+                let cleanup_layers = shared.clone();
+                let cleanup_scope = init_scope;
+                let cleanup_restriction = init_compiled;
+                let cleanup_change = init_change;
+                Ok(Disposer::from_fn(move || {
+                    cleanup_layers
+                        .layers
+                        .borrow_mut()
+                        .remove_restriction(cleanup_scope.as_ref(), &cleanup_restriction);
+                    cleanup_change.emit();
+                }))
+            })
+            .map_err(effect_fault)?;
+        change.emit();
+        Ok(disposer)
+    }
+
+    /// 给调用方 ctx 的作用域挂一个守卫（单调拒绝；位置与求值归管线 T3）。
+    ///
+    /// # Errors
+    ///
+    /// `ToolFault::Invariant`：注册门拒绝。
+    pub fn guard(&self, ctx: &Context, guard: ToolGuard) -> Result<Disposer, ToolFault> {
+        let scope = scope_of(ctx);
+        let shared = self.shared.clone();
+        let init_scope = scope.clone();
+        let init_guard = guard.clone();
+        ctx.effect("tools.guard()", move |_scope| {
+            shared
+                .layers
+                .borrow_mut()
+                .add_guard(init_scope.as_ref(), init_guard.clone());
+            let cleanup_layers = shared.clone();
+            let cleanup_scope = init_scope;
+            let cleanup_guard = init_guard;
+            Ok(Disposer::from_fn(move || {
+                cleanup_layers
+                    .layers
+                    .borrow_mut()
+                    .remove_guard(cleanup_scope.as_ref(), &cleanup_guard);
+            }))
+        })
+        .map_err(effect_fault)
+    }
+
+    /// 给调用方 ctx 的作用域选一个根注册表（`None` 作用域 = 服务所有无自己根的作用域）。
+    ///
+    /// 根被选中时把「每个作用域看得见的注册」视图 `include` 进根（同一个根只包含一次），并先用
+    /// `resolve_tool_list(root.get_all(scope))` 探一次（根自己冲突 / 成环 / 读 `ctx.tools` ⇒ 拒绝）。
+    /// 卸载（disposer / 所在 fiber）只把根标成 `None`，槽留在表里 —— 不落到别的根上去。
+    ///
+    /// # Errors
+    ///
+    /// `ToolFault::Composition(NotComposable)`：这个作用域已经有一个活根；`ToolFault::Composition`：
+    /// 根的条目与注册冲突 / 成环 / 根读了 `ctx.tools`；`ToolFault::Invariant`：注册门拒绝。
+    pub fn set_root(
+        &self,
+        ctx: &Context,
+        registry: Rc<dyn ToolRegistry>,
+    ) -> Result<Disposer, ToolFault> {
+        let scope = scope_of(ctx);
+        self.ensure_root_slot_free(scope.as_ref())?;
+        let view: Rc<dyn ToolRegistry> = Rc::new(RegistrationsView {
+            shared: self.shared.clone(),
+        });
+        let candidate = Rc::downgrade(&registry);
+        // 先回收已经死掉的记录：`Weak` 的地址比较只有两边都还活着时才准确（同一个地址被复用会
+        // 让新根被误判成「已经包含过」而漏掉视图），顺带不让这张表只增不减。
+        let created = {
+            let mut included = self.included_roots.borrow_mut();
+            included.retain(|existing| existing.strong_count() > 0);
+            !included.iter().any(|existing| existing.ptr_eq(&candidate))
+        };
+        let probe = self.call_root(|| -> Result<Option<Disposer>, ToolFault> {
+            let inclusion = created
+                .then(|| registry.include(view.clone()).map_err(ToolFault::from))
+                .transpose()?;
+            let outcome = (|| -> Result<(), ToolFault> {
+                let listed = registry.get_all(scope.as_ref()).map_err(ToolFault::from)?;
+                let _ = resolve_tool_list(&listed).map_err(ToolFault::from)?;
+                Ok(())
+            })();
+            match outcome {
+                Ok(()) => Ok(inclusion),
+                Err(fault) => {
+                    let _ = inclusion.map(|disposer| drop(disposer.dispose()));
+                    Err(fault)
+                }
+            }
+        })?;
+        let mut undo = probe;
+        let record = Rc::new(RootSelection {
+            scope: scope.clone(),
+            registry: RefCell::new(Some(registry.clone())),
+        });
+        let roots = self.roots.clone();
+        let init_record = record.clone();
+        let init_change = self.change.clone();
+        let disposer = ctx
+            .effect("tools.setRoot()", move |_scope| {
+                {
+                    let mut table = roots.borrow_mut();
+                    match table
+                        .iter()
+                        .position(|existing| existing.scope == init_record.scope)
+                    {
+                        Some(index) => table[index] = init_record.clone(),
+                        None => table.push(init_record.clone()),
+                    }
+                }
+                let cleanup_record = init_record;
+                let cleanup_change = init_change;
+                Ok(Disposer::from_fn(move || {
+                    *cleanup_record.registry.borrow_mut() = None;
+                    cleanup_change.emit();
+                }))
+            })
+            .map_err(|err| {
+                let _ = undo.take().map(|disposer| drop(disposer.dispose()));
+                effect_fault(err)
+            })?;
+        when(created, || {
+            self.included_roots
+                .borrow_mut()
+                .push(Rc::downgrade(&registry));
+        });
+        self.change.emit();
+        Ok(disposer)
+    }
+
+    /// 挂一个 `tools/change` 监听（`ctx.effect`，卸载即摘）。
+    ///
+    /// # Errors
+    ///
+    /// `ToolFault::Invariant`：注册门拒绝。
+    pub fn on_change(
+        &self,
+        ctx: &Context,
+        listener: Rc<dyn ToolChangeListener>,
+    ) -> Result<Disposer, ToolFault> {
+        let change = self.change.clone();
+        let init_change = change.clone();
+        ctx.effect("tools.onChange()", move |_scope| {
+            let id = init_change.push(listener);
+            let cleanup = init_change;
+            Ok(Disposer::from_fn(move || cleanup.remove(id)))
+        })
+        .map_err(effect_fault)
+    }
+
+    /// 问选中根的一个条目：不可见 ⇒ `Ok(None)`；没有活根 ⇒ `ToolFault::RegistryUnavailable`。
+    ///
+    /// # Errors
+    ///
+    /// `ToolFault::RegistryUnavailable`（没有活根 / 根已卸载）；`ToolFault::Composition`（名字歧义 /
+    /// 成环 / 根读了 `ctx.tools`）。
+    pub fn get(
+        &self,
+        name: &str,
+        scope: Option<&ScopeKey>,
+    ) -> Result<Option<Rc<ToolDefinition>>, ToolFault> {
+        self.call_root(|| {
+            let root = self.select_root(scope)?;
+            root.get(name, scope).map_err(ToolFault::from)
+        })
+    }
+
+    /// 列选中根的条目（一名一个定义；没有活根 ⇒ `ToolFault::RegistryUnavailable`）。
+    ///
+    /// # Errors
+    ///
+    /// `ToolFault::RegistryUnavailable`（没有活根 / 根已卸载）；`ToolFault::Composition`（可见名字
+    /// 在判定作用域有多个定义 / 成环 / 根读了 `ctx.tools`）。
+    pub fn get_all(&self, scope: Option<&ScopeKey>) -> Result<Vec<Rc<ToolDefinition>>, ToolFault> {
+        self.call_root(|| {
+            let root = self.select_root(scope)?;
+            let listed = root.get_all(scope).map_err(ToolFault::from)?;
+            resolve_tool_list(&listed).map_err(ToolFault::from)
+        })
+    }
+
+    /// 计数快照（方案 §11）。
+    pub fn diagnostics(&self) -> ToolsDiagnostics {
+        let (counts, sources) = {
+            let layers = self.shared.layers.borrow();
+            (layers.counts(), layers.include_sources())
+        };
+        let included_entries: usize = sources
+            .iter()
+            .map(|source| match source.get_all(None) {
+                Ok(list) => list.len(),
+                Err(_) => 0,
+            })
+            .sum();
+        let mut hooks = [0usize; 5];
+        hooks[HOOK_CHANGE] = self.change.len();
+        ToolsDiagnostics {
+            registrations: counts.tools + included_entries,
+            includes: counts.includes,
+            restrictions: counts.restrictions,
+            guards: counts.guards,
+            hooks,
+            roots: self.roots.borrow().len(),
+            executions: self.counters.executions.get(),
+            failures: self.counters.failures.get(),
+            cancellations: self.counters.cancellations.get(),
+            timeouts: self.counters.timeouts.get(),
+            denials: self.counters.denials.get(),
+        }
+    }
+
+    /// 一个作用域只许一个活根：有活根 ⇒ `NotComposable`（卸载后留下的空槽不算活根）。
+    fn ensure_root_slot_free(&self, scope: Option<&ScopeKey>) -> Result<(), ToolFault> {
+        let live = self
+            .roots
+            .borrow()
+            .iter()
+            .any(|record| record.scope.as_ref() == scope && record.registry.borrow().is_some());
+        reject_when(live, || {
+            ToolFault::Composition(CompositionFault::NotComposable)
+        })
+    }
+
+    /// 解析某作用域选中的根：沿父链找第一条记录（**卸载的空槽也停在那里**，不落到别的根），
+    /// 最后是无作用域那张；找不到 / 空槽 ⇒ `RegistryUnavailable`。
+    fn select_root(&self, scope: Option<&ScopeKey>) -> Result<Rc<dyn ToolRegistry>, ToolFault> {
+        let mut keys: Vec<Option<ScopeKey>> = scope_chain_of(scope).into_iter().map(Some).collect();
+        keys.push(None);
+        let roots = self.roots.borrow();
+        for key in &keys {
+            if let Some(record) = roots
+                .iter()
+                .find(|record| record.scope.as_ref() == key.as_ref())
+            {
+                return record
+                    .registry
+                    .borrow()
+                    .clone()
+                    .ok_or(ToolFault::RegistryUnavailable);
+            }
+        }
+        Err(ToolFault::RegistryUnavailable)
+    }
+
+    /// 跑一次「进根」的调用：读贡献时进根（包含成环）或根里再读 `ctx.tools` ⇒ `Cycle`。
+    fn call_root<T>(&self, call: impl FnOnce() -> Result<T, ToolFault>) -> Result<T, ToolFault> {
+        reject_when(self.shared.viewing.get() || self.calling_root.get(), || {
+            ToolFault::Composition(CompositionFault::Cycle)
+        })?;
+        self.calling_root.set(true);
+        let guard = CallingRootGuard {
+            flag: &self.calling_root,
+        };
+        let out = call();
+        drop(guard);
+        out
+    }
+}
+
+/// `calling_root` 的 RAII 守卫：离开作用域时复位（根里再读 `ctx.tools` 的路径不留脏状态）。
+struct CallingRootGuard<'a> {
+    flag: &'a Cell<bool>,
+}
+
+impl Drop for CallingRootGuard<'_> {
+    fn drop(&mut self) {
+        self.flag.set(false);
+    }
+}
+
+/// 条件成立时跑一段副作用（门面只留守卫与委托，不写 `if` 决策分支）。
+fn when(cond: bool, action: impl FnOnce()) {
+    let _ = cond.then(action);
+}
+
+/// 条件成立时提前回错（守卫，不是判定规则）。
+fn reject_when(cond: bool, fault: impl FnOnce() -> ToolFault) -> Result<(), ToolFault> {
+    cond.then(fault).map_or(Ok(()), Err)
+}
+
+fn effect_fault(err: CordisError) -> ToolFault {
+    ToolFault::Invariant {
+        message: format!("tool registry effect registration failed: {err}"),
+    }
+}
+
+/// `tools` 插件：提供 [`TOOLS`] 服务（`ctx.provide` 注册成 effect，卸载即摘）。
+///
+/// **本插件不装根**：根由 `tool_registry_native`（或批次 2 的 PTC）插件装；只装 `tools` 时调用
+/// 回 `TOOL_REGISTRY_UNAVAILABLE`（方案 §6.3）。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ToolsPlugin;
+
+impl Plugin for ToolsPlugin {
+    type Config = Value;
+
+    fn name(&self) -> &str {
+        "tools"
+    }
+
+    fn apply(
+        self: Rc<Self>,
+        ctx: Context,
+        _config: Value,
+    ) -> LocalBoxFuture<'static, Result<(), CordisError>> {
+        Box::pin(async move {
+            let service = Rc::new(ToolsService::new(&ctx));
+            let _ = ctx.provide(TOOLS, service)?;
+            Ok(())
+        })
+    }
+}
