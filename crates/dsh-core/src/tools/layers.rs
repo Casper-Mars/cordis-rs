@@ -330,11 +330,6 @@ pub struct ToolNames {
     pub restrictable: HashSet<String>,
 }
 
-/// 这一层是不是调用方自己的层（按 scope 键判，**不按引用地址**：层的存储位置变了也不会判错）。
-fn is_own_scope(scope: Option<&ScopeKey>, key: &ScopeKey) -> bool {
-    scope.is_some_and(|own| own == key)
-}
-
 /// 全局层 + 每个作用域一层的贡献表（方案 §5.6 / 上游 `ScopedLayers<ToolLayer>`）。
 ///
 /// 层表用 `Vec` 线性扫（D-P1-05-12）；`chain_layers` 的顺序 = **远祖先在前、本作用域最后**
@@ -386,24 +381,21 @@ impl ToolLayers {
         }
     }
 
-    /// 沿父链的现有作用域层**连同各自的键**（**远祖先在前、本作用域最后**；没有层的作用域跳过）。
-    fn chain_entries(&self, scope: Option<&ScopeKey>) -> Vec<(&ScopeKey, &ToolLayer)> {
-        let chain = scope_chain_of(scope);
-        let mut entries = Vec::new();
-        for key in chain.iter().rev() {
-            if let Some((existing, layer)) = self.scoped.iter().find(|(found, _)| found == key) {
-                entries.push((existing, layer));
-            }
-        }
-        entries
-    }
-
     /// 沿父链的现有作用域层（**远祖先在前、本作用域最后**；没有层的作用域跳过）。
     fn chain_layers(&self, scope: Option<&ScopeKey>) -> Vec<&ToolLayer> {
-        self.chain_entries(scope)
-            .into_iter()
-            .map(|(_, layer)| layer)
-            .collect()
+        let chain = scope_chain_of(scope);
+        let mut layers = Vec::new();
+        for key in chain.iter().rev() {
+            if let Some(layer) = self
+                .scoped
+                .iter()
+                .find(|(existing, _)| existing == key)
+                .map(|(_, layer)| layer)
+            {
+                layers.push(layer);
+            }
+        }
+        layers
     }
 
     /// 取（必要时创建）某作用域的本层：返回 `true` 表示这次新建了层。
@@ -439,11 +431,11 @@ impl ToolLayers {
         &self,
         scope: Option<&ScopeKey>,
     ) -> Result<Vec<(String, ToolCandidate)>, CompositionFault> {
-        let entries = self.chain_entries(scope);
+        let chain = self.chain_layers(scope);
         let own = self.peek(scope);
         let mut inherited = self.global.candidates(scope)?;
-        for (key, layer) in &entries {
-            if is_own_scope(scope, key) {
+        for layer in &chain {
+            if own.is_some_and(|own| std::ptr::eq(own, *layer)) {
                 continue;
             }
             for (name, candidate) in layer.candidates(scope)? {
@@ -452,7 +444,7 @@ impl ToolLayers {
         }
         let mut visible: Vec<(String, ToolCandidate)> = Vec::new();
         for (name, candidate) in inherited {
-            if entries.iter().all(|(_, layer)| layer.admits(&name)) {
+            if chain.iter().all(|layer| layer.admits(&name)) {
                 visible.push((name, candidate));
             }
         }
@@ -480,19 +472,20 @@ impl ToolLayers {
         name: &str,
         scope: Option<&ScopeKey>,
     ) -> Result<Option<Rc<ToolDefinition>>, CompositionFault> {
-        let entries = self.chain_entries(scope);
-        let own_candidate = match self.peek(scope) {
+        let chain = self.chain_layers(scope);
+        let own = self.peek(scope);
+        let own_candidate = match own {
             Some(layer) => layer.candidate(name, scope)?,
             None => None,
         };
         if let Some(candidate) = own_candidate {
             return resolve_candidate(name, Some(candidate));
         }
-        if !entries.iter().all(|(_, layer)| layer.admits(name)) {
+        if !chain.iter().all(|layer| layer.admits(name)) {
             return Ok(None);
         }
-        for (key, layer) in entries.iter().rev() {
-            if is_own_scope(scope, key) {
+        for layer in chain.iter().rev() {
+            if own.is_some_and(|own| std::ptr::eq(own, *layer)) {
                 continue;
             }
             if let Some(candidate) = layer.candidate(name, scope)? {
@@ -505,11 +498,11 @@ impl ToolLayers {
     /// 某作用域的名字集合（方案 §5.6；上游 `names`）：`restrictable` = 继承层（全局 + 父链，不含
     /// 本层）能给出的名字；`known` = `restrictable` ∪ 本层自己的名字。
     pub fn names(&self, scope: Option<&ScopeKey>) -> Result<ToolNames, CompositionFault> {
-        let entries = self.chain_entries(scope);
+        let chain = self.chain_layers(scope);
         let own = self.peek(scope);
         let mut restrictable: HashSet<String> = self.global.names()?.into_iter().collect();
-        for (key, layer) in &entries {
-            if !is_own_scope(scope, key) {
+        for layer in &chain {
+            if !own.is_some_and(|own| std::ptr::eq(own, *layer)) {
                 restrictable.extend(layer.names()?);
             }
         }
