@@ -7,6 +7,9 @@
 //! | [`json_schema`] | 纯算法 | JSON Schema 闭环关键字表（8 约束 + 4 注解）与 [`assert_supported_schema`] / [`validate_value`]（违规按遍历序） |
 //! | [`result`] | 值 | 结果与失败形状（`ToolOutcome` / `ToolSuccess` / `ToolFailureOutcome` / `ToolFailure` / `ToolErrorInfo` / `ToolErrorCode`）、六个规范结果构造、成功值的归一；两个失败族 `ToolFault` / `CompositionFault`（§5.5） |
 //! | [`execution`] | 值 | 执行上下文（`ToolCallContext` / `ToolExecution` / `ToolRunContext` / `StepDeclarations`）、决策枚举（`PreToolDecision` / `PostToolDecision` / `ToolGuardDenial` / `ToolRestriction`）与参数整形 `shape_arguments` |
+//! | [`hooks`] | 端口 + 服务 | 三个 waterfall（`tools/pre-execute` / `tools/execute` / `tools/post-execute`）与一个 emit（`tools/result`）的钩子 trait + 链本体（注册序 / 按 `ScopeKey` 准入 / `next()` 委托 / `next` 两次即 `Invariant` / 观察者失败被隔离） |
+//! | [`approval`] | 端口 | 审批闸门缝：`APPROVAL` 服务键 + `ApprovalPort`（只读不提供，P1-09 实现）+ 请求 / 四态（不实现审批逻辑） |
+//! | [`pipeline`] | 端口 + 服务 | `ToolExecutionSource` 端口（get / reject / guards / hooks / approval）+ `ToolExecutionPipeline` 的三阶段 `prepare` / `dispatch` / `complete`（顺序照方案 §6.5 的编号表、守卫 / 失败补结果 / 取消；`impl ToolExecutionSource for ToolsService` 也在本文件） |
 //!
 //! 分层判据（方案 §4.1）：值层只含数据与 `derive`，不含 `Context` / 服务键 / `Plugin`；纯算法层给输入
 //! 算输出，不读时钟、不查服务、不写状态。
@@ -26,10 +29,13 @@
 // `use crate::session_store::Session;`」守）。
 use crate::session_store::Session;
 
+pub mod approval;
 pub mod definition;
 pub mod execution;
+pub mod hooks;
 pub mod json_schema;
 pub mod layers;
+pub mod pipeline;
 pub mod registry;
 pub mod result;
 pub mod service;
@@ -62,3 +68,10 @@ pub use service::{
     ToolChangeListener, ToolsDiagnostics, ToolsPlugin, ToolsService, HOOK_CHANGE, HOOK_EXECUTE,
     HOOK_POST_EXECUTE, HOOK_PRE_EXECUTE, HOOK_RESULT, TOOLS,
 };
+
+pub use approval::{ApprovalOutcome, ApprovalPort, ApprovalRequest, APPROVAL};
+pub use hooks::{
+    ExecuteHook, ExecuteNext, ExecuteTerminal, HookChain, HookId, PostNext, PostToolHook, PreNext,
+    PreToolHook, ToolResultObserver,
+};
+pub use pipeline::{ScheduledTool, ToolExecutionPipeline, ToolExecutionSource};
