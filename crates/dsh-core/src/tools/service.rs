@@ -237,6 +237,9 @@ impl ChangeEmitter {
 
     fn emit_once(&self) {
         self.state.emitting.set(true);
+        let _guard = EmittingGuard {
+            flag: &self.state.emitting,
+        };
         let listeners: Vec<(u64, Rc<dyn ToolChangeListener>)> =
             self.state.listeners.borrow().clone();
         for (_, listener) in listeners {
@@ -249,7 +252,17 @@ impl ChangeEmitter {
                 )),
             }
         }
-        self.state.emitting.set(false);
+    }
+}
+
+/// `emitting` 的 RAII 守卫：离开作用域时复位（派发中途 panic 也不留脏状态，后续通知不会恒被跳过）。
+struct EmittingGuard<'a> {
+    flag: &'a Cell<bool>,
+}
+
+impl Drop for EmittingGuard<'_> {
+    fn drop(&mut self) {
+        self.flag.set(false);
     }
 }
 
@@ -484,11 +497,13 @@ impl ToolsService {
             shared: self.shared.clone(),
         });
         let candidate = Rc::downgrade(&registry);
-        let created = !self
-            .included_roots
-            .borrow()
-            .iter()
-            .any(|existing| existing.ptr_eq(&candidate));
+        // 先回收已经死掉的记录：`Weak` 的地址比较只有两边都还活着时才准确（同一个地址被复用会
+        // 让新根被误判成「已经包含过」而漏掉视图），顺带不让这张表只增不减。
+        let created = {
+            let mut included = self.included_roots.borrow_mut();
+            included.retain(|existing| existing.strong_count() > 0);
+            !included.iter().any(|existing| existing.ptr_eq(&candidate))
+        };
         let probe = self.call_root(|| -> Result<Option<Disposer>, ToolFault> {
             let inclusion = created
                 .then(|| registry.include(view.clone()).map_err(ToolFault::from))
