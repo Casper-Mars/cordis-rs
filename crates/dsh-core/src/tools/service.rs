@@ -35,6 +35,7 @@ use serde_json::Value;
 
 use crate::scope::{scope_chain_of, scope_of, ScopeKey};
 use crate::tools::approval::{ApprovalPort, APPROVAL};
+use crate::tools::batch::{CallExecutor, ToolBatchInput, ToolBatchResult};
 use crate::tools::definition::ToolDefinition;
 use crate::tools::execution::{
     StepDeclarations, ToolCallContext, ToolExecution, ToolGuardDenial, ToolRestriction,
@@ -823,35 +824,37 @@ impl ToolsService {
         ctx: &Context,
         call: ToolCallContext,
     ) -> LocalBoxFuture<'static, ToolOutcome> {
-        if self.executing.replace(true) {
-            return Box::pin(async { nested_execution_result() });
+        drive_call(ctx, self.executing.clone(), self.counters.clone(), call)
+    }
+
+    /// 跑一批工具调用：按输入序逐条 `execute_call`（**顺序结算**，无并行 —— 服务上的 `executing` 是
+    /// 全局布尔，一次只容许一个体在跑），回该批的 `ToolBatchResult`（方案 §6.9 / 账本 P105-B28）。
+    ///
+    /// 这个入口只做一行委托（[`crate::tools::batch::execute_batch`]）：批结算与落日志在
+    /// `tools::batch`，这里不写判定规则（D-P1-05-21 的门面口径）。
+    ///
+    /// # Errors
+    ///
+    /// `ToolFault::Invariant`：`log` 给了而会话为 `None`（「log 需要会话」）、日志追加失败；
+    /// 单个调用的问题一律进它的结果，不上抛。
+    pub fn execute_batch(
+        &self,
+        ctx: &Context,
+        input: ToolBatchInput,
+    ) -> LocalBoxFuture<'static, Result<ToolBatchResult, ToolFault>> {
+        // 批只认端口（v1.7，D-P1-05-30）：把「跑一次调用」的能力包成 `CallExecutor` 句柄交给批 ——
+        // 批不 `use` 服务（服务 → 批 单向）。句柄只拿 `execute_call` 要用的两把 Rc，所以它是 `'static`
+        // 的（批的 future 不能借用服务）。
+        crate::tools::batch::execute_batch(ctx, input, Rc::new(self.call_handle()))
+    }
+
+    /// 批的端口句柄（`CallExecutor`，D-P1-05-30）：`execute_call` 的「已绑定」版本 —— 只拿
+    /// `executing` 互斥闸与诊断计数两把 `Rc`，**不**持 `&self`。
+    fn call_handle(&self) -> CallHandle {
+        CallHandle {
+            executing: self.executing.clone(),
+            counters: self.counters.clone(),
         }
-        let source: Option<Rc<dyn ToolExecutionSource>> = ctx
-            .get(&TOOLS)
-            .map(|service| service as Rc<dyn ToolExecutionSource>);
-        let counters = self.counters.clone();
-        // 守卫在 future 里被持有：就算调用方只造 future 不 poll、或中途丢弃它，离开作用域也会复位。
-        let guard = ExecutingGuard {
-            flag: self.executing.clone(),
-        };
-        Box::pin(async move {
-            let _guard = guard;
-            let Some(source) = source else {
-                return registry_unavailable_result();
-            };
-            let pipeline = ToolExecutionPipeline::new(source);
-            let prepared = pipeline.prepare(call).await;
-            let exec = prepared.run_context().clone();
-            let token = exec.execution().token;
-            let dispatched = match prepared {
-                ScheduledTool::Dispatch(run) => pipeline.dispatch(run).await,
-                other => other,
-            };
-            let outcome = pipeline.complete(exec, dispatched).await;
-            count_outcome(&counters, &outcome, pipeline.was_denied(token));
-            pipeline.forget(token);
-            outcome
-        })
     }
 
     /// `ToolExecutionSource::get` 的读手（`impl` 在 `tools::pipeline`）：根解析 + 步声明钉住
@@ -897,6 +900,63 @@ impl Drop for ExecutingGuard {
     fn drop(&mut self) {
         self.flag.set(false);
     }
+}
+
+/// `CallExecutor` 的批句柄（v1.7，D-P1-05-30）：批不 `use` 服务，服务把「跑一次调用」包成端口句柄
+/// 交过去（服务 → 批 单向）。只拿 `executing` 互斥闸与诊断计数两把 `Rc`，**不**持 `&self` ⇒
+/// 句柄 `'static`（批的 future 不能借用服务）。
+struct CallHandle {
+    executing: Rc<Cell<bool>>,
+    counters: Rc<Counters>,
+}
+
+impl CallExecutor for CallHandle {
+    fn execute_call(
+        &self,
+        ctx: &Context,
+        call: ToolCallContext,
+    ) -> LocalBoxFuture<'static, ToolOutcome> {
+        drive_call(ctx, self.executing.clone(), self.counters.clone(), call)
+    }
+}
+
+/// `execute_call` 的实现（`ToolsService::execute_call` 与它的批句柄共用同一段）。
+///
+/// 一次调用 = 一道 `executing` 互斥闸（嵌套调用落 `TOOL_CONTEXT_UNAVAILABLE`）+ 管线三阶段；
+/// 没有活根（`ctx` 上没有 `tools` 服务 ⇒ 找不到执行源）⇒ 落成 `TOOL_REGISTRY_UNAVAILABLE` 的失败结果，
+/// **不抛**（v1.7，D-P1-05-31）。诊断计数在结算时累加。
+fn drive_call(
+    ctx: &Context,
+    executing: Rc<Cell<bool>>,
+    counters: Rc<Counters>,
+    call: ToolCallContext,
+) -> LocalBoxFuture<'static, ToolOutcome> {
+    if executing.replace(true) {
+        return Box::pin(async { nested_execution_result() });
+    }
+    let source: Option<Rc<dyn ToolExecutionSource>> = ctx
+        .get(&TOOLS)
+        .map(|service| service as Rc<dyn ToolExecutionSource>);
+    // 守卫在 future 里被持有：就算调用方只造 future 不 poll、或中途丢弃它，离开作用域也会复位。
+    let guard = ExecutingGuard { flag: executing };
+    Box::pin(async move {
+        let _guard = guard;
+        let Some(source) = source else {
+            return registry_unavailable_result();
+        };
+        let pipeline = ToolExecutionPipeline::new(source);
+        let prepared = pipeline.prepare(call).await;
+        let exec = prepared.run_context().clone();
+        let token = exec.execution().token;
+        let dispatched = match prepared {
+            ScheduledTool::Dispatch(run) => pipeline.dispatch(run).await,
+            other => other,
+        };
+        let outcome = pipeline.complete(exec, dispatched).await;
+        count_outcome(&counters, &outcome, pipeline.was_denied(token));
+        pipeline.forget(token);
+        outcome
+    })
 }
 
 /// 一次调用的诊断计数（§11 的表）：走过的调用、失败、取消（两码合计）、拒绝、超时（码归 T4 填）。

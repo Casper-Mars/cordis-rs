@@ -897,3 +897,42 @@ pub fn mount_approval(ctx: &Context, port: Rc<dyn ApprovalPort>) -> Disposer {
     ctx.provide(APPROVAL, Rc::new(port))
         .expect("provide approval")
 }
+
+// ---- T4 追加：手动时钟（超时用例用；方案 §6.6 / §9.4：用例不依赖真实流逝，不许 sleep）----
+
+use dsh_core::tools::clock::ToolClock;
+
+/// 手动时钟（方案 §6.6 / §9.4）：`now_ms()` 从 0 起，`advance(ms)` 推进；`Clone` 出来的句柄**共享**同一份
+/// 读数（用例推进、端口读表，看的是同一个槽）。
+#[derive(Debug, Clone, Default)]
+pub struct ManualToolClock {
+    now_ms: Rc<Cell<u64>>,
+}
+
+impl ManualToolClock {
+    /// 从 0 起的手动时钟。
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 推进 `ms` 毫秒（只增不减）。
+    pub fn advance(&self, ms: u64) {
+        self.now_ms.set(self.now_ms.get() + ms);
+    }
+
+    /// 当前读数（与 `ToolClock::now_ms` 同一份）。
+    pub fn now_ms(&self) -> u64 {
+        self.now_ms.get()
+    }
+
+    /// 一个 `Rc<dyn ToolClock>` 句柄（与本体共享读数；端口 / 管线吃这个）。
+    pub fn handle(&self) -> Rc<dyn ToolClock> {
+        Rc::new(self.clone())
+    }
+}
+
+impl ToolClock for ManualToolClock {
+    fn now_ms(&self) -> u64 {
+        self.now_ms.get()
+    }
+}

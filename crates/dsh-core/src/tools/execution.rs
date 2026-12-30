@@ -4,7 +4,7 @@
 //!   取消令牌 / 步声明）；
 //! - [`ToolExecution`]：管线铸的只读视图（自增 [`ExecutionToken`]、**策略开始前**捕获的定义、
 //!   `root_call_id` 缺省 = `call_id`）；
-//! - [`ToolRunContext`]：交给体的上下文（`defer_context` / `conclude_turn` / `cancel`）；
+//! - [`ToolRunContext`]：交给体的上下文（`defer_context` / `conclude_turn` / `cancel` / `deadline`）；
 //! - [`StepDeclarations`]：本步声明的条目集合（按定义身份钉住；捕获归 P1-06，本单元只校验）；
 //! - 决策枚举 [`PreToolDecision`]（allow / deny / cancel / ask 四态）与 [`PostToolDecision`]
 //!   （`Accept` / `Block`）、[`ToolGuardDenial`]、[`ToolRestriction`]；
@@ -14,8 +14,9 @@
 //! 依赖方向（§4.2 规则 ①）：本文件是值层，不 `use` 服务 / 管线 / 钩子 / 会话运行时模块；`Session`
 //! 句柄经 `tools` 模块根转一手（`use super::Session;`）。
 //!
-//! 超时是协作式的（D-P1-05-01）：`ToolDeadline` 的字段与 `deadline()` 访问器由超时那张卡随
-//! `tools::clock` 追加（本卡不引用时钟类型，值层不读时钟）。
+//! 超时是协作式的（D-P1-05-01）：`ToolExecution.deadline` 与 `ToolRunContext::deadline()` 由超时那张卡
+//! 随 `tools::clock` 追加（T4）—— 字段只是**数据**（`Option<ToolDeadline>` 句柄），值层不读时钟、不查
+//! 服务：算死亡线（`deadline_for`）与问 `expired()` 都在管线里（`tools::pipeline` 的 3c / 3e / 第 5 步）。
 
 use std::cell::{Cell, RefCell};
 use std::fmt;
@@ -26,6 +27,7 @@ use serde_json::{Map as JsonMap, Value as JsonValue};
 
 use crate::cancel::CancelToken;
 use crate::scope::ScopeKey;
+use crate::tools::clock::ToolDeadline;
 use crate::tools::definition::ToolDefinition;
 use crate::tools::json_schema::is_lossless_json;
 use crate::tools::result::{ToolErrorInfo, ToolFailure};
@@ -108,7 +110,7 @@ impl ToolCallContext {
 }
 
 /// 管线铸的只读执行视图（§5.3）：令牌、策略开始前捕获的定义、父执行 + [`ToolCallContext`] 的字段。
-/// 包裹层看到的可替换视图只有 `deadline`（随 `tools::clock` 追加，D-P1-05-02）。
+/// 包裹层看到的可替换视图只有 `deadline`（D-P1-05-02：取消令牌没有替换入口，死亡线有）。
 #[derive(Debug, Clone)]
 pub struct ToolExecution {
     /// 本次调用的身份（自增）。
@@ -133,9 +135,22 @@ pub struct ToolExecution {
     pub definition: Option<Rc<ToolDefinition>>,
     /// 父执行（本期恒 `None`）。
     pub parent: Option<CallParent>,
+    /// 派发前算出的死亡线（管线 3c 调 `tools::clock::deadline_for` 后填；`None` = 无死亡线 / 还没算）。
+    pub deadline: Option<ToolDeadline>,
 }
 
 impl ToolExecution {
+    /// 换一条死亡线（**只有 `deadline` 可换**：没有换取消令牌的入口，D-P1-05-02）。
+    ///
+    /// 唯一的生产调用点是 `tools/execute` 包裹层的「更紧的死亡线」入口
+    /// （[`ExecuteNext::with_deadline`](crate::tools::hooks::ExecuteNext::with_deadline)）：包裹层拿到的
+    /// 是只读的 `&ToolExecution`，它通过 `next` 句柄把换过的死亡线交给后面的包裹层与终端（管线 3c 再与
+    /// 定义上的预算取**更早到点**的那一条）。其余字段原样保留。
+    pub fn with_deadline(mut self, deadline: Option<ToolDeadline>) -> Self {
+        self.deadline = deadline;
+        self
+    }
+
     /// 由调用方输入铸一次执行视图（管线 0a 步）：`root_call_id` 缺省 = `call_id`；`parent` 缺省
     /// `None`；`definition` 是调用方（管线）在策略开始前捕获的那一份。
     pub fn from_call(
@@ -156,6 +171,7 @@ impl ToolExecution {
             step: call.step,
             definition,
             parent: None,
+            deadline: None,
         }
     }
 }
@@ -218,6 +234,24 @@ impl ToolRunContext {
     /// 调用方是否已取消。
     pub fn is_cancelled(&self) -> bool {
         self.execution.cancel.is_cancelled()
+    }
+
+    /// 本次调用的死亡线（管线 3c 算好交给体；`None` = 工具没给预算，无死亡线）。
+    ///
+    /// 体可以拿 [`remaining_ms`](ToolDeadline::remaining_ms) 当等待上限，或在自己的边界查
+    /// [`expired`](ToolDeadline::expired)；管线**等体落定**再判定（协作式，不硬停 —— 方案 §6.6）。
+    pub fn deadline(&self) -> Option<&ToolDeadline> {
+        self.execution.deadline.as_ref()
+    }
+
+    /// 把交给体的那份执行视图换一条死亡线（**只有 `deadline` 可换**；取消令牌没有替换入口，
+    /// D-P1-05-02）。
+    ///
+    /// 管线 3c 用 `Some(...)` 把算好的**有效**死亡线交给体（定义预算与 `tools/execute` 包裹层设的那一条
+    /// 里更早到点的那一条 —— 包裹层走 `ExecuteNext::with_deadline`，见 `tools::hooks`）；其余字段原样保留。
+    pub fn with_deadline(mut self, deadline: Option<ToolDeadline>) -> Self {
+        self.execution.deadline = deadline;
+        self
     }
 }
 
