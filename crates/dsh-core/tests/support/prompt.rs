@@ -369,8 +369,11 @@ impl PromptHarness {
         (*value.value).clone()
     }
 
-    /// 把一份装配的 `rendered` 界按准入纯函数算成写，再按 `append_and_check` 落到日志（T5 的
-    /// `system_updates` 落地前的**测试侧**替代：只用 T1 的纯函数 + 会话 append；A1–A5 每条都跑）。
+    /// 把一份装配的 `rendered` 界按准入纯函数算成写，再按 `append_and_check` 落到日志。
+    ///
+    /// **T5 落地前的测试侧替代**（T3 只做呈现面，`SystemPrompt::system_updates` 归 T5）：只用 T1 的纯
+    /// 函数 + 会话 append，A1–A5 每条都跑；**T5 落地 `system_updates` 后删除本方法或改成直接调服务方法**
+    /// —— 同一条口径只在 §6.9 第三层的服务方法里保留一份，别让测试侧副本与服务实现各自漂。
     ///
     /// 返回写出去的 `SystemUpdate`（顺序即写序）。
     pub fn commit(&self, assembly: &PromptAssembly) -> Vec<SystemUpdate> {
@@ -395,7 +398,10 @@ impl PromptHarness {
     }
 }
 
-/// §6.9 第三层的测试侧映射：`SystemAdmission` → `Vec<SystemUpdate>`（空 head 预留 + rebuild 清尾）。
+/// §6.9 第三层的**测试侧**映射：`SystemAdmission` → `Vec<SystemUpdate>`（空 head 预留 + rebuild 清尾）。
+///
+/// **T5 落地 `SystemPrompt::system_updates` 后删除本函数（改为调服务方法）**：这是 T3 的呈现面用例
+/// （B25 / B27）在写入方法落地前落盘用的替身，别让两处口径各自漂（Leader 已把这条写进 T5 工单）。
 pub fn system_updates_from(
     session: &Session,
     state: &SectionAdmissions,

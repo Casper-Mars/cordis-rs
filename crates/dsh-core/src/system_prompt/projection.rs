@@ -18,11 +18,11 @@
 
 use serde_json::{Map as JsonMap, Value as JsonValue};
 
-use crate::error::{DshError, ErrorCode};
+use crate::error::DshError;
 use crate::session::{CoreEvent, EventPayload, SessionEvent, SessionHeader, SessionLogOffset};
 use crate::session_projection::ProjectionDefinition;
 use crate::system_prompt::admission::{COMPLETE_KEY, RESET_KEY, SECTIONS_KEY};
-use crate::system_prompt::values::{CommittedSection, SectionAdmissions, SectionState};
+use crate::system_prompt::values::{corrupt, CommittedSection, SectionAdmissions, SectionState};
 use crate::values::{ContentBlock, Message};
 
 /// 投影键：`systemSections`（方案 §5.5）。
@@ -149,9 +149,4 @@ fn optional_bool(fields: &JsonMap<String, JsonValue>, key: &str) -> Result<bool,
         Some(JsonValue::Bool(value)) => Ok(*value),
         Some(_) => Err(corrupt(format!("source \"{key}\" must be a boolean"))),
     }
-}
-
-/// 畸形记录（`session.log_corrupt`，P1-01 既有码，不新增）。
-fn corrupt(message: impl std::fmt::Display) -> DshError {
-    DshError::new(ErrorCode::LogCorrupt, format!("systemSections: {message}"))
 }

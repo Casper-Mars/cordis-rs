@@ -1,6 +1,7 @@
-//! 系统提示词装配（P1-04，issue #91）：本卡（T1）先落**值层与纯算法层**——值（段 / context 的值、
-//! 装配面、来源记录、投影状态）、错误面、段序与 context 序常量表，以及三个纯函数面（渲染 / 工具序 /
-//! 准入判定）。注册表面、服务与装配管线、工具桥、投影由后续卡在同一目录追加（方案 §4.1 / §10.3）。
+//! 系统提示词装配（P1-04，issue #91）：值层与纯算法层（段 / context 的值、装配面、来源记录、投影状态、
+//! 错误面、段序与 context 序常量表、渲染 / 工具序 / 准入判定）、注册表面（层表 + 两个事件的钩子链）、
+//! `systemSections` 投影、服务与装配管线（`SystemPrompt` / `SystemPromptPlugin` / 配置五字段 / 三个内建段）。
+//! 工具桥（`tools_bridge`）与写入（`system_updates`）由 T4 / T5 在同一目录追加（方案 §4.1 / §10.3）。
 //!
 //! | 子模块 | 层 | 职责 |
 //! |---|---|---|
@@ -12,6 +13,9 @@
 //! | [`tool_order`] | 纯算法 | `TOOL_ORDER_REST` / `validate_tool_order` / `order_tools` / `compare_tool_names` |
 //! | [`admission`] | 纯算法 | `assemble_system_admission`（§6.9 第一层的判定表）/ `assert_distinct_sections` / 三条 supersession + 两条默认 replacement + 默认 retirement / `SystemPromptSource` 读写 |
 //! | [`projection`] | 纯算法 | `systemSections` 投影（key / `stateVersion: 4` / 空状态 / 两条事件 fold：`compaction/summary` 置待重建、`system/message` 按 `source.sections` 合并） |
+//! | [`layers`] | 注册表面 | `PromptLayers`（全局 + 作用域层的五类注册；线性扫、近者遮蔽、空层 prune）+ `RetainedSources`（每会话保留表） |
+//! | [`hooks`] | 注册表面 | `system-prompt/assemble`（同步 waterfall、按作用域过滤）与 `system-prompt/change`（emit、不过滤）两条钩子链 + `AssembleNext` |
+//! | [`service`] | 服务 | `SystemPrompt`（注册面 + `assemble` 10 步 + `refresh_context` + 配置五字段 + 三个内建段 + `diagnostics`）+ `SystemPromptPlugin` + `SystemPromptConfig` + `SYSTEM_PROMPT` |
 //!
 //! 依赖方向（方案 §4.1 / §4.2，可断言）：
 //!

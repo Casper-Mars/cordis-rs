@@ -16,10 +16,10 @@
 
 use serde_json::{Map as JsonMap, Value as JsonValue};
 
-use crate::error::{DshError, ErrorCode};
+use crate::error::DshError;
 use crate::system_prompt::fault::PromptFault;
 use crate::system_prompt::values::{
-    CommittedSection, RenderedSection, SectionAdmissions, SectionState,
+    corrupt, CommittedSection, RenderedSection, SectionAdmissions, SectionState,
 };
 use crate::values::{ContentBlock, Message, MessageId, MessageRole, MessageSource, TextBlock};
 
@@ -422,11 +422,6 @@ fn optional_bool(fields: &JsonMap<String, JsonValue>, key: &str) -> Result<bool,
         Some(JsonValue::Bool(value)) => Ok(*value),
         Some(_) => Err(corrupt(format!("source \"{key}\" must be a boolean"))),
     }
-}
-
-/// 畸形记录（`session.log_corrupt`，P1-01 既有码，不新增）。
-fn corrupt(message: impl std::fmt::Display) -> DshError {
-    DshError::new(ErrorCode::LogCorrupt, format!("systemSections: {message}"))
 }
 
 /// 内容 + 来源的 FNV-1a 64 指纹（与 `llm/assembler.rs` 的 `fingerprint` 同一口径：每块与来源各按

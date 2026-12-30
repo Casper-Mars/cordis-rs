@@ -1,24 +1,30 @@
-//! `ctx.systemPrompt` 服务的注册面（方案 §4.1 / §6.2 / §6.3；账本 P104-B1 / B7 / B8 / B13 / B19）。
+//! `ctx.systemPrompt` 服务（方案 §4.1 / §6.2 / §6.3 / §6.5 / §6.7 / §6.8；账本 P104-B1 / B7 / B8 / B13 /
+//! B17 / B19 / B26 / B27）。
 //!
-//! 本卡（T2）只落**注册表面**：五个注册入口（[`SystemPrompt::section`] / [`SystemPrompt::context`] /
-//! [`SystemPrompt::suppress_runtime_context`] / [`SystemPrompt::tools`] / [`SystemPrompt::variable`]）、
-//! 两个监听入口（[`SystemPrompt::on_assemble`] / [`SystemPrompt::on_change`]）、精确幂等 disposer、
-//! 失败不留痕、空层 prune、[`SYSTEM_PROMPT`] 键、[`PLUGIN_NAME`] 与 [`SystemPrompt::diagnostics`]。
-//! 数据在 [`PromptLayers`] / [`RetainedSources`] /
-//! [`PromptHookChain`] 三块里，判定规则（有限 order / 重名 / 变量名 / 同名遮蔽 / 抑制判据）在
-//! [`crate::system_prompt::layers`]；本文件只做三件事 —— `scope_of(ctx)` 取调用方作用域、把注册委托给
-//! 那几块、用 `ctx.effect` 管生命周期（卸载即摘）。
+//! 本文件落三件事：
+//!
+//! 1. **注册表面**（T2）：五个注册入口（[`SystemPrompt::section`] / [`SystemPrompt::context`] /
+//!    [`SystemPrompt::suppress_runtime_context`] / [`SystemPrompt::tools`] / [`SystemPrompt::variable`]）、
+//!    两个监听入口（[`SystemPrompt::on_assemble`] / [`SystemPrompt::on_change`]）、精确幂等 disposer、
+//!    失败不留痕、空层 prune、[`SYSTEM_PROMPT`] 键、[`PLUGIN_NAME`] 与 [`SystemPrompt::diagnostics`]。
+//!    数据在 [`PromptLayers`] / [`RetainedSources`] / [`PromptHookChain`] 三块里，判定规则（有限 order /
+//!    重名 / 变量名 / 同名遮蔽 / 抑制判据）在 [`crate::system_prompt::layers`]；本文件只做三件事 ——
+//!    `scope_of(ctx)` 取调用方作用域、把注册委托给那几块、用 `ctx.effect` 管生命周期（卸载即摘）。
+//! 2. **装配与配置**（T3）：[`SystemPrompt::assemble`]（§6.5 的 10 步）/ [`SystemPrompt::refresh_context`]
+//!    （§6.7 的六步）/[SystemPromptConfig] 五字段与 [SystemPromptConfig::from_value] /
+//!    [`SystemPrompt::config`] / [`SystemPrompt::update_config`] / [`SystemPrompt::new_with_config`] 注册的
+//!    三个内建段（`harness:identity` / `deployment:persona-prefix` / `deployment:persona-suffix`）。
+//! 3. **插件**（T3）：[SystemPromptPlugin] 的 `apply` 顺序（解析配置 → 建服务 → 注册投影 → 才 `provide`）。
+//!
+//! **跨卡接缝**：写入（`SystemPrompt::system_updates`，§6.9 第三层）与 `writes` / `rebuilds` /
+//! `retirements` 三个计数由 T5 在同一 impl 追加；工具桥（`tools_bridge`：内置 tool provider + `guidance`
+//! 派生段）归 T4，本文件的 `assemble` 第 6 步只做 provider 收集与 `knownNames`。
 //!
 //! **Rust 侧签名与方案 §6.3 的差别（照实说）**：方案 §6.3 的签名是从上游 `Service`（per-context
 //! proxy）抄的形；Rust 侧没有这个 proxy，所以五个注册入口与两个监听入口各多一个 `ctx: &Context`
 //! 参数 —— 作用域（`scope_of(ctx)`）与 effect 归属（`ctx.effect`，卸载即摘）都从调用方 ctx 取
-//! （P1-05 的 `tools/service.rs` 同一条先例）；`diagnostics` / `forget_session` 不带 ctx。
-//!
-//! **跨卡接缝**：装配（`assemble`）/ 刷新（`refresh_context`）/ 写入（`system_updates`）/ 配置
-//! （`SystemPromptConfig` / `update_config`）/ 三个内建段 / `SystemPromptPlugin` 由 T3 在同一文件追加；
-//! 本卡**不预埋**配置字段、内建段、装配相关字段。[`SYSTEM_PROMPT`] 与 [`PLUGIN_NAME`] 在本卡定形；
-//! 构造入口 [`SystemPrompt::new`] 是本卡的最小形（无配置、无内建段）—— T3 加配置时在同一 impl 追加
-//! 带配置的入口并委托它，不改本方法。
+//! （P1-05 的 `tools/service.rs` 同一条先例）；`diagnostics` / `forget_session` / `assemble` /
+//! `refresh_context` / `update_config` / `config` 不带 ctx（作用域从 `AssembleContext` 取）。
 //!
 //! **监听者失败（E9）**：`system-prompt/change` 的监听者 panic 被兜成一条 warn、贡献**不回滚**
 //! （见 [`crate::system_prompt::hooks::PromptHookChain::change`]）。
@@ -60,16 +66,16 @@ use crate::values::ToolSchema;
 /// 服务键：`systemPrompt`（方案 §6.3；标量名 `systemPrompt`）。
 pub const SYSTEM_PROMPT: ServiceKey<SystemPrompt> = ServiceKey::new("systemPrompt");
 
-/// 插件名（`Plugin::name` 的唯一来源；插件本体的 `apply` 归 T3）。
+/// 插件名（[`SystemPromptPlugin::name`] 的唯一来源）。
 pub const PLUGIN_NAME: &str = "system-prompt";
 
 /// 服务诊断快照（方案 §11 的字段表）。
 ///
-/// 本卡（T2）落全部字段并填注册面能报的那几项：五类注册合计（`sections` / `contexts` /
-/// `suppressors` / `tool_providers` / `variables`）、`scoped_layers`（释放后回 0）、
-/// `assemble_listeners` / `change_listeners`、`session_tables`。装配 / 写入 / 配置的计数
-/// （`assemblies` / `refreshes` / `writes` / `rebuilds` / `retirements` /
-/// `tool_order_warnings` / `config_updates`）本卡恒 0，T3 起累加。
+/// 全部字段都填：注册面能报的那几项（五类注册合计 `sections` / `contexts` / `suppressors` /
+/// `tool_providers` / `variables`、`scoped_layers`（释放后回 0）、`assemble_listeners` /
+/// `change_listeners`、`session_tables`）；装配 / 刷新 / 配置的计数（`assemblies` / `refreshes` /
+/// `tool_order_warnings` / `config_updates`）由 T3 起累加；写入计数（`writes` / `rebuilds` /
+/// `retirements`）由 T5 的 `system_updates` 起累加，**T3 恒 0**。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SystemPromptDiagnostics {
     /// 全局 + 各作用域层的段注册合计。
@@ -92,11 +98,11 @@ pub struct SystemPromptDiagnostics {
     pub assemblies: u64,
     /// `refresh_context` 调用次数（T3 起累加）。
     pub refreshes: u64,
-    /// `system_updates` 产出的写条数（T3 起累加）。
+    /// `system_updates` 产出的写条数（**T5 起累加**；T3 恒 0）。
     pub writes: u64,
-    /// 走了 rebuild 的次数（T3 起累加）。
+    /// 走了 rebuild 的次数（**T5 起累加**；T3 恒 0）。
     pub rebuilds: u64,
-    /// 写出的退役条数（T3 起累加）。
+    /// 写出的退役条数（**T5 起累加**；T3 恒 0）。
     pub retirements: u64,
     /// 保留表的会话张数（`forget_session` 后会掉）。
     pub session_tables: usize,
@@ -106,9 +112,9 @@ pub struct SystemPromptDiagnostics {
     pub config_updates: u64,
 }
 
-/// `ctx.systemPrompt` 服务（方案 §6.3 的门面；本卡只落注册面与诊断）。
+/// `ctx.systemPrompt` 服务（方案 §6.3 的门面：注册面 + 装配管线 + 配置 + 诊断）。
 ///
-/// 方法表（注册面 7 个入口 + 2 个查询；装配 / 配置 / 内建段 / 插件由 T3 在同一 impl 追加）：
+/// 方法表：
 ///
 /// | 方法 | 作用 |
 /// |---|---|
@@ -116,6 +122,11 @@ pub struct SystemPromptDiagnostics {
 /// | `on_assemble` / `on_change` | 挂两个事件的监听者（`ctx.effect`） |
 /// | `forget_session` | 清掉一个会话的保留表条目（给 P1-06 在会话结束 / 删除时调） |
 /// | `diagnostics` | 计数快照 |
+/// | `new` / `new_with_config` | 最小构造（无配置 / 无内建段）与带配置构造（校验 `toolOrder` + 注册三个内建段；插件走这条） |
+/// | `attach_admission` | **插件接缝**（`pub(crate)`）：[`SystemPromptPlugin`] 在 `systemSections` 投影注册成功之后才把句柄挂上来 |
+/// | `assemble` | 一次装配（§6.5 的 10 步；同步） |
+/// | `refresh_context` | 重读已注册 runtime context（§6.7 的六步；不会失败） |
+/// | `config` / `update_config` | 当前配置快照 / 运行期局部补丁更新（不重挂载） |
 pub struct SystemPrompt {
     layers: Rc<RefCell<PromptLayers>>,
     retained: Rc<RefCell<RetainedSources>>,
@@ -146,7 +157,8 @@ impl fmt::Debug for SystemPrompt {
 impl SystemPrompt {
     /// 最小构造入口：空层表、空保留表、空钩子链（`logger` 取 `ctx.logger("system-prompt")`）。
     ///
-    /// T3 的插件会把配置 / 投影 / 内建段接在这个构造之后（同一 impl 追加带配置的入口）。
+    /// 最小形**不装**内建段、不挂投影句柄（默认配置、零计数）；带配置与三个内建段的构造是
+    /// [`SystemPrompt::new_with_config`]（[`SystemPromptPlugin`] 走那一条）。
     pub fn new(ctx: &Context) -> Rc<Self> {
         Rc::new(Self {
             layers: Rc::new(RefCell::new(PromptLayers::new())),
@@ -504,6 +516,13 @@ impl SystemPromptConfig {
 /// 启动配置用 `base = 默认值`（[SystemPromptConfig::from_value]）；运行期更新用 `base = 当前配置`，所以
 /// `update_config({"personaPrefix": …})` 不动别的字段（照上游 volatile 字段逐项更新的口径）；`toolOrder: null`
 /// 与缺失不同：`null` 把顺序清成「无配置」。
+///
+/// **顶层 `null` 的一处不对称**：`patch_config(&默认值, Null)` 返回默认值（所以
+/// [SystemPromptConfig::from_value] 把 `null` 当全默认 —— `ctx.plugin(SystemPromptPlugin, Value::Null)`
+/// 等价于空配置）；而 [`SystemPrompt::update_config`] 以 `当前配置` 为 `base`，顶层 `null` 是
+/// **no-op**（配置不变，但仍计一次 `config_updates`）—— 要清空某字段请在对象里显式给值
+/// （`toolOrder: null` / 各字段的默认值）。局部补丁语义对应上游 `live.update(partial)`（全量替换
+/// `live.replace` 在 Rust 侧没有对应入口）。
 pub(crate) fn patch_config(
     base: &SystemPromptConfig,
     value: &JsonValue,
@@ -655,9 +674,13 @@ impl SystemPrompt {
         Ok(service)
     }
 
-    /// 挂上 `systemSections` 投影句柄（[`SystemPromptPlugin`] 在投影注册成功后调；装配带会话时靠它读
-    /// 已提交状态。纯单元测试不挂 = 不支持带会话装配，无会话装配不受影响）。
-    pub fn attach_admission(&self, handle: Rc<ProjectionHandle<SectionAdmissions>>) {
+    /// 挂上 `systemSections` 投影句柄（**插件接缝**，`pub(crate)`：[`SystemPromptPlugin`] 在投影注册成功
+    /// 之后调 —— 投影注册失败就不会走到这里，服务也就不会被 `provide`）。
+    ///
+    /// 装配带会话时靠它读已提交状态；用 [`SystemPrompt::new`] / [`SystemPrompt::new_with_config`] 直接
+    /// 构造而不挂句柄时，**无会话装配照常**，带会话装配回 `PromptFault::Session(session.data_unavailable)`
+    /// （见 [`SystemPrompt::assemble`] 的 `# Errors`）。
+    pub(crate) fn attach_admission(&self, handle: Rc<ProjectionHandle<SectionAdmissions>>) {
         *self.admission.borrow_mut() = Some(handle);
     }
 
@@ -721,6 +744,11 @@ impl SystemPrompt {
     }
 
     /// 读一次已提交状态（投影 `systemSections`：`state_of` 在 waterfall 之前读；失败保留 `DshError` 原码）。
+    ///
+    /// 还没挂投影句柄（服务不经 [`SystemPromptPlugin`] 直接构造，或插件 apply 还没走到注册投影那一步）
+    /// ⇒ [`PromptFault::Session`] 包 `session.data_unavailable`
+    /// （`system-prompt: the "systemSections" projection is not registered; …`）；句柄在、但投影 `apply`
+    /// 失败 ⇒ 内层 `DshError` 原码（如 `session.log_corrupt`）原样带着走。
     fn admission_state(&self, session: &Session) -> Result<SectionAdmissions, PromptFault> {
         let handle = self.admission.borrow().clone().ok_or_else(|| {
             PromptFault::Session(DshError::new(
@@ -779,7 +807,10 @@ impl SystemPrompt {
     ///
     /// # Errors
     ///
-    /// [PromptFault::Session]（第 1 步读已提交状态失败）/ [PromptFault::MultipleComplete]（第 7 步）/
+    /// [PromptFault::Session]（第 1 步读已提交状态失败：投影 `apply` 抛错时保留内层 `DshError` 原码；
+    /// **投影句柄还没挂**（服务不经 [`SystemPromptPlugin`] 直接构造却带会话装配）⇒ 内层
+    /// `session.data_unavailable`，消息点名 `systemSections` —— 这是 Rust 侧新增的失败路径，方案 §6.10
+    /// 的 `assemble` 失败表未记，T7 补记）/ [PromptFault::MultipleComplete]（第 7 步）/
     /// [PromptFault::ReservedToolName] / [PromptFault::ToolOrderUnknown]（第 8 步）/
     /// 监听者的 `PromptFault` 与 `Invariant`（第 9 步）/ 插值四类 / [PromptFault::EmptySectionName] /
     /// [PromptFault::DuplicateSection]（第 10 步）。
