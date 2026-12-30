@@ -29,7 +29,7 @@
 - **只有一份 `measure`、没有第二套估算**：装配（`llm::assistant_stream`）算块、`token_meter` 算价与折价 —— 同一条日志两处不会算出两个数。
 - **可重放是硬约束**（AC4）：上一轮会话的日志重放必须得到同一份 `TokenMeasurement`；所以缓存要能整体丢弃重算，投影不一致就当没缓存。
 - **UTF-16 计长是对齐 JS 的代价**：上游的 `String.length` 是 UTF-16 码元，Rust 侧的「看起来等价」写法会改数；这条已进 `docs/parity-p1.md#例外与差异`。
-- **口径**：账本 `EXPECTED_TOTAL=90`（P101 29 + P102 22 + P103 39，零豁免）；本模块的 4 条账本行在 `p103_b34_estimate_heuristics` / `p103_b35_measure_baseline` / `p103_b36_measure_is_replayable` / `p103_b37_measurement_projection`（`crates/dsh-core/tests/p1_03_ac4_token_meter.rs`）。
+- **口径**：账本 `EXPECTED_TOTAL=123`（P101 29 + P102 22 + P103 39 + P105 33，零豁免）；本模块的 4 条账本行在 `p103_b34_estimate_heuristics` / `p103_b35_measure_baseline` / `p103_b36_measure_is_replayable` / `p103_b37_measurement_projection`（`crates/dsh-core/tests/p1_03_ac4_token_meter.rs`）。
 
 ## 例外（不在 §9 编号里）
 
