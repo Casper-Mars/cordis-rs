@@ -482,8 +482,12 @@ pub struct SectionAdmissions {
     pub needs_rebuild: bool,
 }
 
-/// 构造错误（畸形记录 → `session.log_corrupt`，P1-01 既有码，不新增）。
-fn corrupt(message: impl fmt::Display) -> DshError {
+/// 构造错误（畸形记录 → `session.log_corrupt`，P1-01 既有码，不新增；消息前缀 `systemSections: `）。
+///
+/// **全模块唯一一份**：本文件的记录读写（[`SectionState::from_json`]）、`admission` 的
+/// [`crate::system_prompt::admission::SystemPromptSource::from_message`] 与 `projection` 的
+/// [`crate::system_prompt::projection::apply`] 都调这里（别各自再抄一份构造器）。
+pub(crate) fn corrupt(message: impl fmt::Display) -> DshError {
     DshError::new(ErrorCode::LogCorrupt, format!("systemSections: {message}"))
 }
 
