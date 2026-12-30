@@ -34,11 +34,19 @@ use cordis_core::{Context, CordisError, Disposer, LocalBoxFuture, Logger, Plugin
 use serde_json::Value;
 
 use crate::scope::{scope_chain_of, scope_of, ScopeKey};
+use crate::tools::approval::{ApprovalPort, APPROVAL};
 use crate::tools::definition::ToolDefinition;
-use crate::tools::execution::ToolRestriction;
+use crate::tools::execution::{
+    StepDeclarations, ToolCallContext, ToolExecution, ToolGuardDenial, ToolRestriction,
+};
+use crate::tools::hooks::{ExecuteHook, HookChain, PostToolHook, PreToolHook, ToolResultObserver};
 use crate::tools::layers::{resolve_tool_list, ToolGuard, ToolLayers};
+use crate::tools::pipeline::{
+    nested_execution_result, registry_unavailable_result, ScheduledTool, ToolExecutionPipeline,
+    ToolExecutionSource,
+};
 use crate::tools::registry::ToolRegistry;
-use crate::tools::result::{CompositionFault, ToolFault};
+use crate::tools::result::{CompositionFault, ToolErrorCode, ToolFault, ToolOutcome};
 
 /// 服务键：`tools`（P1-05 / T2 定形；标量名 `"tools"`）。
 pub const TOOLS: ServiceKey<ToolsService> = ServiceKey::new("tools");
@@ -304,7 +312,10 @@ pub struct ToolsService {
     included_roots: Rc<RefCell<Vec<Weak<dyn ToolRegistry>>>>,
     change: ChangeEmitter,
     calling_root: Cell<bool>,
-    counters: Counters,
+    counters: Rc<Counters>,
+    ctx: Context,
+    hooks: Rc<HookChain>,
+    executing: Rc<Cell<bool>>,
 }
 
 impl fmt::Debug for ToolsService {
@@ -326,7 +337,10 @@ impl ToolsService {
             included_roots: Rc::new(RefCell::new(Vec::new())),
             change: ChangeEmitter::new(ctx.logger("tools")),
             calling_root: Cell::new(false),
-            counters: Counters::default(),
+            counters: Rc::new(Counters::default()),
+            ctx: ctx.clone(),
+            hooks: Rc::new(HookChain::new(ctx.logger("tools"))),
+            executing: Rc::new(Cell::new(false)),
         }
     }
 
@@ -497,8 +511,8 @@ impl ToolsService {
             shared: self.shared.clone(),
         });
         let candidate = Rc::downgrade(&registry);
-        // 先回收已经死掉的记录：`Weak` 的地址比较只有两边都还活着时才准确（同一个地址被复用会
-        // 让新根被误判成「已经包含过」而漏掉视图），顺带不让这张表只增不减。
+        // 先回收已经死掉的记录：收益是这张表只增不减，以及让 `Weak::ptr_eq` 的「两边都活着」前提
+        // 成立（表里留着死记录时，`ptr_eq` 对新根的比较不再准确 —— 不是「地址可能被复用」）。
         let created = {
             let mut included = self.included_roots.borrow_mut();
             included.retain(|existing| existing.strong_count() > 0);
@@ -627,6 +641,9 @@ impl ToolsService {
             .sum();
         let mut hooks = [0usize; 5];
         hooks[HOOK_CHANGE] = self.change.len();
+        for (index, count) in self.hooks.counts().into_iter().enumerate() {
+            hooks[index] = count;
+        }
         ToolsDiagnostics {
             registrations: counts.tools + included_entries,
             includes: counts.includes,
@@ -714,6 +731,193 @@ fn reject_when(cond: bool, fault: impl FnOnce() -> ToolFault) -> Result<(), Tool
 fn effect_fault(err: CordisError) -> ToolFault {
     ToolFault::Invariant {
         message: format!("tool registry effect registration failed: {err}"),
+    }
+}
+
+/// 管线侧（T3）：四个钩子注册面 + 执行入口 + [`ToolExecutionSource`] 的读手（`impl` 在
+/// `tools::pipeline`）。
+impl ToolsService {
+    /// 挂一个 `tools/pre-execute` 钩子（`ctx.effect`，卸载即摘；作用域取自 `scope_of(ctx)`）。
+    ///
+    /// # Errors
+    ///
+    /// `ToolFault::Invariant`：注册门拒绝（fiber 正在卸载）。
+    pub fn on_pre_execute(
+        &self,
+        ctx: &Context,
+        hook: Rc<dyn PreToolHook>,
+    ) -> Result<Disposer, ToolFault> {
+        let scope = scope_of(ctx);
+        let hooks = self.hooks.clone();
+        ctx.effect("tools.onPreExecute()", move |_scope| {
+            let id = hooks.add_pre_execute(scope.as_ref(), hook);
+            Ok(Disposer::from_fn(move || hooks.remove_pre_execute(id)))
+        })
+        .map_err(effect_fault)
+    }
+
+    /// 挂一个 `tools/execute` 包裹层（`ctx.effect`，卸载即摘；作用域取自 `scope_of(ctx)`）。
+    ///
+    /// # Errors
+    ///
+    /// `ToolFault::Invariant`：注册门拒绝。
+    pub fn on_execute(
+        &self,
+        ctx: &Context,
+        hook: Rc<dyn ExecuteHook>,
+    ) -> Result<Disposer, ToolFault> {
+        let scope = scope_of(ctx);
+        let hooks = self.hooks.clone();
+        ctx.effect("tools.onExecute()", move |_scope| {
+            let id = hooks.add_execute(scope.as_ref(), hook);
+            Ok(Disposer::from_fn(move || hooks.remove_execute(id)))
+        })
+        .map_err(effect_fault)
+    }
+
+    /// 挂一个 `tools/post-execute` 钩子（`ctx.effect`，卸载即摘；作用域取自 `scope_of(ctx)`）。
+    ///
+    /// # Errors
+    ///
+    /// `ToolFault::Invariant`：注册门拒绝。
+    pub fn on_post_execute(
+        &self,
+        ctx: &Context,
+        hook: Rc<dyn PostToolHook>,
+    ) -> Result<Disposer, ToolFault> {
+        let scope = scope_of(ctx);
+        let hooks = self.hooks.clone();
+        ctx.effect("tools.onPostExecute()", move |_scope| {
+            let id = hooks.add_post_execute(scope.as_ref(), hook);
+            Ok(Disposer::from_fn(move || hooks.remove_post_execute(id)))
+        })
+        .map_err(effect_fault)
+    }
+
+    /// 挂一个 `tools/result` 观察者（`ctx.effect`，卸载即摘；作用域取自 `scope_of(ctx)`）。
+    ///
+    /// # Errors
+    ///
+    /// `ToolFault::Invariant`：注册门拒绝。
+    pub fn on_result(
+        &self,
+        ctx: &Context,
+        observer: Rc<dyn ToolResultObserver>,
+    ) -> Result<Disposer, ToolFault> {
+        let scope = scope_of(ctx);
+        let hooks = self.hooks.clone();
+        ctx.effect("tools.onResult()", move |_scope| {
+            let id = hooks.add_result(scope.as_ref(), observer);
+            Ok(Disposer::from_fn(move || hooks.remove_result(id)))
+        })
+        .map_err(effect_fault)
+    }
+
+    /// 执行一次工具调用：`prepare → dispatch → complete`（顺序，无并行），回该调用**唯一**的结果
+    /// （[`ToolOutcome`]；失败落成失败结果，不抛 `Err`）。诊断计数（`diagnostics`）在这里累加。
+    ///
+    /// 嵌套调用本期不支持（方案 §6.14）：`execute_call` 进行中再调一次 ⇒ 不跑体、直接回
+    /// `TOOL_CONTEXT_UNAVAILABLE` 的失败结果。
+    pub fn execute_call(
+        &self,
+        ctx: &Context,
+        call: ToolCallContext,
+    ) -> LocalBoxFuture<'static, ToolOutcome> {
+        if self.executing.replace(true) {
+            return Box::pin(async { nested_execution_result() });
+        }
+        let source: Option<Rc<dyn ToolExecutionSource>> = ctx
+            .get(&TOOLS)
+            .map(|service| service as Rc<dyn ToolExecutionSource>);
+        let counters = self.counters.clone();
+        // 守卫在 future 里被持有：就算调用方只造 future 不 poll、或中途丢弃它，离开作用域也会复位。
+        let guard = ExecutingGuard {
+            flag: self.executing.clone(),
+        };
+        Box::pin(async move {
+            let _guard = guard;
+            let Some(source) = source else {
+                return registry_unavailable_result();
+            };
+            let pipeline = ToolExecutionPipeline::new(source);
+            let prepared = pipeline.prepare(call).await;
+            let exec = prepared.run_context().clone();
+            let token = exec.execution().token;
+            let dispatched = match prepared {
+                ScheduledTool::Dispatch(run) => pipeline.dispatch(run).await,
+                other => other,
+            };
+            let outcome = pipeline.complete(exec, dispatched).await;
+            count_outcome(&counters, &outcome, pipeline.was_denied(token));
+            pipeline.forget(token);
+            outcome
+        })
+    }
+
+    /// `ToolExecutionSource::get` 的读手（`impl` 在 `tools::pipeline`）：根解析 + 步声明钉住
+    /// （`step` 给了就必须声明**这一份**定义 —— 同名但另一份对象不算，见 §6.5 0b / P105-B25）。
+    pub(crate) fn lookup_definition(
+        &self,
+        name: &str,
+        scope: Option<&ScopeKey>,
+        step: Option<&StepDeclarations>,
+    ) -> Result<Option<Rc<ToolDefinition>>, ToolFault> {
+        let entry = self.get(name, scope)?;
+        Ok(match (entry, step) {
+            (Some(entry), Some(declarations)) => declarations.declares(&entry).then_some(entry),
+            (Some(entry), None) => Some(entry),
+            (None, _) => None,
+        })
+    }
+
+    /// `ToolExecutionSource::guards` 的读手：沿链的守卫（全局层在前 → 沿链从远到近 → 同层注册序）
+    /// 逐个求值，**第一个拒绝**生效（§6.5 第 2 步 / P105-B13；单调：只有拒绝一档）。
+    pub(crate) fn check_guards(&self, exec: &ToolExecution) -> Option<ToolGuardDenial> {
+        let guards = self.shared.layers.borrow().guards_for(exec.scope.as_ref());
+        guards.into_iter().find_map(|guard| guard(exec))
+    }
+
+    /// `ToolExecutionSource::hooks` 的读手（四个事件的链本体）。
+    pub(crate) fn hook_chain(&self) -> Rc<HookChain> {
+        self.hooks.clone()
+    }
+
+    /// `ToolExecutionSource::approval` 的读手：机会式查 `approval` 服务（没挂 / 卸载 ⇒ `None`）。
+    pub(crate) fn approval_port(&self) -> Option<Rc<dyn ApprovalPort>> {
+        self.ctx.get(&APPROVAL).map(|port| Rc::clone(&*port))
+    }
+}
+
+/// `executing` 的 RAII 守卫：离开作用域（含 panic 展开）时复位（嵌套判定不留脏状态）。
+struct ExecutingGuard {
+    flag: Rc<Cell<bool>>,
+}
+
+impl Drop for ExecutingGuard {
+    fn drop(&mut self) {
+        self.flag.set(false);
+    }
+}
+
+/// 一次调用的诊断计数（§11 的表）：走过的调用、失败、取消（两码合计）、拒绝、超时（码归 T4 填）。
+fn count_outcome(counters: &Counters, outcome: &ToolOutcome, denied: bool) {
+    counters.executions.set(counters.executions.get() + 1);
+    let Some(failure) = outcome.failure() else {
+        return;
+    };
+    counters.failures.set(counters.failures.get() + 1);
+    if denied {
+        counters.denials.set(counters.denials.get() + 1);
+    }
+    if let Some(code) = failure.info.as_ref().map(|info| info.code.as_str()) {
+        if code == ToolErrorCode::Aborted.as_str()
+            || code == ToolErrorCode::AbortedBeforeDispatch.as_str()
+        {
+            counters.cancellations.set(counters.cancellations.get() + 1);
+        }
+        if code == ToolErrorCode::ToolTimeout.as_str() {
+            counters.timeouts.set(counters.timeouts.get() + 1);
+        }
     }
 }
 
