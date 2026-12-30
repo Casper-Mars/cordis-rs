@@ -4,7 +4,7 @@
 > （`dsh-core` 的 `llm` 值 / 纯算法 / 端口 / 服务四类模块 + `llm_checkpoint` 闸门适配器 + `llm_retry` 重试决策），
 > 建在 P1-01 / P1-02 之上、**不改内核既有 API**（D21）。行为项账本在 [docs/parity-p1.md](../../docs/parity-p1.md)
 > 的 **P103 组 39 行**（B1–B39；本页覆盖契约面那半 —— B1–B17、B29–B31、B38–B39），差集门
-> `scripts/check-p1-parity-items.sh`（`EXPECTED_TOTAL=90`），逐条断言在 `crates/dsh-core/tests/`。
+> `scripts/check-p1-parity-items.sh`（`EXPECTED_TOTAL=123`），逐条断言在 `crates/dsh-core/tests/`。
 
 ## 改哪儿
 
@@ -38,7 +38,7 @@
 - **失败归一在服务层做一次**：适配器抛出的失败由 `LlmRuntime::stream` 归一成终态 `error` / `aborted` finish（`ABORTED` ⇒ `aborted`），恰好一次 —— 调用方不必各自补终态。
 - **闸门是唯一的会话侧耦合点**：`before_model_request` 的同步驱动是 `llm_checkpoint` 的私有函数（不造第二个执行器）；没挂 `sessions` 服务时**拒绝**而不是静默放行（fail-closed）。
 - **词法匹配代替正则**：上游 `error.ts` 的正则换成词法判定，差异记 `docs/parity-p1.md#例外与差异`；4 条上游文案各有一条断言。
-- **计数口径**：账本 `EXPECTED_TOTAL=90` = P101 29 + P102 22 + P103 39（零豁免）；`check-deps.sh` PASS 26；`check-test-shards.sh check` 的 `TABLE_TEST` 已含 P1-03 的 16 个新目标（`dsh-core` 9 + `dsh-transport-ureq` 4 + `dsh-provider-echo` 3）。
+- **计数口径**：账本 `EXPECTED_TOTAL=123` = P101 29 + P102 22 + P103 39 + P105 33（零豁免）；`check-deps.sh` PASS 26；`check-test-shards.sh check` 的 `TABLE_TEST` 已含 P1-03 的 16 个新目标（`dsh-core` 9 + `dsh-transport-ureq` 4 + `dsh-provider-echo` 3）。
 
 ## 例外（不在 §9 编号里）
 

@@ -39,7 +39,7 @@
 - **字节由 sha 看住、语义由 TS 判官看住**：`session v4` 的「双向可读」不能只靠 Rust 自己的编码器 —— 三份样本里 S1 是上游 pin 的真实文件原件、S2 / S3 由 pin 的 `releasedV4SessionFormatCodec` + `node:zlib` zstd 编出；`ts-verdict.json` 是离线 TS 判官对**全部 5 份**的读回判定（解码 / V4 行准入 / 关系账本 / sha）。CI 不跑 node，判官结论固化在文件里，字节由 `scripts/check-p1-02-fixtures.sh` 盯住。
 - **两档共用一份读规则**：zstd 档逐帧解码后的明文喂同一套行扫描器（`scan_plain_log`）—— seq 连续 / 撕裂尾 / 中段损坏 / 继承切点 / 关系账本只有一份实现，两档不会漂。
 - **写面是追加**：Rust 的期望输出（R1 / R2）= TS 样本的原始字节 + 追加的 2 条；样本前缀一个字节都不重编（重编会换成 Rust 的键序）。
-- **计数口径**：账本 `EXPECTED_TOTAL=90` = P101 组 29 + P102 组 22 + P103 组 39（P102 的迁移三行仍不在账本里）；`check-deps.sh` PASS 26（T1 改口径、T3 +1 条、P1-03 的 G3 / G4 各 +1 条）；`check-test-shards.sh check` 在 agent 容器 PASS 22（PATH 无 cargo，跳过 cargo metadata 那一项）、项目容器 PASS 23。
+- **计数口径**：账本 `EXPECTED_TOTAL=123` = P101 组 29 + P102 组 22 + P103 组 39 + P105 组 33（P102 的迁移三行仍不在账本里）；`check-deps.sh` PASS 26（T1 改口径、T3 +1 条、P1-03 的 G3 / G4 各 +1 条）；`check-test-shards.sh check` 在 agent 容器 PASS 22（PATH 无 cargo，跳过 cargo metadata 那一项）、项目容器 PASS 23。
 - **门禁在 CI 的 `gates` job**：fmt / lint-wiki / check-deps / 覆盖守卫 / 行为项 / P1 账本 / **P1-02 样本 sha 门** / 账本引用 / W 编号 / AC-09（gates 16 步）；新增 `tests/*.rs` 要进 `scripts/check-test-shards.sh` 的 `TABLE_TEST` 并用 `emit-matrix test` 重出 `ci.yml` 的 include 行。
 
 ## 例外（不在 §9 编号里）
