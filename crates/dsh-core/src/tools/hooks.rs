@@ -20,7 +20,9 @@
 //!
 //! 包裹层只**读**执行视图：三个 `Next` 句柄只给「走下一环」一个能力（`call()`），没有换掉
 //! `CancelToken` 的入口（`tools/execute` 的包裹层拿不到可改的取消令牌 —— 调用方取消永不被摘掉，
-//! 方案 §6.7 / D-P1-05-02）。
+//! 方案 §6.7 / D-P1-05-02）。`tools/execute` 的 `Next` 另有一个**加性**能力
+//! `with_deadline(deadline)`：换一条死亡线再走下一环（方案 §5.3 / §6.4「包裹层看到的可替换视图**只有**
+//! deadline」）—— 能收紧、不能放松（管线与定义上的预算取更早到点的那一条），也不碰取消令牌。
 
 use std::cell::{Cell, RefCell};
 use std::fmt;
@@ -30,6 +32,7 @@ use std::rc::Rc;
 use cordis_core::{LocalBoxFuture, Logger};
 
 use crate::scope::{scope_admits, scope_chain_of, ScopeKey};
+use crate::tools::clock::ToolDeadline;
 use crate::tools::execution::{PostToolDecision, PreToolDecision, ToolExecution};
 use crate::tools::result::{ToolFault, ToolOutcome};
 
@@ -125,21 +128,26 @@ impl fmt::Debug for PreNext {
     }
 }
 
+/// 「走下一环」的那一段（已经带上这一环的死亡线）。
+type ExecuteRun = Rc<dyn Fn() -> LocalBoxFuture<'static, Result<ToolOutcome, ToolFault>>>;
+
+/// 「换一条死亡线后再走下一环」的工厂（`ExecuteNext::with_deadline` 的实现；与 `run` 共享 `called`）。
+type ExecuteNarrow = Rc<dyn Fn(ToolDeadline) -> ExecuteNext>;
+
 /// `tools/execute` 的「下一环」句柄（每个包裹层一份；同一个句柄调两次 ⇒ `Invariant`）。
+///
+/// 两个能力，都不碰取消令牌（包裹层拿不到可改的取消视图）：
+/// - [`call`](Self::call)：走下一环；
+/// - [`with_deadline`](Self::with_deadline)：换一条**更紧的**死亡线再走下一环（方案 §5.3 / §6.4 的
+///   「包裹层看到的可替换视图只有 deadline」—— 加性入口，T4 返工补上）。
 #[derive(Clone)]
 pub struct ExecuteNext {
     called: Rc<Cell<bool>>,
-    run: Rc<dyn Fn() -> LocalBoxFuture<'static, Result<ToolOutcome, ToolFault>>>,
+    run: ExecuteRun,
+    narrow: ExecuteNarrow,
 }
 
 impl ExecuteNext {
-    fn new(run: Rc<dyn Fn() -> LocalBoxFuture<'static, Result<ToolOutcome, ToolFault>>>) -> Self {
-        Self {
-            called: Rc::new(Cell::new(false)),
-            run,
-        }
-    }
-
     /// 走下一环（终环 = 跑体；第二次调回 `ToolFault::Invariant`）。
     pub fn call(&self) -> LocalBoxFuture<'static, Result<ToolOutcome, ToolFault>> {
         if self.called.replace(true) {
@@ -149,6 +157,17 @@ impl ExecuteNext {
             return Box::pin(async move { Err(fault) });
         }
         (self.run)()
+    }
+
+    /// 换一条（更紧的）死亡线后走下一环：后面的包裹层与终端都拿到换过的那一条 —— 管线 3e 按它判超时、
+    /// 体从 `run.deadline()` 看到的就是它（方案 §5.3 / §6.4 / 账本 P105-B15）。
+    ///
+    /// **能收紧、不能放松**：管线把这条与工具定义上的预算取**更早到点**的那一条（上游
+    /// `fuseToolSignals` 的「任一触发即中止」）；**改不掉调用方取消** —— 令牌只读，本句柄上也没有换令牌的
+    /// 入口（D-P1-05-02）。派生出来的句柄与本体共享「调过没有」的那个标志：同一个 `next`（含派生）调两次
+    /// 仍回 `ToolFault::Invariant`。
+    pub fn with_deadline(&self, deadline: ToolDeadline) -> ExecuteNext {
+        (self.narrow)(deadline)
     }
 }
 
@@ -442,15 +461,62 @@ fn execute_step(
         let Some(hook) = hooks.get(index).cloned() else {
             return terminal(&exec).await;
         };
-        let next = {
-            let hooks = hooks.clone();
-            let exec = exec.clone();
-            let terminal = terminal.clone();
-            ExecuteNext::new(Rc::new(move || {
-                execute_step(hooks.clone(), index + 1, exec.clone(), terminal.clone())
-            }))
-        };
+        let next = execute_next(hooks, index, exec.clone(), terminal);
         hook.on_execute(&exec, next).await
+    })
+}
+
+/// 给 `hooks[index]` 造一个 `next` 句柄：`run` 走下一环（带当前 deadline），`narrow` 换死亡线再走下一环。
+fn execute_next(
+    hooks: Rc<Vec<Rc<dyn ExecuteHook>>>,
+    index: usize,
+    exec: ToolExecution,
+    terminal: ExecuteTerminal,
+) -> ExecuteNext {
+    let called = Rc::new(Cell::new(false));
+    let run = execute_run(hooks.clone(), index, exec.clone(), terminal.clone());
+    let narrow = execute_narrow(hooks, index, exec, terminal, called.clone());
+    ExecuteNext {
+        called,
+        run,
+        narrow,
+    }
+}
+
+/// 「走下一环」（`hooks[index + 1]`）：走到表尾就是终端（跑体）。
+fn execute_run(
+    hooks: Rc<Vec<Rc<dyn ExecuteHook>>>,
+    index: usize,
+    exec: ToolExecution,
+    terminal: ExecuteTerminal,
+) -> ExecuteRun {
+    Rc::new(move || execute_step(hooks.clone(), index + 1, exec.clone(), terminal.clone()))
+}
+
+/// 「换一条死亡线后走下一环」的工厂：换过的死亡线写进执行视图的 `deadline` 字段（`ToolExecution` 上
+/// **只有**这一个字段可换），后面的包裹层与终端看到的就是它。派生出来的句柄共享同一个 `called` 标志。
+fn execute_narrow(
+    hooks: Rc<Vec<Rc<dyn ExecuteHook>>>,
+    index: usize,
+    exec: ToolExecution,
+    terminal: ExecuteTerminal,
+    called: Rc<Cell<bool>>,
+) -> ExecuteNarrow {
+    Rc::new(move |deadline: ToolDeadline| {
+        let switched = exec.clone().with_deadline(Some(deadline));
+        let run = execute_run(hooks.clone(), index, switched.clone(), terminal.clone());
+        let narrow = execute_narrow(
+            hooks.clone(),
+            index,
+            switched,
+            terminal.clone(),
+            called.clone(),
+        );
+        ExecuteNext {
+            called: called.clone(),
+            run,
+            narrow,
+        }
     })
 }
 

@@ -19,7 +19,10 @@
 //!
 //! **超时是协作式的**（方案 §6.6 / D-P1-05-01）：派发前（3c）算一条死亡线交给体（`run.deadline()`），
 //! 管线**等体落定**，再在 3e 与第 5 步问 `expired()` —— 到点一律换 `TOOL_TIMEOUT`（覆盖体返回的
-//! 任何东西，含体抛的失败；文案 `tool call timed out after <ms>ms`）。**判定顺序固定「取消 → 死亡线」**：
+//! 任何东西，含体抛的失败；文案 `tool call timed out after <ms>ms`）。**死亡线有两个来源**：工具定义上的
+//! 预算（`deadline_for`，唯一读点）与 `tools/execute` 包裹层用 `ExecuteNext::with_deadline` 设的那一条；
+//! 有效死亡线取两者里**更早到点**的（`fuse_deadlines`，上游 `fuseToolSignals` 的「任一触发即中止」）
+//! ⇒ 包裹层能收紧、放松不了。**判定顺序固定「取消 → 死亡线」**：
 //! 取消已触发就**不再问死亡线**（取消的判定生效：成功改判 `ABORTED` / `ABORTED_BEFORE_DISPATCH`，体自己
 //! 抛的失败原样保留）—— 这就是「取消 + 到点同时成立 ⇒ 取消码，不是 `TOOL_TIMEOUT`」的落点（P105-B23）。
 //!
@@ -422,6 +425,28 @@ impl ToolExecutionPipeline {
     }
 }
 
+/// 有效死亡线：工具定义上的预算（`deadline_for`）与 `tools/execute` 包裹层设的那一条里**更早到点**的
+/// 那一条（相等取定义那条；只有一条就用那一条；都没有 ⇒ 无死亡线、不判超时）。
+///
+/// 这条合并规则就是「包裹层能收紧、放松不了定义上的预算」的落点（上游 `fuseToolSignals`：任一 signal
+/// 触发即中止 ⇒ 两条都生效，谁先到点谁说话）。
+fn fuse_deadlines(
+    definition: Option<ToolDeadline>,
+    wrapper: Option<ToolDeadline>,
+) -> Option<ToolDeadline> {
+    match (definition, wrapper) {
+        (Some(definition), Some(wrapper)) => {
+            if wrapper.at_ms() < definition.at_ms() {
+                Some(wrapper)
+            } else {
+                Some(definition)
+            }
+        }
+        (definition, None) => definition,
+        (None, Some(wrapper)) => Some(wrapper),
+    }
+}
+
 /// 某次调用的内部记号（没有就现造一份；`prepare` 一定先入过表）。
 fn call_marks(marks: &Rc<RefCell<HashMap<u64, CallMarks>>>, token: ExecutionToken) -> CallMarks {
     marks.borrow_mut().entry(token.value()).or_default().clone()
@@ -569,9 +594,11 @@ fn body_terminal(
     marks: CallMarks,
     recorded: Rc<RefCell<Option<ToolOutcome>>>,
 ) -> ExecuteTerminal {
-    Rc::new(move |_execution: &ToolExecution| {
+    Rc::new(move |execution: &ToolExecution| {
         let source = source.clone();
-        let exec = exec.clone();
+        // 包裹层可能把死亡线收紧了（`ExecuteNext::with_deadline`）：它随执行视图传到终端，3c 拿它
+        // 与定义上的预算取更早到点的那一条。
+        let exec = exec.clone().with_deadline(execution.deadline.clone());
         let marks = marks.clone();
         let recorded = recorded.clone();
         Box::pin(async move {
@@ -606,9 +633,15 @@ async fn run_body(
     if exec.is_cancelled() {
         return aborted_before_dispatch_result(Vec::new());
     }
-    // 3c body_invoked = true；算死亡线（唯一的预算读点是 `deadline_for`）并交给体；跑体。
+    // 3c body_invoked = true；算死亡线并交给体；跑体。
+    // 有效死亡线 = 定义上的预算（`deadline_for` 是唯一读点；预算是 0 就是「到点时刻 = 现在」⇒ 第一次 3e
+    // 即判超时）与 `tools/execute` 包裹层设的那一条（`ExecuteNext::with_deadline`）里**更早到点**的那一条
+    // —— 包裹层只能收紧、放松不了定义上的预算（上游 `fuseToolSignals` 的「任一触发即中止」）。
     marks.body_invoked.set(true);
-    let deadline = deadline_for(&definition, &source.clock());
+    let deadline = fuse_deadlines(
+        deadline_for(&definition, &source.clock()),
+        exec.execution().deadline.clone(),
+    );
     *marks.deadline.borrow_mut() = deadline.clone();
     let exec = exec.with_deadline(deadline.clone());
     let args = Rc::new(exec.arguments.clone());

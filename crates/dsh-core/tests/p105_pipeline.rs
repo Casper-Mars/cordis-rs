@@ -25,9 +25,10 @@ use cordis_core::LogLevel;
 use dsh_core::cancel::{CancelReason, CancelToken};
 use dsh_core::scope::{create_scope, CreateScopeOptions, ScopeKey};
 use dsh_core::tools::approval::{ApprovalOutcome, ApprovalRequest};
+use dsh_core::tools::clock::{deadline_for, SystemToolClock, ToolClock};
 use dsh_core::tools::pipeline::{ScheduledTool, ToolExecutionPipeline, ToolExecutionSource};
 use dsh_core::tools::result::{
-    ABORT_ERROR_NAME, APPROVAL_ERROR_NAME, REGISTRY_UNAVAILABLE_ERROR_NAME,
+    ABORT_ERROR_NAME, APPROVAL_ERROR_NAME, REGISTRY_UNAVAILABLE_ERROR_NAME, TIMEOUT_ERROR_NAME,
     TOOL_NOT_FOUND_ERROR_NAME,
 };
 use dsh_core::tools::{
@@ -942,9 +943,10 @@ fn p105_b14_ask_resolution() {
 // ---- P105-B15：tools/execute 包裹层（只能换 signal / 不能摘掉调用方取消 / 身份不可变）----
 
 /// P105-B15：包裹层不调 `next` 直接回结果 ⇒ 体零调用；包裹层与体看到同一份身份（token / call_id /
-/// name / arguments）；调用方取消后包裹层回成功 ⇒ 结果仍是 `ABORTED`；源码断言：包裹层拿不到可改的
-/// 取消令牌（`tools/hooks.rs` 不 import `cancel` 模块、钩子拿 `&ToolExecution` 只读视图）。
-/// 更紧的 `deadline` 断言随 `tools::clock` 归 T4（`p105_timeout_batch.rs`）。
+/// name / arguments）；调用方取消后包裹层回成功 ⇒ 结果仍是 `ABORTED`；**更紧的死亡线生效**
+/// （`ExecuteNext::with_deadline` ⇒ 体从 `run.deadline()` 看到换过的那一条、管线 3e 按它判超时；
+/// 包裹层改不松 —— 定义上的预算仍在，两条取更早到点的那一条）；源码断言：包裹层拿不到可改的取消令牌
+/// （`tools/hooks.rs` 不 import `cancel` 模块、钩子拿 `&ToolExecution` 只读视图、换的入口只有 deadline 一个）。
 #[test]
 fn p105_b15_execute_wrapper_signal() {
     // 1) 源码断言：包裹层拿不到可改的取消令牌。
@@ -960,6 +962,15 @@ fn p105_b15_execute_wrapper_signal() {
     assert!(
         hooks_source.contains("exec: &ToolExecution,"),
         "ExecuteHook::on_execute takes the execution read-only"
+    );
+    // 包裹层拿不到可改的取消令牌：`next` 句柄上的能力只有「走下一环」与「换死亡线」两个。
+    assert!(
+        hooks_source.contains("pub fn with_deadline"),
+        "ExecuteNext::with_deadline is the one narrow entry (T4 rework)"
+    );
+    assert!(
+        !hooks_source.contains("fn with_cancel") && !hooks_source.contains("fn set_cancel"),
+        "the next handle has no API to swap the cancel token"
     );
     let execution_source = tools_source("execution.rs");
     for setter in [
@@ -1114,6 +1125,142 @@ fn p105_b15_execute_wrapper_signal() {
         &outcome,
         "tool call aborted",
         Some(("AbortError", ToolErrorCode::Aborted.as_str())),
+    );
+
+    // 5) 包裹层把死亡线收紧（原预算 1000ms ⇒ 包裹层设成 0ms）⇒ 管线 3e 按换过的那一条判超时，
+    //    体从 `run.deadline()` 看到的就是换过的值（剩余 0、已到点），不是原预算。
+    let h = tools_harness();
+    let clock: Rc<dyn ToolClock> = Rc::new(SystemToolClock::new());
+    // 包裹层自己造一条死亡线：预算 0ms ⇒ 到点时刻 = 现在（expired() 立刻为真）。
+    let tight = deadline_for(&success_tool("echo").timeout_ms(0), &clock)
+        .expect("a 0ms budget yields a deadline");
+    let seen: Rc<RefCell<Option<(u64, u64, bool)>>> = Rc::new(RefCell::new(None));
+    let body = ScriptedBody::new({
+        let seen = seen.clone();
+        move |run| {
+            let deadline = run
+                .deadline()
+                .expect("the body sees the wrapper's deadline");
+            *seen.borrow_mut() = Some((
+                deadline.timeout_ms(),
+                deadline.remaining_ms(),
+                deadline.expired(),
+            ));
+        }
+    });
+    let body_calls = body.calls();
+    let _tool = h
+        .tools
+        .register(
+            &h.root,
+            Rc::new(scripted_tool("echo", body).timeout_ms(1000)),
+        )
+        .expect("register echo");
+    let _tightening = h
+        .tools
+        .on_execute(
+            &h.root,
+            execute_hook(move |_exec, next| {
+                let deadline = tight.clone();
+                next.with_deadline(deadline).call()
+            }),
+        )
+        .expect("tightening wrapper");
+    let outcome = run_call(
+        &h.tools,
+        &h.root,
+        call_context(
+            "call-tight",
+            "echo",
+            json!({"text": "x"}),
+            &CancelToken::new(),
+        ),
+    );
+    assert_eq!(
+        body_calls.get(),
+        1,
+        "the body still runs under the tighter deadline"
+    );
+    assert_eq!(
+        *seen.borrow(),
+        Some((0, 0, true)),
+        "the body sees the wrapper's deadline (0ms budget, nothing left, already expired)"
+    );
+    assert_failure(
+        &outcome,
+        "tool call timed out after 0ms",
+        Some((TIMEOUT_ERROR_NAME, ToolErrorCode::ToolTimeout.as_str())),
+    );
+
+    // 5b) 对照组：同一个 1000ms 预算的工具不包包裹层 ⇒ 照常成功（收紧是包裹层带来的，不是预算本身）。
+    let h = tools_harness();
+    let _tool = h
+        .tools
+        .register(&h.root, Rc::new(success_tool("echo").timeout_ms(1000)))
+        .expect("register echo");
+    let outcome = run_call(
+        &h.tools,
+        &h.root,
+        call_context(
+            "call-plain",
+            "echo",
+            json!({"text": "x"}),
+            &CancelToken::new(),
+        ),
+    );
+    assert!(
+        !outcome.is_error(),
+        "a 1000ms budget is not expired on its own: {outcome:?}"
+    );
+
+    // 5c) 包裹层**改不松**：预算 0ms 的工具、包裹层设一条 5000ms 的死亡线 ⇒ 有效死亡线仍是定义上那条
+    //     （两条取更早到点的那一条，上游 fuseToolSignals 的「任一触发即中止」）⇒ 仍落 TOOL_TIMEOUT，
+    //     体看到的也是 0ms 那条。
+    let h = tools_harness();
+    let clock: Rc<dyn ToolClock> = Rc::new(SystemToolClock::new());
+    let loose = deadline_for(&success_tool("echo").timeout_ms(5000), &clock)
+        .expect("a 5000ms budget yields a deadline");
+    let seen: Rc<RefCell<Option<u64>>> = Rc::new(RefCell::new(None));
+    let body = ScriptedBody::new({
+        let seen = seen.clone();
+        move |run| {
+            let deadline = run.deadline().expect("the body sees a deadline");
+            *seen.borrow_mut() = Some(deadline.timeout_ms());
+        }
+    });
+    let _tool = h
+        .tools
+        .register(&h.root, Rc::new(scripted_tool("echo", body).timeout_ms(0)))
+        .expect("register echo");
+    let _loosening = h
+        .tools
+        .on_execute(
+            &h.root,
+            execute_hook(move |_exec, next| {
+                let deadline = loose.clone();
+                next.with_deadline(deadline).call()
+            }),
+        )
+        .expect("loosening wrapper");
+    let outcome = run_call(
+        &h.tools,
+        &h.root,
+        call_context(
+            "call-loose",
+            "echo",
+            json!({"text": "x"}),
+            &CancelToken::new(),
+        ),
+    );
+    assert_eq!(
+        *seen.borrow(),
+        Some(0),
+        "a wrapper cannot loosen the definition's own budget: the tighter 0ms deadline stays"
+    );
+    assert_failure(
+        &outcome,
+        "tool call timed out after 0ms",
+        Some((TIMEOUT_ERROR_NAME, ToolErrorCode::ToolTimeout.as_str())),
     );
 }
 

@@ -54,6 +54,9 @@ impl ExecuteHook for CheckpointWrapper {
         let Some(session) = exec.session.clone() else {
             return next.call();
         };
+        // 嵌套（`parent` 有值）不检查：**本期 `parent` 恒 `None`**（管线 `ToolExecution::from_call` 只写
+        // `None`；嵌套的 `execute_call` 在上层就被挡成 `TOOL_CONTEXT_UNAVAILABLE`）⇒ 这个分支只有源码断言守，
+        // 接上它归**批次 2 的 PTC**（方案 §6.12 / 账本 §10 例外 E9）。
         if exec.parent.is_some() {
             return next.call();
         }

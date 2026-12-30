@@ -140,6 +140,17 @@ pub struct ToolExecution {
 }
 
 impl ToolExecution {
+    /// 换一条死亡线（**只有 `deadline` 可换**：没有换取消令牌的入口，D-P1-05-02）。
+    ///
+    /// 唯一的生产调用点是 `tools/execute` 包裹层的「更紧的死亡线」入口
+    /// （[`ExecuteNext::with_deadline`](crate::tools::hooks::ExecuteNext::with_deadline)）：包裹层拿到的
+    /// 是只读的 `&ToolExecution`，它通过 `next` 句柄把换过的死亡线交给后面的包裹层与终端（管线 3c 再与
+    /// 定义上的预算取**更早到点**的那一条）。其余字段原样保留。
+    pub fn with_deadline(mut self, deadline: Option<ToolDeadline>) -> Self {
+        self.deadline = deadline;
+        self
+    }
+
     /// 由调用方输入铸一次执行视图（管线 0a 步）：`root_call_id` 缺省 = `call_id`；`parent` 缺省
     /// `None`；`definition` 是调用方（管线）在策略开始前捕获的那一份。
     pub fn from_call(
@@ -233,10 +244,11 @@ impl ToolRunContext {
         self.execution.deadline.as_ref()
     }
 
-    /// 把执行视图换一份（**只有 `deadline` 可换**；取消令牌没有替换入口，D-P1-05-02）。
+    /// 把交给体的那份执行视图换一条死亡线（**只有 `deadline` 可换**；取消令牌没有替换入口，
+    /// D-P1-05-02）。
     ///
-    /// 管线在 3c 用 `Some(...)` 把 `deadline_for` 的结果交给体；`tools/execute` 包裹层的「更紧的
-    /// 死亡线」也走这里（其余字段原样保留）。
+    /// 管线 3c 用 `Some(...)` 把算好的**有效**死亡线交给体（定义预算与 `tools/execute` 包裹层设的那一条
+    /// 里更早到点的那一条 —— 包裹层走 `ExecuteNext::with_deadline`，见 `tools::hooks`）；其余字段原样保留。
     pub fn with_deadline(mut self, deadline: Option<ToolDeadline>) -> Self {
         self.execution.deadline = deadline;
         self

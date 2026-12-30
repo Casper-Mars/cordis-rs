@@ -40,8 +40,8 @@ use serde_json::{json, Value as JsonValue};
 use support::runtime::{block_on, user_message};
 use support::tools::{
     assert_failure, boom_tool, call_context, call_log, content_texts, echo_output, echo_parameters,
-    execute_hook, expect_success, log_entries, log_event, run_call, scripted_tool, tools_harness,
-    CallLog, ManualToolClock, ScriptedBody, ToolsHarness,
+    expect_success, log_entries, log_event, run_call, scripted_tool, tools_harness, CallLog,
+    ManualToolClock, ScriptedBody, ToolsHarness,
 };
 
 /// 读一个 `src/tools/*.rs` 的源码（源码断言用）。
@@ -320,6 +320,45 @@ fn p105_b22_timeout_result() {
     assert_failure(
         &outcome,
         "tool call timed out after 250ms",
+        Some((TIMEOUT_ERROR_NAME, ToolErrorCode::ToolTimeout.as_str())),
+    );
+
+    // 5) 预算 0ms 的边界：到点时刻 = 现在 + 0 ⇒ **第一次 3e 就判超时**（体不推时钟也一样；体看到的剩余是 0、
+    //    且一进体就已经 `expired()`）。口径：`deadline_for` 的 `at_ms = now + budget`、`expired()` 是
+    //    `now_ms() >= at_ms`，所以 0 预算是「立刻到点」而不是「无预算」（无预算是 `None`）。
+    let h = tools_harness();
+    let manual = ManualToolClock::new();
+    let seen: Rc<RefCell<Option<(u64, u64, bool)>>> = Rc::new(RefCell::new(None));
+    let body = ScriptedBody::new({
+        let seen = seen.clone();
+        move |run| {
+            let deadline = run
+                .deadline()
+                .expect("a 0ms budget still yields a deadline");
+            *seen.borrow_mut() = Some((
+                deadline.timeout_ms(),
+                deadline.remaining_ms(),
+                deadline.expired(),
+            ));
+        }
+    });
+    let _tool = h
+        .tools
+        .register(&h.root, Rc::new(scripted_tool("echo", body).timeout_ms(0)))
+        .expect("register echo");
+    let outcome = run_with_clock(
+        &h,
+        &manual,
+        call_context("call-1", "echo", json!({"text": "x"}), &CancelToken::new()),
+    );
+    assert_eq!(
+        *seen.borrow(),
+        Some((0, 0, true)),
+        "a 0ms budget is a deadline that is already expired, not a missing one"
+    );
+    assert_failure(
+        &outcome,
+        "tool call timed out after 0ms",
         Some((TIMEOUT_ERROR_NAME, ToolErrorCode::ToolTimeout.as_str())),
     );
 }
@@ -1089,7 +1128,9 @@ fn p105_b30_checkpoint_before_dispatch() {
     assert_eq!(body_calls.get(), 0, "fail-closed: the body never runs");
     assert_eq!(policy.diagnostics().failures, 1);
 
-    // 4) flush 期间取消 ⇒ ABORTED_BEFORE_DISPATCH + 体零调用（取消压过一切）。
+    // 4) **flush 期间**取消（真造：一个在 flush 回调里触发调用方令牌的 session/flush 监听）⇒
+    //    ABORTED_BEFORE_DISPATCH + 体零调用（取消压过一切）。走的是 `checkpoint_once` 的 **flush 之后复查**
+    //    那条分支（入口的 check_cancel 此时还是干净的：令牌是在 flush 里才触发的）。
     let h = tools_harness();
     let policy = mount_checkpoint_policy(&h);
     let body = ScriptedBody::new(|_run| {});
@@ -1098,23 +1139,22 @@ fn p105_b30_checkpoint_before_dispatch() {
         .tools
         .register(&h.root, Rc::new(scripted_tool("echo", body)))
         .expect("register echo");
-    let cancel = CancelToken::new();
-    // 先注册的包裹层在链上更靠前：它在检查点之前触发调用方取消（= 检查点时令牌已触发，flush 期间取消）。
-    let _canceller = h
-        .tools
-        .on_execute(
-            &h.root,
-            execute_hook({
-                let cancel = cancel.clone();
-                move |_exec, next| {
-                    cancel.cancel(CancelReason::Caller);
-                    next.call()
-                }
-            }),
-        )
-        .expect("cancel wrapper");
     mount_tools_checkpoint(&h);
     let (session, _entered) = h.store.open_session("b30-cancel-during-flush");
+    let cancel = CancelToken::new();
+    let _cancelling = on_session_flush(&h.root, {
+        let cancel = cancel.clone();
+        move |_session| {
+            // 令牌在 flush 回调里被触发（调用方在等落盘的那一刻撤了）—— 入口那次检查还是干净的。
+            cancel.cancel(CancelReason::Caller);
+            Box::pin(async { Ok(()) })
+        }
+    })
+    .expect("mount a cancelling session/flush listener");
+    assert!(
+        !cancel.is_cancelled(),
+        "the token is still clean when the call enters the pipeline"
+    );
     let mut call = call_context("call-1", "echo", json!({"text": "x"}), &cancel);
     call.session = Some(session);
     let outcome = run_call(&h.tools, &h.root, call);
