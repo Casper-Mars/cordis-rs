@@ -1,0 +1,36 @@
+//! 系统提示词装配（P1-04，issue #91）：本卡（T1）先落**值层与纯算法层**——值（段 / context 的值、
+//! 装配面、来源记录、投影状态）、错误面、段序与 context 序常量表，以及三个纯函数面（渲染 / 工具序 /
+//! 准入判定）。注册表面、服务与装配管线、工具桥、投影由后续卡在同一目录追加（方案 §4.1 / §10.3）。
+//!
+//! | 子模块 | 层 | 职责 |
+//! |---|---|---|
+//! | [`values`] | 值 | 段 / context / 装配面 / 渲染面（`RenderedSection`）/ `source.sections` 记录（`SectionState`）/ 投影状态（`SectionAdmissions`）/ 有序变量表（`PromptVariables`） |
+//! | [`context`] | 值 | `AssembleContext`（session / scope / cancel + `TypeId` 扩展袋）、`PromptKind` / `PromptOwner` |
+//! | [`fault`] | 值 | `PromptFault`（19 变体、`#[non_exhaustive]`、`Display` + `Error`）与逐条文案函数 |
+//! | [`order`] | 值 | `PromptSectionOrder`（33）/ `PromptContextOrder`（8）+ 数值位置 + `from_name` + 码元名序 `compare_names` |
+//! | [`render`] | 纯算法 | `interpolate`（严格插值四类报错）/ `render_prompt` / `render_context_sections` / `join_context_sections` / `render_context_snapshot` |
+//! | [`tool_order`] | 纯算法 | `TOOL_ORDER_REST` / `validate_tool_order` / `order_tools` / `compare_tool_names` |
+//! | [`admission`] | 纯算法 | `assemble_system_admission`（§6.9 第一层的判定表）/ `assert_distinct_sections` / 三条 supersession + 两条默认 replacement + 默认 retirement / `SystemPromptSource` 读写 |
+//!
+//! 依赖方向（方案 §4.1 / §4.2，可断言）：
+//!
+//! 1. 值层四个文件（`values` / `context` / `fault` / `order`）不 `use` 服务与注册表面
+//!    （`service` / `layers` / `hooks` / `tools_bridge` / `projection`）与 `cordis_core`；
+//! 2. `render` / `tool_order` / `admission` 的公开函数不收 `Context`、不碰内部可变状态——值进值出；
+//! 3. `Session` 句柄在这里转一手（照 P1-05 的 `tools/mod.rs` 先例）：模块根 `use crate::session_store::Session;`，
+//!    值层文件只写 `use crate::system_prompt::Session;`，四个值层文件的正文一个 `session_store` 都不出现。
+//!
+//! 纯函数面（§6.1）与上游的逐函数对照见方案附录 B.2；文案是上游逐字（只把异常类型名换掉，消息体不动）。
+
+// 值层唯一的会话转手：`system_prompt` 认识 `session_store` 只落在模块根这一行（照 P1-05 的
+// `tools/mod.rs` 先例，D-P1-05-09）；values / context / fault / order 四个值层文件的正文
+// 不出现 `session_store`（`p104_value_layer_source_scope` 的源码断言守着）。
+use crate::session_store::Session;
+
+pub mod admission;
+pub mod context;
+pub mod fault;
+pub mod order;
+pub mod render;
+pub mod tool_order;
+pub mod values;
