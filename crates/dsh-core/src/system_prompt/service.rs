@@ -60,6 +60,7 @@ use crate::system_prompt::order::{compare_section_order, PromptSectionOrder};
 use crate::system_prompt::projection::section_admissions_definition;
 use crate::system_prompt::render::interpolate;
 use crate::system_prompt::tool_order::{order_tools, validate_tool_order};
+use crate::system_prompt::tools_bridge;
 use crate::system_prompt::values::{
     AssembledContext, AssembledSection, PromptAssembly, PromptContext, PromptPresentation,
     PromptSection, PromptVariables, RenderedSection, SectionAdmissions, SectionState, SectionText,
@@ -917,8 +918,7 @@ impl SystemPrompt {
             .collect();
         context_defs.sort_by(|left, right| left.order.total_cmp(&right.order));
 
-        // ---- 第 6 步：工具声明收集（provider 列表已快照）+ knownNames ----
-        // 派生 `guidance` 段归 T4 的 `tools_bridge`（本卡不写桥）。
+        // ---- 第 6 步：工具声明收集（provider 列表已快照）+ knownNames + 派生 `guidance` 段 ----
         let mut collected: Vec<ToolSchema> = Vec::new();
         let mut known_names: HashSet<String> = HashSet::new();
         for provider in &tool_providers {
@@ -930,6 +930,38 @@ impl SystemPrompt {
                 .unwrap_or_else(|| schemas.iter().map(|schema| schema.name.clone()).collect());
             known_names.extend(accepted);
             collected.extend(schemas);
+        }
+        // T4 的桥：从可见工具定义派生 `guidance` 段（显式同名 `section()` 赢；TOOLS 不可解析 ⇒ 空）。
+        let explicit_names: HashSet<String> = pending
+            .iter()
+            .filter(|entry| !entry.retire)
+            .map(|entry| entry.section.name.clone())
+            .collect();
+        let derived = tools_bridge::guidance_sections(&self.ctx, context, &explicit_names)?;
+        if !derived.is_empty() {
+            // 同名退役条目让位给新的派生段（工具仍可见 ⇒ 不该退役），并把有效定义记进保留表
+            // （下一次工具消失时按它的 `retirement` 给通知，账本 E4）。
+            let derived_names: HashSet<&str> = derived
+                .iter()
+                .map(|section| section.name.as_str())
+                .collect();
+            pending.retain(|entry| {
+                !(entry.retire && derived_names.contains(entry.section.name.as_str()))
+            });
+            if let Some(session) = &session {
+                let records: Vec<PendingSection> = derived
+                    .iter()
+                    .map(|section| PendingSection {
+                        section: section.clone(),
+                        retire: false,
+                    })
+                    .collect();
+                self.record_visible_sections(session, &records);
+            }
+            pending.extend(derived.into_iter().map(|section| PendingSection {
+                section,
+                retire: false,
+            }));
         }
 
         // ---- 第 7 步：段排序（order + 码元名序）+ complete 互斥 + 段文本求值 ----
@@ -1250,8 +1282,20 @@ impl Plugin for SystemPromptPlugin {
                 Ok(Disposer::from_fn(move || retained.borrow_mut().clear()))
             })?;
             // ④ 投影注册成功之后才 provide。
-            ctx.provide(SYSTEM_PROMPT, service)?;
-            // ⑤ 内置 tool provider（T4 的桥）不在这里写，只留接入点（方案 §6.6）。
+            let provider = tools_bridge::builtin_provider(&ctx);
+            ctx.provide(SYSTEM_PROMPT, Rc::clone(&service))?;
+            // ⑤ 内置 tool provider（T4 的桥）：**仅当 `TOOLS` 可解析时**注册；解析不到就什么都不注册
+            // （装配出空工具集、不报错，方案 §4.4 ③ / §6.6）。
+            if let Some(provider) = provider {
+                service.tools(&ctx, provider).map_err(|fault| {
+                    CordisError::new(
+                        cordis_core::ErrorCode::PluginInvalid,
+                        format!(
+                            "system-prompt: cannot register the built-in tool provider: {fault}"
+                        ),
+                    )
+                })?;
+            }
             Ok(())
         })
     }

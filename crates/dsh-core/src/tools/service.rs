@@ -41,7 +41,7 @@ use crate::tools::execution::{
     StepDeclarations, ToolCallContext, ToolExecution, ToolGuardDenial, ToolRestriction,
 };
 use crate::tools::hooks::{ExecuteHook, HookChain, PostToolHook, PreToolHook, ToolResultObserver};
-use crate::tools::layers::{resolve_tool_list, ToolGuard, ToolLayers};
+use crate::tools::layers::{resolve_tool_list, ToolGuard, ToolLayers, ToolNames};
 use crate::tools::pipeline::{
     nested_execution_result, registry_unavailable_result, ScheduledTool, ToolExecutionPipeline,
     ToolExecutionSource,
@@ -625,6 +625,20 @@ impl ToolsService {
             let listed = root.get_all(scope).map_err(ToolFault::from)?;
             resolve_tool_list(&listed).map_err(ToolFault::from)
         })
+    }
+
+    /// 作用域的「已知工具名」两集合（P1-04 的 `toolOrder` 判据要 known；P1-04 / T4 的只读加法）。
+    ///
+    /// 只委托 [`ToolLayers::names`]：`known` = 可限制集合 ∪ 本层自己的名字（被 `restrict` 掉或在
+    /// 根里没声明的名字仍在里面）；既有方法 / 返回类型 / 导出不变（账本 §10 例外 E2）。
+    ///
+    /// # Errors
+    ///
+    /// `ToolFault::Composition`：读贡献时重入（`Cycle`）。
+    pub fn tool_names(&self, scope: Option<&ScopeKey>) -> Result<ToolNames, ToolFault> {
+        self.shared
+            .read(|layers| layers.names(scope))
+            .map_err(ToolFault::Composition)
     }
 
     /// 计数快照（方案 §11）。

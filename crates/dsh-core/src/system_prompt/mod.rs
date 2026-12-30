@@ -16,6 +16,7 @@
 //! | [`layers`] | 注册表面 | `PromptLayers`（全局 + 作用域层的五类注册；线性扫、近者遮蔽、空层 prune）+ `RetainedSources`（每会话保留表） |
 //! | [`hooks`] | 注册表面 | `system-prompt/assemble`（同步 waterfall、按作用域过滤）与 `system-prompt/change`（emit、不过滤）两条钩子链 + `AssembleNext` |
 //! | [`service`] | 服务 | `SystemPrompt`（注册面 + `assemble` 10 步 + `refresh_context` + 配置五字段 + 三个内建段 + `diagnostics`）+ `SystemPromptPlugin` + `SystemPromptConfig` + `SYSTEM_PROMPT` |
+//! | [`tools_bridge`] | 桥（**唯一** `use crate::tools` 的文件） | schema provider（`builtin_provider` / `tool_provider`：`get_all` 或步声明 + `project_tool_schema` + `tool_names`）+ `guidance` 段派生（`guidance_sections`） |
 //!
 //! 依赖方向（方案 §4.1 / §4.2，可断言）：
 //!
@@ -44,3 +45,4 @@ pub mod hooks;
 pub mod layers;
 pub mod projection;
 pub mod service;
+pub mod tools_bridge;

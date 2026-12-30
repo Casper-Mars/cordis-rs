@@ -399,3 +399,84 @@ impl PromptHarness {
         updates
     }
 }
+
+// ---- T4 追加：带工具注册表的装配夹具（`prompt_harness_with_tools()`；只追加夹具，不新建 support 文件）----
+
+use dsh_core::tool_registry_native::NativeToolRegistryPlugin;
+use dsh_core::tools::definition::{ToolDefinition, ToolGuidance};
+use dsh_core::tools::service::{ToolsPlugin, ToolsService, TOOLS};
+
+/// 装好 `session-data` + `session-store` → `session-projection` → `tools` → `native-tool-registry`
+/// → `system-prompt` 的装配夹具（`tools` 必须在 `system-prompt` 之前装：内置 tool provider 只在
+/// `TOOLS` 可解析时注册，方案 §4.4 ③ / §6.6）。
+pub struct PromptToolsHarness {
+    /// 装配夹具（`root` / `prompt` / `store` / 两个 fiber）。
+    pub prompt: PromptHarness,
+    /// `ctx.tools` 服务。
+    pub tools: Rc<ToolsService>,
+    /// `tools` 插件 fiber。
+    pub tools_fiber: Fiber,
+    /// `native-tool-registry` 插件 fiber（`allow` 省略 = 全给）。
+    pub native_fiber: Fiber,
+}
+
+/// 起一份带工具注册表的装配夹具（默认配置）。
+pub fn prompt_harness_with_tools() -> PromptToolsHarness {
+    prompt_harness_with_tools_and_config(json!({}))
+}
+
+/// 起一份带工具注册表的装配夹具（`system-prompt` 配置按 `config`）。
+pub fn prompt_harness_with_tools_and_config(config: Value) -> PromptToolsHarness {
+    let store = setup_store_in(&Context::root());
+    let root = store.root.clone();
+    let projection_fiber = root
+        .plugin(SessionProjectionPlugin, Value::Null)
+        .expect("load session-projection plugin");
+    block_on(projection_fiber.await_settled()).expect("session-projection plugin active");
+    let tools_fiber = root
+        .plugin(ToolsPlugin, Value::Null)
+        .expect("load tools plugin");
+    block_on(tools_fiber.await_settled()).expect("tools plugin active");
+    let tools = root.get(&TOOLS).expect("tools service");
+    let native_fiber = root
+        .plugin(NativeToolRegistryPlugin, Value::Null)
+        .expect("load native-tool-registry plugin");
+    block_on(native_fiber.await_settled()).expect("native tool registry plugin active");
+    let prompt_fiber = root
+        .plugin(SystemPromptPlugin, config)
+        .expect("load system-prompt plugin");
+    block_on(prompt_fiber.await_settled()).expect("system-prompt plugin active");
+    let prompt = root.get(&SYSTEM_PROMPT).expect("systemPrompt service");
+    PromptToolsHarness {
+        prompt: PromptHarness {
+            root,
+            prompt,
+            store,
+            projection_fiber,
+            prompt_fiber,
+        },
+        tools,
+        tools_fiber,
+        native_fiber,
+    }
+}
+
+/// 工具指引夹具：段名（`None` = 缺省 `tool:<name>`）/ 段名表键名 / 文本 / 退役通知（`None` 走默认文案）。
+pub fn tool_guidance(
+    section: Option<&str>,
+    order: &str,
+    text: &str,
+    retirement: Option<&str>,
+) -> ToolGuidance {
+    ToolGuidance {
+        section: section.map(str::to_owned),
+        order: order.to_string(),
+        text: text.to_string(),
+        retirement: retirement.map(str::to_owned),
+    }
+}
+
+/// 带 `guidance` 的工具定义（成功夹具 + 指引）。
+pub fn guided_tool(name: &str, guidance: ToolGuidance) -> ToolDefinition {
+    super::tools::success_tool(name).guidance(guidance)
+}
