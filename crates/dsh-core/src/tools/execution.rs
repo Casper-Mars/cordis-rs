@@ -163,11 +163,16 @@ impl ToolExecution {
 /// 交给体的运行时上下文（§5.3）：[`ToolExecution`] 的字段经 `Deref` 可读，外加
 /// [`defer_context`](ToolRunContext::defer_context) / [`conclude_turn`](ToolRunContext::conclude_turn) /
 /// [`cancel`](ToolRunContext::cancel)。`deadline()` 随 `tools::clock` 追加（超时那张卡）。
-#[derive(Debug)]
+///
+/// **T3 补的共享态**（管线要读回体写的两样东西，P105-B26 / B27）：`deferred_contexts` 与
+/// `concluded` 走 `Rc<RefCell<…>>` / `Rc<Cell<…>>`，`Clone` 出来的句柄共享同一份状态。管线给体的
+/// 是自己那份 `ToolRunContext` 的克隆，体调 `defer_context` / `conclude_turn` 之后管线仍读得到
+/// （不改任何公开方法名与语义，`new` 的签名不变）。
+#[derive(Debug, Clone)]
 pub struct ToolRunContext {
     execution: ToolExecution,
-    deferred_contexts: RefCell<Vec<UserMessage>>,
-    concluded: Cell<bool>,
+    deferred_contexts: Rc<RefCell<Vec<UserMessage>>>,
+    concluded: Rc<Cell<bool>>,
 }
 
 impl ToolRunContext {
@@ -175,8 +180,8 @@ impl ToolRunContext {
     pub fn new(execution: ToolExecution) -> Self {
         Self {
             execution,
-            deferred_contexts: RefCell::new(Vec::new()),
-            concluded: Cell::new(false),
+            deferred_contexts: Rc::new(RefCell::new(Vec::new())),
+            concluded: Rc::new(Cell::new(false)),
         }
     }
 
