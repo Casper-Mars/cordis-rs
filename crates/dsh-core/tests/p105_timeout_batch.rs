@@ -26,7 +26,8 @@ use dsh_core::session_store::on_session_flush;
 use dsh_core::tools::approval::ApprovalPort;
 use dsh_core::tools::clock::ToolClock;
 use dsh_core::tools::execution::{
-    PostToolDecision, StepDeclarations, ToolCallContext, ToolExecution, ToolGuardDenial,
+    PostToolDecision, PreToolDecision, StepDeclarations, ToolCallContext, ToolExecution,
+    ToolGuardDenial,
 };
 use dsh_core::tools::hooks::{HookChain, PostNext, PostToolHook};
 use dsh_core::tools::pipeline::{ScheduledTool, ToolExecutionPipeline, ToolExecutionSource};
@@ -40,8 +41,8 @@ use serde_json::{json, Value as JsonValue};
 use support::runtime::{block_on, user_message};
 use support::tools::{
     assert_failure, boom_tool, call_context, call_log, content_texts, echo_output, echo_parameters,
-    expect_success, log_entries, log_event, run_call, scripted_tool, tools_harness, CallLog,
-    ManualToolClock, ScriptedBody, ToolsHarness,
+    expect_success, log_entries, log_event, pre_hook, run_call, scripted_tool, tools_harness,
+    CallLog, ManualToolClock, ScriptedBody, ToolsHarness,
 };
 
 /// 读一个 `src/tools/*.rs` 的源码（源码断言用）。
@@ -342,6 +343,7 @@ fn p105_b22_timeout_result() {
             ));
         }
     });
+    let body_calls = body.calls();
     let _tool = h
         .tools
         .register(&h.root, Rc::new(scripted_tool("echo", body).timeout_ms(0)))
@@ -350,6 +352,11 @@ fn p105_b22_timeout_result() {
         &h,
         &manual,
         call_context("call-1", "echo", json!({"text": "x"}), &CancelToken::new()),
+    );
+    assert_eq!(
+        body_calls.get(),
+        1,
+        "a 0ms budget does not skip the body: the pipeline still calls it once (§6.6, v1.7)"
     );
     assert_eq!(
         *seen.borrow(),
@@ -484,17 +491,24 @@ fn p105_b23_cancel_before_timeout() {
         "the body never runs on a cancelled call"
     );
 
-    // 5) 体抛的失败 + 取消 + 到点 ⇒ 体给的失败**原样**（取消已触发就不再看死亡线：取消优先、失败不被改写）。
+    // 5) 体抛的失败 + 取消 + 到点 ⇒ 体给的失败**原样**：取消已触发就**完全不问** `expired()`（不是比较时间戳），
+    //    成功才改判取消码、失败原样保留（v1.7 §6.5 3e / §7.4）。体里先把时钟推过死亡线（`expired()` 为真）
+    //    再触发取消 ⇒ 结果仍是体抛的那条失败（不是 `TOOL_TIMEOUT`）。
     let h = tools_harness();
     let manual = ManualToolClock::new();
     let cancel = CancelToken::new();
+    let expired_at_3e = Rc::new(RefCell::new(None));
     let body = ScriptedBody::returning(
         {
             let manual = manual.clone();
             let cancel = cancel.clone();
-            move |_run| {
+            let expired_at_3e = expired_at_3e.clone();
+            move |run| {
                 manual.advance(500);
                 cancel.cancel(CancelReason::Caller);
+                // 3e 判定那一刻死亡线确实已经过点（取消已触发 ⇒ 它不被看）。
+                *expired_at_3e.borrow_mut() =
+                    Some(run.deadline().is_some_and(|deadline| deadline.expired()));
             }
         },
         || {
@@ -515,6 +529,11 @@ fn p105_b23_cancel_before_timeout() {
         &h,
         &manual,
         call_context("call-1", "echo", json!({"text": "x"}), &cancel),
+    );
+    assert_eq!(
+        *expired_at_3e.borrow(),
+        Some(true),
+        "the deadline WAS expired at 3e: cancel still refuses to look at it"
     );
     assert_failure(&outcome, "boom", Some(("ToolBoomError", "E_TOOL_BOOM")));
 }
@@ -563,6 +582,24 @@ fn p105_timeout_rechecked_after_post_execute() {
 /// `log` 给了而会话为 `None` ⇒ `ToolFault::Invariant`。
 #[test]
 fn p105_b28_batch_settlement() {
+    // 0) 源码断言（v1.7，D-P1-05-30 / §4.2 规则 ⑤）：批**只认端口**，不 `use` 服务（服务 → 批 单向）；
+    //    端口是 `CallExecutor`（`execute_call(&self, ctx, call) -> LocalBoxFuture<'static, ToolOutcome>`）。
+    let batch_source = tools_source("batch.rs");
+    for forbidden in ["tools::service", "service::", "TOOLS"] {
+        assert!(
+            !batch_source.contains(forbidden),
+            "src/tools/batch.rs must not depend on the service module ({forbidden})"
+        );
+    }
+    assert!(
+        batch_source.contains("pub trait CallExecutor"),
+        "batch.rs declares the CallExecutor port (the only thing it knows about its caller)"
+    );
+    assert!(
+        tools_source("service.rs").contains("impl CallExecutor for"),
+        "the service implements the batch port (service -> batch, one way)"
+    );
+
     // 1) 3 条调用 ⇒ results 3 条、输入序、上下文聚合、concluded。
     let h = tools_harness();
     let log = call_log();
@@ -925,6 +962,122 @@ fn p105_b28_batch_settlement() {
         vec![appended[2].seq],
         "the skipped call's tool/result still cites its own tool/call"
     );
+
+    // 3c) **没有活根走批**（D-P1-05-31 / v1.7）：装了 `tools` 服务**但没装根**（没有 `native` 插件）⇒
+    //      批**不抛**：返回 N 条结果、每条都是 `TOOL_REGISTRY_UNAVAILABLE` 的失败结果（与不变式 I1
+    //      「每调用恰一条结果」一致）；而 `get` / `get_all` 那两个**直接查询**仍回 `Err(ToolFault::RegistryUnavailable)`。
+    let base = support::tools::tools_base();
+    assert!(
+        matches!(
+            base.tools.get("echo", None),
+            Err(ToolFault::RegistryUnavailable)
+        ),
+        "a direct get() still returns Err(RegistryUnavailable) without a live root"
+    );
+    assert!(
+        matches!(
+            base.tools.get_all(None),
+            Err(ToolFault::RegistryUnavailable)
+        ),
+        "a direct get_all() still returns Err(RegistryUnavailable) without a live root"
+    );
+    let body = ScriptedBody::new(|_run| {});
+    let body_calls = body.calls();
+    let _echo = base
+        .tools
+        .register(&base.root, Rc::new(scripted_tool("echo", body)))
+        .expect("register echo (no root needed)");
+    let batch = ToolBatchInput {
+        calls: vec![
+            call_block("call-1", "echo", "{\"text\":\"a\"}"),
+            call_block("call-2", "echo", "{\"text\":\"b\"}"),
+        ],
+        scope: None,
+        session: None,
+        cancel: CancelToken::new(),
+        step: None,
+        log: None,
+    };
+    let result = block_on(base.tools.execute_batch(&base.root, batch))
+        .expect("the batch never throws a registry error: one failure result per call");
+    assert_eq!(
+        result.results.len(),
+        2,
+        "one result per call even without a live root"
+    );
+    assert_eq!(
+        result
+            .results
+            .iter()
+            .map(|entry| entry.call_id.as_str().to_string())
+            .collect::<Vec<_>>(),
+        vec!["call-1", "call-2"]
+    );
+    for entry in &result.results {
+        assert_failure(
+            &entry.outcome,
+            dsh_core::tools::pipeline::REGISTRY_UNAVAILABLE_MESSAGE,
+            Some((
+                "ToolRegistryUnavailableError",
+                ToolErrorCode::ToolRegistryUnavailable.as_str(),
+            )),
+        );
+    }
+    assert_eq!(
+        body_calls.get(),
+        0,
+        "no live root means no dispatch: the body never runs"
+    );
+
+    // 4b) **落日志失败**是第二种批级 Err（v1.7，D-P1-05-32）：`tool/call` 已经落了、调用跑完之后
+    //     `tool/result` 的 append 失败（会话在这次调用里被摘掉 ⇒ `session.not_live`）⇒ 批回
+    //     `Err(ToolFault::Invariant)`（消息保留 `session.*` 码名）。**半截状态**：日志里留着一条孤立的
+    //     `tool/call`（没有对应的 `tool/result`），而那次调用的结果不返回（上游带 `partial`，本单元不带 ——
+    //     账本 §10 例外 E13，归 T6 写）。
+    let h = tools_harness();
+    let body = ScriptedBody::new(|_run| {});
+    let _echo = h
+        .tools
+        .register(&h.root, Rc::new(scripted_tool("echo", body)))
+        .expect("register echo");
+    let (session, entered) = h.store.open_session("b28-log-failure");
+    let before = session.own_events().len();
+    let _detaching = h
+        .tools
+        .on_pre_execute(
+            &h.root,
+            pre_hook(move |_exec, _next| {
+                // 调用已经开始（tool/call 已入日志），在策略这一步把会话摘掉 ⇒ 结算时的 tool/result 落不下去。
+                entered.detach();
+                Box::pin(async { Ok(PreToolDecision::Allow) })
+            }),
+        )
+        .expect("detaching hook");
+    let batch = ToolBatchInput {
+        calls: vec![call_block("call-1", "echo", "{\"text\":\"a\"}")],
+        scope: None,
+        session: Some(session.clone()),
+        cancel: CancelToken::new(),
+        step: None,
+        log: Some(BatchLog { turn: 1, step: 1 }),
+    };
+    let fault = block_on(h.tools.execute_batch(&h.root, batch))
+        .expect_err("a log append failure is a batch-level invariant fault");
+    assert!(
+        matches!(fault, ToolFault::Invariant { .. }),
+        "log append failure => ToolFault::Invariant, got {fault:?}"
+    );
+    assert!(
+        fault.to_string().contains(ErrorCode::NotLive.as_str()),
+        "the message keeps the session.* code name: {fault}"
+    );
+    let appended = &session.own_events()[before..];
+    assert_eq!(
+        appended.len(),
+        1,
+        "half state: one orphan tool/call is left in the log (no tool/result)"
+    );
+    assert_eq!(appended[0].type_name(), "tool/call");
 
     // 4) log 给了而会话为 None ⇒ 内部错（ToolFault::Invariant），一条调用都不跑。
     let h = tools_harness();

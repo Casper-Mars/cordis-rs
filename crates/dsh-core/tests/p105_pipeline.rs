@@ -947,6 +947,17 @@ fn p105_b14_ask_resolution() {
 /// （`ExecuteNext::with_deadline` ⇒ 体从 `run.deadline()` 看到换过的那一条、管线 3e 按它判超时；
 /// 包裹层改不松 —— 定义上的预算仍在，两条取更早到点的那一条）；源码断言：包裹层拿不到可改的取消令牌
 /// （`tools/hooks.rs` 不 import `cancel` 模块、钩子拿 `&ToolExecution` 只读视图、换的入口只有 deadline 一个）。
+///
+/// **§6.4 的五条（v1.7，D-P1-05-29）逐条落在本用例**：
+/// ① 只能更紧：5) 预算 1000ms + 包裹层 0ms ⇒ 生效的是 0ms；5c) 预算 0ms + 包裹层 5000ms ⇒ 生效的仍是 0ms
+///    （给松了不报错、也不放宽）；5d) 工具没预算时用包裹层给的那条。
+/// ② 体看到生效那条：5)/5c)/5d) 里体读 `run.deadline()`（`timeout_ms()` / `remaining_ms()` / `expired()`）。
+/// ③ 判定与文案都用生效那条：5) 的 `TOOL_TIMEOUT` 文案是 `timed out after 0ms`（不是定义上的 1000ms）；
+///    `complete` 第 5 步同一条（`p105_timeout_rechecked_after_post_execute` 证时间预算；生效预算同源于 3c）。
+/// ④ 包裹层不读 `timeout_ms`：源码断言在 `p105_b22_timeout_result`（`src/tools/*.rs` 里除 `clock.rs` /
+///    `definition.rs` 外没有那个字段名，只允许 `deadline.timeout_ms()` 存取器）。
+/// ⑤ 令牌不可换：1) 的源码断言（`hooks.rs` 不 import `cancel`、next 上只有 `call` 与 `with_deadline`）+ 4) 的
+///    「包裹层回成功也仍 ABORTED」。
 #[test]
 fn p105_b15_execute_wrapper_signal() {
     // 1) 源码断言：包裹层拿不到可改的取消令牌。
@@ -1256,6 +1267,57 @@ fn p105_b15_execute_wrapper_signal() {
         *seen.borrow(),
         Some(0),
         "a wrapper cannot loosen the definition's own budget: the tighter 0ms deadline stays"
+    );
+    assert_failure(
+        &outcome,
+        "tool call timed out after 0ms",
+        Some((TIMEOUT_ERROR_NAME, ToolErrorCode::ToolTimeout.as_str())),
+    );
+
+    // 5d) §6.4 第 1 条的后半句：工具**没有预算**（timeout_ms: None）时，包裹层给的那条就是生效那条
+    //     （不是「无预算就不判」）—— 体看到它、3e 按它判 TOOL_TIMEOUT。
+    let h = tools_harness();
+    let clock: Rc<dyn ToolClock> = Rc::new(SystemToolClock::new());
+    let tight = deadline_for(&success_tool("echo").timeout_ms(0), &clock)
+        .expect("a 0ms budget yields a deadline");
+    let seen: Rc<RefCell<Option<(u64, bool)>>> = Rc::new(RefCell::new(None));
+    let body = ScriptedBody::new({
+        let seen = seen.clone();
+        move |run| {
+            let deadline = run
+                .deadline()
+                .expect("the wrapper's deadline applies to a tool without a budget");
+            *seen.borrow_mut() = Some((deadline.timeout_ms(), deadline.expired()));
+        }
+    });
+    let _tool = h
+        .tools
+        .register(&h.root, Rc::new(scripted_tool("echo", body)))
+        .expect("register echo");
+    let _tightening = h
+        .tools
+        .on_execute(
+            &h.root,
+            execute_hook(move |_exec, next| {
+                let deadline = tight.clone();
+                next.with_deadline(deadline).call()
+            }),
+        )
+        .expect("tightening wrapper");
+    let outcome = run_call(
+        &h.tools,
+        &h.root,
+        call_context(
+            "call-no-budget",
+            "echo",
+            json!({"text": "x"}),
+            &CancelToken::new(),
+        ),
+    );
+    assert_eq!(
+        *seen.borrow(),
+        Some((0, true)),
+        "without a definition budget the wrapper's deadline is the effective one"
     );
     assert_failure(
         &outcome,

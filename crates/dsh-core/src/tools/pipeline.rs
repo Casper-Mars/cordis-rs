@@ -398,11 +398,10 @@ impl ToolExecutionPipeline {
                 Err(fault) => return finish(&source, &exec, fault_outcome(&exec, &fault)),
             };
             let mut settled = apply_post_decision(&exec, result, decision);
-            // 5 取消复查 → 死亡线复查（顺序固定「取消 → 死亡线」，D-P1-05-03）：
-            //   · 取消已触发 ⇒ 取消的判定生效（结果不是失败就按体是否被调改判两码；失败原样），
-            //     死亡线**不再看** —— 「取消 + 到点同时成立 ⇒ 取消码」（P105-B23）；
-            //   · 没取消 ⇒ 看死亡线（post-execute 花掉的时间算在预算里）⇒ 到点换 TOOL_TIMEOUT
-            //     （覆盖任何结果，含体抛的失败与 post-execute 的 block）。
+            // 5 取消复查 → 死亡线复查（顺序固定「取消 → 死亡线」，D-P1-05-03 / v1.7 §7.4）：
+            //   ① 取消已触发 ⇒ 成功改判取消码、失败原样，**完全不看死亡线**（不是比较时间戳）；
+            //   ② 取消没触发 ⇒ 看死亡线（post-execute 花掉的时间算在预算里）⇒ 到点换 TOOL_TIMEOUT
+            //      （覆盖任何结果，含体抛的失败与 post-execute 的 block）。
             let call = call_marks(&marks, exec.execution().token);
             if exec.is_cancelled() {
                 if !settled.is_error() {
@@ -657,10 +656,10 @@ async fn run_body(
         },
         Err(failure) => error_result(failure),
     };
-    // 3e 判定（顺序固定「取消 → 死亡线」，D-P1-05-03）：
-    //   · 取消已触发 ⇒ 取消的判定生效（成功改判 ABORTED；体抛的失败原样保留、不改写），
-    //     死亡线**不再看** —— 「取消 + 到点同时成立 ⇒ 取消码」（P105-B23）；
-    //   · 没取消 ⇒ 死亡线到点就换 TOOL_TIMEOUT，**覆盖体返回的任何东西**（含体抛的失败，P105-B22）。
+    // 3e 判定（顺序固定「取消 → 死亡线」，D-P1-05-03 / v1.7 §6.5 3e）：
+    //   ① 调用方取消**且**结果成功 ⇒ 改判 ABORTED；结果已是失败 ⇒ 原样；**取消已触发就完全不看死亡线**
+    //     （不是比较时间戳：连 `expired()` 都不问）—— 「取消 + 到点同时成立 ⇒ 取消码」（P105-B23）；
+    //   ② 取消**没触发**才看死亡线：到点 ⇒ 换 TOOL_TIMEOUT，**覆盖体返回的任何东西**（含体抛的失败，P105-B22）。
     // 管线**等体落定**才走到这里（不硬停、不放弃体）。
     if exec.is_cancelled() {
         if !outcome.is_error() {

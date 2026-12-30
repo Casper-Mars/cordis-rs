@@ -11,7 +11,7 @@
 //! | [`approval`] | 端口 | 审批闸门缝：`APPROVAL` 服务键 + `ApprovalPort`（只读不提供，P1-09 实现）+ 请求 / 四态（不实现审批逻辑） |
 //! | [`pipeline`] | 端口 + 服务 | `ToolExecutionSource` 端口（get / reject / guards / hooks / approval / clock）+ `ToolExecutionPipeline` 的三阶段 `prepare` / `dispatch` / `complete`（顺序照方案 §6.5 的编号表、守卫 / 失败补结果 / 取消 / 死亡线；`impl ToolExecutionSource for ToolsService` 也在本文件） |
 //! | [`clock`] | 端口 | 超时（§6.6）：`ToolClock`（now_ms）+ `SystemToolClock`（缺省，`Instant` 起点）+ `ToolDeadline` + `deadline_for`（**唯一读工具定义预算的地方**） |
-//! | [`batch`] | 服务 | 批结算（§6.9）：顺序 `execute_batch`（输入序结果 / 中止补结果 / 上下文聚合 / `concluded`）+ `tool/call`·`tool/result` 落日志 |
+//! | [`batch`] | 服务 | 批结算（§6.9）：顺序 `execute_batch`（输入序结果 / 中止补结果 / 上下文聚合 / `concluded`）+ `tool/call`·`tool/result` 落日志；**只认 `CallExecutor` 端口**（v1.7：不 `use` 服务） |
 //! | [`checkpoint`] | 服务 | 检查点接线（§6.10）：`ToolsCheckpointPlugin` 注册 `tools/execute` 包裹层 → P1-02 的 `before_tool_dispatch`（fail-closed、取消改判、无会话放行） |
 //!
 //! 分层判据（方案 §4.1）：值层只含数据与 `derive`，不含 `Context` / 服务键 / `Plugin`；纯算法层给输入
@@ -83,7 +83,7 @@ pub use hooks::{
 pub use pipeline::{ScheduledTool, ToolExecutionPipeline, ToolExecutionSource};
 
 pub use batch::{
-    execute_batch, BatchLog, ToolBatchInput, ToolBatchResult, ToolCallResult,
+    execute_batch, BatchLog, CallExecutor, ToolBatchInput, ToolBatchResult, ToolCallResult,
     LOG_REQUIRES_SESSION_MESSAGE,
 };
 pub use checkpoint::ToolsCheckpointPlugin;
