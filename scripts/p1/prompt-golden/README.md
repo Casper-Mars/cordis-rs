@@ -15,10 +15,10 @@
 | `shim/dsh-llm.ts` | `@deepseek-ai/dsh-llm` 的保形壳：`createMessage({role, content, source}) => ({ ...input, id: 固定值 })`（对拍时两侧都先剥 `id`，见夹具 README） |
 | `shim/zod.ts` | `zod` 的空壳：`z.object / array / string / number / boolean`（`projection.ts` 的 `stateSchema` 只为加载） |
 | `hook.mjs` | `node:module` 的 `registerHooks`：3 个 `@deepseek-ai/*` 外部模块 + `zod` → `shim/*.ts`（共 5 个 shim）；相对导入（`./admission.ts` / `./projection.ts`）照 `.p1-ts-snapshot/` 里的副本走 |
-| `lib.mjs` | 公用件：pin 三个源文件的 sha256 常量、`ensureSnapshot()`（按 pin 取 + **校验 sha256 后才追加一行导出** + 拷进 `.p1-ts-snapshot/`）、`runTs(fn, input)`（6 个纯函数的 TS 调用 + 结果归一化，消息剥 `id`）、`sha256` / 深比较 |
-| `generate.mjs` | 57 份用例表（`render-prompt` / `context-snapshot` / `admission` / `tool-order` 四族）→ 逐份跑 TS → 写样本 + 重写 `manifest.json`（每份 `sha256` / `bytes` / `encoding` / `function` + pin 三个源文件的 sha 与追加的导出行） |
-| `verify.mjs` | TS 判官：按 `manifest.json` 逐份核 sha / 字节数 / 后缀与 `encoding`、重跑 TS 并与样本的 `expect` 逐字段比；`--write-verdict` 写 `ts-verdict.json`（`result: pass` + 每份 sha） |
-| `run.sh` | 一串二：`generate.mjs` → `verify.mjs --write-verdict` |
+| `lib.mjs` | 公用件：pin 三个源文件的 sha256 常量、`GOLDEN_FUNCTIONS`（已知函数集合，拼错不安静变成 error 样本）、`ensureSnapshot()`（按 pin 取 + **校验 sha256 后才追加一行导出** + 拷进 `.p1-ts-snapshot/`；marker 记原始 sha 与追加导出之后的 `snapshotSha256`，**复用路径重算字节**）、`runTs(fn, input)`（6 个纯函数的 TS 调用 + 结果归一化，消息剥 `id`）、`sha256` / 深比较 |
+| `generate.mjs` | 57 份用例表（`render-prompt` / `context-snapshot` / `admission` / `tool-order` 四族；先校验 `function` 都在已知集合内，不在就 exit 1）→ 逐份跑 TS → 写样本 + 重写 `manifest.json`（每份 `sha256` / `bytes` / `encoding` / `function` + pin 三个源文件的 sha 与追加的导出行） |
+| `verify.mjs` | TS 判官：按 `manifest.json` 逐份核 sha / 字节数 / 后缀与 `encoding` / 已知函数名、重跑 TS 并与样本的 `expect` 逐字段比；`--write-verdict` 写 `ts-verdict.json`（`result: pass` + 每份 sha） |
+| `run.sh` | 一串三：快照（`ensureSnapshot`：按 pin 取三个源文件 + 校验 sha256，快照就位且字节对得上即跳过）→ `generate.mjs` → `verify.mjs --write-verdict` |
 
 ## 跑法（在 agent 容器；项目开发容器里没有 node）
 

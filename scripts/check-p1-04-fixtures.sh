@@ -8,7 +8,8 @@
 #   3. 后缀与清单的 encoding 不一致（.json ↔ utf8；后缀决定读法，写错就是读法错）；
 #   4. ts-verdict.json 缺失 / 覆盖不齐（某份样本没有 verdict）/ 某份的 verdict sha256 与清单不符 /
 #      每份的 result 不是 pass；
-#   5. verdict 的 result 必须是 pass，样本集合必须与清单一致（manifest ↔ verdict 双向）。
+#   5. verdict 的 result 必须是 pass，样本集合必须与清单一致（manifest ↔ verdict 双向），
+#      且 manifest 与 verdict 的 upstream 一致（baseline 相等 + 三个源文件的 (path, sha256) 集合相等）。
 #
 # 不依赖 cargo、不依赖 node（CI 的 gates job 里与其余门一起跑）；只要 bash + python3 标准库。
 # 样本 / 清单 / 判定的生成见 scripts/p1/prompt-golden/（离线，不进 CI）。
@@ -56,6 +57,17 @@ if not isinstance(upstream, dict) or not isinstance(upstream.get("sources"), lis
     ng("manifest.json 缺 upstream.sources（pin 的三个源文件 sha 没记）")
 elif not isinstance(upstream.get("baseline"), str) or len(upstream.get("baseline")) != 40:
     ng("manifest.json 的 upstream.baseline 不是 40 位 commit：%r" % (upstream.get("baseline"),))
+elif len(upstream.get("sources")) != 3:
+    ng("manifest.json 的 upstream.sources 不是 3 个源文件：%d" % len(upstream.get("sources")))
+
+
+def source_set(block):
+    items = block.get("sources") if isinstance(block, dict) else None
+    out = set()
+    for item in items or []:
+        if isinstance(item, dict):
+            out.add((item.get("path"), item.get("sha256")))
+    return out
 
 samples = manifest.get("samples")
 if not isinstance(samples, list) or not samples:
@@ -100,6 +112,23 @@ else:
         ng("ts-verdict.json 的 schema 不是 p1-04-ts-verdict-v1：%r" % (verdict.get("schema"),))
     if verdict.get("result") != "pass":
         ng("ts-verdict.json 的 result 不是 pass：%r" % (verdict.get("result"),))
+    # 判官与清单必须对同一批上游文件负责：baseline 相等 + 三源 (path, sha256) 集合相等。
+    verdict_upstream = verdict.get("upstream")
+    if not isinstance(verdict_upstream, dict):
+        ng("ts-verdict.json 缺 upstream 对象（baseline 与三个源文件 sha 没记）")
+    else:
+        if verdict_upstream.get("baseline") != upstream.get("baseline"):
+            ng(
+                "ts-verdict.json 的 upstream.baseline %r ≠ manifest.json 的 %r（两边不是同一个 pin）"
+                % (verdict_upstream.get("baseline"), upstream.get("baseline"))
+            )
+        m_sources = source_set(upstream)
+        v_sources = source_set(verdict_upstream)
+        if v_sources != m_sources:
+            ng(
+                "ts-verdict.json 的 upstream.sources 与 manifest.json 不一致：缺 %r / 多 %r"
+                % (sorted(m_sources - v_sources), sorted(v_sources - m_sources))
+            )
 
 results = {}
 if isinstance(verdict, dict) and isinstance(verdict.get("samples"), dict):

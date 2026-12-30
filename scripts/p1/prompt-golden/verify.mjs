@@ -8,9 +8,9 @@
 //
 // 不联网、不改样本。ts-verdict.json 里的结论必须来自一次真跑：跑不起来就别写这个文件（退化条件）。
 import { existsSync, readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { join } from 'node:path'
 import {
+  GOLDEN_FUNCTIONS,
   MANIFEST_SCHEMA,
   PIN,
   SAMPLE_SCHEMA,
@@ -24,7 +24,6 @@ import {
   writeJson,
 } from './lib.mjs'
 
-const here = dirname(fileURLToPath(import.meta.url))
 const writeVerdict = process.argv.includes('--write-verdict')
 
 const manifest = JSON.parse(readFileSync(join(fixturesDir, 'manifest.json'), 'utf8'))
@@ -80,6 +79,9 @@ for (const entry of manifest.samples) {
   if (sample.name !== name) failHere('sample name ' + sample.name + ' != manifest ' + name)
   if (sample.function !== entry.function) {
     failHere('sample function ' + sample.function + ' != manifest ' + entry.function)
+  }
+  if (!GOLDEN_FUNCTIONS.has(sample.function)) {
+    failHere('unknown golden function ' + sample.function)
   }
   const expectOk = sample.expect?.ok !== undefined && sample.expect?.error === undefined
   const expectError = sample.expect?.error !== undefined && sample.expect?.ok === undefined

@@ -10,6 +10,7 @@ import { mkdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   APPENDED_EXPORT,
+  GOLDEN_FUNCTIONS,
   MANIFEST_SCHEMA,
   PIN,
   SAMPLE_SCHEMA,
@@ -630,6 +631,14 @@ const CASES = [
 ]
 
 async function main() {
+  // 用例表的 function 必须先对已知集合校验：拼错的函数名不能安静地变成一份 error 样本。
+  const unknownFunctions = [...new Set(CASES.map((item) => item.function))].filter(
+    (fn) => !GOLDEN_FUNCTIONS.has(fn),
+  )
+  if (unknownFunctions.length > 0) {
+    console.error('FAIL generate: 用例表里有未知的 function：' + unknownFunctions.join(', '))
+    process.exit(1)
+  }
   const snapshot = ensureSnapshot()
   console.log((snapshot.reused ? 'snapshot 复用：' : 'snapshot 已按 pin 取好并校验 sha256：') + '.p1-ts-snapshot/（pin ' + PIN + '）')
 

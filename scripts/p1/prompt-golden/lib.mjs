@@ -50,37 +50,57 @@ export function writeJson(path, value) {
   writeFileSync(path, JSON.stringify(value, null, 2) + '\n')
 }
 
-function snapshotReady(marker) {
-  if (!existsSync(marker)) return false
+function snapshotStatus(marker) {
+  if (!existsSync(marker)) return { ok: false, reason: 'marker 不存在' }
   let recorded
   try {
     recorded = JSON.parse(readFileSync(marker, 'utf8'))
   } catch {
-    return false
+    return { ok: false, reason: 'marker 读不出 JSON' }
   }
-  if (recorded.pin !== PIN) return false
-  return SOURCES.every((source) => {
+  if (recorded.pin !== PIN) return { ok: false, reason: 'marker 的 pin 不是 ' + PIN }
+  for (const source of SOURCES) {
     const entry = (recorded.sources ?? []).find((candidate) => candidate.file === source.file)
-    if (entry === undefined || entry.path !== source.path || entry.sha256 !== source.sha256) return false
-    if ((entry.appendedExport ?? null) !== (source.appendedExport ?? null)) return false
-    return existsSync(join(snapshotDir, source.file))
-  })
+    if (
+      entry === undefined ||
+      entry.path !== source.path ||
+      entry.sha256 !== source.sha256 ||
+      (entry.appendedExport ?? null) !== (source.appendedExport ?? null) ||
+      typeof entry.snapshotSha256 !== 'string'
+    ) {
+      return { ok: false, reason: 'marker 缺 ' + source.file + ' 的条目 / 条目过期' }
+    }
+    const target = join(snapshotDir, source.file)
+    if (!existsSync(target)) return { ok: false, reason: '快照文件不在：' + source.file }
+    // 复用路径也重算字节：本地改过快照会被发现（不能只信 marker）。
+    const actual = sha256(readFileSync(target))
+    if (actual !== entry.snapshotSha256) {
+      return {
+        ok: false,
+        reason: source.file + ' 的字节与 marker 记录的 snapshotSha256 不符（盘上 ' + actual + ' ≠ ' + entry.snapshotSha256 + '）',
+      }
+    }
+  }
+  return { ok: true, reason: '' }
 }
 
 /**
- * 确保 .p1-ts-snapshot/ 就位（快照就位即跳过：离线复跑不摸上游）。
- * 未就位时按 pin 从 P1_TS_UPSTREAM 指的本地 checkout 用 git show 取三个源文件，**先校验 sha256 再追加导出**。
+ * 确保 .p1-ts-snapshot/ 就位（快照就位且字节与 marker 记录一致才跳过：离线复跑不摸上游）。
+ * 未就位（或字节被改过）时按 pin 从 P1_TS_UPSTREAM 指的本地 checkout 用 git show 取三个源文件，
+ * **先校验 pin 的 sha256 再追加导出**，marker 记原始 sha256 与**追加导出之后的 snapshotSha256**（复用路径重算后者）。
  */
 export function ensureSnapshot() {
   const marker = join(snapshotDir, '.sources.json')
-  if (snapshotReady(marker)) return { reused: true }
+  const status = snapshotStatus(marker)
+  if (status.ok) return { reused: true }
   const upstream = process.env.P1_TS_UPSTREAM
   if (!upstream) {
     throw new Error(
-      '快照 .p1-ts-snapshot/ 未就位且 P1_TS_UPSTREAM 未设：给本地上游 checkout（含 pin ' + PIN + '）的路径，按 git show <pin>:<path> 取 3 个源文件',
+      '快照 .p1-ts-snapshot/ 不可用（' + status.reason + '）且 P1_TS_UPSTREAM 未设：给本地上游 checkout（含 pin ' + PIN + '）的路径，按 git show <pin>:<path> 取 3 个源文件',
     )
   }
   mkdirSync(snapshotDir, { recursive: true })
+  const entries = []
   for (const source of SOURCES) {
     const bytes = execFileSync('git', ['-C', upstream, 'show', PIN + ':' + source.path], {
       maxBuffer: 64 * 1024 * 1024,
@@ -93,17 +113,17 @@ export function ensureSnapshot() {
     }
     let content = bytes.toString('utf8')
     if (source.appendedExport !== null) content += '\n' + source.appendedExport + '\n'
-    writeFileSync(join(snapshotDir, source.file), content)
-  }
-  writeJson(marker, {
-    pin: PIN,
-    sources: SOURCES.map((source) => ({
+    const snapshotBytes = Buffer.from(content, 'utf8')
+    writeFileSync(join(snapshotDir, source.file), snapshotBytes)
+    entries.push({
       file: source.file,
       path: source.path,
       sha256: source.sha256,
       appendedExport: source.appendedExport,
-    })),
-  })
+      snapshotSha256: sha256(snapshotBytes),
+    })
+  }
+  writeJson(marker, { pin: PIN, sources: entries })
   return { reused: false }
 }
 
@@ -151,11 +171,23 @@ function toolSchemaOut(schema) {
   return out
 }
 
+/** 黄金对照的已知函数名（generate / verify / runTs 都先对它校验：拼错不能安静变成一份 error 样本）。 */
+export const GOLDEN_FUNCTIONS = new Set([
+  'renderPrompt',
+  'renderContextSections',
+  'joinContextSections',
+  'assembleSystemAdmission',
+  'assertDistinctSections',
+  'orderTools',
+  'validateToolOrder',
+])
+
 /**
  * 在 TS 侧跑一个纯函数：成功 ⇒ {ok: 结果}，抛错 ⇒ {error: {message}}（整条消息与 Rust 的 Display 对齐）。
  * 输入是夹具里的中性 JSON 形态（见 generate.mjs 的用例表与 fixtures/p1-04/README.md）。
  */
 export async function runTs(fn, input) {
+  if (!GOLDEN_FUNCTIONS.has(fn)) throw new Error('unknown golden function: ' + fn)
   const ts = await loadTs()
   try {
     switch (fn) {
