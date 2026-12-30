@@ -1,0 +1,30 @@
+{
+  "schema": "p1-04-golden-v1",
+  "function": "renderPrompt",
+  "name": "render-prompt/error-unknown-variable",
+  "description": "插值报错（三）：未注册变量 ⇒ 附已注册清单（插入序）",
+  "input": {
+    "sections": [
+      {
+        "name": "unknown",
+        "order": 1,
+        "text": "{{unknown}}"
+      }
+    ],
+    "variables": [
+      {
+        "name": "model",
+        "value": "m"
+      },
+      {
+        "name": "provider",
+        "value": "p"
+      }
+    ]
+  },
+  "expect": {
+    "error": {
+      "message": "unknown prompt variable \"{{unknown}}\" in section \"unknown\"; registered variables: model, provider"
+    }
+  }
+}

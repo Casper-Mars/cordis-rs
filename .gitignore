@@ -3,3 +3,6 @@
 
 # P1-02 三向交换的离线 TS 快照与 npm 依赖（按 pin 取，不进仓库）
 /scripts/p1/ts-exchange/.p1-ts-snapshot/
+
+# P1-04 黄金对照的离线 TS 快照（pin 的三个源文件副本 + 追加的导出行，按 pin 取，不进仓库）
+/scripts/p1/prompt-golden/.p1-ts-snapshot/

@@ -1,0 +1,17 @@
+{
+  "schema": "p1-04-golden-v1",
+  "function": "joinContextSections",
+  "name": "context-snapshot/join-single",
+  "description": "单段快照",
+  "input": {
+    "sections": [
+      {
+        "name": "only",
+        "text": "only text"
+      }
+    ]
+  },
+  "expect": {
+    "ok": "Current runtime context. This snapshot supersedes earlier runtime-context snapshots.\n\nonly text"
+  }
+}

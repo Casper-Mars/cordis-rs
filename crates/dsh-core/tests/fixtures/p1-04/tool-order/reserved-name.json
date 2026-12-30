@@ -1,0 +1,26 @@
+{
+  "schema": "p1-04-golden-v1",
+  "function": "orderTools",
+  "name": "tool-order/reserved-name",
+  "description": "provider 返回保留名 <unlisted-tools> ⇒ 报错（不论有没有配置序）",
+  "input": {
+    "schemas": [
+      {
+        "name": "<unlisted-tools>",
+        "description": "tool <unlisted-tools>",
+        "parameters": {
+          "type": "object"
+        }
+      }
+    ],
+    "order": null,
+    "knownNames": [
+      "<unlisted-tools>"
+    ]
+  },
+  "expect": {
+    "error": {
+      "message": "tool provider returned reserved tool name \"<unlisted-tools>\" (reserved for toolOrder's rest entry)"
+    }
+  }
+}

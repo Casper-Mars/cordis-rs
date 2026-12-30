@@ -1,0 +1,29 @@
+{
+  "schema": "p1-04-golden-v1",
+  "function": "orderTools",
+  "name": "tool-order/unknown-single",
+  "description": "未知名报错（单数）：附 known tools 清单",
+  "input": {
+    "schemas": [
+      {
+        "name": "bash",
+        "description": "tool bash",
+        "parameters": {
+          "type": "object"
+        }
+      }
+    ],
+    "order": [
+      "ghost",
+      "<unlisted-tools>"
+    ],
+    "knownNames": [
+      "bash"
+    ]
+  },
+  "expect": {
+    "error": {
+      "message": "toolOrder lists unregistered tool \"ghost\"; known tools: bash"
+    }
+  }
+}

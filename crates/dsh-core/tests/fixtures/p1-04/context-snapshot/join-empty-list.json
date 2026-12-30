@@ -1,0 +1,12 @@
+{
+  "schema": "p1-04-golden-v1",
+  "function": "joinContextSections",
+  "name": "context-snapshot/join-empty-list",
+  "description": "空列表 ⇒ 空串（不是只有快照头）",
+  "input": {
+    "sections": []
+  },
+  "expect": {
+    "ok": ""
+  }
+}

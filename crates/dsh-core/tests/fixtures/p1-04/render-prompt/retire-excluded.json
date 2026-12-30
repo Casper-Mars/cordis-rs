@@ -1,0 +1,25 @@
+{
+  "schema": "p1-04-golden-v1",
+  "function": "renderPrompt",
+  "name": "render-prompt/retire-excluded",
+  "description": "retire 的段不出现",
+  "input": {
+    "sections": [
+      {
+        "name": "gone",
+        "order": 1,
+        "text": "old",
+        "retire": true
+      },
+      {
+        "name": "live",
+        "order": 2,
+        "text": "new"
+      }
+    ],
+    "variables": []
+  },
+  "expect": {
+    "ok": "new"
+  }
+}

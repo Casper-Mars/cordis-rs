@@ -1,0 +1,28 @@
+{
+  "schema": "p1-04-golden-v1",
+  "function": "assembleSystemAdmission",
+  "name": "admission/retire-uncommitted-ignored",
+  "description": "没提交过的退役不写（eligible 过滤掉）⇒ 空 updates",
+  "input": {
+    "state": {
+      "sections": [],
+      "complete": false,
+      "needsRebuild": false
+    },
+    "sections": [
+      {
+        "kind": "retired",
+        "name": "alpha",
+        "order": 100,
+        "notice": "The earlier instructions from alpha no longer apply.",
+        "complete": false
+      }
+    ]
+  },
+  "expect": {
+    "ok": {
+      "kind": "append",
+      "messages": []
+    }
+  }
+}

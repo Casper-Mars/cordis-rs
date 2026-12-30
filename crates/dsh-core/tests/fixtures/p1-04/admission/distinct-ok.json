@@ -1,0 +1,27 @@
+{
+  "schema": "p1-04-golden-v1",
+  "function": "assertDistinctSections",
+  "name": "admission/distinct-ok",
+  "description": "assertDistinctSections：名字非空且唯一 ⇒ 通过",
+  "input": {
+    "sections": [
+      {
+        "kind": "active",
+        "name": "alpha",
+        "order": 1,
+        "text": "x",
+        "complete": false
+      },
+      {
+        "kind": "retired",
+        "name": "beta",
+        "order": 2,
+        "notice": "notice",
+        "complete": false
+      }
+    ]
+  },
+  "expect": {
+    "ok": null
+  }
+}

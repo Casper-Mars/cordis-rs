@@ -1,0 +1,21 @@
+{
+  "schema": "p1-04-golden-v1",
+  "function": "renderPrompt",
+  "name": "render-prompt/error-unknown-prototype-name",
+  "description": "插值报错（三）：{{constructor}} 按未注册处理（不看原型链）；注册清单为空 ⇒ (none)",
+  "input": {
+    "sections": [
+      {
+        "name": "proto",
+        "order": 1,
+        "text": "{{constructor}}"
+      }
+    ],
+    "variables": []
+  },
+  "expect": {
+    "error": {
+      "message": "unknown prompt variable \"{{constructor}}\" in section \"proto\"; registered variables: (none)"
+    }
+  }
+}

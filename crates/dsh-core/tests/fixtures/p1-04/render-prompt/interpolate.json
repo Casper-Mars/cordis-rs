@@ -1,0 +1,33 @@
+{
+  "schema": "p1-04-golden-v1",
+  "function": "renderPrompt",
+  "name": "render-prompt/interpolate",
+  "description": "严格插值：多个 {{name}} 被替换（值不二次扫描）",
+  "input": {
+    "sections": [
+      {
+        "name": "model",
+        "order": 1,
+        "text": "model={{model}} and provider={{provider}}"
+      },
+      {
+        "name": "again",
+        "order": 2,
+        "text": "{{model}}"
+      }
+    ],
+    "variables": [
+      {
+        "name": "model",
+        "value": "deepseek-chat"
+      },
+      {
+        "name": "provider",
+        "value": "deepseek"
+      }
+    ]
+  },
+  "expect": {
+    "ok": "model=deepseek-chat and provider=deepseek\n\ndeepseek-chat"
+  }
+}

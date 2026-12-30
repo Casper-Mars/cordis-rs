@@ -1,0 +1,56 @@
+{
+  "schema": "p1-04-golden-v1",
+  "function": "assembleSystemAdmission",
+  "name": "admission/delta-blank-replacement",
+  "description": "replacement 为空串 ⇒ 不带通知（noticeIndex 省略、文本下标 0）",
+  "input": {
+    "state": {
+      "sections": [
+        {
+          "name": "alpha",
+          "order": 100,
+          "text": "hello"
+        }
+      ],
+      "complete": false,
+      "needsRebuild": false
+    },
+    "sections": [
+      {
+        "kind": "active",
+        "name": "alpha",
+        "order": 100,
+        "text": "hello world",
+        "complete": false,
+        "replacement": ""
+      }
+    ]
+  },
+  "expect": {
+    "ok": {
+      "kind": "append",
+      "messages": [
+        {
+          "role": "system",
+          "content": [
+            {
+              "type": "text",
+              "text": "hello world"
+            }
+          ],
+          "source": {
+            "kind": "system-prompt",
+            "sections": [
+              {
+                "name": "alpha",
+                "order": 100,
+                "state": "active",
+                "contentIndex": 0
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

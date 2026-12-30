@@ -1,0 +1,61 @@
+{
+  "schema": "p1-04-golden-v1",
+  "function": "assembleSystemAdmission",
+  "name": "admission/complete-enter-no-instructions",
+  "description": "complete 进入但没有非空指令 ⇒ supersession 取「none of the earlier … apply」那一句",
+  "input": {
+    "state": {
+      "sections": [
+        {
+          "name": "alpha",
+          "order": 100,
+          "text": "hello"
+        }
+      ],
+      "complete": false,
+      "needsRebuild": false
+    },
+    "sections": [
+      {
+        "kind": "active",
+        "name": "alpha",
+        "order": 100,
+        "text": "",
+        "complete": true
+      }
+    ]
+  },
+  "expect": {
+    "ok": {
+      "kind": "append",
+      "messages": [
+        {
+          "role": "system",
+          "content": [
+            {
+              "type": "text",
+              "text": "From this point onward, none of the earlier system-prompt sections apply."
+            },
+            {
+              "type": "text",
+              "text": ""
+            }
+          ],
+          "source": {
+            "kind": "system-prompt",
+            "sections": [
+              {
+                "name": "alpha",
+                "order": 100,
+                "state": "active",
+                "contentIndex": 1
+              }
+            ],
+            "reset": true,
+            "complete": true
+          }
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,65 @@
+{
+  "schema": "p1-04-golden-v1",
+  "function": "orderTools",
+  "name": "tool-order/duplicate-names-configured",
+  "description": "同名工具在配置序列名处按收集序展开",
+  "input": {
+    "schemas": [
+      {
+        "name": "dup",
+        "description": "first",
+        "parameters": {
+          "type": "object"
+        }
+      },
+      {
+        "name": "zeta",
+        "description": "tool zeta",
+        "parameters": {
+          "type": "object"
+        }
+      },
+      {
+        "name": "dup",
+        "description": "second",
+        "parameters": {
+          "type": "object"
+        }
+      }
+    ],
+    "order": [
+      "dup",
+      "zeta",
+      "<unlisted-tools>"
+    ],
+    "knownNames": [
+      "dup",
+      "zeta"
+    ]
+  },
+  "expect": {
+    "ok": [
+      {
+        "name": "dup",
+        "description": "first",
+        "parameters": {
+          "type": "object"
+        }
+      },
+      {
+        "name": "dup",
+        "description": "second",
+        "parameters": {
+          "type": "object"
+        }
+      },
+      {
+        "name": "zeta",
+        "description": "tool zeta",
+        "parameters": {
+          "type": "object"
+        }
+      }
+    ]
+  }
+}
