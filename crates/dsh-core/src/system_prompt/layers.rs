@@ -29,6 +29,7 @@ use crate::scope::{scope_chain_of, ScopeKey};
 use crate::session::SessionId;
 use crate::system_prompt::context::{AssembleContext, PromptKind};
 use crate::system_prompt::fault::PromptFault;
+use crate::system_prompt::render::is_valid_variable_name;
 use crate::system_prompt::values::{PromptContext, PromptSection, ToolProviderResult};
 
 /// 一个工具 provider 注册（上游 `ToolProvider`）：每次装配求值一次，带本次 [`AssembleContext`]。
@@ -36,17 +37,6 @@ pub type ToolProvider = Rc<dyn Fn(&AssembleContext) -> ToolProviderResult>;
 
 /// 一个变量注册（上游 `VariableProvider`）：每次装配求值一次；`None` = 已注册但本次无值。
 pub type VariableProvider = Rc<dyn Fn(&AssembleContext) -> Option<String>>;
-
-/// 变量名是否合 `/^[a-z][a-z0-9_]*$/`（上游 `VARIABLE_NAME`；文案形见
-/// [`crate::system_prompt::fault::VARIABLE_NAME_PATTERN`]）。
-fn is_valid_variable_name(name: &str) -> bool {
-    let mut chars = name.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    first.is_ascii_lowercase()
-        && chars.all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_')
-}
 
 /// 层表的计数（诊断用）：一层的注册条数，五类各一个。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

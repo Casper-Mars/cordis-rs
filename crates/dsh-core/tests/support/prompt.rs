@@ -283,3 +283,179 @@ pub fn presentation_names(presentation: &PromptPresentation) -> Vec<String> {
         .map(|section| section.name.clone())
         .collect()
 }
+
+// ---- T3 追加：装配 / 投影 / 配置的夹具（`prompt_harness()`，方案 §9.1；只追加夹具，不新建 support 文件）----
+
+use cordis_core::Fiber;
+use dsh_core::session::{CoreEvent, EventInput, EventPayload, SurfaceIntent, SystemMessageEvent};
+use dsh_core::session_projection::{SessionProjectionPlugin, SESSION_PROJECTIONS};
+use dsh_core::session_store::{Entered, Session};
+use dsh_core::system_prompt::admission::{
+    assemble_system_admission, SystemAdmission, SystemPromptSource,
+};
+use dsh_core::system_prompt::projection::SYSTEM_SECTIONS_KEY;
+use dsh_core::system_prompt::service::{SystemPromptPlugin, SYSTEM_PROMPT};
+use dsh_core::system_prompt::values::SystemUpdate;
+use dsh_core::values::{JsonObject, Message, MessageId, MessageRole, MessageSource};
+use serde_json::{json, Value};
+
+use super::runtime::{append_and_check, block_on, setup_store_in, StoreHarness};
+
+/// 装好 `session-data` + `session-store` + `session-projection` + `system-prompt` 的装配夹具（方案 §9.1）。
+pub struct PromptHarness {
+    /// 根上下文。
+    pub root: Context,
+    /// `ctx.systemPrompt` 服务（插件 provide 的那一份）。
+    pub prompt: Rc<SystemPrompt>,
+    /// store 骨架（`ctx.sessionData` / `ctx.sessions`）。
+    pub store: StoreHarness,
+    /// `session-projection` 插件 fiber。
+    pub projection_fiber: Fiber,
+    /// `system-prompt` 插件 fiber。
+    pub prompt_fiber: Fiber,
+}
+
+/// 起一份装配夹具：`prompt_harness_with(json!({}))`。
+pub fn prompt_harness() -> PromptHarness {
+    prompt_harness_with(json!({}))
+}
+
+/// 起一份装配夹具：session-data + session-store → session-projection → system-prompt（配置按 `config`）。
+///
+/// 插件加载失败会 panic（初始非法 `toolOrder` 的用例要自己装插件断言失败，不走这里）。
+pub fn prompt_harness_with(config: Value) -> PromptHarness {
+    let store = setup_store_in(&Context::root());
+    let root = store.root.clone();
+    let projection_fiber = root
+        .plugin(SessionProjectionPlugin, Value::Null)
+        .expect("load session-projection plugin");
+    block_on(projection_fiber.await_settled()).expect("session-projection plugin active");
+    let prompt_fiber = root
+        .plugin(SystemPromptPlugin, config)
+        .expect("load system-prompt plugin");
+    block_on(prompt_fiber.await_settled()).expect("system-prompt plugin active");
+    let prompt = root.get(&SYSTEM_PROMPT).expect("systemPrompt service");
+    PromptHarness {
+        root,
+        prompt,
+        store,
+        projection_fiber,
+        prompt_fiber,
+    }
+}
+
+impl PromptHarness {
+    /// 开一个会话（`create → prepare → enter → announce`）。
+    pub fn open_session(&self, id: &str) -> (Rc<Session>, Entered) {
+        self.store.open_session(id)
+    }
+
+    /// 调一次服务面的 `assemble`（方案 §6.5 的 10 步）。
+    pub fn assemble(&self, context: &AssembleContext) -> Result<PromptAssembly, PromptFault> {
+        self.prompt.assemble(context)
+    }
+
+    /// 读一个会话的 `systemSections` 投影状态（经注册表读，证明投影确实注册并能 fold）。
+    pub fn admission_state(&self, session: &Session) -> SectionAdmissions {
+        let projections = self
+            .root
+            .get(&SESSION_PROJECTIONS)
+            .expect("sessionProjections service");
+        let view = session.readonly_view();
+        let value = projections
+            .read::<SectionAdmissions>(&*view, SYSTEM_SECTIONS_KEY)
+            .expect("read systemSections")
+            .expect("systemSections must be registered by the system-prompt plugin");
+        (*value.value).clone()
+    }
+
+    /// 把一份装配的 `rendered` 界按准入纯函数算成写，再按 `append_and_check` 落到日志（T5 的
+    /// `system_updates` 落地前的**测试侧**替代：只用 T1 的纯函数 + 会话 append；A1–A5 每条都跑）。
+    ///
+    /// 返回写出去的 `SystemUpdate`（顺序即写序）。
+    pub fn commit(&self, assembly: &PromptAssembly) -> Vec<SystemUpdate> {
+        let session = assembly
+            .session
+            .clone()
+            .expect("commit needs an assembly with a session");
+        let state = self.admission_state(&session);
+        let updates = system_updates_from(&session, &state, &assembly.rendered);
+        for update in &updates {
+            let payload = EventPayload::Core(CoreEvent::SystemMessage(SystemMessageEvent {
+                turn: 0,
+                step: 0,
+                message: update.message.clone(),
+                extra: Default::default(),
+            }));
+            let input = EventInput::new(payload, Some(update.intent.clone()))
+                .expect("a system/message surface input");
+            append_and_check(&session, input, &[]);
+        }
+        updates
+    }
+}
+
+/// §6.9 第三层的测试侧映射：`SystemAdmission` → `Vec<SystemUpdate>`（空 head 预留 + rebuild 清尾）。
+pub fn system_updates_from(
+    session: &Session,
+    state: &SectionAdmissions,
+    rendered: &[RenderedSection],
+) -> Vec<SystemUpdate> {
+    match assemble_system_admission(state, rendered) {
+        SystemAdmission::Append { messages } => {
+            let writes = if messages.is_empty()
+                && session.surface().expect("surface view").nodes.is_empty()
+            {
+                vec![empty_system_message()]
+            } else {
+                messages
+            };
+            writes
+                .into_iter()
+                .map(|message| SystemUpdate {
+                    message,
+                    intent: SurfaceIntent::append(),
+                })
+                .collect()
+        }
+        SystemAdmission::Rebuild { message } => {
+            let view = session.surface().expect("surface view");
+            let mut updates = Vec::new();
+            for (index, node) in view.system_nodes.iter().enumerate() {
+                if index == 0 || node.is_empty {
+                    continue;
+                }
+                updates.push(SystemUpdate {
+                    message: empty_system_message(),
+                    intent: SurfaceIntent::replace(node.seq, node.seq, vec![node.seq]),
+                });
+            }
+            let intent = match view.system_nodes.first() {
+                Some(head) => SurfaceIntent::replace(head.seq, head.seq, vec![head.seq]),
+                None => SurfaceIntent::append(),
+            };
+            updates.push(SystemUpdate { message, intent });
+            updates
+        }
+    }
+}
+
+/// 空内容的 `system-prompt` system 消息（空 head 预留 / 清尾写用；`sections: []`）。
+pub fn empty_system_message() -> Message {
+    let source = SystemPromptSource {
+        sections: Some(Vec::new()),
+        reset: false,
+        complete: false,
+    };
+    let source =
+        MessageSource::new("system-prompt", source.to_fields()).expect("system-prompt source");
+    Message {
+        id: MessageId::new("system-empty-head").expect("message id"),
+        role: MessageRole::System,
+        content: Vec::new(),
+        source,
+        tool_call_id: None,
+        is_error: None,
+        extra: JsonObject::new(),
+    }
+}

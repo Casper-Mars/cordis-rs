@@ -32,8 +32,9 @@ pub struct ContextSnapshotSection {
     pub text: String,
 }
 
-/// 变量名是否合 `/^[a-z][a-z0-9_]*$/`（上游 `VARIABLE_NAME`）。
-fn is_valid_variable_name(name: &str) -> bool {
+/// 变量名是否合 `/^[a-z][a-z0-9_]*$/`（上游 `VARIABLE_NAME`；**全模块唯一一份正文**——插值与
+/// 注册面（`layers::validate_variable`）都走这里）。
+pub(crate) fn is_valid_variable_name(name: &str) -> bool {
     let mut chars = name.chars();
     match chars.next() {
         Some(first) if first.is_ascii_lowercase() => {}

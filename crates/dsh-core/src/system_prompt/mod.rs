@@ -11,6 +11,7 @@
 //! | [`render`] | 纯算法 | `interpolate`（严格插值四类报错）/ `render_prompt` / `render_context_sections` / `join_context_sections` / `render_context_snapshot` |
 //! | [`tool_order`] | 纯算法 | `TOOL_ORDER_REST` / `validate_tool_order` / `order_tools` / `compare_tool_names` |
 //! | [`admission`] | 纯算法 | `assemble_system_admission`（§6.9 第一层的判定表）/ `assert_distinct_sections` / 三条 supersession + 两条默认 replacement + 默认 retirement / `SystemPromptSource` 读写 |
+//! | [`projection`] | 纯算法 | `systemSections` 投影（key / `stateVersion: 4` / 空状态 / 两条事件 fold：`compaction/summary` 置待重建、`system/message` 按 `source.sections` 合并） |
 //!
 //! 依赖方向（方案 §4.1 / §4.2，可断言）：
 //!
@@ -37,4 +38,5 @@ pub mod values;
 
 pub mod hooks;
 pub mod layers;
+pub mod projection;
 pub mod service;
