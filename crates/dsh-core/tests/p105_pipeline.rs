@@ -10,6 +10,9 @@
 //!
 //! 断言只写码（`ToolErrorCode::as_str()`）+ 文案片段 + 写死的期望序列（方案 §9.5）。
 //! 超时（`TOOL_TIMEOUT`）归 T4（`p105_timeout_batch.rs` 的 `p105_b22_timeout_result`），本文件不写。
+//!
+//! **T4 补齐的两条断言**（同一条管线接线上 T3 漏掉的两个分支；不进账本用例列）：0a 的非无损 JSON 参数
+//! 闸门（`p105_argument_gate_non_lossless`）与 `PreToolDecision::Cancel` 分支（`p105_pre_execute_cancel_decision`）。
 
 mod support;
 
@@ -24,7 +27,8 @@ use dsh_core::scope::{create_scope, CreateScopeOptions, ScopeKey};
 use dsh_core::tools::approval::{ApprovalOutcome, ApprovalRequest};
 use dsh_core::tools::pipeline::{ScheduledTool, ToolExecutionPipeline, ToolExecutionSource};
 use dsh_core::tools::result::{
-    APPROVAL_ERROR_NAME, REGISTRY_UNAVAILABLE_ERROR_NAME, TOOL_NOT_FOUND_ERROR_NAME,
+    ABORT_ERROR_NAME, APPROVAL_ERROR_NAME, REGISTRY_UNAVAILABLE_ERROR_NAME,
+    TOOL_NOT_FOUND_ERROR_NAME,
 };
 use dsh_core::tools::{
     ToolErrorCode, ToolErrorInfo, ToolExecution, ToolFailure, ToolOutcome, HOOK_RESULT,
@@ -2257,5 +2261,139 @@ fn p105_b27_conclude_turn() {
     assert!(
         success_section.contains("pub concludes_turn: bool"),
         "the success shape carries the concludes_turn flag"
+    );
+}
+
+// ---- T4 补齐的两条断言（同一次管线接线上的两个分支，T3 没覆盖）----
+
+/// 0a 的非无损 JSON 参数闸门（方案 §6.5 的 0a / §7.2 的首行 / P105-B29 的管线那半）：
+/// 参数不是无损 JSON（Rust 侧可观测的只有 `-0.0`）⇒ **终局**失败结果、**不跑策略**（`pre-execute` 与
+/// `post-execute` 都没跑）、体零调用。
+#[test]
+fn p105_argument_gate_non_lossless() {
+    let h = tools_harness();
+    let log = call_log();
+    let hook = Rc::new(PreHook::new("gate", log.clone(), PreScript::Next));
+    let _hook = h
+        .tools
+        .on_pre_execute(&h.root, hook.clone())
+        .expect("pre hook");
+    let _post = h
+        .tools
+        .on_post_execute(
+            &h.root,
+            Rc::new(PostHook::new("post", log.clone(), PostScript::Next)),
+        )
+        .expect("post hook");
+    let body = ScriptedBody::new({
+        let log = log.clone();
+        move |_run| log_event(&log, "body")
+    });
+    let body_calls = body.calls();
+    let _tool = h
+        .tools
+        .register(&h.root, Rc::new(scripted_tool("echo", body)))
+        .expect("register echo");
+    let outcome = run_call(
+        &h.tools,
+        &h.root,
+        // `-0.0` 是 Rust 侧唯一可观测的非无损 JSON 值（serde_json 的 Value 装不下 NaN / 无穷）。
+        call_context("call-1", "echo", json!(-0.0), &CancelToken::new()),
+    );
+    assert_failure(
+        &outcome,
+        "tool execution arguments must be losslessly JSON-serializable",
+        None,
+    );
+    assert_eq!(
+        hook.calls().get(),
+        0,
+        "the pre-execute waterfall never runs for non-lossless arguments"
+    );
+    assert_eq!(
+        log_entries(&log),
+        Vec::<String>::new(),
+        "no policy, no post-execute, no body: the call is terminal at step 0a"
+    );
+    assert_eq!(body_calls.get(), 0, "the body never runs");
+
+    // 同一份工具用无损参数照常跑（对照：闸门只拦非无损 JSON）。
+    let outcome = run_call(
+        &h.tools,
+        &h.root,
+        call_context("call-2", "echo", json!({"text": "x"}), &CancelToken::new()),
+    );
+    assert!(
+        !outcome.is_error(),
+        "a lossless argument payload still runs: {outcome:?}"
+    );
+    assert_eq!(
+        log_entries(&log),
+        vec!["pre:gate", "pre:gate:after", "body", "post:post"],
+        "the same hooks run once the arguments are lossless"
+    );
+}
+
+/// `PreToolDecision::Cancel`（方案 §6.5 的第 1 步 / §4.4 ②）：钩子回 `Cancel` 不碰调用方令牌，
+/// 结算成 `ABORTED_BEFORE_DISPATCH`；`post-execute` **仍跑**，体零调用。
+#[test]
+fn p105_pre_execute_cancel_decision() {
+    let h = tools_harness();
+    let log = call_log();
+    let body = ScriptedBody::new({
+        let log = log.clone();
+        move |_run| log_event(&log, "body")
+    });
+    let body_calls = body.calls();
+    let _tool = h
+        .tools
+        .register(&h.root, Rc::new(scripted_tool("echo", body)))
+        .expect("register echo");
+    let _hook = h
+        .tools
+        .on_pre_execute(
+            &h.root,
+            Rc::new(PreHook::new("cancel", log.clone(), PreScript::Cancel)),
+        )
+        .expect("cancel hook");
+    let _post = h
+        .tools
+        .on_post_execute(
+            &h.root,
+            Rc::new(PostHook::new("post", log.clone(), PostScript::Next)),
+        )
+        .expect("post hook");
+    let cancel = CancelToken::new();
+    let outcome = run_call(
+        &h.tools,
+        &h.root,
+        call_context("call-1", "echo", json!({"text": "x"}), &cancel),
+    );
+    assert_failure(
+        &outcome,
+        "tool call aborted before dispatch",
+        Some((
+            ABORT_ERROR_NAME,
+            ToolErrorCode::AbortedBeforeDispatch.as_str(),
+        )),
+    );
+    assert_eq!(
+        body_calls.get(),
+        0,
+        "the body never runs on a policy cancel"
+    );
+    assert_eq!(
+        log_entries(&log),
+        vec!["pre:cancel", "post:post"],
+        "a policy cancel is a PostResult: post-execute still runs"
+    );
+    assert!(
+        !cancel.is_cancelled(),
+        "PreToolDecision::Cancel never touches the caller's token"
+    );
+    assert_eq!(
+        h.tools.diagnostics().cancellations,
+        1,
+        "the call is counted as a cancellation"
     );
 }

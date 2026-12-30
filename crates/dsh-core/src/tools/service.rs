@@ -35,6 +35,7 @@ use serde_json::Value;
 
 use crate::scope::{scope_chain_of, scope_of, ScopeKey};
 use crate::tools::approval::{ApprovalPort, APPROVAL};
+use crate::tools::batch::{ToolBatchInput, ToolBatchResult};
 use crate::tools::definition::ToolDefinition;
 use crate::tools::execution::{
     StepDeclarations, ToolCallContext, ToolExecution, ToolGuardDenial, ToolRestriction,
@@ -852,6 +853,24 @@ impl ToolsService {
             pipeline.forget(token);
             outcome
         })
+    }
+
+    /// 跑一批工具调用：按输入序逐条 `execute_call`（**顺序结算**，无并行 —— 服务上的 `executing` 是
+    /// 全局布尔，一次只容许一个体在跑），回该批的 `ToolBatchResult`（方案 §6.9 / 账本 P105-B28）。
+    ///
+    /// 这个入口只做一行委托（[`crate::tools::batch::execute_batch`]）：批结算与落日志在
+    /// `tools::batch`，这里不写判定规则（D-P1-05-21 的门面口径）。
+    ///
+    /// # Errors
+    ///
+    /// `ToolFault::Invariant`：`log` 给了而会话为 `None`（「log 需要会话」）、日志追加失败；
+    /// 单个调用的问题一律进它的结果，不上抛。
+    pub fn execute_batch(
+        &self,
+        ctx: &Context,
+        input: ToolBatchInput,
+    ) -> LocalBoxFuture<'static, Result<ToolBatchResult, ToolFault>> {
+        crate::tools::batch::execute_batch(ctx, input)
     }
 
     /// `ToolExecutionSource::get` 的读手（`impl` 在 `tools::pipeline`）：根解析 + 步声明钉住

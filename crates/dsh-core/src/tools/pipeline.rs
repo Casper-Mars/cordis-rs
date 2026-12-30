@@ -1,13 +1,13 @@
 //! 受保护执行管线（方案 §6.5 / §7.1–§7.3 / §6.14；账本 P105-B6 / B12–B17 / B19–B21 / B24–B27）。
 //!
-//! 三阶段，按方案 §6.5 的编号表逐步照做（T3 不含超时死亡线 —— 3e / 5 的 `deadline.expired()`
-//! 那一半随 `tools::clock` 归 T4）：
+//! 三阶段，按方案 §6.5 的编号表逐步照做（超时死亡线随 `tools::clock` 在 T4 接上：3c 算死亡线、
+//! 3e 与第 5 步判定；判定顺序一律「取消 → 死亡线」，D-P1-05-03）：
 //!
 //! | 阶段 | 步骤 | 产出 |
 //! |---|---|---|
 //! | [`ToolExecutionPipeline::prepare`] | 0a 参数无损 JSON 门 · 0b 查定义（策略前捕获）+ 步声明钉住 · 0c 根拒绝（本期恒 `None`）· 0d 调用方取消 · 1 `tools/pre-execute` waterfall · 1a 审批闸门（未挂即拒）· 2 守卫（策略与审批之后，首个拒绝）· 2a 取消复查 | `Dispatch` / `PostResult` / `FinalResult` |
-//! | [`ToolExecutionPipeline::dispatch`] | 3 `tools/execute` waterfall（终端 = 跑体）· 3a 重查定义 · 3b 取消（体零调用）· 3c `body_invoked = true` 跑体 · 3d 归一（validate + render）· 3e 取消压过成功 · 3f 体抛的错原样 | `PostResult` / `FinalResult` |
-//! | [`ToolExecutionPipeline::complete`] | 4 `tools/post-execute` waterfall（`Block` ⇒ 失败结果）· 5 取消复查（按体是否被调改判两码；失败原样）· 6 `tools/result` 通知（结果已冻结） | `ToolOutcome`（每个调用恰一条） |
+//! | [`ToolExecutionPipeline::dispatch`] | 3 `tools/execute` waterfall（终端 = 跑体）· 3a 重查定义 · 3b 取消（体零调用）· 3c `body_invoked = true` + 算死亡线 + 跑体 · 3d 归一（validate + render）· 3e 取消压过成功 / 死亡线到点 ⇐ `TOOL_TIMEOUT` · 3f 体抛的错原样 | `PostResult` / `FinalResult` |
+//! | [`ToolExecutionPipeline::complete`] | 4 `tools/post-execute` waterfall（`Block` ⇒ 失败结果）· 5 取消复查（按体是否被调改判两码；失败原样）→ 死亡线复查（`post-execute` 花掉的时间算在预算里）· 6 `tools/result` 通知（结果已冻结） | `ToolOutcome`（每个调用恰一条） |
 //!
 //! **唯一的对外依赖**是 [`ToolExecutionSource`] 端口（D-P1-05-19）：三个阶段只认端口，不认服务；
 //! `impl ToolExecutionSource for ToolsService` 按方案 §6.5 的落地约定 1 写在本文件末尾（同 crate 的
@@ -16,6 +16,12 @@
 //! **取消的优先级**（D-P1-05-02 / 03；账本 §10 例外 E3）：`cancel → deadline`，取消压过拒绝与成功；
 //! 体自己抛的 `ToolFailure` 原样保留（不改写成取消）。包裹层拿不到可改的取消令牌（`ToolExecution`
 //! 里 `cancel` 只读，链的 `Next` 句柄也只有「走下一环」一个能力）⇒ 调用方取消永不被摘掉。
+//!
+//! **超时是协作式的**（方案 §6.6 / D-P1-05-01）：派发前（3c）算一条死亡线交给体（`run.deadline()`），
+//! 管线**等体落定**，再在 3e 与第 5 步问 `expired()` —— 到点一律换 `TOOL_TIMEOUT`（覆盖体返回的
+//! 任何东西，含体抛的失败；文案 `tool call timed out after <ms>ms`）。**判定顺序固定「取消 → 死亡线」**：
+//! 取消已触发就**不再问死亡线**（取消的判定生效：成功改判 `ABORTED` / `ABORTED_BEFORE_DISPATCH`，体自己
+//! 抛的失败原样保留）—— 这就是「取消 + 到点同时成立 ⇒ 取消码，不是 `TOOL_TIMEOUT`」的落点（P105-B23）。
 //!
 //! **与方案 §6.5 的一处签名差（照实说）**：端口 `get` 的 `Err` 类型是 [`ToolFault`] 而不是
 //! `CompositionFault` —— 方案 §6.3 / §7.2 要求单调用在「没有活根」时落成 `TOOL_REGISTRY_UNAVAILABLE`
@@ -34,6 +40,7 @@ use crate::tools::approval::{
     approval_cancelled_message, approval_channel_unavailable_message, approval_rejected_message,
     approval_unavailable_message, ApprovalOutcome, ApprovalPort, ApprovalRequest,
 };
+use crate::tools::clock::{deadline_for, SystemToolClock, ToolClock, ToolDeadline};
 use crate::tools::definition::ToolDefinition;
 use crate::tools::execution::ToolGuardDenial;
 use crate::tools::execution::{
@@ -43,17 +50,11 @@ use crate::tools::execution::{
 use crate::tools::hooks::{ExecuteTerminal, HookChain};
 use crate::tools::result::{
     aborted_before_dispatch_result, aborted_result, blocked_result, create_success_result,
-    denied_result, error_result, ToolErrorCode, ToolErrorInfo, ToolFailure, ToolFault, ToolOutcome,
-    APPROVAL_ERROR_NAME, COMPOSITION_ERROR_NAME, CONTEXT_UNAVAILABLE_ERROR_NAME,
-    REGISTRY_UNAVAILABLE_ERROR_NAME, TOOL_NOT_FOUND_ERROR_NAME,
+    denied_result, error_result, timeout_result, ToolErrorCode, ToolErrorInfo, ToolFailure,
+    ToolFault, ToolOutcome, APPROVAL_ERROR_NAME, COMPOSITION_ERROR_NAME,
+    CONTEXT_UNAVAILABLE_ERROR_NAME, REGISTRY_UNAVAILABLE_ERROR_NAME, TOOL_NOT_FOUND_ERROR_NAME,
 };
 use crate::values::{ToolCallId, UserMessage};
-
-/// `tools/pre-execute` 的 `next` 被调两次时的 `Invariant` 消息（§6.4 第 4 条 / §11）。
-///
-/// 消息形态：`<事件名> next was called more than once`（例如 `tools/pre-execute next was called
-/// more than once`；由 `tools::hooks` 的 `Next` 句柄生成，这里只是常量旁证）。
-pub const NEXT_TWICE_FRAGMENT: &str = "next was called more than once";
 
 /// 组合失败时给模型的消息（§7.2 / 上游 `pipeline.lookup`）：劝模型别重试。
 pub fn misconfigured_message(name: &str) -> String {
@@ -84,7 +85,7 @@ pub const INVALID_POST_DECISION_FAILED_VALUE_MESSAGE: &str =
 
 /// 管线唯一的对外依赖（D-P1-05-19，v1.1）：由 `ToolsService` 实现（本文件末尾）；管线不认服务。
 ///
-/// 五个方法（`clock()` 由 T4 随 `tools::clock` 加性扩展）：
+/// 六个方法（前五个是 T3 定义的，`clock()` 由 T4 随 `tools::clock` **加性**补上 —— 已写的调用点不动）：
 ///
 /// | 方法 | 作用 |
 /// |---|---|
@@ -93,6 +94,7 @@ pub const INVALID_POST_DECISION_FAILED_VALUE_MESSAGE: &str =
 /// | `guards` | 沿链的守卫（全局层在前 → 沿链从远到近），**第一个拒绝** |
 /// | `hooks` | 四个事件的钩子链（§6.4） |
 /// | `approval` | 审批端口；没挂 ⇒ `None` ⇒ 按 `Unavailable` 拒绝 |
+/// | `clock` | 时间源（缺省 `SystemToolClock`）：管线只在 3c 调 `deadline_for` 时读它 |
 pub trait ToolExecutionSource {
     /// 谁看得见这个名字（含步声明校验）。
     ///
@@ -118,6 +120,9 @@ pub trait ToolExecutionSource {
 
     /// 审批端口；没挂服务 ⇒ `None`。
     fn approval(&self) -> Option<Rc<dyn ApprovalPort>>;
+
+    /// 时间源（D-P1-05-01）：缺省是 `SystemToolClock`；管线只把它交给 `deadline_for`，自己不看表。
+    fn clock(&self) -> Rc<dyn ToolClock>;
 }
 
 /// 管线某一阶段的出口（方案 §6.5）：`Dispatch` 还要派发；`PostResult` 还要走 `post-execute`；
@@ -172,6 +177,8 @@ struct CallMarks {
     body_invoked: Rc<Cell<bool>>,
     /// 是否被策略 / 守卫 / 审批拒绝（`prepare` 的 deny 分支置位；诊断计数用）。
     denied: Rc<Cell<bool>>,
+    /// 3c 算出的死亡线（`complete` 的第 5 步与体看到的是同一条；`None` = 没算 / 无死亡线）。
+    deadline: Rc<RefCell<Option<ToolDeadline>>>,
 }
 
 /// 三阶段管线（`prepare` → `dispatch` → `complete`）：每个调用恰回一条 [`ToolOutcome`]。
@@ -325,7 +332,7 @@ impl ToolExecutionPipeline {
             let terminal = body_terminal(
                 source.clone(),
                 exec.clone(),
-                call_marks.body_invoked.clone(),
+                call_marks.clone(),
                 recorded.clone(),
             );
             let result = source.hooks().execute(exec.execution(), terminal).await;
@@ -388,17 +395,26 @@ impl ToolExecutionPipeline {
                 Err(fault) => return finish(&source, &exec, fault_outcome(&exec, &fault)),
             };
             let mut settled = apply_post_decision(&exec, result, decision);
-            // 5 取消复查：结果不是失败 ⇒ 按体是否被调改判 ABORTED / ABORTED_BEFORE_DISPATCH；失败原样。
-            if exec.is_cancelled() && !settled.is_error() {
-                let body_invoked = call_marks(&marks, exec.execution().token)
-                    .body_invoked
-                    .get();
-                let contexts = settled.additional_contexts().to_vec();
-                settled = if body_invoked {
-                    aborted_result(contexts)
-                } else {
-                    aborted_before_dispatch_result(contexts)
-                };
+            // 5 取消复查 → 死亡线复查（顺序固定「取消 → 死亡线」，D-P1-05-03）：
+            //   · 取消已触发 ⇒ 取消的判定生效（结果不是失败就按体是否被调改判两码；失败原样），
+            //     死亡线**不再看** —— 「取消 + 到点同时成立 ⇒ 取消码」（P105-B23）；
+            //   · 没取消 ⇒ 看死亡线（post-execute 花掉的时间算在预算里）⇒ 到点换 TOOL_TIMEOUT
+            //     （覆盖任何结果，含体抛的失败与 post-execute 的 block）。
+            let call = call_marks(&marks, exec.execution().token);
+            if exec.is_cancelled() {
+                if !settled.is_error() {
+                    let body_invoked = call.body_invoked.get();
+                    let contexts = settled.additional_contexts().to_vec();
+                    settled = if body_invoked {
+                        aborted_result(contexts)
+                    } else {
+                        aborted_before_dispatch_result(contexts)
+                    };
+                }
+            } else if let Some(deadline) = call.deadline.borrow().as_ref() {
+                if deadline.expired() {
+                    settled = timeout_result(deadline.timeout_ms());
+                }
             }
             // 6 tools/result 通知（结果已冻结：观察者拿只读视图，失败被隔离）。
             finish(&source, &exec, settled)
@@ -546,20 +562,20 @@ async fn resolve_ask(
     }
 }
 
-/// 终端（3a–3f）：重查定义、取消检查、跑体、归一、取消压过成功。
+/// 终端（3a–3f）：重查定义、取消检查、算死亡线、跑体、归一、取消压过成功 / 死亡线到点。
 fn body_terminal(
     source: Rc<dyn ToolExecutionSource>,
     exec: ToolRunContext,
-    body_invoked: Rc<Cell<bool>>,
+    marks: CallMarks,
     recorded: Rc<RefCell<Option<ToolOutcome>>>,
 ) -> ExecuteTerminal {
     Rc::new(move |_execution: &ToolExecution| {
         let source = source.clone();
         let exec = exec.clone();
-        let body_invoked = body_invoked.clone();
+        let marks = marks.clone();
         let recorded = recorded.clone();
         Box::pin(async move {
-            let outcome = run_body(&source, exec, body_invoked).await;
+            let outcome = run_body(&source, exec, &marks).await;
             *recorded.borrow_mut() = Some(outcome.clone());
             Ok(outcome)
         })
@@ -570,7 +586,7 @@ fn body_terminal(
 async fn run_body(
     source: &Rc<dyn ToolExecutionSource>,
     exec: ToolRunContext,
-    body_invoked: Rc<Cell<bool>>,
+    marks: &CallMarks,
 ) -> ToolOutcome {
     let name = exec.name.clone();
     let call_id = exec.call_id.clone();
@@ -590,8 +606,11 @@ async fn run_body(
     if exec.is_cancelled() {
         return aborted_before_dispatch_result(Vec::new());
     }
-    // 3c body_invoked = true；跑体。
-    body_invoked.set(true);
+    // 3c body_invoked = true；算死亡线（唯一的预算读点是 `deadline_for`）并交给体；跑体。
+    marks.body_invoked.set(true);
+    let deadline = deadline_for(&definition, &source.clock());
+    *marks.deadline.borrow_mut() = deadline.clone();
+    let exec = exec.with_deadline(deadline.clone());
     let args = Rc::new(exec.arguments.clone());
     let returned = definition.execute.call(args.clone(), exec.clone()).await;
     // 3d 归一（validate + render）；3f 体抛的 ToolFailure 原样落成失败结果（不改写成取消）。
@@ -605,9 +624,19 @@ async fn run_body(
         },
         Err(failure) => error_result(failure),
     };
-    // 3e 判定：取消压过成功（取消 → 死亡线；死亡线归 T4）。
-    if exec.is_cancelled() && !outcome.is_error() {
-        return aborted_result(Vec::new());
+    // 3e 判定（顺序固定「取消 → 死亡线」，D-P1-05-03）：
+    //   · 取消已触发 ⇒ 取消的判定生效（成功改判 ABORTED；体抛的失败原样保留、不改写），
+    //     死亡线**不再看** —— 「取消 + 到点同时成立 ⇒ 取消码」（P105-B23）；
+    //   · 没取消 ⇒ 死亡线到点就换 TOOL_TIMEOUT，**覆盖体返回的任何东西**（含体抛的失败，P105-B22）。
+    // 管线**等体落定**才走到这里（不硬停、不放弃体）。
+    if exec.is_cancelled() {
+        if !outcome.is_error() {
+            return aborted_result(Vec::new());
+        }
+    } else if let Some(deadline) = &deadline {
+        if deadline.expired() {
+            return timeout_result(deadline.timeout_ms());
+        }
     }
     outcome
 }
@@ -749,5 +778,12 @@ impl ToolExecutionSource for crate::tools::service::ToolsService {
 
     fn approval(&self) -> Option<Rc<dyn ApprovalPort>> {
         self.approval_port()
+    }
+
+    /// 时间源（T4 的**加性**扩展）：服务这一侧给缺省的 [`SystemToolClock`]（`std::time::Instant` 起点，
+    /// 不加依赖）。原点在线程本地一次性 `Instant` 上，所以每次新造一个句柄读数仍同源；用例要手控时钟
+    /// 时包一层端口装饰器（`tests/support/tools.rs` 的 `ManualToolClock`），不改服务。
+    fn clock(&self) -> Rc<dyn ToolClock> {
+        Rc::new(SystemToolClock::new())
     }
 }
