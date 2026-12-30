@@ -1,0 +1,66 @@
+{
+  "schema": "p1-04-golden-v1",
+  "function": "orderTools",
+  "name": "tool-order/rest-first",
+  "description": "rest 在最前 ⇒ 未列名的按名字排序打头，列名随后",
+  "input": {
+    "schemas": [
+      {
+        "name": "write",
+        "description": "tool write",
+        "parameters": {
+          "type": "object"
+        }
+      },
+      {
+        "name": "read",
+        "description": "tool read",
+        "parameters": {
+          "type": "object"
+        }
+      },
+      {
+        "name": "glob",
+        "description": "tool glob",
+        "parameters": {
+          "type": "object"
+        }
+      }
+    ],
+    "order": [
+      "<unlisted-tools>",
+      "write",
+      "read"
+    ],
+    "knownNames": [
+      "read",
+      "write",
+      "glob"
+    ]
+  },
+  "expect": {
+    "ok": [
+      {
+        "name": "glob",
+        "description": "tool glob",
+        "parameters": {
+          "type": "object"
+        }
+      },
+      {
+        "name": "write",
+        "description": "tool write",
+        "parameters": {
+          "type": "object"
+        }
+      },
+      {
+        "name": "read",
+        "description": "tool read",
+        "parameters": {
+          "type": "object"
+        }
+      }
+    ]
+  }
+}

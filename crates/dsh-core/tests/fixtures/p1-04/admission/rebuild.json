@@ -1,0 +1,83 @@
+{
+  "schema": "p1-04-golden-v1",
+  "function": "assembleSystemAdmission",
+  "name": "admission/rebuild",
+  "description": "needsRebuild ⇒ 只写有效指令：已提交的空文本段照写、新空文本段不写、无通知",
+  "input": {
+    "state": {
+      "sections": [
+        {
+          "name": "alpha",
+          "order": 100,
+          "text": "hello"
+        },
+        {
+          "name": "empty",
+          "order": 200,
+          "text": ""
+        }
+      ],
+      "complete": false,
+      "needsRebuild": true
+    },
+    "sections": [
+      {
+        "kind": "active",
+        "name": "alpha",
+        "order": 100,
+        "text": "hello",
+        "complete": false
+      },
+      {
+        "kind": "active",
+        "name": "empty",
+        "order": 200,
+        "text": "",
+        "complete": false
+      },
+      {
+        "kind": "active",
+        "name": "fresh",
+        "order": 300,
+        "text": "",
+        "complete": false
+      }
+    ]
+  },
+  "expect": {
+    "ok": {
+      "kind": "rebuild",
+      "message": {
+        "role": "system",
+        "content": [
+          {
+            "type": "text",
+            "text": "hello"
+          },
+          {
+            "type": "text",
+            "text": ""
+          }
+        ],
+        "source": {
+          "kind": "system-prompt",
+          "sections": [
+            {
+              "name": "alpha",
+              "order": 100,
+              "state": "active",
+              "contentIndex": 0
+            },
+            {
+              "name": "empty",
+              "order": 200,
+              "state": "active",
+              "contentIndex": 1
+            }
+          ],
+          "reset": true
+        }
+      }
+    }
+  }
+}

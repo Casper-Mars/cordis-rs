@@ -1,0 +1,80 @@
+{
+  "schema": "p1-04-golden-v1",
+  "function": "orderTools",
+  "name": "tool-order/rest-with-utf16-names",
+  "description": "rest 里的未列名工具按 UTF-16 名序插：𝔘 < U+E000 < alpha",
+  "input": {
+    "schemas": [
+      {
+        "name": "alpha",
+        "description": "tool alpha",
+        "parameters": {
+          "type": "object"
+        }
+      },
+      {
+        "name": "",
+        "description": "tool ",
+        "parameters": {
+          "type": "object"
+        }
+      },
+      {
+        "name": "𝔘",
+        "description": "tool 𝔘",
+        "parameters": {
+          "type": "object"
+        }
+      },
+      {
+        "name": "write",
+        "description": "tool write",
+        "parameters": {
+          "type": "object"
+        }
+      }
+    ],
+    "order": [
+      "write",
+      "<unlisted-tools>"
+    ],
+    "knownNames": [
+      "alpha",
+      "",
+      "𝔘",
+      "write"
+    ]
+  },
+  "expect": {
+    "ok": [
+      {
+        "name": "write",
+        "description": "tool write",
+        "parameters": {
+          "type": "object"
+        }
+      },
+      {
+        "name": "alpha",
+        "description": "tool alpha",
+        "parameters": {
+          "type": "object"
+        }
+      },
+      {
+        "name": "𝔘",
+        "description": "tool 𝔘",
+        "parameters": {
+          "type": "object"
+        }
+      },
+      {
+        "name": "",
+        "description": "tool ",
+        "parameters": {
+          "type": "object"
+        }
+      }
+    ]
+  }
+}

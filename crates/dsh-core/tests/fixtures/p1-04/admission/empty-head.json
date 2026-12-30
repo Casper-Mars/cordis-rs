@@ -1,0 +1,20 @@
+{
+  "schema": "p1-04-golden-v1",
+  "function": "assembleSystemAdmission",
+  "name": "admission/empty-head",
+  "description": "空状态 + 无贡献 ⇒ append 空消息列表（空 head 预留是服务层的事，这里不写）",
+  "input": {
+    "state": {
+      "sections": [],
+      "complete": false,
+      "needsRebuild": false
+    },
+    "sections": []
+  },
+  "expect": {
+    "ok": {
+      "kind": "append",
+      "messages": []
+    }
+  }
+}

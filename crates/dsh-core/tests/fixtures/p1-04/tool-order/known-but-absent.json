@@ -1,0 +1,36 @@
+{
+  "schema": "p1-04-golden-v1",
+  "function": "orderTools",
+  "name": "tool-order/known-but-absent",
+  "description": "known 有、schemas 无（被限制 / 没声明）⇒ 不报错且不出现",
+  "input": {
+    "schemas": [
+      {
+        "name": "bash",
+        "description": "tool bash",
+        "parameters": {
+          "type": "object"
+        }
+      }
+    ],
+    "order": [
+      "restricted",
+      "<unlisted-tools>"
+    ],
+    "knownNames": [
+      "bash",
+      "restricted"
+    ]
+  },
+  "expect": {
+    "ok": [
+      {
+        "name": "bash",
+        "description": "tool bash",
+        "parameters": {
+          "type": "object"
+        }
+      }
+    ]
+  }
+}

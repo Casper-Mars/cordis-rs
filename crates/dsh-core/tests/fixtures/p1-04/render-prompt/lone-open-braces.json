@@ -1,0 +1,24 @@
+{
+  "schema": "p1-04-golden-v1",
+  "function": "renderPrompt",
+  "name": "render-prompt/lone-open-braces",
+  "description": "孤立 {{（后面没有 }}）是字面散文，不报错",
+  "input": {
+    "sections": [
+      {
+        "name": "prose",
+        "order": 1,
+        "text": "use {{ here"
+      }
+    ],
+    "variables": [
+      {
+        "name": "model",
+        "value": "m"
+      }
+    ]
+  },
+  "expect": {
+    "ok": "use {{ here"
+  }
+}

@@ -1,0 +1,26 @@
+{
+  "schema": "p1-04-golden-v1",
+  "function": "renderContextSections",
+  "name": "context-snapshot/render-sections-error",
+  "description": "context 插值报错的归属是 context（不是 section）",
+  "input": {
+    "contexts": [
+      {
+        "name": "ctx",
+        "order": 1,
+        "text": "{{missing}}"
+      }
+    ],
+    "variables": [
+      {
+        "name": "model",
+        "value": "m"
+      }
+    ]
+  },
+  "expect": {
+    "error": {
+      "message": "unknown prompt variable \"{{missing}}\" in context \"ctx\"; registered variables: model"
+    }
+  }
+}

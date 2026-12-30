@@ -1,0 +1,30 @@
+{
+  "schema": "p1-04-golden-v1",
+  "function": "renderPrompt",
+  "name": "render-prompt/empty-all",
+  "description": "全空（纯空白 / 空串 / 只有 retire 段）⇒ 空串",
+  "input": {
+    "sections": [
+      {
+        "name": "a",
+        "order": 1,
+        "text": "  "
+      },
+      {
+        "name": "b",
+        "order": 2,
+        "text": ""
+      },
+      {
+        "name": "c",
+        "order": 3,
+        "text": "x",
+        "retire": true
+      }
+    ],
+    "variables": []
+  },
+  "expect": {
+    "ok": ""
+  }
+}

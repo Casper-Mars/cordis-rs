@@ -1,0 +1,62 @@
+{
+  "schema": "p1-04-golden-v1",
+  "function": "assembleSystemAdmission",
+  "name": "admission/delta-text-emptied",
+  "description": "已提交段的文本变空 ⇒ 默认 retirement 文案作通知，文本块为空串",
+  "input": {
+    "state": {
+      "sections": [
+        {
+          "name": "alpha",
+          "order": 100,
+          "text": "hello"
+        }
+      ],
+      "complete": false,
+      "needsRebuild": false
+    },
+    "sections": [
+      {
+        "kind": "active",
+        "name": "alpha",
+        "order": 100,
+        "text": "",
+        "complete": false
+      }
+    ]
+  },
+  "expect": {
+    "ok": {
+      "kind": "append",
+      "messages": [
+        {
+          "role": "system",
+          "content": [
+            {
+              "type": "text",
+              "text": "The earlier instructions from alpha no longer apply."
+            },
+            {
+              "type": "text",
+              "text": ""
+            }
+          ],
+          "source": {
+            "kind": "system-prompt",
+            "sections": [
+              {
+                "name": "alpha",
+                "order": 100,
+                "state": "active",
+                "contentIndex": 1,
+                "noticeIndex": [
+                  0
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,61 @@
+{
+  "schema": "p1-04-golden-v1",
+  "function": "orderTools",
+  "name": "tool-order/duplicate-names-stable",
+  "description": "同名工具在无配置排序下保持收集序（稳定排序）",
+  "input": {
+    "schemas": [
+      {
+        "name": "dup",
+        "description": "first",
+        "parameters": {
+          "type": "object"
+        }
+      },
+      {
+        "name": "zeta",
+        "description": "tool zeta",
+        "parameters": {
+          "type": "object"
+        }
+      },
+      {
+        "name": "dup",
+        "description": "second",
+        "parameters": {
+          "type": "object"
+        }
+      }
+    ],
+    "order": null,
+    "knownNames": [
+      "dup",
+      "zeta"
+    ]
+  },
+  "expect": {
+    "ok": [
+      {
+        "name": "dup",
+        "description": "first",
+        "parameters": {
+          "type": "object"
+        }
+      },
+      {
+        "name": "dup",
+        "description": "second",
+        "parameters": {
+          "type": "object"
+        }
+      },
+      {
+        "name": "zeta",
+        "description": "tool zeta",
+        "parameters": {
+          "type": "object"
+        }
+      }
+    ]
+  }
+}

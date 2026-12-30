@@ -1,0 +1,14 @@
+{
+  "schema": "p1-04-golden-v1",
+  "function": "validateToolOrder",
+  "name": "tool-order/validate-empty",
+  "description": "validateToolOrder：空数组 ⇒ 缺 rest 项",
+  "input": {
+    "order": []
+  },
+  "expect": {
+    "error": {
+      "message": "toolOrder must contain the \"<unlisted-tools>\" rest entry (where unlisted tools are inserted)"
+    }
+  }
+}

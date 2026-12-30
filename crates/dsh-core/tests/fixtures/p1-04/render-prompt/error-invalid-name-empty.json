@@ -1,0 +1,26 @@
+{
+  "schema": "p1-04-golden-v1",
+  "function": "renderPrompt",
+  "name": "render-prompt/error-invalid-name-empty",
+  "description": "插值报错（二）：{{}} 空名字 ⇒ malformed prompt variable reference \"{{}}\"",
+  "input": {
+    "sections": [
+      {
+        "name": "empty-name",
+        "order": 1,
+        "text": "x {{}} y"
+      }
+    ],
+    "variables": [
+      {
+        "name": "model",
+        "value": "m"
+      }
+    ]
+  },
+  "expect": {
+    "error": {
+      "message": "malformed prompt variable reference \"{{}}\" in section \"empty-name\" (variable names match /^[a-z][a-z0-9_]*$/)"
+    }
+  }
+}

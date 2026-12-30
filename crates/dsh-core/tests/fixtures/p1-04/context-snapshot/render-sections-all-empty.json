@@ -1,0 +1,24 @@
+{
+  "schema": "p1-04-golden-v1",
+  "function": "renderContextSections",
+  "name": "context-snapshot/render-sections-all-empty",
+  "description": "全部空 text ⇒ 空数组（没有活跃 context）",
+  "input": {
+    "contexts": [
+      {
+        "name": "a",
+        "order": 100,
+        "text": ""
+      },
+      {
+        "name": "b",
+        "order": 105,
+        "text": ""
+      }
+    ],
+    "variables": []
+  },
+  "expect": {
+    "ok": []
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "schema": "p1-04-golden-v1",
+  "function": "validateToolOrder",
+  "name": "tool-order/validate-duplicate",
+  "description": "validateToolOrder：重复名 ⇒ toolOrder lists \"bash\" more than once",
+  "input": {
+    "order": [
+      "bash",
+      "<unlisted-tools>",
+      "bash"
+    ]
+  },
+  "expect": {
+    "error": {
+      "message": "toolOrder lists \"bash\" more than once"
+    }
+  }
+}

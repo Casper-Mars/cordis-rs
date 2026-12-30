@@ -1,0 +1,28 @@
+{
+  "schema": "p1-04-golden-v1",
+  "function": "assembleSystemAdmission",
+  "name": "admission/new-empty-text-not-written",
+  "description": "新段文本为空 ⇒ 不写（空 updates）",
+  "input": {
+    "state": {
+      "sections": [],
+      "complete": false,
+      "needsRebuild": false
+    },
+    "sections": [
+      {
+        "kind": "active",
+        "name": "blank",
+        "order": 1,
+        "text": "",
+        "complete": false
+      }
+    ]
+  },
+  "expect": {
+    "ok": {
+      "kind": "append",
+      "messages": []
+    }
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "schema": "p1-04-golden-v1",
+  "function": "renderPrompt",
+  "name": "render-prompt/error-malformed-group",
+  "description": "插值报错（一）：{{ 之后还有 }} 但不成组 ⇒ malformed prompt variable reference at \"…\"",
+  "input": {
+    "sections": [
+      {
+        "name": "bad",
+        "order": 1,
+        "text": "a {{b}c}} tail"
+      }
+    ],
+    "variables": []
+  },
+  "expect": {
+    "error": {
+      "message": "malformed prompt variable reference at \"{{b}c}} tail…\" in section \"bad\" (references are complete simple {{name}} groups)"
+    }
+  }
+}

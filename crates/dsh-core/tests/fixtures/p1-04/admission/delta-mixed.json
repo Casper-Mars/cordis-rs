@@ -1,0 +1,102 @@
+{
+  "schema": "p1-04-golden-v1",
+  "function": "assembleSystemAdmission",
+  "name": "admission/delta-mixed",
+  "description": "文本变 + 新段 + 退役混合：写序按输入段序，下标连续",
+  "input": {
+    "state": {
+      "sections": [
+        {
+          "name": "alpha",
+          "order": 100,
+          "text": "a1"
+        },
+        {
+          "name": "beta",
+          "order": 200,
+          "text": "b1"
+        }
+      ],
+      "complete": false,
+      "needsRebuild": false
+    },
+    "sections": [
+      {
+        "kind": "active",
+        "name": "alpha",
+        "order": 100,
+        "text": "a2",
+        "complete": false
+      },
+      {
+        "kind": "active",
+        "name": "gamma",
+        "order": 300,
+        "text": "g1",
+        "complete": false
+      },
+      {
+        "kind": "retired",
+        "name": "beta",
+        "order": 200,
+        "notice": "The earlier instructions from beta no longer apply.",
+        "complete": false
+      }
+    ]
+  },
+  "expect": {
+    "ok": {
+      "kind": "append",
+      "messages": [
+        {
+          "role": "system",
+          "content": [
+            {
+              "type": "text",
+              "text": "The following replaces the earlier instructions from alpha."
+            },
+            {
+              "type": "text",
+              "text": "a2"
+            },
+            {
+              "type": "text",
+              "text": "g1"
+            },
+            {
+              "type": "text",
+              "text": "The earlier instructions from beta no longer apply."
+            }
+          ],
+          "source": {
+            "kind": "system-prompt",
+            "sections": [
+              {
+                "name": "alpha",
+                "order": 100,
+                "state": "active",
+                "contentIndex": 1,
+                "noticeIndex": [
+                  0
+                ]
+              },
+              {
+                "name": "gamma",
+                "order": 300,
+                "state": "active",
+                "contentIndex": 2
+              },
+              {
+                "name": "beta",
+                "state": "retired",
+                "noticeIndex": [
+                  3
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

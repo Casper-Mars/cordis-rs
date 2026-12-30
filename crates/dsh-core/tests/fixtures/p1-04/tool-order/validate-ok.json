@@ -1,0 +1,20 @@
+{
+  "schema": "p1-04-golden-v1",
+  "function": "validateToolOrder",
+  "name": "tool-order/validate-ok",
+  "description": "validateToolOrder：合法形状（含 rest 项）原样回传",
+  "input": {
+    "order": [
+      "write",
+      "<unlisted-tools>",
+      "read"
+    ]
+  },
+  "expect": {
+    "ok": [
+      "write",
+      "<unlisted-tools>",
+      "read"
+    ]
+  }
+}

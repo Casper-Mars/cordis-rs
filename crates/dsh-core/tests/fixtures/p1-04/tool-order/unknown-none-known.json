@@ -1,0 +1,19 @@
+{
+  "schema": "p1-04-golden-v1",
+  "function": "orderTools",
+  "name": "tool-order/unknown-none-known",
+  "description": "未知名报错且 known 为空 ⇒ known tools: (none)",
+  "input": {
+    "schemas": [],
+    "order": [
+      "ghost",
+      "<unlisted-tools>"
+    ],
+    "knownNames": []
+  },
+  "expect": {
+    "error": {
+      "message": "toolOrder lists unregistered tool \"ghost\"; known tools: (none)"
+    }
+  }
+}

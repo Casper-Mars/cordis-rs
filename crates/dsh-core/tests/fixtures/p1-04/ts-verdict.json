@@ -1,0 +1,482 @@
+{
+  "schema": "p1-04-ts-verdict-v1",
+  "producedBy": "scripts/p1/prompt-golden/verify.mjs",
+  "upstream": {
+    "baseline": "e018ed8b99eca2bef24dcd5299146e4e9ab002c4",
+    "sources": [
+      {
+        "path": "packages/core/system-prompt/src/index.ts",
+        "sha256": "9b408625d7405babe2ada729ad79ccd04404d019ddaf96e995c1bdcb51b484d6"
+      },
+      {
+        "path": "packages/core/system-prompt/src/admission.ts",
+        "sha256": "800ceb3e10a085767edee6cdfbac75aa55aa9e43bcef8678e0a7109c59a66573"
+      },
+      {
+        "path": "packages/core/system-prompt/src/projection.ts",
+        "sha256": "608cc48b3c616dc1ed89ce3c62013ecabef846807fdbc290835b37632dc93593"
+      }
+    ]
+  },
+  "node": "v24.24.0",
+  "mode": "offline",
+  "result": "pass",
+  "samples": {
+    "render-prompt/basic-trim-join": {
+      "path": "render-prompt/basic-trim-join.json",
+      "function": "renderPrompt",
+      "encoding": "utf8",
+      "sha256": "3463d557c19cfe167d82f9d2cad63a62f751f98a569d365b20d5d6e9b7ca947a",
+      "bytes": 629,
+      "result": "pass"
+    },
+    "render-prompt/interpolate": {
+      "path": "render-prompt/interpolate.json",
+      "function": "renderPrompt",
+      "encoding": "utf8",
+      "sha256": "4e8c49602fbb364f0de6d279bca04ea62808add0e005dc25676535b8db613734",
+      "bytes": 704,
+      "result": "pass"
+    },
+    "render-prompt/interpolate-false": {
+      "path": "render-prompt/interpolate-false.json",
+      "function": "renderPrompt",
+      "encoding": "utf8",
+      "sha256": "a245a3126d6d4e66eea52e0cc527e0f504956949a3d4d5fe5c868c263215c5ac",
+      "bytes": 618,
+      "result": "pass"
+    },
+    "render-prompt/retire-excluded": {
+      "path": "render-prompt/retire-excluded.json",
+      "function": "renderPrompt",
+      "encoding": "utf8",
+      "sha256": "a1115b2fb0743ea09d7798cbcaaea5001b0e9cf59eb64358680a766bf21f9a5f",
+      "bytes": 437,
+      "result": "pass"
+    },
+    "render-prompt/empty-all": {
+      "path": "render-prompt/empty-all.json",
+      "function": "renderPrompt",
+      "encoding": "utf8",
+      "sha256": "9782d438cec3144b886072cf3b6ffd1f87ee001f5f1bca59ab65915cb615594e",
+      "bytes": 534,
+      "result": "pass"
+    },
+    "render-prompt/lone-open-braces": {
+      "path": "render-prompt/lone-open-braces.json",
+      "function": "renderPrompt",
+      "encoding": "utf8",
+      "sha256": "d86b34f624a2cc4e2b21a99ff059bfd80585d53d57bc4e08f841e6e6576f66d8",
+      "bytes": 450,
+      "result": "pass"
+    },
+    "render-prompt/value-not-rescanned": {
+      "path": "render-prompt/value-not-rescanned.json",
+      "function": "renderPrompt",
+      "encoding": "utf8",
+      "sha256": "22e0bf2fe41e5eb5aac0d7d07c6f5266cc883b5702896f9e5f150a51736f721d",
+      "bytes": 466,
+      "result": "pass"
+    },
+    "render-prompt/error-malformed-group": {
+      "path": "render-prompt/error-malformed-group.json",
+      "function": "renderPrompt",
+      "encoding": "utf8",
+      "sha256": "9021400729806a6650b3a53b3256fdcecebfce656ad5a530a8948127cb98a8ef",
+      "bytes": 581,
+      "result": "pass"
+    },
+    "render-prompt/error-malformed-slice": {
+      "path": "render-prompt/error-malformed-slice.json",
+      "function": "renderPrompt",
+      "encoding": "utf8",
+      "sha256": "0bc5771b9e6df765bf1c045bc694d18df2cb36cb7057ddc4cf619d030b036463",
+      "bytes": 596,
+      "result": "pass"
+    },
+    "render-prompt/error-invalid-name-empty": {
+      "path": "render-prompt/error-invalid-name-empty.json",
+      "function": "renderPrompt",
+      "encoding": "utf8",
+      "sha256": "dd2f645ac0f4838dc77fbe08e6a72379d911165e7aa69ad992aa23efa20b7d02",
+      "bytes": 620,
+      "result": "pass"
+    },
+    "render-prompt/error-invalid-name-spaces": {
+      "path": "render-prompt/error-invalid-name-spaces.json",
+      "function": "renderPrompt",
+      "encoding": "utf8",
+      "sha256": "f77209a7d532828418a83ac290b0ead2cf761168f16d1b8353ffd5fc5e1413e2",
+      "bytes": 616,
+      "result": "pass"
+    },
+    "render-prompt/error-unknown-variable": {
+      "path": "render-prompt/error-unknown-variable.json",
+      "function": "renderPrompt",
+      "encoding": "utf8",
+      "sha256": "3c42d0649c0f6889e7d62c2fccd68663f8b04bb108756b15c740d4a93e2cd768",
+      "bytes": 662,
+      "result": "pass"
+    },
+    "render-prompt/error-unknown-prototype-name": {
+      "path": "render-prompt/error-unknown-prototype-name.json",
+      "function": "renderPrompt",
+      "encoding": "utf8",
+      "sha256": "aed331677dc3d4cd6fd24bf0c24604372676080b8fe7cf87c0331ea444ebcfde",
+      "bytes": 564,
+      "result": "pass"
+    },
+    "render-prompt/error-no-value": {
+      "path": "render-prompt/error-no-value.json",
+      "function": "renderPrompt",
+      "encoding": "utf8",
+      "sha256": "16b2deae8421e0bf49333ba4a738a7fbdf50deee532f1df129548f99f4dcb240",
+      "bytes": 564,
+      "result": "pass"
+    },
+    "context-snapshot/render-sections-basic": {
+      "path": "context-snapshot/render-sections-basic.json",
+      "function": "renderContextSections",
+      "encoding": "utf8",
+      "sha256": "7256418b0883534a4f3b813a3c736041873d6aacda04e9bdcdae9a178d3c45bb",
+      "bytes": 1025,
+      "result": "pass"
+    },
+    "context-snapshot/render-sections-all-empty": {
+      "path": "context-snapshot/render-sections-all-empty.json",
+      "function": "renderContextSections",
+      "encoding": "utf8",
+      "sha256": "7022aef5680d1127def10636e914868c6f493166242d621b49be6535083c048c",
+      "bytes": 456,
+      "result": "pass"
+    },
+    "context-snapshot/render-sections-error": {
+      "path": "context-snapshot/render-sections-error.json",
+      "function": "renderContextSections",
+      "encoding": "utf8",
+      "sha256": "ead8072e7d30499f5e422c6a97c803f968993e5a8d4265179b1fc007b71a9507",
+      "bytes": 572,
+      "result": "pass"
+    },
+    "context-snapshot/join-basic": {
+      "path": "context-snapshot/join-basic.json",
+      "function": "joinContextSections",
+      "encoding": "utf8",
+      "sha256": "3b6ed4d591e8a713b72f3a164886e4fb1d40ac50f6339518ba9fc3228e5e2884",
+      "bytes": 482,
+      "result": "pass"
+    },
+    "context-snapshot/join-single": {
+      "path": "context-snapshot/join-single.json",
+      "function": "joinContextSections",
+      "encoding": "utf8",
+      "sha256": "c16895e260bc3551c413d8e65cb449ad033846cc02331062d51a9139e2e9e3d8",
+      "bytes": 385,
+      "result": "pass"
+    },
+    "context-snapshot/join-empty-list": {
+      "path": "context-snapshot/join-empty-list.json",
+      "function": "joinContextSections",
+      "encoding": "utf8",
+      "sha256": "5d0a150dd4e5d2cdc2b08799d5909e5c5eda8398013bae3984c04f5d1e09a86e",
+      "bytes": 254,
+      "result": "pass"
+    },
+    "context-snapshot/join-one-empty-text": {
+      "path": "context-snapshot/join-one-empty-text.json",
+      "function": "joinContextSections",
+      "encoding": "utf8",
+      "sha256": "a6aae21b4fdaf6455f81d0b47cec0b080e1da862e79a85a98dd3b367b99fd0e6",
+      "bytes": 323,
+      "result": "pass"
+    },
+    "admission/append-first": {
+      "path": "admission/append-first.json",
+      "function": "assembleSystemAdmission",
+      "encoding": "utf8",
+      "sha256": "7db6bf24482c0a39496fc3ac8a61d9d368735ccd1125437f86d81df1082f9810",
+      "bytes": 998,
+      "result": "pass"
+    },
+    "admission/empty-head": {
+      "path": "admission/empty-head.json",
+      "function": "assembleSystemAdmission",
+      "encoding": "utf8",
+      "sha256": "c76aa254ce26bd7eeca7c43f38b33ac1253e276165357550f7f4d12ddfe34a74",
+      "bytes": 448,
+      "result": "pass"
+    },
+    "admission/new-empty-text-not-written": {
+      "path": "admission/new-empty-text-not-written.json",
+      "function": "assembleSystemAdmission",
+      "encoding": "utf8",
+      "sha256": "d3ed43d81b305acba787ca1174616db1f158e01553cf951633b59eccc9415492",
+      "bytes": 546,
+      "result": "pass"
+    },
+    "admission/delta-text-change": {
+      "path": "admission/delta-text-change.json",
+      "function": "assembleSystemAdmission",
+      "encoding": "utf8",
+      "sha256": "6c74000264ff305c6f49ba5dbb7c7805c2b35256e9e543cba8595e42614bcce6",
+      "bytes": 1381,
+      "result": "pass"
+    },
+    "admission/delta-custom-replacement": {
+      "path": "admission/delta-custom-replacement.json",
+      "function": "assembleSystemAdmission",
+      "encoding": "utf8",
+      "sha256": "9f7d0d02fb9a8c9b8a3bdb0c431b6d588d4c850b5419efd8926c4673135a1c00",
+      "bytes": 1357,
+      "result": "pass"
+    },
+    "admission/delta-blank-replacement": {
+      "path": "admission/delta-blank-replacement.json",
+      "function": "assembleSystemAdmission",
+      "encoding": "utf8",
+      "sha256": "6406c0a99390bb593cefa06bdcac43b523da5f13ce6dec2c6e1c76636a66f2b7",
+      "bytes": 1180,
+      "result": "pass"
+    },
+    "admission/delta-text-emptied": {
+      "path": "admission/delta-text-emptied.json",
+      "function": "assembleSystemAdmission",
+      "encoding": "utf8",
+      "sha256": "dd044fbde8e6c1b2303774eea684a5ec85e1ca1e89437f068ce14259269e0969",
+      "bytes": 1341,
+      "result": "pass"
+    },
+    "admission/delta-order-only": {
+      "path": "admission/delta-order-only.json",
+      "function": "assembleSystemAdmission",
+      "encoding": "utf8",
+      "sha256": "e5adcd70cbc01fbe935f149e156669b3116eb9ee062f5bef42003b634aac8189",
+      "bytes": 1090,
+      "result": "pass"
+    },
+    "admission/delta-mixed": {
+      "path": "admission/delta-mixed.json",
+      "function": "assembleSystemAdmission",
+      "encoding": "utf8",
+      "sha256": "51dff6597fb37078772390e0f183c6d26ca9bfa3dd6fad7068b8aa2af179715a",
+      "bytes": 2307,
+      "result": "pass"
+    },
+    "admission/retire-committed": {
+      "path": "admission/retire-committed.json",
+      "function": "assembleSystemAdmission",
+      "encoding": "utf8",
+      "sha256": "2cfb885abf8287c11ed5e4b8b289b3e021f6343372c0f8c7644b5c00e2f8ac34",
+      "bytes": 1243,
+      "result": "pass"
+    },
+    "admission/retire-uncommitted-ignored": {
+      "path": "admission/retire-uncommitted-ignored.json",
+      "function": "assembleSystemAdmission",
+      "encoding": "utf8",
+      "sha256": "9d66c3555c6226b2a0c0c0dbf69b7875cafdaba4bc2d50579d111ca20ae24949",
+      "bytes": 623,
+      "result": "pass"
+    },
+    "admission/complete-enter": {
+      "path": "admission/complete-enter.json",
+      "function": "assembleSystemAdmission",
+      "encoding": "utf8",
+      "sha256": "ccb8ec5c02c1fef1572ec0023524e0c1939414a5653463a93c85d8ea9fa51730",
+      "bytes": 1408,
+      "result": "pass"
+    },
+    "admission/complete-enter-no-instructions": {
+      "path": "admission/complete-enter-no-instructions.json",
+      "function": "assembleSystemAdmission",
+      "encoding": "utf8",
+      "sha256": "19b093240e2b388665ca27de2a4bd9bbe96e69ec1d755cbc60e7e8c81dace236",
+      "bytes": 1373,
+      "result": "pass"
+    },
+    "admission/complete-exit": {
+      "path": "admission/complete-exit.json",
+      "function": "assembleSystemAdmission",
+      "encoding": "utf8",
+      "sha256": "d632d1a08a0fdca424b8172d23c4f30f350c0b5ffdf22e8ba50508f611d284e3",
+      "bytes": 1373,
+      "result": "pass"
+    },
+    "admission/rebuild": {
+      "path": "admission/rebuild.json",
+      "function": "assembleSystemAdmission",
+      "encoding": "utf8",
+      "sha256": "667eec610b6eb1cbb2a595b0b69389a0b4c4a70e3b9fc3737e5e68acb3262c3d",
+      "bytes": 1712,
+      "result": "pass"
+    },
+    "admission/rebuild-complete": {
+      "path": "admission/rebuild-complete.json",
+      "function": "assembleSystemAdmission",
+      "encoding": "utf8",
+      "sha256": "b53273a01c89d60cdfb8cddc7cc05e38e42dcc19dd40a8826e3c22c403227071",
+      "bytes": 1506,
+      "result": "pass"
+    },
+    "admission/unchanged": {
+      "path": "admission/unchanged.json",
+      "function": "assembleSystemAdmission",
+      "encoding": "utf8",
+      "sha256": "b097d61f1fd17d033c28cf7e5cc417b248175713afbc786862df97cd57882cde",
+      "bytes": 663,
+      "result": "pass"
+    },
+    "admission/distinct-ok": {
+      "path": "admission/distinct-ok.json",
+      "function": "assertDistinctSections",
+      "encoding": "utf8",
+      "sha256": "bb9f7e9c0bfe408eb10b0e70a1e4fb7e2b29ad398f72f5aa05b7205135682388",
+      "bytes": 539,
+      "result": "pass"
+    },
+    "admission/distinct-empty-name": {
+      "path": "admission/distinct-empty-name.json",
+      "function": "assertDistinctSections",
+      "encoding": "utf8",
+      "sha256": "fed6fc47338f829422e30d3ad3b29aca410d2dc6ec377c45ba8bb89fa802f485",
+      "bytes": 460,
+      "result": "pass"
+    },
+    "admission/distinct-duplicate": {
+      "path": "admission/distinct-duplicate.json",
+      "function": "assertDistinctSections",
+      "encoding": "utf8",
+      "sha256": "b38e906891b50119fdbb406b5fbfb8b96bb679176fb9b6bda7a7c6383b0e8819",
+      "bytes": 602,
+      "result": "pass"
+    },
+    "tool-order/lexicographic-utf16": {
+      "path": "tool-order/lexicographic-utf16.json",
+      "function": "orderTools",
+      "encoding": "utf8",
+      "sha256": "5c371b368f1e9798e64bd567820cf74d3c209b04005dbbeae452f5ba251e685a",
+      "bytes": 1841,
+      "result": "pass"
+    },
+    "tool-order/configured-order": {
+      "path": "tool-order/configured-order.json",
+      "function": "orderTools",
+      "encoding": "utf8",
+      "sha256": "8c74610136a9d3eb3d1d114eff1a65eae14497daa5ab201fa6c1a1bdff44a0aa",
+      "bytes": 1544,
+      "result": "pass"
+    },
+    "tool-order/rest-first": {
+      "path": "tool-order/rest-first.json",
+      "function": "orderTools",
+      "encoding": "utf8",
+      "sha256": "7290986a0767e0e0d643e2795b8c4750ff101c65e9020d83715644e571c88a29",
+      "bytes": 1238,
+      "result": "pass"
+    },
+    "tool-order/rest-with-utf16-names": {
+      "path": "tool-order/rest-with-utf16-names.json",
+      "function": "orderTools",
+      "encoding": "utf8",
+      "sha256": "d17fb8a1462d470a7fc974f9d61922bb1eb1d2d891c0b07568e5da7f4a0ca5e9",
+      "bytes": 1528,
+      "result": "pass"
+    },
+    "tool-order/unknown-single": {
+      "path": "tool-order/unknown-single.json",
+      "function": "orderTools",
+      "encoding": "utf8",
+      "sha256": "39217ec9ccaded455c04742d7e39f1197d7cbbdf59656f042e37f0d348116ef0",
+      "bytes": 576,
+      "result": "pass"
+    },
+    "tool-order/unknown-multiple": {
+      "path": "tool-order/unknown-multiple.json",
+      "function": "orderTools",
+      "encoding": "utf8",
+      "sha256": "fa627ab2d88013648922a211003b8d3bb1fef75f37e51febba5365d4b59870ed",
+      "bytes": 794,
+      "result": "pass"
+    },
+    "tool-order/unknown-none-known": {
+      "path": "tool-order/unknown-none-known.json",
+      "function": "orderTools",
+      "encoding": "utf8",
+      "sha256": "d0b12fea708f4c721d2b8830f95106d2b1f144c457f96c6dbc8d4c3548fe74e1",
+      "bytes": 425,
+      "result": "pass"
+    },
+    "tool-order/known-but-absent": {
+      "path": "tool-order/known-but-absent.json",
+      "function": "orderTools",
+      "encoding": "utf8",
+      "sha256": "93de5772bf126235f0d8dc3d68cba456eeb7ef588711e22aa44bb114f790c640",
+      "bytes": 678,
+      "result": "pass"
+    },
+    "tool-order/reserved-name": {
+      "path": "tool-order/reserved-name.json",
+      "function": "orderTools",
+      "encoding": "utf8",
+      "sha256": "a8735a3851bdc40d2e3aca96c8b149a435635bd1ceb94b855249396533028300",
+      "bytes": 636,
+      "result": "pass"
+    },
+    "tool-order/duplicate-names-stable": {
+      "path": "tool-order/duplicate-names-stable.json",
+      "function": "orderTools",
+      "encoding": "utf8",
+      "sha256": "56c0e86175ee63f9f1ce437f26d1a698132ba81912327e9e3ac483d6f8a2ffcf",
+      "bytes": 1154,
+      "result": "pass"
+    },
+    "tool-order/duplicate-names-configured": {
+      "path": "tool-order/duplicate-names-configured.json",
+      "function": "orderTools",
+      "encoding": "utf8",
+      "sha256": "fad841b5d35c3eee52a504e994e265898e3a9b20dc90c5ab8fdef7829a933778",
+      "bytes": 1198,
+      "result": "pass"
+    },
+    "tool-order/validate-ok": {
+      "path": "tool-order/validate-ok.json",
+      "function": "validateToolOrder",
+      "encoding": "utf8",
+      "sha256": "363ca95e04a37ec12454875771422589b80993c32c60627dae6dcd1bcd3f51d9",
+      "bytes": 372,
+      "result": "pass"
+    },
+    "tool-order/validate-duplicate": {
+      "path": "tool-order/validate-duplicate.json",
+      "function": "validateToolOrder",
+      "encoding": "utf8",
+      "sha256": "bbede0b3035c9adce5876d875c6c44efdb5eba3a19cb7779713ac1445bef956b",
+      "bytes": 397,
+      "result": "pass"
+    },
+    "tool-order/validate-missing-rest": {
+      "path": "tool-order/validate-missing-rest.json",
+      "function": "validateToolOrder",
+      "encoding": "utf8",
+      "sha256": "2b671ec5a5d2820fa0433d22a939c84e22d9627ef54a16913ccf21e548d13d95",
+      "bytes": 400,
+      "result": "pass"
+    },
+    "tool-order/validate-empty": {
+      "path": "tool-order/validate-empty.json",
+      "function": "validateToolOrder",
+      "encoding": "utf8",
+      "sha256": "f59b8ab2ce531bae220fc0c3cdb045eba8d6662ada383117de3bfd5b7fc862c1",
+      "bytes": 363,
+      "result": "pass"
+    },
+    "tool-order/validate-null": {
+      "path": "tool-order/validate-null.json",
+      "function": "validateToolOrder",
+      "encoding": "utf8",
+      "sha256": "f87fb8c6af6a7f321e9fcac194c14a55c675b1fbd65677b70f436cdeb0eb3431",
+      "bytes": 253,
+      "result": "pass"
+    }
+  }
+}

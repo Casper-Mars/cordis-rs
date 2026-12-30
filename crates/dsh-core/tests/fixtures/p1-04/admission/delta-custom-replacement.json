@@ -1,0 +1,63 @@
+{
+  "schema": "p1-04-golden-v1",
+  "function": "assembleSystemAdmission",
+  "name": "admission/delta-custom-replacement",
+  "description": "给了 replacement ⇒ 用它（两端 trim），仍是通知在前",
+  "input": {
+    "state": {
+      "sections": [
+        {
+          "name": "alpha",
+          "order": 100,
+          "text": "hello"
+        }
+      ],
+      "complete": false,
+      "needsRebuild": false
+    },
+    "sections": [
+      {
+        "kind": "active",
+        "name": "alpha",
+        "order": 100,
+        "text": "hello world",
+        "complete": false,
+        "replacement": "  Custom notice.  "
+      }
+    ]
+  },
+  "expect": {
+    "ok": {
+      "kind": "append",
+      "messages": [
+        {
+          "role": "system",
+          "content": [
+            {
+              "type": "text",
+              "text": "Custom notice."
+            },
+            {
+              "type": "text",
+              "text": "hello world"
+            }
+          ],
+          "source": {
+            "kind": "system-prompt",
+            "sections": [
+              {
+                "name": "alpha",
+                "order": 100,
+                "state": "active",
+                "contentIndex": 1,
+                "noticeIndex": [
+                  0
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

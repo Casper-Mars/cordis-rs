@@ -1,0 +1,38 @@
+{
+  "schema": "p1-04-golden-v1",
+  "function": "orderTools",
+  "name": "tool-order/unknown-multiple",
+  "description": "未知名报错（复数）：known tools 按码元名序",
+  "input": {
+    "schemas": [
+      {
+        "name": "todo_write",
+        "description": "tool todo_write",
+        "parameters": {
+          "type": "object"
+        }
+      },
+      {
+        "name": "bash",
+        "description": "tool bash",
+        "parameters": {
+          "type": "object"
+        }
+      }
+    ],
+    "order": [
+      "ghost",
+      "wraith",
+      "<unlisted-tools>"
+    ],
+    "knownNames": [
+      "todo_write",
+      "bash"
+    ]
+  },
+  "expect": {
+    "error": {
+      "message": "toolOrder lists unregistered tools \"ghost\", \"wraith\"; known tools: bash, todo_write"
+    }
+  }
+}
