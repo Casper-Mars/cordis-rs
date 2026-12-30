@@ -23,6 +23,9 @@
 //! | [`llm_deepseek_api_key`] | 凭据与连接事实（P1-03 T5）：环境变量取 key、注入 `x-api-key`、没设 → `MISSING_CREDENTIAL` / 空值 → `INVALID_CREDENTIAL`（消息含变量名与 provider、**不含 key 值**）、连接端点的选项与 `DeepSeekApiKeyProvider` / `DeepSeekApiKeyPlugin` |
 //! | [`llm_retry`] | 按 provider 路由的重试（P1-03 T6）：`llm/retry` 与 `llm/retry-started` 的持久载荷形状（两种 `mode` 的 union、`RetryId`、严格读回）、`policy_key` 转发 `llm::retry_policy` 的 `ResolvedRetryPolicy::policy_key`（整数值退避写整数字面量，跨语言键串相等）、`plan_retry` 纯决策（可重试码 / 次数上界 / `providerRetryAfterMs` 优先与上界 / 指数退避 + 对称抖动 / 注入随机与 `RetryId`）、`RetryState` 状态账与 `apply_llm_retry_event`（按 `(provider, policyKey)` 计次、`step/start` 与 `turn/end` 清零、重放幂等；投影键 `llmRetry` / `stateVersion 1`）；等待与事件 append 归 P1-06，不碰网络 / timer / 投影注册 |
 //! | [`token_meter`] | 可重放计量（P1-03 T7）：固定启发式（4 字符/token、块开销 4、角色开销 4、文本按 **UTF-16 码元**计长）、`tokenMeasurement` 投影单位（`stateVersion 2`）、表面折价、基线三分支（usage 锚 / 估算 / none）与 `TokenMeter` 服务（`measure` / `estimate_message`）；只做上游 `measure` 那一面（分项 / 上下文压力 / 路由定价不做） |
+//! | [`tool_registry_native`] | 原生工具根注册表（P1-05 T2）：`NativeRegistryConfig`（`allow` 名单：省略 = 全给 / 空列表 = 一个不给，`Some([]) ≠ None`）与 `NativeToolRegistryPlugin`（插件名 `native-tool-registry`、`inject = ["tools"]`；把 `NativeToolRegistry` 按 `allow` 名单装进 `ctx.tools.set_root`，卸载 ⇒ 根卸载且槽留在根表里） |
+//! | [`tool_registry_ptc`] | PTC 注册表接口面（P1-05 T5 / AC5，**只接口**）：`RUN_CODE_NAME`（`pub use` 转出 `tools` 的同一条常量）、`PtcConfig`（缺省 1024 / 10）、`PtcToolRegistryOptions` / `PtcToolRegistry`（可构造，`program_entry()` 恒 `Err(PtcNotImplemented)`）、`PtcProgramRuntime` 端口、`PtcDispatchStartEventData` / `PtcDispatchEventData` 两个 dispatch 载荷与 `PTC_DISPATCH_LOG_EVENT`、`CodeRunErrorCode`、`PtcNotImplemented`（`into_tool_failure()` ⇒ `CODE_RUN_UNAVAILABLE`）、`json_schema_to_ts` / `render_tools_sdk`（恒 `Err`）；PTC 运行时 / 绑定条目 / `tools/ptc-dispatch-log` 的派发全留批次 2（账本 §10 例外 E9） |
+//! | [`tools`] | 工具注册与执行管线（P1-05 T1–T4）：[`tools::definition`]（`ToolDefinition` / `ToolOutputDefinition` / `ToolGuidance` / `define_tool` / `try_define_tool` / `project_tool_schema`，纯构造、不装插件）、[`tools::json_schema`]（8 约束 + 4 注解的闭环关键字表、`assert_supported_schema` / `validate_value` / `is_lossless_json`）、[`tools::result`]（结果与失败形状、六个规范结果构造、成功值的归一、`ToolErrorCode` 14 码 + `ToolFault` / `CompositionFault`）、[`tools::execution`]（`ToolCallContext` / `ToolExecution` / `ToolRunContext` / `StepDeclarations`、四类决策枚举、`shape_arguments` / `validate_arguments`）、[`tools::layers`]（可见性模型：`ToolLayers` / `ToolLayer` / `ToolRestriction` / `compile_restriction` / `RUN_CODE_NAME`）、[`tools::registry`]（`ToolRegistry` 端口 + `NativeToolRegistry`）、[`tools::service`]（`ToolsService` 门面：`register` / `include` / `restrict` / `guard` / `set_root` / `on_change` / `get` / `get_all` / `diagnostics` / `execute_call` / `execute_batch` 与 `ToolsPlugin`，服务键 `tools`、五个事件常量 `HOOK_*`）、[`tools::hooks`]（三个 waterfall 与一个 emit 的产品层钩子链：`PreToolHook` / `ExecuteHook` / `PostToolHook` / `ToolResultObserver`）、[`tools::approval`]（`APPROVAL` 服务键 + `ApprovalPort` 审批闸门缝，只留缝）、[`tools::pipeline`]（`ToolExecutionSource` 端口 + `ToolExecutionPipeline` 的三阶段 `prepare` / `dispatch` / `complete`）、[`tools::clock`]（`ToolClock` / `SystemToolClock` / `ToolDeadline` / `deadline_for`）、[`tools::batch`]（顺序 `execute_batch` 批结算与 `tool/call`·`tool/result` 落日志，只认 `CallExecutor` 端口）、[`tools::checkpoint`]（`ToolsCheckpointPlugin`：`tools/execute` 包裹层接 P1-02 的 `before_tool_dispatch`，fail-closed）；根注册表的插件在 `tool_registry_native`、PTC 接口面在 `tool_registry_ptc`；`error.rs` 的 37 条码表一行不改（工具侧是第三个错误族） |
 //!
 //! ## 边界
 //!
@@ -58,6 +61,9 @@ pub mod session_persistence_jsonl;
 pub mod session_projection;
 pub mod session_store;
 pub mod token_meter;
+pub mod tool_registry_native;
+pub mod tool_registry_ptc;
+pub mod tools;
 pub mod values;
 
 pub use error::{DshError, ErrorCode};

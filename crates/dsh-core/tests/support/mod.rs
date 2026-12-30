@@ -11,6 +11,7 @@ pub mod p102;
 pub mod persistence;
 pub mod runtime;
 pub mod t5;
+pub mod tools;
 pub mod transport;
 pub mod transport_contract;
 

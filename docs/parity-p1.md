@@ -1,21 +1,21 @@
 # P1 行为账本：dsh 产品层 · 批次 1「单会话竖切」
 
-> 状态：v1.2（2026-12-25，P1-01 / T3 建页；2026-12-26 P1-02 / T8 加 P102 组 22 行 + §10 的 P1-02 例外，`EXPECTED_TOTAL` 29 → 51；2026-12-28 P1-03 / T9 加 P103 组 39 行 + §10 的 P1-03 十一条例外，`EXPECTED_TOTAL` 51 → 90）
+> 状态：v1.3（2026-12-25，P1-01 / T3 建页；2026-12-26 P1-02 / T8 加 P102 组 22 行 + §10 的 P1-02 例外，`EXPECTED_TOTAL` 29 → 51；2026-12-28 P1-03 / T9 加 P103 组 39 行 + §10 的 P1-03 十一条例外，`EXPECTED_TOTAL` 51 → 90；2026-12-30 P1-05 / T6 加 P105 组 33 行 + §10 的 P1-05 十三条例外（E1–E13），`EXPECTED_TOTAL` 90 → 123、§10 例外区 26 → 39 行）
 >
 > 口径头：**P1 产品层行为账本** · **上游基线 `e018ed8`**（deepseek-harness `e018ed8b99eca2bef24dcd5299146e4e9ab002c4`，dsh v0.4.0-alpha.1，2026-12-23）· 与 `docs/parity.md` 的**范围分工**：`docs/parity.md` 的取数范围是 dsh `vendor/` 的七个包（cordis / loader / include / group / timer / hmr / logger-console），它的范围声明写明**不登记产品层**；本页只登记 dsh 产品层（P1）的行为项，两页互不替代、不交叉登记。`docs/parity.md` 的既有内容与范围声明本页建页时**不动**。
 >
-> 关联：技术方案 `cordis-rs-issue88-P1-01-会话数据模型与事件日志-技术方案-v1.0.md` §9.3（门禁更新）/ 附录 D（本页 §9 的 29 行初稿）/ 附录 E（上游对照基线）· P1-03 技术方案 `cordis-rs-issue90-P1-03-LLM接口契约与DeepSeek适配器-技术方案-v1.0.md` §10.1 / §10.2（G6 / G7）/ 附录 A（本页 §9.3 的 39 行）· 需求 `docs/tech/p1-single-session-requirements-v1.2.md` · [roadmap.md](roadmap.md) §12 第 31–35 条（D21，P1 立项）· `scripts/check-p1-parity-items.sh`
+> 关联：技术方案 `cordis-rs-issue88-P1-01-会话数据模型与事件日志-技术方案-v1.0.md` §9.3（门禁更新）/ 附录 D（本页 §9 的 29 行初稿）/ 附录 E（上游对照基线）· P1-03 技术方案 `cordis-rs-issue90-P1-03-LLM接口契约与DeepSeek适配器-技术方案-v1.0.md` §10.1 / §10.2（G6 / G7）/ 附录 A（本页 §9.3 的 39 行）· P1-05 技术方案 `cordis-rs-issue92-P1-05-工具注册与执行管线-技术方案-v1.8.md` §10.2（G4 / G6）/ 附录 A（本页 §9.4 的 33 行）/ 附录 D（本页 §10 的 E1–E13）· 需求 `docs/tech/p1-single-session-requirements-v1.2.md` · [roadmap.md](roadmap.md) §12 第 31–35 条（D21，P1 立项）· `scripts/check-p1-parity-items.sh`
 
 ## 1. 与 docs/parity.md 的分工
 
 | 页 | 取数范围 | 门禁 |
 | --- | --- | --- |
 | `docs/parity.md` | dsh `vendor/` 七个包（内核与核心插件层）；范围声明写明不登记 dsh 产品层 | `scripts/check-parity-items.sh`（42 条编号） |
-| `docs/parity-p1.md`（本页） | dsh 产品层 · 批次 1「单会话竖切」（P1，issue #86 总览；一单元一 issue #88–#101），组号 `P101` 起 | `scripts/check-p1-parity-items.sh`（P101 组 29 行 + P102 组 22 行 + P103 组 39 行 = 90 行） |
+| `docs/parity-p1.md`（本页） | dsh 产品层 · 批次 1「单会话竖切」（P1，issue #86 总览；一单元一 issue #88–#101），组号 `P101` 起 | `scripts/check-p1-parity-items.sh`（P101 组 29 行 + P102 组 22 行 + P103 组 39 行 + P105 组 33 行 = 123 行） |
 
-**已知差异（老门 vs 本页门）**：老门 `scripts/check-parity-items.sh`（M 侧 42 条编号）**没有** `EXPECTED_TOTAL` 硬断言（删一行账本它不会红）；本次不动老门 —— 它是 M1–M5 已结单的验收面，改它要单独核对那 42 条里的 2 条豁免（`O1-B5` / `O1-B6`）。本页的 `scripts/check-p1-parity-items.sh` 已有 `EXPECTED_TOTAL=90` / `EXPECTED_EXEMPT=0` 两个硬断言（技术方案 §12.3 第 2 行）。
+**已知差异（老门 vs 本页门）**：老门 `scripts/check-parity-items.sh`（M 侧 42 条编号）**没有** `EXPECTED_TOTAL` 硬断言（删一行账本它不会红）；本次不动老门 —— 它是 M1–M5 已结单的验收面，改它要单独核对那 42 条里的 2 条豁免（`O1-B5` / `O1-B6`）。本页的 `scripts/check-p1-parity-items.sh` 已有 `EXPECTED_TOTAL=123` / `EXPECTED_EXEMPT=0` 两个硬断言（技术方案 §12.3 第 2 行）。
 
-本页的组是「一个需求单元一组」：`P101` = issue #88「会话数据模型与事件日志」（P1-01，技术方案附录 D 的 29 行）；`P102` = issue #89「会话持久化 v4（JSONL）」（P1-02，技术方案附录 A 的 25 行里**本轮落 22 行**：B1–B9、B13–B25；B10–B12 随迁移卡）；`P103` = issue #90「LLM 接口契约与 DeepSeek 适配器」（P1-03，技术方案附录 A 的 39 行，B1–B39 全落：流式词汇 / 装配与 compact record / DeepSeek 适配器的 SSE·翻译·replay·序列化 / 重试 / 计量 / 传输与端点安全）；后续单元（`P104` …）各自往本页 §9 加一节，编号规则与判据不变。
+本页的组是「一个需求单元一组」：`P101` = issue #88「会话数据模型与事件日志」（P1-01，技术方案附录 D 的 29 行）；`P102` = issue #89「会话持久化 v4（JSONL）」（P1-02，技术方案附录 A 的 25 行里**本轮落 22 行**：B1–B9、B13–B25；B10–B12 随迁移卡）；`P103` = issue #90「LLM 接口契约与 DeepSeek 适配器」（P1-03，技术方案附录 A 的 39 行，B1–B39 全落：流式词汇 / 装配与 compact record / DeepSeek 适配器的 SSE·翻译·replay·序列化 / 重试 / 计量 / 传输与端点安全）；`P105` = issue #92「工具注册与执行管线」（P1-05，技术方案附录 A 的 33 行，B1–B33 全落：工具定义与 JSON Schema 闭环 / 注册表与可见性 / 钩子链与三阶段管线 / 审批闸门缝 / 超时 / 批 / 检查点接线 / 原生根与 PTC 接口面）；后续单元（`P104` …）各自往本页 §9 加一节，编号规则与判据不变。
 
 ## 2. 口径
 
@@ -23,8 +23,8 @@
 - **列序**与 `docs/parity.md` §9 一致：编号 / 账本里的 dsh 行为 / 处置 / Rust 侧的可观察结果 / 用例 / 判法；末尾另加一列 **来源（`e018ed8`）**，标上游的文件与符号（不写行号）。
 - **处置**三类：**落地** = Rust 侧给出同语义的可观察结果；**形态替换** = 语义保留、机制不同（行里写清替换成什么）；**不适用** = JS / Node / 构建期细节（行里写清原因）。
 - **用例映射**：编号 → 用例名前缀 = **组小写 + `_b<n>_`**（`P101-B4` → `p101_b4_`；一个编号两条用例算命中，同编号多行按一个编号算）。另有**用例列逐字判据**（口径补记 3）：用例列反引号里的每个名字必须**逐字等于** `crates/` 里真实存在的 `#[test]` 函数名（不是前缀匹配）**且以该编号的前缀开头**（归属同一编号，不许张冠李戴）；两条都过才算命中，红时分清「编号没覆盖」与「用例列的名字不存在」。
-- **豁免规则**（按行内容判，不按编号硬编码）：只有**处置列写「不适用」且用例列是 `—`** 的行才没有用例、不算缺项；豁免行的**判法列必须非空**（写明为什么不适用），空则红。当前 P101 组 29 行 + P102 组 22 行 + P103 组 39 行 = 90 行**豁免 0 行**（全部落地，全部有具名用例），由 `EXPECTED_EXEMPT=0` 盯着（想豁免一行就要同时改常数，在 PR diff 里显形）。
-- **门禁**：`bash scripts/check-p1-parity-items.sh`（已接进 CI 的 `gates` job 与 `make check-p1-parity`）：读本页 §9 的 `P1xx-B<n>` 表格行 ↔ `crates/` 里 `#[test]` 函数的用例名，差集非空即红；另加两道期望条数硬断言 `EXPECTED_TOTAL=90` / `EXPECTED_EXEMPT=0`（`-eq` 比较，不符即红并打印期望 vs 实际）。抽取范围（只读 §9 的表格行、`#[test]` 后抽不到 `fn` 显式失败、空集显式失败）与当前条数（90 行 / 缺项 0 / 豁免 0）写在脚本头注释；账本增删行时要同步脚本顶部常数与本页「当前结果」。
+- **豁免规则**（按行内容判，不按编号硬编码）：只有**处置列写「不适用」且用例列是 `—`** 的行才没有用例、不算缺项；豁免行的**判法列必须非空**（写明为什么不适用），空则红。当前 P101 组 29 行 + P102 组 22 行 + P103 组 39 行 + P105 组 33 行 = 123 行**豁免 0 行**（全部落地，全部有具名用例），由 `EXPECTED_EXEMPT=0` 盯着（想豁免一行就要同时改常数，在 PR diff 里显形）。
+- **门禁**：`bash scripts/check-p1-parity-items.sh`（已接进 CI 的 `gates` job 与 `make check-p1-parity`）：读本页 §9 的 `P1xx-B<n>` 表格行 ↔ `crates/` 里 `#[test]` 函数的用例名，差集非空即红；另加两道期望条数硬断言 `EXPECTED_TOTAL=123` / `EXPECTED_EXEMPT=0`（`-eq` 比较，不符即红并打印期望 vs 实际）。抽取范围（只读 §9 的表格行、`#[test]` 后抽不到 `fn` 显式失败、空集显式失败）与当前条数（123 行 / 缺项 0 / 豁免 0）写在脚本头注释；账本增删行时要同步脚本顶部常数与本页「当前结果」。
 
 ## 3. 上游对照基线（`e018ed8`，技术方案附录 E 的口径）
 
@@ -40,9 +40,11 @@
 
 **P103 组的上游基线（`packages/llm/*`，P1-03 技术方案 §3 的 F1，同一口径）**：五个包 `llm` / `llm-deepseek` / `llm-deepseek-api-key` / `llm-retry` / `token-meter` —— `src/` 60 个文件 / 10,510 行（`llm` 14 文件 4,436 行 / `llm-deepseek` 29 文件 3,942 行 / `llm-deepseek-api-key` 2 文件 198 行 / `llm-retry` 3 文件 317 行 / `token-meter` 12 文件 1,617 行）；`tests/` **53 个 `*.spec.ts` 文件 / 725 条用例**（`llm` 207 / `llm-deepseek` 366 / `llm-deepseek-api-key` 19 / `llm-retry` 37 / `token-meter` 96），统计口径同上（`git ls-tree -r --name-only e018ed8 packages/llm/<pkg>/{src,tests}` + 行首 `it(` / `test(` 计数、`each` 展开前）。**逐包的文件数这一轮没有重数**（F1 给的是五包合计的 53 个 spec 文件）；按文件看本期对应约 62%，不进账的行与理由见技术方案 §1 的「不做」表。同样**不要求逐条移植**：账本按行为项收口（§9.3 下表 = 技术方案附录 A），TS 用例是「这条行为项的来源证据」。
 
-## 9. 行为项（P101 组 29 行 + P102 组 22 行 + P103 组 39 行 = 90 行）
+**P105 组的上游基线（`packages/core/tools` + `packages/core/tool-registry-native` + `packages/core/tool-registry-ptc` + `packages/guard/timeout-policy`，P1-05 技术方案 §3 的 F1 / F2，同一口径）**：`src/` **25 文件 / 6,800 行**（`tools` 14 文件 4,632 行、`tool-registry-native` 44 行、`tool-registry-ptc` 10 文件 2,043 行、`guard/timeout-policy` 81 行）；`tests/` **11 spec / 291 条**（`tools`）+ **4 spec / 189 条**（ptc）+ **1 spec / 13 条**（timeout-policy），统计口径同上（行首 `it(` / `test(` 计数、`each` 展开前）。**不要求逐条移植**：账本按行为项收口（§9.4 下表 = 技术方案附录 A），TS 用例是「这条行为项的来源证据」。
 
-每个需求单元一组：`P101` = issue #88「会话数据模型与事件日志」（P1-01）；`P102` = issue #89「会话持久化 v4（JSONL）」（P1-02，**本轮落 22 行**：B1–B9、B13–B25；B10–B12 随迁移卡后补）；`P103` = issue #90「LLM 接口契约与 DeepSeek 适配器」（P1-03，**39 行**：B1–B39，零豁免）。列序 / 编号 / 判据 / 豁免规则同 §2。
+## 9. 行为项（P101 组 29 行 + P102 组 22 行 + P103 组 39 行 + P105 组 33 行 = 123 行）
+
+每个需求单元一组：`P101` = issue #88「会话数据模型与事件日志」（P1-01）；`P102` = issue #89「会话持久化 v4（JSONL）」（P1-02，**本轮落 22 行**：B1–B9、B13–B25；B10–B12 随迁移卡后补）；`P103` = issue #90「LLM 接口契约与 DeepSeek 适配器」（P1-03，**39 行**：B1–B39，零豁免）；`P105` = issue #92「工具注册与执行管线」（P1-05，**33 行**：B1–B33，零豁免）。列序 / 编号 / 判据 / 豁免规则同 §2。
 
 ### 9.1 P101 · 会话数据模型与事件日志（29 行）
 
@@ -78,7 +80,7 @@
 | P101-B28 | 消息投影缝：缺投影即拒、投影改内容不改节点、卸载后拒读 | 落地 | 消息投影缝（`SessionMessageProjection`）：日志里有投影事件而没注册投影 → `session.projection_missing` 拒；投影只改消息内容不改节点表；注册被卸载之后读派生 → `session.projection_removed`；重复注册同 id → `session.projection_duplicate` | `p101_b28_message_projection_seam` | 缺投影 / 卸载后 / 重复注册各一条负例断言码；投影改内容段断言节点表不动、消息内容按投影变 | `packages/core/session-store/tests/message-projections.spec.ts` |
 | P101-B29 | 状态表生命周期 + 转移失败停在原位（每键一次 warn） | 落地 | 状态表（`session_data` 的 state map）：`register_state` 注册进 effect、卸载即摘；转移函数抛错时键停在原状态并记 warn（每键一次），错误不打断后续键；未注册读 → `session.state_unregistered`，类型不符 → `session.state_type_mismatch`，版本冲突 → `session.state_version_conflict` | `p101_b29_state_map_lifecycle` | 注册 / 推进 / 卸载各一段断言状态值；转移失败断言停在原位 + 码；未注册 / 类型 / 版本三条负例各断言码 | `packages/core/session-data/tests/state.spec.ts` / `packages/core/session-data/tests/state-map.spec.ts` |
 
-**当前结果（P101 组）**：29 行 / 落地 29 / 不适用豁免 0 / 缺项 0（`bash scripts/check-p1-parity-items.sh` 输出「90 行 / 缺项 0」并 exit 0；`EXPECTED_TOTAL=90` / `EXPECTED_EXEMPT=0` 硬断言与用例列逐字判据同在该脚本；已接进 CI 的 `gates` job 与 `make check-p1-parity`）。
+**当前结果（P101 组）**：29 行 / 落地 29 / 不适用豁免 0 / 缺项 0（`bash scripts/check-p1-parity-items.sh` 输出「123 行 / 缺项 0」并 exit 0；`EXPECTED_TOTAL=123` / `EXPECTED_EXEMPT=0` 硬断言与用例列逐字判据同在该脚本；已接进 CI 的 `gates` job 与 `make check-p1-parity`）。
 
 ### 9.2 P102 · 会话持久化 v4 JSONL（22 行：B1–B9、B13–B25）
 
@@ -107,11 +109,11 @@
 | P102-B24 | checkpoint 三个边界 + fail-closed | 落地 | `session_checkpoint_policy`（`before_model_request` / `before_tool_dispatch` / `before_step` = 取消检查 → `ctx.sessions.flush` → 取消复查 → 计数）：flush 失败 / 已取消 / 服务没挂 → 一律 `Err`（边界体由调用方在 `Ok` 之后才进入）；`CheckpointDiagnostics` 记 `calls` / `failures` / `last_error`；空载 flush 不算失败 | `p102_b24_checkpoint_boundaries` | 三边界各断言放行时刻文件已含全部已提交事件；fail-closed 四条（fsync 失败 / 写失败闩 / 取消 / 服务没挂）各断言入口回 `Err`（边界体由调用方在 `Ok` 之后才进入）+ 计数断言 | `session-checkpoint-policy/src/index.ts#apply` |
 | P102-B25 | 句柄拒绝面（关闭后 / 只读句柄 / 独占写 / 不存在 / 重复 id） | 落地 | `session_persistence_jsonl::backend` 的句柄状态机：关闭后 `read` / `append` / `flush` → `session.persistence_closed`（`close` 幂等）；读句柄 `append` / `flush` → `session.data_readonly`；同 id 第二个写方 → `session.persistence_owned`；`open` 不存在的会话 → `session.persistence_not_found`；`create` 复用已有 id → `session.store_duplicate_id` | `p102_b25_handle_refusals` | 五条负例各断言码 + 消息片段；`close` 幂等与读句柄可读断言 | `session-persistence/src/handle.ts`；`session-persistence-jsonl/src/storage.ts#JsonlSessionHandle` |
 
-**当前结果（P102 组）**：22 行 / 落地 22 / 不适用豁免 0 / 缺项 0（P102-B10–B12 随迁移卡，本轮不进账本；`EXPECTED_TOTAL=90` 是 P101 29 + P102 22 + P103 39 的和，不是含迁移三行的 93）。
+**当前结果（P102 组）**：22 行 / 落地 22 / 不适用豁免 0 / 缺项 0（P102-B10–B12 随迁移卡，本轮不进账本；`EXPECTED_TOTAL=123` 是 P101 29 + P102 22 + P103 39 + P105 33 的和，不是含迁移三行的 126）。
 
 ### 9.3 P103 · LLM 接口契约与 DeepSeek 适配器（39 行）
 
-`P103` = issue #90「LLM 接口契约与 DeepSeek 适配器」（P1-03；技术方案 `cordis-rs-issue90-P1-03-LLM接口契约与DeepSeek适配器-技术方案-v1.0.md` 附录 A 的 39 行候选表，B1–B39 全部落账）。列序 / 编号 / 判据 / 豁免规则同 §2：**39 行全部「落地」、全部有具名用例、零豁免**（`EXPECTED_TOTAL=90`、`EXPECTED_EXEMPT=0`）；用例名是 `crates/dsh-core/tests/` 与 `crates/dsh-provider-echo/tests/extension_point.rs` 里的 `#[test]` 函数名（逐字，`p103_b<n>_` 前缀）。B6 那一行有两条用例（`p103_b6_adapter_contract` 在 `crates/dsh-provider-echo/tests/extension_point.rs`、`p103_b6_llm_stays_provider_neutral` 在 `crates/dsh-core/tests/p1_03_ac1_vocabulary.rs`）。
+`P103` = issue #90「LLM 接口契约与 DeepSeek 适配器」（P1-03；技术方案 `cordis-rs-issue90-P1-03-LLM接口契约与DeepSeek适配器-技术方案-v1.0.md` 附录 A 的 39 行候选表，B1–B39 全部落账）。列序 / 编号 / 判据 / 豁免规则同 §2：**39 行全部「落地」、全部有具名用例、零豁免**（`EXPECTED_TOTAL=123`、`EXPECTED_EXEMPT=0`）；用例名是 `crates/dsh-core/tests/` 与 `crates/dsh-provider-echo/tests/extension_point.rs` 里的 `#[test]` 函数名（逐字，`p103_b<n>_` 前缀）。B6 那一行有两条用例（`p103_b6_adapter_contract` 在 `crates/dsh-provider-echo/tests/extension_point.rs`、`p103_b6_llm_stays_provider_neutral` 在 `crates/dsh-core/tests/p1_03_ac1_vocabulary.rs`）。
 
 | 编号 | 账本里的 dsh 行为 | 处置 | Rust 侧的可观察结果 | 用例 | 判法 | 来源（`e018ed8`） |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -157,11 +159,53 @@
 
 **当前结果（P103 组）**：39 行 / 落地 39 / 不适用豁免 0 / 缺项 0 / 用例列名字不符 0。
 
-**当前结果（本页合计）**：90 行 / 落地 90 / 不适用豁免 0 / 缺项 0 / 用例列名字不符 0（`bash scripts/check-p1-parity-items.sh` 输出「90 行 / 缺项 0」并 exit 0）。
+### 9.4 P105 · 工具注册与执行管线（33 行）
+
+`P105` = issue #92「工具注册与执行管线」（P1-05；技术方案 `cordis-rs-issue92-P1-05-工具注册与执行管线-技术方案-v1.8.md` 附录 A 的 33 行候选表，B1–B33 全部落账；4 行「落地 · 形态替换」的处置列照写「落地」，机制差异写进结果列与 §10 的例外）。列序 / 编号 / 判据 / 豁免规则同 §2：**33 行全部「落地」、全部有具名用例、零豁免**（`EXPECTED_TOTAL=123`、`EXPECTED_EXEMPT=0`）；用例名是 `crates/dsh-core/tests/` 九个新目标里**承载账本行**的五个目标中的 `#[test]` 函数名（逐字，`p105_b<n>_` 前缀；另四个 `p1_05_ac*` 是 AC 契约用例，不对应账本行）：`p105_definition`（B1–B5 / B29）、`p105_registry`（B7–B10 / B18 / B31 / B33）、`p105_pipeline`（B6 / B11–B17 / B19–B21 / B24–B27）、`p105_timeout_batch`（B22 / B23 / B28 / B30）、`p105_ptc_interface`（B32）。
+
+| 编号 | 账本里的 dsh 行为 | 处置 | Rust 侧的可观察结果 | 用例 | 判法 | 来源（`e018ed8`） |
+| --- | --- | --- | --- | --- | --- | --- |
+| P105-B1 | 工具定义 = schema（`name` / `description` / `parameters`）+ 输出声明 + 执行体 + 可选 `timeoutMs` / `guidance` | 落地 | `tools::definition::ToolDefinition` 的字段集与语义；`define_tool` 链式构造（纯，不查服务） | `p105_b1_tool_definition_shape` | 字段逐项；`timeout_ms` 缺省为 `None`；源码断言：值层不 `use` 服务 / 管线 | `packages/core/tools/src/contracts.ts#ToolDefinition` |
+| P105-B2 | 输出声明 `{ schema, render }`：成功值过 schema、由 `render(args, value)` 出内容块 | 落地 | `ToolOutputDefinition`；结算时 `validate_value` + `render` | `p105_b2_output_contract` | 合法值 ⇒ 内容块按 `render` 的顺序；`render` 抛错 ⇒ `INVALID_TOOL_OUTPUT`（消息点名 `output.render failed`） | `contracts.ts#ToolOutputDefinition`；`pipeline.ts#createSuccessResult` |
+| P105-B3 | `projectToolSchema`：模型只看 `name` / `description` / `parameters` | 落地 | `tools::definition::project_tool_schema` | `p105_b3_project_tool_schema` | 键集逐字等于那三个；`timeout_ms` / `output` / `guidance` 三个键**不出现**（逐键断言） | `packages/core/tools/src/schema.ts#projectToolSchema` |
+| P105-B4 | JSON Schema 的关键字闭集（8 个约束 + 4 个注解），其余拒：`UNSUPPORTED_SCHEMA` | 落地 | `tools::json_schema::assert_supported_schema`（注册时调） | `p105_b4_json_schema_keyword_set` | 12 个关键字各一条正例；`pattern` / `$ref` / `allOf` / `oneOf` 与 `properties` 同级 各一条负例，断言 `UnsupportedSchema` + 消息含 `路径.关键字` | `packages/core/tools/src/json-schema.ts#assertSupportedJsonSchema` / `#CONSTRAINT_KEYWORDS` |
+| P105-B5 | 值校验：违规按**遍历顺序**给出，逐条带路径 | 落地 | `tools::json_schema::validate_value` | `p105_b5_validate_value` | `type` / `enum` / `const` / `required` / `additionalProperties` / `items` / `oneOf` 各一条；嵌套违规按「先父后子、先键序后数组下标」给出（写死期望表） | `json-schema.ts#validateJsonSchemaValue` |
+| P105-B6 | 执行上下文：`callId` / `rootCallId` / `name` / 参数 / 作用域 / 定义 / 令牌 | 落地（形态替换：`Symbol` 令牌 → 自增 `ExecutionToken`） | `tools::execution::{ToolCallContext, ToolExecution, ToolRunContext}` | `p105_b6_execution_shape` | `root_call_id` 缺省 = `call_id`；`definition` 是**策略开始前**捕获的那一份；令牌每次调用自增（两次调用不相等） | `contracts.ts#ToolExecutionInput` / `#ToolExecution` / `#ToolRunContext` |
+| P105-B7 | 注册表四操作 + 精确 disposer；同处重名拒 | 落地 | `tools::registry::{ToolRegistry, NativeToolRegistry}` | `p105_b7_registry_register_include` | 注册 → 看得见；dispose → 看不见（且只看不见那一个）；同作用域重名 ⇒ `CompositionFault::Duplicate`（注册表面直接回它；服务面经 `From` 变成 `ToolFault::Composition(Duplicate)`）；重复 dispose 不报错；替换契约 5 条（§6.2）逐条有断言 | `packages/core/tools/src/registry.ts#ToolRegistry`；`entries.ts#ToolEntries` |
+| P105-B8 | 组合：近者遮蔽远者、包含实时读源、成环 / 歧义 ⇒ `INVALID_TOOL_COMPOSITION` | 落地 | `tools::layers`（`visible` / `names`）+ 组合校验 | `p105_b8_composition_shadowing` | 父层与子层同名 ⇒ 子层赢；包含后源里新增 / 删除的名字在**下一次查询**里可见；两处给同名 ⇒ `Ambiguous`；自包含 ⇒ `Cycle`（两条都是 `CompositionFault`；走到服务面时包成 `ToolFault::Composition`） | `entries.ts#collectToolCandidates` / `#resolveToolCandidate`；`index.ts#visible` |
+| P105-B9 | 限制：`allow` / `deny` 求交、本层豁免；无作用域 / 空过滤器 / 点 `run_code` / 点未知继承名 都拒 | 落地 | `tools::layers::ToolRestriction` + 服务的 `restrict` | `p105_b9_restrictions` | 4 条拒绝各一条；`allow` 与 `deny` 同时给 ⇒ 求交；本层的注册不受自己限制；`allow: ["a"]` 让 `b` 不可见 | `index.ts#restrict`；`index.ts#ToolLayer#admits` |
+| P105-B10 | 原生根：`allow` 名单（省略 = 全给 / 空列表 = 一个不给） | 落地 | `tool_registry_native::NativeRegistryConfig` + 插件 | `p105_b10_native_root_allow_list` | `None` ⇒ 全给；`Some([])` ⇒ `get_all` 空、`get` 全 `None`；`Some(["a"])` ⇒ 只 `a`；名单只影响可见性（`register` 照进内层） | `packages/core/tool-registry-native/src/index.ts#apply` / `#Config` |
+| P105-B11 | 作用域内监听只收本作用域的调用 | 落地 | `tools::hooks` 的作用域准入（`scope_admits`） | `p105_b11_scoped_listener_admission` | 挂在 `a` 的 `pre-execute` 钩子：`a` 的调用跑到、`b` 的调用**不跑到**（钩子自己记调用次数）；挂在 `a` 的 `tools/result` 观察者同理；上级作用域的钩子收到下级的调用 | `events.ts#tools/pre-execute` 的 `Scoped<ToolsService>` 语义；`packages/core/scope#scopeTarget` |
+| P105-B12 | `tools/pre-execute` 四态决策（`allow` / `deny` / `cancel` / `ask`），`next()` = 放行 | 落地 | `tools::hooks` 的 pre 链 + `prepare` 第 1 步 | `p105_b12_pre_execute_waterfall` | 三个钩子的期望序列；第三个不调 `next` 回 `Deny` ⇒ 后面的与体都没跑；`next` 两次 ⇒ `Invariant`；`deny` 带 / 不带 `info` 两种结果形状 | `pipeline.ts#prepare`；`events.ts#tools/pre-execute` |
+| P105-B13 | 守卫：在策略与审批**之后**、单调拒绝（没有 allow 档） | 落地 | `ToolsService::guard` + `prepare` 第 2 步 | `p105_b13_guards_monotonic` | 守卫在 `pre-execute` 之后被调（用记录顺序断言）；策略已 `deny` 时守卫不被调；多个守卫取**第一个**拒绝；守卫回字符串 / `{reason, info}` 两种形状 | `index.ts#guard` / `#checkGuards` |
+| P105-B14 | `ask` → 审批四态；缺审批服务 / 缺 agent 时 `APPROVAL_UNAVAILABLE` | 落地（端口 + 缺省拒绝） | `ApprovalPort` + `prepare` 第 1a 步 | `p105_b14_ask_resolution` | 没挂服务 ⇒ `APPROVAL_UNAVAILABLE` + 消息片段；挂一个返回 `AllowedOnce` / `Rejected` / `Cancelled` / `Unavailable` 的夹具端口，四条结果各断言码；`Cancelled` + 调用方也取消 ⇒ `ABORTED_BEFORE_DISPATCH` | `pipeline.ts#serviceAsk`；`error-codes.ts#APPROVAL_REJECTED` / `#APPROVAL_CANCELLED` / `#APPROVAL_UNAVAILABLE` |
+| P105-B15 | `tools/execute` 包裹层：只能换 signal（不能摘掉调用方取消），身份不可变 | 落地（形态替换：令牌只读，只有 `deadline` 可换） | `tools::hooks` 的 execute 链 + `dispatch` 第 3 步 | `p105_b15_execute_wrapper_signal` | 包裹层设一个更紧的 `deadline` 生效（体看到它）；包裹层**不能**改 `cancel`（编译期就没有这条 API：源码断言）；包裹层不调 `next` 直接回结果 ⇒ 体零调用；调用方取消后包裹层回成功 ⇒ 结果仍是 `ABORTED` | `events.ts#tools/execute`；`pipeline.ts#fuseToolSignals` |
+| P105-B16 | `tools/post-execute`：接受 / 换 content / 换 value / block；不能同时换两者；失败结果不能换 value | 落地 | `tools::hooks` 的 post 链 + `complete` 第 4 步 | `p105_b16_post_execute_decision` | 四种决策各一条；同给 content 与 value ⇒ `InvalidPostDecision`；对失败结果换 value ⇒ 同上；`block` 的 `feedback` 即 `content`、`reason` 取文本拼接（空则那句默认文案） | `pipeline.ts#postExecute`；`events.ts#tools/post-execute` |
+| P105-B17 | `tools/result` 观察者：结果冻结、观察者失败被隔离 | 落地 | `complete` 第 6 步的 emit | `p105_b17_result_observers` | 观察者拿到的结果与返回值相等（逐字段）；观察者抛错 ⇒ 结果不变 + 记一条 warn（`diagnostics().executions` 照常增长）；观察者收到的是本作用域的调用 | `pipeline.ts#notifyResult`；`events.ts#tools/result` |
+| P105-B18 | `tools/change`：注册 / 包含 / 限制 / 选根 都通知 | 落地（形态替换：监听失败只记 warn，不回滚贡献） | `ToolsService` 的 change emit | `p105_b18_change_notification` | 四种变化各触发一次；disposer 摘掉一个 ⇒ 不再触发；监听抛错 ⇒ 贡献**仍在**（`get_all` 还看得见）+ warn | `index.ts#notifyChange`；`events.ts#tools/change` |
+| P105-B19 | 失败结果形状：`Error: <message>` + `isError` + `error{message, info{name, code}}`；体抛错变成失败结果 | 落地 | `tools::result` 的规范构造 + `dispatch` 3f | `p105_b19_failure_result_shape` | 六类失败（体抛 / 输出违约 / 策略拒 / 未知工具 / 取消 / 超时）各一条；`content` 首块文本以 `Error: ` 起；失败**没有** `value`；`error.rs` 的 `ErrorCode::ALL.len() == 37`（源码断言） | `pipeline.ts#toolErrorResult`；`contracts.ts#ToolFailure` / `#ToolErrorInfo` |
+| P105-B20 | 取消结果两形状：`ABORTED` / `ABORTED_BEFORE_DISPATCH`，按体是否被调选 | 落地 | `tools::result` 的两个规范构造 | `p105_b20_cancellation_result_shape` | 派发前取消 ⇒ `ABORTED_BEFORE_DISPATCH`（`Error: tool call aborted before dispatch`）+ 体零调用；体内取消且体回成功 ⇒ `ABORTED`（`Error: tool call aborted`）；两个结果都带 `AbortError` | `pipeline.ts#toolAbortedResult` / `#toolAbortedBeforeDispatchResult` |
+| P105-B21 | 取消优先于拒绝与成功；工具自己的失败保留 | 落地 | `prepare` 0d / 2a / 3b 与 `complete` 第 5 步 | `p105_b21_cancel_beats_denial_and_success` | 策略 `deny` 后调用方取消 ⇒ 结果仍是 `deny` 的那条（先判 `deny`）；`deny` 之前取消 ⇒ `ABORTED_BEFORE_DISPATCH`；体回成功且调用方取消 ⇒ `ABORTED`；体抛 `ToolFailure` 且调用方取消 ⇒ 失败**原样**（不被改写） | `pipeline.ts#prepare` / `#dispatch` / `#complete` 的 `callerCancelled` 判定 |
+| P105-B22 | 超时：`timeoutMs` 到点 ⇒ `TOOL_TIMEOUT`，文案 `tool call timed out after <ms>ms`，由超时执行者换结果 | 落地（形态替换：管线内建 + 注入时钟，不建独立策略包） | `ToolClock` / `ToolDeadline` + `dispatch` 3e | `p105_b22_timeout_result` | 手动时钟推进到死亡线 ⇒ `TOOL_TIMEOUT` + 文案含 `timed out after 250ms`；未到点 ⇒ 成功原样；`timeout_ms = None` ⇒ 无死亡线；体回失败且已到点 ⇒ 仍 `TOOL_TIMEOUT` | `packages/guard/timeout-policy/src/index.ts#toolTimeoutResult` |
+| P105-B23 | 取消与超时的优先级 | 落地（本单元口径：取消先于超时；上游是「首个 abort reason 赢」） | 各判定点固定「取消 → 死亡线」 | `p105_b23_cancel_before_timeout` | 同时满足（取消已触发 + 死亡线已过）⇒ `ABORTED` / `ABORTED_BEFORE_DISPATCH`（不是 `TOOL_TIMEOUT`）；只到点 ⇒ `TOOL_TIMEOUT`；只取消 ⇒ 取消码 | `timeout-policy/src/index.ts#timeoutOf` 的作用域判定；账本 §10 例外 E3 |
+| P105-B24 | 未知工具：没有可见定义 / 派发时被撤 / 步没声明 ⇒ `UNKNOWN_TOOL`（消息点名可调用的） | 落地 | `prepare` 0b / 0c + `dispatch` 3a | `p105_b24_unknown_tool` | 三条路径各一条；消息 `unknown tool "<name>"`；`info = {name: "ToolNotFoundError", code: "UNKNOWN_TOOL"}`（v1.3 定，v1.2 曾写「name 省略」）；能从绑定到达时附「you can call directly: …」；策略仍跑（从 0b 到 3a 的路径上 `pre-execute` 钩子被调过） | `contracts.ts#ToolNotFoundError`；`pipeline.ts#capturedDefinition` |
+| P105-B25 | 步声明钉住：只执行声明的那一份定义 | 落地（声明集合由调用方注入；捕获归 P1-06） | `StepDeclarations` + `prepare` 0b | `p105_b25_step_declarations` | 声明里有它 ⇒ 跑；声明里没有 ⇒ `UNKNOWN_TOOL`（**策略前**）；声明里是另一份同名定义 ⇒ `UNKNOWN_TOOL`；声明为 `None` ⇒ 用当前可见的那份 | `packages/core/tools/src/step.ts#ToolStep#declares` |
+| P105-B26 | 延迟上下文：`deferContext` 的上下文进结果；被 `block` 时丢掉体的上下文 | 落地 | `ToolRunContext::defer_context` + `complete` 第 4 步 | `p105_b26_deferred_contexts` | 体延迟两条 ⇒ 结果 `additional_contexts` 按序两条；`post-execute` 的 `block` ⇒ 只留 block 自己的上下文；`accept` 追加在体的后面 | `contracts.ts#ToolRunContext#deferContext`；`pipeline.ts#postExecute` |
+| P105-B27 | `concludeTurn` 只挂在成功结果上 | 落地 | `ToolRunContext::conclude_turn` + `ToolSuccess.concludes_turn` | `p105_b27_conclude_turn` | 体调了 ⇒ 成功结果带 true；体调了但结果是失败 ⇒ 失败结果里**没有**这个字段（类型上不可达）；没调 ⇒ 不带 | `contracts.ts#ToolRunContext#concludeTurn` |
+| P105-B28 | 批结算：输入序、每调用一条、中止跳过补结果、上下文聚合、`concluded` | 落地（顺序执行，无并行分组） | `tools::batch::execute_batch` | `p105_b28_batch_settlement` | 3 条调用 ⇒ `results` 3 条且序与输入一致；中途取消 ⇒ 未开始的补 `ABORTED_BEFORE_DISPATCH`；`additional_contexts` 按序聚合；`concluded` 由任一成功带标记决定 | `packages/core/tools/src/batch.ts#executeToolBatch` / `#BatchSettlement` |
+| P105-B29 | 参数整形：空串 ⇒ `{}`；坏 JSON 保留原文；非无损 JSON **策略前**拒 | 落地 | `tools::execution::shape_arguments` + `prepare` 0a | `p105_b29_argument_snapshot` | 空串 ⇒ `{}`；`{"a":1}` ⇒ 对象；`"{oops"` ⇒ 字符串 `"{oops"`（工具拿到原文）；非无损 JSON ⇒ `FinalResult` 且 `pre-execute` 未被调 | `batch.ts#parseArguments`；`pipeline.ts#createExecution` |
+| P105-B30 | 检查点接线：顶层调用在体落地前 flush；失败 fail-closed；取消 ⇒ `ABORTED_BEFORE_DISPATCH` | 落地（接线在本单元的独立插件） | `tools::checkpoint::ToolsCheckpointPlugin` | `p105_b30_checkpoint_before_dispatch` | flush 成功 ⇒ 体跑；`sessions` 服务缺席 ⇒ 体**零调用** + `SessionError` + `session.data_unavailable`；flush 期间取消 ⇒ `ABORTED_BEFORE_DISPATCH` + 体零调用；无会话 ⇒ 不检查（直接放行） | `packages/session/session-checkpoint-policy/src/index.ts` 的 `tools/execute` 段；P1-02 的 `before_tool_dispatch` |
+| P105-B31 | 原生注册表的条目 = 模型可调用的工具；`getAll` 列作用域可见的全部 | 落地 | `NativeToolRegistry::get_all` | `p105_b31_native_registry_entries` | 注册 2 个 ⇒ `get_all(None)` 2 条（注册序）；包含另一个注册表的 1 个 ⇒ 3 条；只有 `get_all` 里的名字能被 `get` 到 | `packages/core/tools/src/native-registry.ts#NativeToolRegistry` |
+| P105-B32 | PTC 注册表：一条程序入口（`run_code`），其余工具是程序内绑定 | 落地（**接口期**：只接口 + 一条用例） | `tool_registry_ptc`（`PtcToolRegistry` / `PtcToolRegistryOptions` / `RUN_CODE_NAME` / `CodeRunErrorCode` / `PtcNotImplemented` / 两个 dispatch 载荷 / 两个 ts 生成函数的签名） | `p105_b32_ptc_interface_stub` | 可构造；`program_entry()` ⇒ `Err(PtcNotImplemented)`；`json_schema_to_ts` / `render_tools_sdk` ⇒ `Err`；`into_tool_failure()` 的码 = `CODE_RUN_UNAVAILABLE`；`RUN_CODE_NAME` 与 `tools` 的保留名同一条常量 | `packages/core/tool-registry-ptc/src/index.ts#PtcToolRegistry`；`contracts.ts#RUN_CODE_NAME` |
+| P105-B33 | 根卸载后仍不可用（不落到别的根） | 落地 | `ToolsService::set_root` / 根表 | `p105_b33_root_unload_unavailable` | 装了根再卸载 ⇒ `get_all` 回 `ToolFault::RegistryUnavailable`（不是空列表）；同一作用域再设根 ⇒ `ToolFault::Composition(CompositionFault::NotComposable)`；卸载后可再设一个（新根生效） | `index.ts#setRoot` / `#selectBaseRoot`；`registry.ts#ToolRegistryUnavailableError` |
+
+**当前结果（P105 组）**：33 行 / 落地 33 / 不适用豁免 0 / 缺项 0 / 用例列名字不符 0。
+
+**当前结果（本页合计）**：123 行 / 落地 123 / 不适用豁免 0 / 缺项 0 / 用例列名字不符 0（`bash scripts/check-p1-parity-items.sh` 输出「123 行 / 缺项 0」并 exit 0）。
 
 ## 10. 例外与差异（§9 之外）
 
-不在行为项编号里、但需要记账的口径差异：P1-01 的一条（技术方案 §12.1 口径补记 1；P1-02 不要求修）+ P1-02 的一组（方案 §5.11 的实现手段差异 + 各实现卡登记到 T8 的差异项，T8 收口时逐条固化）+ P1-03 的十一条（P1-03 技术方案 §10.1 / §10.2 G7 与附录里点名要登记的差异项，T9 收口时逐条固化；**G1「`LlmFailure` 同名两份」尚未拍板，本卡不为它登记行**）。这些是**实现手段差异 / 已拍板的不做**，不是漏做：Rust 侧的可观察结果与 TS 的差处都写在口径列里。
+不在行为项编号里、但需要记账的口径差异：P1-01 的一条（技术方案 §12.1 口径补记 1；P1-02 不要求修）+ P1-02 的一组（方案 §5.11 的实现手段差异 + 各实现卡登记到 T8 的差异项，T8 收口时逐条固化）+ P1-03 的十一条（P1-03 技术方案 §10.1 / §10.2 G7 与附录里点名要登记的差异项，T9 收口时逐条固化；**G1「`LlmFailure` 同名两份」尚未拍板，本卡不为它登记行**）+ P1-05 的十三条（E1–E13，P1-05 技术方案附录 D 逐条固化，T6 收口；行首的 `**E<n>** ·` 就是该条的 E 编号，供 §9.4 的结果列与模块文档引用：E9 的口径列按 v1.6 扩写（含 `PtcDispatchRequest` / `PtcDispatchOutcome` 的字段留到批次 2）、E12 是 v1.4 新加的、E13 是 v1.7 新加的）。这些是**实现手段差异 / 已拍板的不做**，不是漏做：Rust 侧的可观察结果与 TS 的差处都写在口径列里。**当前 §10 例外区 39 行**（P1-01 1 + P1-02 14 + P1-03 11 + P1-05 13）。
 
 | 例外 | 口径 | 依据 |
 | --- | --- | --- |
@@ -191,3 +235,16 @@
 | `llm::transport` 新增 3 个 `pub` 项（D-P1-01-14「不改既有模块对外导出」的例外，T4） | `header_is_sensitive` / `redacted_headers` / `RedactedHeaders` 由私提 `pub`（17 行、无行为变化）—— 为把凭据脱敏收成一份、让 `llm_deepseek` 复用；`transport.rs` 的 `Debug` 仍是手写、脱敏规则只 5 类头名（见 §12.1 风险行） | 技术方案 §4.2 的「例外两处」与 §5.6；T4 回执；D-P1-01-14 |
 | `Retry-After` 只认秒数与 IMF-fixdate（不认 RFC 850 / asctime，T4） | `retry_after_ms(headers)` 认「非负整数秒」与 IMF-fixdate 两种（非法 / 过去时间 ⇒ 不出值）；TS 侧 `new Date()` 认的格式更多 —— 遇到 RFC 850 / asctime 的 `Retry-After` 时 Rust 侧不出值（退回本地退避），不发错值 | 技术方案 §6.3 的「两个已知边界」；T4 回执 |
 | 工具 `input` 的多键字面量按 serde_json 的字母序（TS 是插入序，T4） | `serialize` 把 `tool_use.input` 重新序列化时多键对象按字母序（键序跨语言不同、语义相同）；T8 的 `.sse` 样本避开多键 `input`；与 P1-02 §10「JSON 键序字母序」同一条口径 | 技术方案 §6.3 的「两个已知边界」；T4 回执 |
+| **E1** · **工具事件不走内核事件总线** | 五个事件名（`tools/pre-execute` / `tools/execute` / `tools/post-execute` / `tools/result` / `tools/change`）逐字保留，载体是 `dsh-core::tools` 的产品层钩子链（注册即 `ctx.effect`、按 `ScopeKey` 准入、`next()` 委托、不调即否决）。原因：内核 `Context::waterfall` 同步、`EventScope` 按 fiber 归属 —— 按作用域过滤与异步 waterfall 在内核现有形态里做不到，做它要改 `cordis-core`（AC-P1-07 不许） | 方案 §4.4 ⑤ / §6.4；F8；P1-03 的先例（`llm` 的闸门链是产品层的） |
+| **E2** · **超时语义在管线内建**（不建 `tool-call-timeout-policy` 的独立策略包） | `timeout_ms` 在工具定义上（不读配置）；时间源是注入的 `ToolClock`；到点由管线在**协作点**判定（不是定时器推送的 abort）；体不落定则管线也不落定（不硬停，与上游同口径） | issue #92「不做什么」；方案 §4.4 ① / §6.6；上游 `guard/timeout-policy` 81 行 |
+| **E3** · **取消先于超时**（确定性检查顺序） | 每个判定点固定「先 `cancel.is_cancelled()`、后 `deadline.expired()`」；**取消已触发 ⇒ 完全不看死亡线**（不是比较时间戳：成功改判 `ABORTED` / `ABORTED_BEFORE_DISPATCH`，**体抛的失败原样保留**）—— §6.5 的 3e 与 §7.4 的「否则 …」都按这一条读（v1.7 明写，免得读成『取消了但失败时还要看死亡线』）；上游是「首个 abort reason 赢」（`timeoutOf` 按码判） | 方案 §4.4 ② / §6.7；`timeout-policy/src/index.ts#timeoutOf` |
+| **E4** · **工具定义直吃原始 JSON Schema**（不移植 TS 的 author DSL） | 关键字闭集 8 + 4 注解，**注册时**拒多余关键字（`UNSUPPORTED_SCHEMA`）；没有编译期类型推导（那是 TS 的） | 方案 §4.4 D-P1-05-07 / §5.2；上游 `schema.ts` 652 行 |
+| **E5** · **定义侧的呈现与内容钩子不做** | `presentCall` / `presentResult` / `presentationMeta`（无 UI）、`projectContent` / `finalizeContent`（无消费者）都不做；`output` 只留 `schema` + `render` | 方案 §1 表；上游 `presentation.ts` 389 行 |
+| **E6** · **执行宿主（hosts）不在本期** | `host` 模式（`bound` / `explicit` / `independent`）、`resolveHost`、`HOST_UNSUPPORTED` / `HOST_UNAVAILABLE`、`setHosts` 全不做；P1 是单机本地宿主 | 方案 §1 表；上游 `hosts.spec.ts` 232 行 |
+| **E7** · **批内并行不做** | `isConcurrencySafe` / `maxParallelToolCalls` / 并行组与独占栅栏都不做；批按输入序**顺序**结算（模型序结果与中止跳过的语义照旧） | 单线程逻辑内核（需求 §9.3 第 2 条）；方案 §1 表 / D-P1-05-11 |
+| **E8** · **`tools/change` 的监听失败不回滚贡献** | 监听抛错只记一条 warn，那次注册 / 包含 / 限制 / 选根仍生效（上游是 `AggregateError` 让贡献失败并撤销 + 再发一次） | 方案 D-P1-05-13；上游 `events.ts#tools/change` 的注释 |
+| **E9** · **PTC 的三处留口是同一格**：程序绑定拒绝（`reject`）、`tools/ptc-dispatch-log` 的派发、**以及 `PtcDispatchRequest` / `PtcDispatchOutcome` 的字段**（v1.6 扩写，不新增行） | `ToolCallContext` 的 `reject` 本期恒 `None`（0c 那段不可达）；`tools/ptc-dispatch-log` 只落事件名常量与载荷类型；**两个端口类型是空占位结构体**（`Default`、仓内无消费者）—— **字段由批次 2 的 PTC 运行时卡定**（来源与最低覆盖见方案 §4.6 那一行），不在本单元现场拍 | 方案 §1 表 / §6.12 / §4.6；PTC 在批次 2（需求 §9.3 第 4 条） |
+| **E10** · **取消令牌不被包裹层替换**（没有 `fused signal`） | `CancelToken` 是共享槽、没有监听器（无法推送式融合）；`tools/execute` 包裹层只能加 `deadline`，不能换令牌 —— 换来「调用方取消永不被摘掉」由类型与实现直接保证 | 方案 §4.4 ② / D-P1-05-02；F4 |
+| **E11** · **`guidance` 的 system prompt 段落注册随 P1-04** | 工具定义上的 `guidance` 字段保留（`section?` / `order` / `text` / `retirement?`），本单元**不**向 system prompt 注册段落；段落渲染与 `tool:<name>` 的段名归 P1-04（issue #91，依赖本单元）。上游是 `ctx.tools.register()` 顺手把段落注册进去（同一 effect） | 方案 §1「不做」表 / §5.1；P1-04 工单 |
+| **E12** · **`restrict` 的两条拒绝报文与上游措辞不同（语义相同）** | ① `UnknownAllowName` 只点名那个未知名字、**不列已知的继承工具清单**（上游报文是 `tools.restrict() names unknown inherited tool "x"; known inherited tools: a, b, c`）；② 保留名的报文写 `tool name "run_code" is reserved and cannot be allowed`，上游是 `tools.restrict() cannot name reserved PTC program entry "run_code"; restrict the tools programs call instead`。**行为一致**（两者都拒、都是构造期 `Err`），差的只有文案 —— 文案不是契约（§9.5：码稳定、文案可变）。**不给该变体加 `known: Vec<String>` 字段**（要动已交付的 T1 类型，收益只是报文更详细） | 方案 §6.13 的 `restrict` 行（v1.4 定）；T1 `tools::result` 的 `CompositionFault` Display；上游 `packages/core/tools/src/index.ts#restrict` |
+| **E13** · **批级失败丢已完成调用的结果**（上游带 `partial`） | 落日志失败（`session.append` 回 `Err`）⇒ 批级 `Err(ToolFault::Invariant)`（消息保留 `session.*` 码名），**已完成调用的结果整批丢掉**（`ToolBatchResult` 不返回）、日志里可能留**孤立的 `tool/call`**；上游 `ToolBatchExecutionError` 带 `partial` 结果、调用方据此补记恢复结果。**本单元不带**（v1.7 追记，D-P1-05-32）：恢复由调用方在 turn 边界做；风险行在 §12.1 | 方案 §6.9 的 `Err` 两条 + 半截状态那段；§12.1 风险 8；T4 回执 |
