@@ -347,6 +347,14 @@ fn system_prompt_message(
     }
 }
 
+/// 一条空内容的 `system-prompt` system 消息（空 head 预留与 rebuild 清尾用；方案 §6.9 第三层）。
+///
+/// `content: []`、`source = { kind: "system-prompt", sections: [] }`（`reset` / `complete` 都不写）；
+/// `id` 与本模块其余消息同一条派生规则（内容 + 来源的 FNV-1a 64 ⇒ `system-{:016x}`，D-P1-04-13 / E10）。
+pub fn empty_system_message() -> Message {
+    system_prompt_message(Vec::new(), Vec::new(), false, false)
+}
+
 /// `system/message.source` 的三个键（方案 §5.4）：`sections` / `reset` / `complete`。
 ///
 /// 写：`sections` 恒写数组（空 head 预留 / 重建 / reset 都写 `sections: []`）；`reset` / `complete` **只在
