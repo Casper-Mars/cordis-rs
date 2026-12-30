@@ -287,16 +287,12 @@ pub fn presentation_names(presentation: &PromptPresentation) -> Vec<String> {
 // ---- T3 追加：装配 / 投影 / 配置的夹具（`prompt_harness()`，方案 §9.1；只追加夹具，不新建 support 文件）----
 
 use cordis_core::Fiber;
-use dsh_core::session::{CoreEvent, EventInput, EventPayload, SurfaceIntent, SystemMessageEvent};
+use dsh_core::session::{CoreEvent, EventInput, EventPayload, SystemMessageEvent};
 use dsh_core::session_projection::{SessionProjectionPlugin, SESSION_PROJECTIONS};
 use dsh_core::session_store::{Entered, Session};
-use dsh_core::system_prompt::admission::{
-    assemble_system_admission, SystemAdmission, SystemPromptSource,
-};
 use dsh_core::system_prompt::projection::SYSTEM_SECTIONS_KEY;
 use dsh_core::system_prompt::service::{SystemPromptPlugin, SYSTEM_PROMPT};
 use dsh_core::system_prompt::values::SystemUpdate;
-use dsh_core::values::{JsonObject, Message, MessageId, MessageRole, MessageSource};
 use serde_json::{json, Value};
 
 use super::runtime::{append_and_check, block_on, setup_store_in, StoreHarness};
@@ -369,20 +365,26 @@ impl PromptHarness {
         (*value.value).clone()
     }
 
-    /// 把一份装配的 `rendered` 界按准入纯函数算成写，再按 `append_and_check` 落到日志。
+    /// 调服务方法 `system_updates(assembly, retry)` 把一份装配的写算出来，再按 `append_and_check` 落到日志。
     ///
-    /// **T5 落地前的测试侧替代**（T3 只做呈现面，`SystemPrompt::system_updates` 归 T5）：只用 T1 的纯
-    /// 函数 + 会话 append，A1–A5 每条都跑；**T5 落地 `system_updates` 后删除本方法或改成直接调服务方法**
-    /// —— 同一条口径只在 §6.9 第三层的服务方法里保留一份，别让测试侧副本与服务实现各自漂。
+    /// **唯一一份 §6.9 第三层映射**：服务方法（T5 起）；这里只做「调服务 → 每条 `system/message` 走
+    /// `support::runtime::append_and_check` 的 A1–A5 断言」。测试侧不再留副本。
     ///
     /// 返回写出去的 `SystemUpdate`（顺序即写序）。
     pub fn commit(&self, assembly: &PromptAssembly) -> Vec<SystemUpdate> {
+        self.commit_retry(assembly, false)
+    }
+
+    /// 同 [`PromptHarness::commit`]，但把 `retry` 传给 [`SystemPrompt::system_updates`]（§7.7）。
+    pub fn commit_retry(&self, assembly: &PromptAssembly, retry: bool) -> Vec<SystemUpdate> {
         let session = assembly
             .session
             .clone()
             .expect("commit needs an assembly with a session");
-        let state = self.admission_state(&session);
-        let updates = system_updates_from(&session, &state, &assembly.rendered);
+        let updates = self
+            .prompt
+            .system_updates(assembly, retry)
+            .expect("system_updates must succeed");
         for update in &updates {
             let payload = EventPayload::Core(CoreEvent::SystemMessage(SystemMessageEvent {
                 turn: 0,
@@ -395,74 +397,6 @@ impl PromptHarness {
             append_and_check(&session, input, &[]);
         }
         updates
-    }
-}
-
-/// §6.9 第三层的**测试侧**映射：`SystemAdmission` → `Vec<SystemUpdate>`（空 head 预留 + rebuild 清尾）。
-///
-/// **T5 落地 `SystemPrompt::system_updates` 后删除本函数（改为调服务方法）**：这是 T3 的呈现面用例
-/// （B25 / B27）在写入方法落地前落盘用的替身，别让两处口径各自漂（Leader 已把这条写进 T5 工单）。
-pub fn system_updates_from(
-    session: &Session,
-    state: &SectionAdmissions,
-    rendered: &[RenderedSection],
-) -> Vec<SystemUpdate> {
-    match assemble_system_admission(state, rendered) {
-        SystemAdmission::Append { messages } => {
-            let writes = if messages.is_empty()
-                && session.surface().expect("surface view").nodes.is_empty()
-            {
-                vec![empty_system_message()]
-            } else {
-                messages
-            };
-            writes
-                .into_iter()
-                .map(|message| SystemUpdate {
-                    message,
-                    intent: SurfaceIntent::append(),
-                })
-                .collect()
-        }
-        SystemAdmission::Rebuild { message } => {
-            let view = session.surface().expect("surface view");
-            let mut updates = Vec::new();
-            for (index, node) in view.system_nodes.iter().enumerate() {
-                if index == 0 || node.is_empty {
-                    continue;
-                }
-                updates.push(SystemUpdate {
-                    message: empty_system_message(),
-                    intent: SurfaceIntent::replace(node.seq, node.seq, vec![node.seq]),
-                });
-            }
-            let intent = match view.system_nodes.first() {
-                Some(head) => SurfaceIntent::replace(head.seq, head.seq, vec![head.seq]),
-                None => SurfaceIntent::append(),
-            };
-            updates.push(SystemUpdate { message, intent });
-            updates
-        }
-    }
-}
-
-/// 空内容的 `system-prompt` system 消息（空 head 预留 / 清尾写用；`sections: []`）。
-pub fn empty_system_message() -> Message {
-    let source = SystemPromptSource {
-        sections: Some(Vec::new()),
-        reset: false,
-        complete: false,
-    };
-    let source =
-        MessageSource::new("system-prompt", source.to_fields()).expect("system-prompt source");
-    Message {
-        id: MessageId::new("system-empty-head").expect("message id"),
-        role: MessageRole::System,
-        content: Vec::new(),
-        source,
-        tool_call_id: None,
-        is_error: None,
-        extra: JsonObject::new(),
     }
 }
 

@@ -16,9 +16,10 @@
 //!    三个内建段（`harness:identity` / `deployment:persona-prefix` / `deployment:persona-suffix`）。
 //! 3. **插件**（T3）：[SystemPromptPlugin] 的 `apply` 顺序（解析配置 → 建服务 → 注册投影 → 才 `provide`）。
 //!
-//! **跨卡接缝**：写入（`SystemPrompt::system_updates`，§6.9 第三层）与 `writes` / `rebuilds` /
-//! `retirements` 三个计数由 T5 在同一 impl 追加；工具桥（`tools_bridge`：内置 tool provider + `guidance`
-//! 派生段）归 T4，本文件的 `assemble` 第 6 步只做 provider 收集与 `knownNames`。
+//! **跨卡接缝**：写入（[SystemPrompt::system_updates]，§6.9 第三层）与 `writes` / `rebuilds` /
+//! `retirements` 三个计数由 T5 在同一 impl 追加（文末「T5 追加」块）；工具桥（`tools_bridge`：内置
+//! tool provider + `guidance` 派生段）归 T4，本文件的 `assemble` 第 6 步只做 provider 收集与
+//! `knownNames`。
 //!
 //! **Rust 侧签名与方案 §6.3 的差别（照实说）**：方案 §6.3 的签名是从上游 `Service`（per-context
 //! proxy）抄的形；Rust 侧没有这个 proxy，所以五个注册入口与两个监听入口各多一个 `ctx: &Context`
@@ -42,9 +43,13 @@ use serde_json::{Map as JsonMap, Value as JsonValue};
 use crate::error::{DshError, ErrorCode};
 use crate::scope::scope_of;
 use crate::session::SessionId;
+use crate::session::SurfaceIntent;
 use crate::session_projection::{ProjectionHandle, SESSION_PROJECTIONS};
 use crate::session_store::SESSIONS;
-use crate::system_prompt::admission::{assert_distinct_sections, section_retired_notice};
+use crate::system_prompt::admission::{
+    assemble_system_admission, assert_distinct_sections, empty_system_message,
+    section_retired_notice, SystemAdmission, SystemPromptSource,
+};
 use crate::system_prompt::context::{AssembleContext, PromptOwner};
 use crate::system_prompt::fault::PromptFault;
 use crate::system_prompt::hooks::{AssembleListener, ChangeListener, PromptHookChain};
@@ -58,11 +63,11 @@ use crate::system_prompt::tool_order::{order_tools, validate_tool_order};
 use crate::system_prompt::tools_bridge;
 use crate::system_prompt::values::{
     AssembledContext, AssembledSection, PromptAssembly, PromptContext, PromptPresentation,
-    PromptSection, PromptVariables, RenderedSection, SectionAdmissions, SectionText,
-    ToolProviderResult,
+    PromptSection, PromptVariables, RenderedSection, SectionAdmissions, SectionState, SectionText,
+    SystemUpdate, ToolProviderResult,
 };
 use crate::system_prompt::Session;
-use crate::values::ToolSchema;
+use crate::values::{Message, ToolSchema};
 
 /// 服务键：`systemPrompt`（方案 §6.3；标量名 `systemPrompt`）。
 pub const SYSTEM_PROMPT: ServiceKey<SystemPrompt> = ServiceKey::new("systemPrompt");
@@ -99,11 +104,11 @@ pub struct SystemPromptDiagnostics {
     pub assemblies: u64,
     /// `refresh_context` 调用次数（T3 起累加）。
     pub refreshes: u64,
-    /// `system_updates` 产出的写条数（**T5 起累加**；T3 恒 0）。
+    /// `system_updates` 产出的写条数（T5 起累加；含空 head 与 rebuild 的清尾 / head）。
     pub writes: u64,
-    /// 走了 rebuild 的次数（**T5 起累加**；T3 恒 0）。
+    /// 走了 rebuild 的次数（T5 起累加）。
     pub rebuilds: u64,
-    /// 写出的退役条数（**T5 起累加**；T3 恒 0）。
+    /// 写出的退役条数（T5 起累加；只数返回消息 `source.sections` 里的 `retired` 记录）。
     pub retirements: u64,
     /// 保留表的会话张数（`forget_session` 后会掉）。
     pub session_tables: usize,
@@ -584,7 +589,7 @@ struct AcceptedToolOrder {
     order: Option<Vec<String>>,
 }
 
-/// 装配 / 刷新 / 配置的计数（`diagnostics` 的装配面；写入计数归 T5，本卡恒 0）。
+/// 装配 / 刷新 / 配置 / 写入的计数（`diagnostics` 的装配面；写入三项由 T5 的 `system_updates` 累加）。
 #[derive(Debug, Default)]
 struct AssemblyCounters {
     assemblies: Cell<u64>,
@@ -1113,6 +1118,114 @@ impl SystemPrompt {
             ..assembly.clone()
         }
     }
+}
+
+// =====================================================================================
+// T5 追加：写入口径（`system_updates`，方案 §6.9 第三层 / §7.2–§7.7；账本 P104-B20–B24 / B28）
+// =====================================================================================
+
+impl SystemPrompt {
+    /// 把一份装配的 `rendered` 映射成要写进日志的 `system/message`（方案 §6.9 第三层；同步）。
+    ///
+    /// 先读**当前**已提交状态（`state_of`，这是「推迟到提交时读」的全部内容）；`retry && !needs_rebuild`
+    /// ⇒ 空（§7.7：重试没有待办就不重复写）；否则把 `assemble_system_admission` 的第一层判定映射成写：
+    ///
+    /// - `Append { messages }`：每条 `{ message, intent: SurfaceIntent::append() }`。`messages` 为空且
+    ///   `surface.nodes` 为空 ⇒ **一条空 head 预留**（`content: []`、`source.sections: []`）；表面已有
+    ///   节点（看 `nodes` 全部节点，不是 `system_nodes`）⇒ `[]` 不写；
+    /// - `Rebuild { message }`：先给 `system_nodes` 里**除 head 外**的每个**非空**节点写一条「替换成空」
+    ///   （`content: []`、`sections: []`），**最后**写 head（没有 head ⇒ `append()`；有 ⇒ 替换 head 那一个
+    ///   节点）—— 先清尾再落 head，中断后重做只补剩下的；已空节点不重写。
+    ///
+    /// 没有会话的装配 ⇒ `[]`（`rendered` 为空，不读状态、不写）。三个计数由本方法累加：
+    /// `writes` = 本次返回的写条数（含空 head 与 rebuild 的清尾 / head）；`rebuilds` = 走了 rebuild
+    /// 分支的次数；`retirements` = 返回消息里**写出**的退役记录条数（`source.sections` 的 `retired`
+    /// 记录；rebuild 不带通知、不计）。
+    ///
+    /// # Errors
+    ///
+    /// [PromptFault::Session]：读已提交状态（投影 `apply` 抛错时保留内层 `DshError` 原码；投影句柄没挂 ⇒
+    /// 内层 `session.data_unavailable`）或读表面视图（`session.projection_removed`）失败。
+    pub fn system_updates(
+        &self,
+        assembly: &PromptAssembly,
+        retry: bool,
+    ) -> Result<Vec<SystemUpdate>, PromptFault> {
+        let Some(session) = assembly.session.clone() else {
+            return Ok(Vec::new());
+        };
+        let state = self.admission_state(&session)?;
+        if retry && !state.needs_rebuild {
+            return Ok(Vec::new());
+        }
+        let updates: Vec<SystemUpdate> = match assemble_system_admission(&state, &assembly.rendered)
+        {
+            SystemAdmission::Append { messages } => {
+                let writes = if messages.is_empty() {
+                    let surface = session.surface().map_err(PromptFault::Session)?;
+                    if surface.nodes.is_empty() {
+                        vec![empty_system_message()]
+                    } else {
+                        Vec::new()
+                    }
+                } else {
+                    messages
+                };
+                writes
+                    .into_iter()
+                    .map(|message| SystemUpdate {
+                        message,
+                        intent: SurfaceIntent::append(),
+                    })
+                    .collect()
+            }
+            SystemAdmission::Rebuild { message } => {
+                let surface = session.surface().map_err(PromptFault::Session)?;
+                let mut writes = Vec::new();
+                for node in surface.system_nodes.iter().skip(1) {
+                    if node.is_empty {
+                        continue;
+                    }
+                    writes.push(SystemUpdate {
+                        message: empty_system_message(),
+                        intent: SurfaceIntent::replace(node.seq, node.seq, vec![node.seq]),
+                    });
+                }
+                let intent = match surface.system_nodes.first() {
+                    Some(head) => SurfaceIntent::replace(head.seq, head.seq, vec![head.seq]),
+                    None => SurfaceIntent::append(),
+                };
+                writes.push(SystemUpdate { message, intent });
+                let rebuilds = self.counters.rebuilds.get();
+                self.counters.rebuilds.set(rebuilds + 1);
+                writes
+            }
+        };
+        let writes = self.counters.writes.get() + updates.len() as u64;
+        self.counters.writes.set(writes);
+        let retirements: u64 = updates
+            .iter()
+            .map(|update| count_retirements(&update.message))
+            .sum();
+        if retirements > 0 {
+            let total = self.counters.retirements.get() + retirements;
+            self.counters.retirements.set(total);
+        }
+        Ok(updates)
+    }
+}
+
+/// 一条消息的 `source.sections` 里写出了多少条 `retired` 记录（只数写出去的；消息由本模块构造，解码恒成功）。
+fn count_retirements(message: &Message) -> u64 {
+    let Ok(Some(source)) = SystemPromptSource::from_message(message) else {
+        return 0;
+    };
+    source
+        .sections
+        .unwrap_or_default()
+        .iter()
+        .filter(|record| matches!(record, SectionState::Retired { .. }))
+        .count() as u64
 }
 
 /// `system-prompt` 插件（方案 §6.3）：`type Config = Value`；`inject = [sessionProjections]`。
