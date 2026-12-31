@@ -95,6 +95,8 @@ fn p1_06_ac1_turn_step_inbox() {
 #[test]
 fn p1_06_ac2_pre_step() {
     let harness = loop_harness();
+    // 注册一条 runtime context ⇒ 链尾的 `project(sections)` 会产出一条快照（AC2 要断言它在 `next()` 的回值里）。
+    let _context = harness.add_context("ac2-context", "ac2 runtime context");
     let agent = harness.create_agent("ac2-agent");
     harness.mock.script_text("ok");
     // 监听者自记：进回调那一刻的 (session.seq(), 最后一条事件名) + 认领到的消息 + 队列状态。
@@ -178,7 +180,6 @@ fn p1_06_ac5_mock_llm_full_turn() {
             "system/message",
             "user/message",
             "request/header",
-            "developer/message",
             "request/context",
             "assistant/message",
             "tool/call",
@@ -189,7 +190,7 @@ fn p1_06_ac5_mock_llm_full_turn() {
             "step/end",
             "turn/end",
         ],
-        "the full-turn event name sequence (AC5)"
+        "the full-turn event name sequence (AC5; 首轮没有基线请求头 ⇒ 不写 developer/message)"
     );
     // 完整日志里除了 `agent/inbox/spliced`（followup 的插入 + 两次 claim 的删除）没有别的事件。
     let full = harness.event_names(&agent);

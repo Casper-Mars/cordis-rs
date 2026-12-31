@@ -1,20 +1,20 @@
-//! 一次模型流尝试（attempt）的帧与结算（方案 v1.3 §5.4 / §6.7 第 11 步 / §9.4；D-P1-06-13；账本 P106-B29）。
+//! 一次模型流尝试（attempt）的帧与结算（**上游口径** `e018ed8:packages/core/agent-loop/src/assistant-stream.ts`；
+//! 方案 v1.3 §5.4 / §6.7 第 11 步 / §9.4；D-P1-06-13；账本 P106-B29）。
 //!
-//! **两件一起喂同一串 chunk**（§12.5 已核实的接缝，2026-12-31 实读确认、本卡编译验证）：
+//! **两件一起喂同一串 chunk**（§12.5 已核实的接缝）：[`crate::llm::assembler::BlockAssembler`]
+//! （`blocks` / `interrupted_blocks` / `usage` / `finish` / `replay_state` / `message`）与
+//! [`crate::llm::assistant_stream::AssistantStreamAccumulator`]（compact 记录）。上游
+//! `AssistantStreamAttempt` 就是这两件事，本模块的 [`AttemptSink`] 只把它们与帧收在一处。
 //!
-//! | 件 | 出处 | 产出 |
-//! |---|---|---|
-//! | [`BlockAssembler`] | `crate::llm::assembler` | `blocks` / `interrupted_blocks` / `usage` / `finish` / `replay_state` / `message` |
-//! | [`AssistantStreamAccumulator`] | `crate::llm::assistant_stream` | compact 记录（`assistant/message.stream` / `assistant/attempt.stream`） |
-//!
-//! 两件都**只吃原始 chunk**，喂的是同一串；本模块的 [`AttemptSink`] 把「收一块 → 发 Chunk 帧 → 喂两件」
-//! 收在一处，驱动只读结果。**不自己另攒一份**：上游 `AssistantStreamAttempt` 就是这两件事。
+//! **`revision` 逐帧分配**（结构评审 major 3，上游 `nextRevision()`）：`start` 一次、**每个 `push`
+//! 一次**、`settle` / `abandon` 一次 —— 一帧拿一个严格递增的数，整生命期单调（驱动持一个
+//! `Rc<Cell<u64>>` 发给每个尝试）。**不是**「一次尝试一个 revision」。
 //!
 //! **帧的形状**（[`crate::agent::values::AssistantStreamFrame`]）：`Start`（尝试开始）/ `Chunk`（每次
 //! 尝试 index 从 0 稠密）/ `End`（结算：`Committed{event_type, seq}` 或 `Abandoned`，`index` = 发过的
-//! chunk 帧数）。`revision` 在整生命期单调（换一次尝试不重置），由驱动持有。
+//! chunk 帧数）。**`settle` 先落盘再发帧**（上游同上）；落盘失败 ⇒ 发 `Abandoned` 并把错上抛。
 //!
-//! **attempt id 形状**（D-P1-06-13）：`<sessionId>:<n>`（n 从 1 起，按这个 Agent 的尝试序数）。
+//! **attempt id 形状**（D-P1-06-13）：`<sessionId>:<n>`（n 按这个 Agent 的尝试序数，与 revision 无关）。
 
 use std::rc::Rc;
 
@@ -33,6 +33,8 @@ use crate::values::{ContentBlock, Message, TokenUsage};
 
 /// 帧的发射口（`agent/assistant-stream` 的 emit 派发器，由驱动接上）。
 pub type FrameEmitter = Rc<dyn Fn(AssistantStreamFrame)>;
+/// `revision` 的分配口（上游 `nextRevision`）：**每发一帧问一次**，回来一个严格递增的数。
+pub type RevisionAllocator = Rc<dyn Fn() -> u64>;
 
 /// 一次尝试的累计器：收 chunk → 发 `Chunk` 帧 → 同时喂 [`BlockAssembler`] 与
 /// [`AssistantStreamAccumulator`]。
@@ -40,44 +42,46 @@ pub type FrameEmitter = Rc<dyn Fn(AssistantStreamFrame)>;
 /// 它也是 [`ChunkSink`]：`PreparedCall::stream` / `LlmRuntime::stream` 直接拿它当 sink。
 pub struct AttemptSink {
     attempt_id: String,
-    revision: u64,
+    next_revision: RevisionAllocator,
     index: u32,
     clock: Rc<dyn ToolClock>,
     emit: FrameEmitter,
     blocks: BlockAssembler,
     compact: AssistantStreamAccumulator,
     finish: Option<FinishReason>,
+    terminal: bool,
 }
 
 impl std::fmt::Debug for AttemptSink {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AttemptSink")
             .field("attempt_id", &self.attempt_id)
-            .field("revision", &self.revision)
             .field("index", &self.index)
             .field("finish", &self.finish)
+            .field("terminal", &self.terminal)
             .finish_non_exhaustive()
     }
 }
 
 impl AttemptSink {
-    /// 造一次尝试的累计器（**先**发 `Start` 帧的调用方负责发；本类型只接 `Chunk` / `End`）。
+    /// 造一次尝试的累计器（`emit_start` / `push` / `emit_end` 各向 `next_revision` 要一个新数）。
     #[must_use]
     pub fn new(
         attempt_id: impl Into<String>,
-        revision: u64,
+        next_revision: RevisionAllocator,
         clock: Rc<dyn ToolClock>,
         emit: FrameEmitter,
     ) -> Self {
         AttemptSink {
             attempt_id: attempt_id.into(),
-            revision,
+            next_revision,
             index: 0,
             clock,
             emit,
             blocks: BlockAssembler::new(),
             compact: AssistantStreamAccumulator::new(),
             finish: None,
+            terminal: false,
         }
     }
 
@@ -87,26 +91,40 @@ impl AttemptSink {
         &self.attempt_id
     }
 
-    /// 版本号（整生命期单调）。
-    #[must_use]
-    pub fn revision(&self) -> u64 {
-        self.revision
-    }
-
     /// 已发出的 chunk 帧数（`End` 帧的 `index` 就是它）。
     #[must_use]
     pub fn frames_sent(&self) -> u32 {
         self.index
     }
 
-    /// 收一块：发 `Chunk` 帧（index 稠密零基）、喂两个累计器、记下 `finish`。
+    /// 这次尝试是否已经发过终帧（上游 `ended` 的反面：`terminal`）。
+    #[must_use]
+    pub fn ended(&self) -> bool {
+        self.terminal
+    }
+
+    fn revision(&self) -> u64 {
+        (self.next_revision)()
+    }
+
+    /// 发 `Start` 帧（尝试开始；驱动在推流之前调一次）。
+    pub fn emit_start(&self, turn: u64, step: u64) {
+        (self.emit)(AssistantStreamFrame::Start {
+            attempt_id: self.attempt_id.clone(),
+            revision: self.revision(),
+            turn,
+            step,
+        });
+    }
+
+    /// 收一块：发 `Chunk` 帧（index 稠密零基、revision 每次新分配）、喂两个累计器、记下 `finish`。
     pub fn push(&mut self, chunk: StreamChunk) {
         let time = self.clock.now_ms();
         let index = self.index;
         self.index += 1;
         (self.emit)(AssistantStreamFrame::Chunk {
             attempt_id: self.attempt_id.clone(),
-            revision: self.revision,
+            revision: self.revision(),
             index,
             time,
             chunk: chunk.clone(),
@@ -121,21 +139,15 @@ impl AttemptSink {
         self.blocks.push(chunk);
     }
 
-    /// 发 `Start` 帧（尝试开始；驱动在推流之前调一次）。
-    pub fn emit_start(&self, turn: u64, step: u64) {
-        (self.emit)(AssistantStreamFrame::Start {
-            attempt_id: self.attempt_id.clone(),
-            revision: self.revision,
-            turn,
-            step,
-        });
-    }
-
-    /// 发 `End` 帧（结算；驱动在落盘 / 丢弃之后调一次）。
-    pub fn emit_end(&self, outcome: StreamEndOutcome) {
+    /// 发 `End` 帧（结算；驱动在落盘 / 丢弃之后调一次）。终帧只发一次。
+    pub fn emit_end(&mut self, outcome: StreamEndOutcome) {
+        if self.terminal {
+            return;
+        }
+        self.terminal = true;
         (self.emit)(AssistantStreamFrame::End {
             attempt_id: self.attempt_id.clone(),
-            revision: self.revision,
+            revision: self.revision(),
             index: self.index,
             outcome,
         });
@@ -146,8 +158,11 @@ impl AttemptSink {
     /// # Errors
     ///
     /// 见 [`BlockAssembler::blocks`]（`MALFORMED_RESPONSE`）。
-    // 例外：`LlmError` 的形状由 P1-03 方案 §5.3 钉死（`failure` + `cause`），不为 clippy 的
-    // 128 字节阈值改签名 —— 与 `llm` 模块的同一条处置一致。
+    ///
+    /// # 例外
+    ///
+    /// `LlmError` 的形状由 P1-03 方案 §5.3 钉死（`failure` + `cause`），不为 clippy 的 128 字节阈值改签名
+    /// —— 与 `llm` 模块的同一条处置一致。
     #[allow(clippy::result_large_err)]
     pub fn blocks(&self) -> Result<Vec<ContentBlock>, LlmError> {
         self.blocks.blocks()
@@ -182,6 +197,20 @@ impl AttemptSink {
         }
     }
 
+    /// `finish` 记录带的 replay 信封（取消交付前缀时写进 `source.replayState`）。
+    ///
+    /// # Errors
+    ///
+    /// 见 [`BlockAssembler::replay_state`]（信封块数与已见块数不符 ⇒ `None`）。
+    ///
+    /// # 例外
+    ///
+    /// 同 [`AttemptSink::blocks`]：`LlmError` 的既有形状不改。
+    #[allow(clippy::result_large_err)]
+    pub fn replay_state(&self) -> Result<Option<crate::llm::chunk::ReplayEnvelope>, LlmError> {
+        self.blocks.replay_state()
+    }
+
     /// compact 流记录（`assistant/message.stream` / `assistant/attempt.stream` 的载荷）。
     #[must_use]
     pub fn compact_records(&self) -> Vec<AssistantStreamRecord> {
@@ -193,7 +222,10 @@ impl AttemptSink {
     /// # Errors
     ///
     /// 见 [`BlockAssembler::message`] 与 [`BlockAssembler::replay_state`]。
-    // 例外同上：签名里的 `LlmError` 是 P1-03 的既有形状，不为了 lint 包一层 Box。
+    ///
+    /// # 例外
+    ///
+    /// 同 [`AttemptSink::blocks`]：`LlmError` 的既有形状不改。
     #[allow(clippy::result_large_err)]
     pub fn message(&self, provider: &str, model: &str) -> Result<Message, LlmError> {
         let mut source = ModelSource::new(provider, model);
@@ -254,7 +286,7 @@ pub fn attempt_id(session_id: &str, ordinal: u64) -> String {
     format!("{session_id}:{ordinal}")
 }
 
-/// 一条 `assistant/attempt` 的事件载荷构造（把丢弃的那次落下来；§6.9 第 1 步）。
+/// 一条 `assistant/attempt` 的事件输入（把丢弃 / 失败的那次落下来）。
 ///
 /// # Errors
 ///

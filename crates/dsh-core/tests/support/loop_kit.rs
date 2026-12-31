@@ -11,8 +11,6 @@
 //! **执行器端口**：`loop_harness()` **不注** `AGENT_SPAWNER`（唤醒位成 idle latch，`when_idle()` 兜底
 //! inline 驱动，I15）；`loop_harness_with_spawner()` 注队列式 [ManualSpawner]（要断言「发起即跑」时用）。
 
-#![allow(dead_code)]
-
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
@@ -22,7 +20,7 @@ use dsh_core::agent::{
     Agent, AgentCancelCause, AgentOptions, AgentRegistry, AgentRegistryPlugin, AgentSpawner,
     CreateAgentOptions, LiveOptions, AGENTS, AGENT_SPAWNER,
 };
-use dsh_core::agent_loop::{AgentLoop, AgentLoopPlugin, AGENT_LOOP};
+use dsh_core::agent_loop::{AgentLoop, AgentLoopPlugin, AGENT_LOOP, AGENT_LOOP_CLOCK};
 use dsh_core::llm::assistant_stream::AssistantStreamRecord;
 use dsh_core::llm::chunk::ContentBlockType;
 use dsh_core::llm::{
@@ -323,7 +321,7 @@ pub struct LoopHarness {
     pub loop_service: Rc<AgentLoop>,
     /// mock 适配器（脚本队列 + 请求记录）。
     pub mock: Rc<MockAdapter>,
-    /// 固定时钟（驱动的时间戳来源）。
+    /// 固定时钟（驱动的时间戳来源；接在 `AGENT_LOOP_CLOCK` 上）。
     pub clock: Rc<FixedClock>,
     /// 队列式手控 spawner（`None` = 端口缺席，`when_idle()` 兜底 inline 驱动）。
     pub spawner: Option<Rc<super::agent_spawner::ManualSpawner>>,
@@ -382,6 +380,14 @@ pub fn loop_harness_with(prompt_config: JsonValue, with_spawner: bool) -> LoopHa
         .expect("load agent-registry");
     block_on(registry_fiber.await_settled()).expect("agent-registry active");
     fibers.push(registry_fiber);
+    // 固定时钟接到插件的**现读**端口上（结构评审 major 4）：`chunk.time` 与
+    // `RequestFinishPayload.start_time / end_time` 都读它，不读系统时钟。
+    let clock = FixedClock::new(TIME);
+    {
+        let port: Rc<dyn ToolClock> = Rc::clone(&clock) as Rc<dyn ToolClock>;
+        root.provide(AGENT_LOOP_CLOCK, Rc::new(port))
+            .expect("provide the loop clock");
+    }
     let spawner = if with_spawner {
         let spawner = super::agent_spawner::ManualSpawner::new();
         let port: Rc<dyn AgentSpawner> = Rc::clone(&spawner) as Rc<dyn AgentSpawner>;
@@ -411,7 +417,7 @@ pub fn loop_harness_with(prompt_config: JsonValue, with_spawner: bool) -> LoopHa
         registry,
         loop_service,
         mock,
-        clock: FixedClock::new(TIME),
+        clock,
         spawner,
         _fibers: fibers,
     }

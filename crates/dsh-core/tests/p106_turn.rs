@@ -1,5 +1,5 @@
-//! P1-06 / T3 的 turn 面账本用例（方案 v1.3 §4.4 第 8/9/10 条 / §6.7 / §7.3 / §8 的 I5·I12；附录 A 的
-//! P106-B25、B27、B28、B29、B31）。
+//! P1-06 / T3 的 turn 面账本用例（**上游口径** `e018ed8`；方案 v1.3 §4.4 第 8/9/10 条 / §6.7 / §7.3 /
+//! §8 的 I5·I12；附录 A 的 P106-B25、B27、B28、B29、B31）。
 //!
 //! 五条账本用例名逐字是账本的用例列（T6 登记账本时按名比对）：
 //! `p106_b25_turn_end_reasons` / `p106_b27_runtime_context` / `p106_b28_tool_batch_wiring` /
@@ -13,27 +13,21 @@ use std::rc::Rc;
 use dsh_core::agent::events::AgentStreamPayload;
 use dsh_core::agent::{AgentCancelCause, AssistantStreamFrame, PreStepDecision, StreamEndOutcome};
 use dsh_core::agent_loop::{runtime_context, InboxState, INBOX_PROJECTION_KEY};
-use dsh_core::llm::{FinishReason, LlmFailure, LlmFailureCode, StreamChunk};
+use dsh_core::llm::{FinishReason, LlmFailureCode, StreamChunk};
 use dsh_core::system_prompt::render::ContextSnapshotSection;
-use dsh_core::values::MessageSource;
 use serde_json::Value as JsonValue;
-use support::loop_kit::{chunk, loop_harness, reason_kind, user_texts, MOCK_MODEL_A};
+use support::loop_kit::{chunk, loop_harness, reason_kind, user_texts, LoopHarness};
 use support::runtime::user_message;
 use support::tools::{scripted_tool, ScriptedBody};
+use support::TIME;
 
 /// `user/message` 的文本（日志序）。
-fn user_message_texts(
-    harness: &support::loop_kit::LoopHarness,
-    agent: &dsh_core::agent::Agent,
-) -> Vec<String> {
+fn user_message_texts(harness: &LoopHarness, agent: &dsh_core::agent::Agent) -> Vec<String> {
     user_texts(&harness.events(agent))
 }
 
 /// runtime-context 快照的 `user/message`（日志序，按 `source.kind` 认）。
-fn snapshot_texts(
-    harness: &support::loop_kit::LoopHarness,
-    agent: &dsh_core::agent::Agent,
-) -> Vec<String> {
+fn snapshot_texts(harness: &LoopHarness, agent: &dsh_core::agent::Agent) -> Vec<String> {
     harness
         .events(agent)
         .iter()
@@ -49,7 +43,7 @@ fn snapshot_texts(
         .collect()
 }
 
-/// 表面上 runtime-context 节点的个数（就地替换后应该只有一个）。
+/// 表面上 runtime-context 节点的个数（上游**一律 append**，所以每写一份就多一个节点）。
 fn snapshot_nodes(agent: &dsh_core::agent::Agent) -> Vec<dsh_core::session::SessionSeq> {
     agent
         .session()
@@ -58,10 +52,9 @@ fn snapshot_nodes(agent: &dsh_core::agent::Agent) -> Vec<dsh_core::session::Sess
         .nodes
         .into_iter()
         .filter(|seq| {
-            agent
-                .session()
-                .event_at(*seq)
-                .is_some_and(|event| runtime_context::sections_of_event(&event).is_some())
+            agent.session().event_at(*seq).is_some_and(|event| {
+                runtime_context::sections_of_event(&event).is_ok_and(|sections| sections.is_some())
+            })
         })
         .collect()
 }
@@ -136,7 +129,7 @@ fn p106_b25_turn_end_reasons() {
             "the steered turn ran a second step before closing"
         );
     }
-    // ---- 三：error（带 LlmFailure 的码）----
+    // ---- 三：error（带 LlmFailure 的码；失败先落 assistant/attempt，上游 agent.ts:490-495）----
     {
         let harness = loop_harness();
         let agent = harness.create_agent("b25-error");
@@ -161,8 +154,14 @@ fn p106_b25_turn_end_reasons() {
             1,
             "step/end is still written (I5)"
         );
+        assert_eq!(
+            harness.data_of(&agent, "assistant/attempt").len(),
+            1,
+            "a failed attempt is settled as assistant/attempt before agent/request-finish"
+        );
+        assert!(harness.data_of(&agent, "assistant/message").is_empty());
     }
-    // ---- 四：aborted（`cancel({user})` 在准入阶段落下）----
+    // ---- 四：aborted（`cancel({user})` 落在准入阶段）----
     {
         let harness = loop_harness();
         let agent = harness.create_agent("b25-aborted");
@@ -192,10 +191,10 @@ fn p106_b25_turn_end_reasons() {
             reasons[0]
         );
         assert_eq!(harness.mock.call_count(), 0, "no model call after cancel");
-        assert_eq!(
-            harness.data_of(&agent, "step/end").len(),
-            1,
-            "step/end is still written after the cancel (I5)"
+        // 取消在 `step/start` 之前：这一步根本没开（上游 `throwIfAborted` 在 waterfall 之后）。
+        assert!(
+            harness.data_of(&agent, "step/start").is_empty(),
+            "a cancel during pre-step never opens the step"
         );
     }
     // ---- 四之二：取消落在 7、8 之间（`agent/request` 里取消）⇒ system 与 user 两边都不写，step/end 照写 ----
@@ -252,32 +251,36 @@ fn p106_b25_turn_end_reasons() {
     }
 }
 
-/// P106-B27：runtime-context 快照 —— 首快照 / 无变化不写 / 清空文案 / 闭合标签转义。
+/// P106-B27：runtime-context 快照（**上游口径**）—— 首快照 / 无变化不写 / 清空文案 / 闭合标签转义。
 #[test]
 fn p106_b27_runtime_context() {
     let harness = loop_harness();
     let value = Rc::new(RefCell::new("first context".to_string()));
     let _context = harness.add_dynamic_context("dyn-context", Rc::clone(&value));
     let agent = harness.create_agent("b27-agent");
-    harness.mock.script_text("ok");
-    harness.mock.script_text("ok");
-    harness.mock.script_text("ok");
-    harness.mock.script_text("ok");
+    for _ in 0..5 {
+        harness.mock.script_text("ok");
+    }
 
-    // ---- 一：首快照（文本前缀 + 一条）----
+    // ---- 一：首快照（`<system-reminder>` + 首份 intro + 贡献 + 闭合标签；append 一条）----
     harness.run_turn(&agent, user_message("b27-u1", "turn one"));
     let snapshots = snapshot_texts(&harness, &agent);
     assert_eq!(snapshots.len(), 1, "turn one writes exactly one snapshot");
     assert!(
-        snapshots[0].starts_with("<runtime-context>"),
-        "the snapshot is wrapped in its tag, got {}",
+        snapshots[0].starts_with(&format!(
+            "<system-reminder>\n{}\n\n",
+            runtime_context::RUNTIME_CONTEXT_FIRST_INTRO
+        )),
+        "the first snapshot uses the first intro, got {}",
         snapshots[0]
     );
+    assert!(snapshots[0].contains("first context"));
     assert!(
-        snapshots[0].contains("first context"),
-        "the snapshot carries the context text, got {}",
+        snapshots[0].ends_with("</system-reminder>"),
+        "the wrapper closes the snapshot, got {}",
         snapshots[0]
     );
+    assert_eq!(snapshot_nodes(&agent).len(), 1);
 
     // ---- 二：没有实际变化 ⇒ 不写（I12）----
     harness.run_turn(&agent, user_message("b27-u2", "turn two"));
@@ -287,19 +290,24 @@ fn p106_b27_runtime_context() {
         "an unchanged snapshot is not written again"
     );
 
-    // ---- 三：变化了 ⇒ 就地替换（表面只有一个快照节点）----
+    // ---- 三：变了 ⇒ append 一份新的（上游口径，E-17：不就地替换），intro 换成 supersession 那段 ----
     *value.borrow_mut() = "second context".to_string();
     harness.run_turn(&agent, user_message("b27-u3", "turn three"));
     let snapshots = snapshot_texts(&harness, &agent);
     assert_eq!(snapshots.len(), 2, "a changed snapshot is written");
+    assert!(
+        snapshots[1].contains(runtime_context::RUNTIME_CONTEXT_NEXT_INTRO),
+        "later snapshots say they replace earlier versions, got {}",
+        snapshots[1]
+    );
     assert!(snapshots[1].contains("second context"));
     assert_eq!(
         snapshot_nodes(&agent).len(),
-        1,
-        "the previous snapshot node is replaced in place"
+        2,
+        "snapshots are appended (upstream), never replaced in place"
     );
 
-    // ---- 四：清空文案 ----
+    // ---- 四：清空文案（上游 `CLEARED` 逐字）----
     *value.borrow_mut() = String::new();
     harness.run_turn(&agent, user_message("b27-u4", "turn four"));
     let snapshots = snapshot_texts(&harness, &agent);
@@ -308,15 +316,10 @@ fn p106_b27_runtime_context() {
         3,
         "the cleared notice is a change of its own"
     );
-    assert!(
-        snapshots[2].contains(runtime_context::RUNTIME_CONTEXT_CLEARED_TEXT),
-        "an empty contribution writes the cleared notice, got {}",
-        snapshots[2]
-    );
     assert_eq!(
-        snapshot_nodes(&agent).len(),
-        1,
-        "the cleared notice replaces the previous snapshot"
+        snapshots[2],
+        runtime_context::RUNTIME_CONTEXT_CLEARED_MESSAGE,
+        "an empty contribution writes the upstream CLEARED message"
     );
     // 再一轮仍然空 ⇒ 不再写（清空文案本身也是「无变化」）。
     harness.run_turn(&agent, user_message("b27-u5", "turn five"));
@@ -326,25 +329,28 @@ fn p106_b27_runtime_context() {
         "repeating the cleared notice writes nothing"
     );
 
-    // ---- 五：闭合标签转义（大小写 / 尾空白变体）----
+    // ---- 五：闭合标签转义（大小写 / 尾空白变体；上游把 `</` 换成 `<\/`）----
     assert_eq!(
-        runtime_context::escape_closing_tag("a</runtime-context>b"),
-        "a&lt;/runtime-context>b"
+        runtime_context::escape_closing_tag("a</system-reminder>b"),
+        "a<\\/system-reminder>b"
     );
     assert_eq!(
-        runtime_context::escape_closing_tag("a</Runtime-Context >b"),
-        "a&lt;/runtime-context>b"
+        runtime_context::escape_closing_tag("a</System-Reminder >b"),
+        "a<\\/System-Reminder >b"
     );
-    let escaped = runtime_context::snapshot_text(&[ContextSnapshotSection {
-        name: "dyn-context".to_string(),
-        text: "before </runtime-context> after".to_string(),
-    }]);
+    let escaped = runtime_context::snapshot_text(
+        &[ContextSnapshotSection {
+            name: "dyn-context".to_string(),
+            text: "before </system-reminder> after".to_string(),
+        }],
+        false,
+    );
     assert!(
-        escaped.contains("&lt;/runtime-context>"),
+        escaped.contains("<\\/system-reminder>"),
         "the closing tag inside a contribution is escaped, got {escaped}"
     );
     assert_eq!(
-        escaped.matches("</runtime-context>").count(),
+        escaped.matches("</system-reminder>").count(),
         1,
         "only the wrapper's own closing tag remains, got {escaped}"
     );
@@ -440,10 +446,12 @@ fn p106_b28_tool_batch_wiring() {
     }
 }
 
-/// P106-B29：assistant-stream 帧 —— start / chunk（索引稠密）/ end（committed 或 abandoned）。
+/// P106-B29：assistant-stream 帧 —— start / chunk（索引稠密）/ end（committed 或 abandoned）；
+/// `revision` **逐帧**分配（上游 `nextRevision`），整生命期严格递增；`time` 读注入的时钟。
 #[test]
 fn p106_b29_assistant_stream_frames() {
     let harness = loop_harness();
+    harness.clock.set(TIME + 4_242);
     let frames: Rc<RefCell<Vec<AssistantStreamFrame>>> = Rc::new(RefCell::new(Vec::new()));
     {
         let frames = Rc::clone(&frames);
@@ -476,20 +484,46 @@ fn p106_b29_assistant_stream_frames() {
                 attempt_id, "b29-agent:1",
                 "attempt ids have the <sessionId>:<n> shape"
             );
-            assert_eq!(*revision, 1, "revision starts at 1");
+            assert_eq!(*revision, 1, "the first frame takes revision 1");
             assert_eq!(*turn, 1);
             assert_eq!(*step, 1);
         }
         other => panic!("the first frame is Start, got {other:?}"),
     }
-    let indices: Vec<u32> = captured[1..5]
+    let chunk_frames: Vec<(u32, u64, u64)> = captured[1..5]
         .iter()
         .map(|frame| match frame {
-            AssistantStreamFrame::Chunk { index, .. } => *index,
+            AssistantStreamFrame::Chunk {
+                index,
+                time,
+                revision,
+                ..
+            } => (*index, *time, *revision),
             other => panic!("expected a Chunk frame, got {other:?}"),
         })
         .collect();
-    assert_eq!(indices, vec![0, 1, 2, 3], "chunk indices are dense from 0");
+    assert_eq!(
+        chunk_frames
+            .iter()
+            .map(|(index, _, _)| *index)
+            .collect::<Vec<_>>(),
+        vec![0, 1, 2, 3],
+        "chunk indices are dense from 0"
+    );
+    assert!(
+        chunk_frames
+            .iter()
+            .all(|(_, time, _)| *time == TIME + 4_242),
+        "chunk times come from the injected clock, got {chunk_frames:?}"
+    );
+    assert_eq!(
+        chunk_frames
+            .iter()
+            .map(|(_, _, revision)| *revision)
+            .collect::<Vec<_>>(),
+        vec![2, 3, 4, 5],
+        "every chunk frame allocates its own revision (upstream nextRevision)"
+    );
     match &captured[5] {
         AssistantStreamFrame::End {
             attempt_id,
@@ -498,7 +532,7 @@ fn p106_b29_assistant_stream_frames() {
             outcome,
         } => {
             assert_eq!(attempt_id, "b29-agent:1");
-            assert_eq!(*revision, 1);
+            assert_eq!(*revision, 6, "the end frame takes the next revision");
             assert_eq!(*index, 4, "end.index equals the number of chunk frames");
             match outcome {
                 StreamEndOutcome::Committed { event_type, seq } => {
@@ -516,10 +550,11 @@ fn p106_b29_assistant_stream_frames() {
         }
         other => panic!("the last frame is End, got {other:?}"),
     }
-    // 第二次尝试的 revision 继续单调（不是从头开始）。
+    // 第二次尝试：attempt id 递增，revision 接着上一帧继续（整生命期严格递增）。
     harness.mock.script(chunk::text_response("second"));
     harness.run_turn(&agent, user_message("b29-u2", "stream again"));
     let captured = frames.borrow().clone();
+    assert_eq!(captured.len(), 12);
     match &captured[6] {
         AssistantStreamFrame::Start {
             attempt_id,
@@ -527,12 +562,24 @@ fn p106_b29_assistant_stream_frames() {
             ..
         } => {
             assert_eq!(attempt_id, "b29-agent:2");
-            assert_eq!(*revision, 2, "revision is monotonic across attempts");
+            assert_eq!(*revision, 7, "revision keeps climbing across attempts");
         }
         other => panic!("expected the second attempt's Start frame, got {other:?}"),
     }
+    let revisions: Vec<u64> = captured
+        .iter()
+        .map(|frame| match frame {
+            AssistantStreamFrame::Start { revision, .. }
+            | AssistantStreamFrame::Chunk { revision, .. }
+            | AssistantStreamFrame::End { revision, .. } => *revision,
+        })
+        .collect();
+    assert!(
+        revisions.windows(2).all(|pair| pair[0] < pair[1]),
+        "revisions are strictly increasing over the whole lifetime, got {revisions:?}"
+    );
 
-    // ---- abandoned：失败的那次尝试不提交 ----
+    // ---- abandoned：这次尝试没能落盘（未闭合的 image 块 ⇒ `blocks()` 报 MALFORMED_RESPONSE）----
     let failing = loop_harness();
     let failing_frames: Rc<RefCell<Vec<AssistantStreamFrame>>> = Rc::new(RefCell::new(Vec::new()));
     {
@@ -549,16 +596,10 @@ fn p106_b29_assistant_stream_frames() {
     failing.mock.script(vec![
         StreamChunk::BlockStart {
             index: 0,
-            block_type: dsh_core::llm::ContentBlockType::Text,
-        },
-        StreamChunk::TextDelta {
-            index: 0,
-            text: "half".to_string(),
+            block_type: dsh_core::llm::ContentBlockType::Image,
         },
         StreamChunk::Finish {
-            reason: FinishReason::Error {
-                failure: LlmFailure::new("stream broke", LlmFailureCode::StreamClosed),
-            },
+            reason: FinishReason::Stop,
             replay_state: None,
             request_id: None,
             trace_id: None,
@@ -566,24 +607,28 @@ fn p106_b29_assistant_stream_frames() {
     ]);
     failing.run_turn(&agent, user_message("b29-u3", "fail"));
     let captured = failing_frames.borrow().clone();
-    let last = captured.last().expect("frames were emitted");
-    match last {
+    match captured.last().expect("frames were emitted") {
         AssistantStreamFrame::End { index, outcome, .. } => {
-            assert_eq!(*index, 3, "three chunk frames were emitted");
+            assert_eq!(*index, 2, "two chunk frames were emitted");
             assert_eq!(
                 *outcome,
                 StreamEndOutcome::Abandoned,
-                "a failed attempt abandons"
+                "an attempt whose message cannot be assembled abandons its end frame"
             );
         }
         other => panic!("expected an End frame, got {other:?}"),
     }
+    let reasons = failing.turn_end_reasons(&agent);
+    assert_eq!(reason_kind(&reasons[0]), "error");
     assert_eq!(
-        reason_kind(&failing.turn_end_reasons(&agent)[0]),
-        "error",
-        "the turn ends with the stream failure"
+        reasons[0]
+            .get("error")
+            .and_then(|error| error.get("code"))
+            .and_then(JsonValue::as_str),
+        Some("MALFORMED_RESPONSE"),
+        "the failure fact is the assembler's MALFORMED_RESPONSE, got {}",
+        reasons[0]
     );
-    let _ = (MOCK_MODEL_A, MessageSource::of_kind("user"));
 }
 
 /// P106-B31：`agent/turn-stopping` —— 没活才跑；监听者 steer 后重读。

@@ -13,10 +13,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use cordis_core::Disposer;
-use dsh_core::agent::{AgentCancelCause, ModelSelection, PreStepDecision};
-use dsh_core::agent_loop::{runtime_context, INBOX_PROJECTION_KEY};
-use dsh_core::system_prompt::fault::PromptFault;
-use dsh_core::system_prompt::render::CONTEXT_SNAPSHOT_HEADER;
+use dsh_core::agent::{ModelSelection, PreStepDecision};
+use dsh_core::agent_loop::runtime_context;
 use dsh_core::values::UserMessage;
 use serde_json::Value as JsonValue;
 use support::loop_kit::{
@@ -162,6 +160,22 @@ fn p106_b19_admission_order() {
             })
             .expect("register the counting pre-step listener");
     }
+    // 注入的时钟（major 4）：`RequestFinishPayload.start_time / end_time` 读它，不读系统时钟。
+    harness.clock.set(1_700_000_000);
+    let times: Rc<RefCell<Vec<(u64, u64)>>> = Rc::new(RefCell::new(Vec::new()));
+    {
+        let times = Rc::clone(&times);
+        harness
+            .registry
+            .events()
+            .on_request_finish(&harness.root, move |payload, next| {
+                times
+                    .borrow_mut()
+                    .push((payload.start_time, payload.end_time));
+                next.call()
+            })
+            .expect("register the timing listener");
+    }
     // 第 1 次请求结束后要求重试一次（第二次不重试）。
     let finishes = Rc::new(RefCell::new(0usize));
     {
@@ -182,6 +196,16 @@ fn p106_b19_admission_order() {
             .expect("register the retry listener");
     }
     harness.run_turn(&agent, user_message("b19-u1", "hello"));
+    {
+        let times = times.borrow().clone();
+        assert_eq!(times.len(), 2, "two attempts reported their times");
+        assert!(
+            times
+                .iter()
+                .all(|(start, end)| *start == 1_700_000_000 && *end == 1_700_000_000),
+            "start_time / end_time come from the injected clock, got {times:?}"
+        );
+    }
     assert_eq!(*pre_steps.borrow(), 1, "the retry does not re-run pre-step");
     assert_eq!(harness.mock.call_count(), 2, "two model attempts");
     // 写入序：step/start → system/message → user/message → request/header → request/context →
@@ -247,11 +271,85 @@ fn p106_b20_empty_first_step() {
         "zero request/header"
     );
     assert!(harness.data_of(&agent, "step/start").is_empty());
-    // 认领已还回队列（turn 在 step/start 之前结束，§7.6）。
+    // 上游口径：`returnClaims` 只在失败 / 取消的 `catch` 里 —— 首步空批次这条 `return false` 的路
+    // **不**归还认领（与 §7.6 的字面有差，记 errata）。
+    assert!(
+        agent.inbox().next_turn().is_empty(),
+        "upstream does not return the claim on an emptied first step"
+    );
+}
+
+/// 结构评审 minor：**非首步** `enter` 且 `messages` 空 ⇒ 直接关 turn（上游 `if (turnEnds && decision.messages.length === 0) break`），
+/// 零模型调用。
+#[test]
+fn p106_b20b_settled_turn_breaks_on_empty_step() {
+    let harness = loop_harness();
+    let agent = harness.create_agent("b20b-agent");
+    harness.mock.script_text("first step only");
+    // turn-stopping 的监听者 steer 一条 ⇒ 会再开一步；而 pre-step 监听者对**第 2 步**回空 messages。
+    let steered = Rc::new(RefCell::new(false));
+    {
+        let steered = Rc::clone(&steered);
+        harness
+            .registry
+            .events()
+            .on_turn_stopping(&harness.root, move |payload| {
+                let steered = Rc::clone(&steered);
+                let agent = payload.agent.clone();
+                Box::pin(async move {
+                    if !*steered.borrow() {
+                        *steered.borrow_mut() = true;
+                        agent.steer(user_message("b20b-steer", "ignored by the loop"));
+                    }
+                    Ok(())
+                })
+            })
+            .expect("register the steering listener");
+    }
+    let calls = Rc::new(RefCell::new(0usize));
+    {
+        let calls = Rc::clone(&calls);
+        harness
+            .registry
+            .events()
+            .on_pre_step(&harness.root, move |_payload, next| {
+                let first = {
+                    let mut seen = calls.borrow_mut();
+                    *seen += 1;
+                    *seen == 1
+                };
+                let calls = Rc::clone(&calls);
+                let _ = calls;
+                Box::pin(async move {
+                    if first {
+                        next.call().await
+                    } else {
+                        PreStepDecision::enter(Vec::new())
+                    }
+                })
+            })
+            .expect("register the emptying listener");
+    }
+    harness.run_turn(&agent, user_message("b20b-u1", "one step"));
     assert_eq!(
-        agent.inbox().next_turn().len(),
+        *calls.borrow(),
+        2,
+        "the steered step reaches pre-step (and is emptied there)"
+    );
+    assert_eq!(
+        harness.data_of(&agent, "step/start").len(),
         1,
-        "the claim is returned to next-turn"
+        "the emptied second step never opens"
+    );
+    assert_eq!(
+        harness.mock.call_count(),
+        1,
+        "no model call for the emptied step"
+    );
+    assert_eq!(
+        reason_kind(&harness.turn_end_reasons(&agent)[0]),
+        "completed",
+        "the turn keeps the reason its first step settled"
     );
 }
 
@@ -348,12 +446,13 @@ fn p106_b22_model_switch_notice() {
     );
     assert!(
         texts.iter().any(|text| *text
-            == runtime_context::snapshot_text(&[
-                dsh_core::system_prompt::render::ContextSnapshotSection {
+            == runtime_context::snapshot_text(
+                &[dsh_core::system_prompt::render::ContextSnapshotSection {
                     name: "test-context".to_string(),
                     text: "context one".to_string(),
-                }
-            ])),
+                }],
+                true
+            )),
         "the first snapshot is written, got {texts:?}"
     );
     // 第 2 轮：换路由（mock-a → mock-b）⇒ 通知插在快照之前。
@@ -370,7 +469,7 @@ fn p106_b22_model_switch_notice() {
         .unwrap_or_else(|| panic!("a model switch notice was written, got {texts:?}"));
     let snapshot_at = texts
         .iter()
-        .rposition(|text| text.starts_with("<runtime-context>"))
+        .rposition(|text| text.starts_with("<system-reminder>"))
         .expect("a snapshot was written");
     assert!(
         notice_at < snapshot_at,
@@ -483,7 +582,10 @@ fn p106_b23_request_header() {
     let headers = harness.data_of(&agent, "request/header");
     assert_eq!(headers.len(), 3, "series writes a header");
     assert_eq!(header_reason(&headers[2]), "series");
-    assert_eq!(headers[2].get("startsSeries"), Some(&JsonValue::Bool(true)));
+    assert!(
+        headers[2].get("startsSeries").is_none(),
+        "upstream writes no startsSeries on the series path (the reason itself says it)"
+    );
 
     // ---- 四：什么都没变 ⇒ 不写（无需路径）；先摘掉刚才那个「开新系列」的监听者 ----
     support::runtime::block_on(series_listener.dispose());
@@ -533,13 +635,6 @@ fn p106_b23_request_header() {
         roles.iter().any(|role| role == "developer"),
         "the developer message enters the derived history, got {roles:?}"
     );
-
-    let _ = (
-        AgentCancelCause::User,
-        CONTEXT_SNAPSHOT_HEADER,
-        PromptFault::EmptySectionName,
-    );
-    let _ = INBOX_PROJECTION_KEY;
 }
 
 /// T3 的另外两条任务级验收（不属账本 33 行，用例名自定）：
