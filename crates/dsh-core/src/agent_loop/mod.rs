@@ -6,6 +6,10 @@
 //! | [`values`] | 值层：[`InboxSplice`]（命令面归一化 + 落盘严格读回两套口径）、[`InboxState`]（`queues` + `claim`）、[`Phase`]、[`PreparedStep`]、`cancel_reason_of` / `aborted_turn_end_reason` |
 //! | [`inbox`] | `inbox` 投影（键 `inbox` / **v3**）的纯 fold（四个分支）+ 定义 + wire 视图（只给两个队列）+ 命令面 [`LoopInbox`]（`AgentInbox` 的实现：splice / 认领 / 归还 / 恢复 / 三个 live 通知） |
 //! | [`wake`] | 唤醒面 [`LoopControl`]：唤醒位 + 提交给 `AgentSpawner` + latch 重放 + `when_idle` 的 inline 兜底 + 维护期 + 取消 + `send` 的目标重分类 |
+//! | [`driver`] | 默认驱动 [`ReactLoopAgent`] + 工厂 [`ReactLoopFactory`]：turn / step 主循环（pre-step、准入序、请求构造、推流、工具批、`turn/end` 的取值） |
+//! | [`runtime_context`] | runtime-context 快照（链尾默认的 `user/message`）：分段渲染 / 闭合标签转义 / 无变化不写 / 就地替换 |
+//! | [`assistant_stream`] | 一次模型流尝试的帧与结算（[`AttemptSink`]：同一串 chunk 同时喂 `BlockAssembler` 与 `AssistantStreamAccumulator`） |
+//! | [`hardening`] | 硬化面 [`AgentLoop`] 服务 + 插件：四个投影注册、挂工厂、`{{provider}}` / `{{model}}` 变量、配置活取值 |
 //!
 //! ## 本卡与 T3 的分工（Leader 已定）
 //!
@@ -38,7 +42,11 @@
 //!   `Session` / `Context` / `AgentRegistry`。
 //! - `inbox` 键与 `stateVersion 3` 不改（D-P1-06-08）；失败不新增 `ErrorCode`（`error.rs` 一行不改）。
 
+pub mod assistant_stream;
+pub mod driver;
+pub mod hardening;
 pub mod inbox;
+pub mod runtime_context;
 pub mod values;
 pub mod wake;
 
@@ -51,3 +59,17 @@ pub use values::{
     InboxState, Phase, PreparedStep,
 };
 pub use wake::{DriverLoop, LoopControl, LoopControlConfig};
+
+pub use assistant_stream::{
+    assistant_attempt_input, attempt_id, AttemptSettlement, AttemptSink, FrameEmitter,
+};
+pub use driver::{ReactLoopAgent, ReactLoopFactory};
+pub use hardening::{
+    llm_retry_projection, AgentLoop, AgentLoopPlugin, LoopProjections, LoopServices, AGENT_LOOP,
+    AGENT_LOOP_PLUGIN_NAME, DEFAULT_MAX_PARALLEL_TOOL_CALLS, MODEL_VARIABLE, PROVIDER_VARIABLE,
+};
+pub use runtime_context::{
+    escape_closing_tag, previous_snapshot, sections_changed, sections_of, sections_of_event,
+    sections_of_message, snapshot_message, snapshot_text, RUNTIME_CONTEXT_CLEARED_TEXT,
+    RUNTIME_CONTEXT_SECTIONS_KEY, RUNTIME_CONTEXT_SOURCE_KIND, RUNTIME_CONTEXT_TAG,
+};
