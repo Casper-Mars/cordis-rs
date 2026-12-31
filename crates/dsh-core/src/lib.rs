@@ -56,6 +56,7 @@ pub mod agent_default_model;
 pub mod agent_loop;
 pub mod cancel;
 pub mod error;
+pub mod fs_patch;
 pub mod llm;
 pub mod llm_checkpoint;
 pub mod llm_deepseek;
