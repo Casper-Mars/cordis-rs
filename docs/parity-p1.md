@@ -44,7 +44,7 @@
 
 **P104 组的上游基线（`packages/core/system-prompt`，P1-04 技术方案 §1.1 / §3.2，`e018ed8`，同一口径）**：`src/` **3 文件 / 1,168 行**（`index.ts` 901 / `admission.ts` 194 / `projection.ts` 73），另有两份文档不计代码行数（`README.md` 222 行、`docs/subsystems/system-prompt.md` 273 行）；`tests/` **7 个 `*.spec.ts` / 2,726 行 / 147 条登记项（`each` 展开 175 条）** —— `admission` 54 / `system-prompt` 53 / `scoped` 16 / `tool-order` 12 / `tool-order-config` 6 / `include-config` 4 / `persona-config` 2（`it.each` / `it.for` 展开：24 块 → 52 例），统计口径同上（行首 `it(` / `test(` 计数、`each` 展开前）。服务面 11 个方法 + 两个事件；段名表 33 个（`HARNESS_IDENTITY` -1000 … `DEPLOYMENT_PERSONA_SUFFIX` 10200）、context 序表 8 个（`WORKING_DIRECTORY` 100 … `PLUGIN_CLIS` 220）；三个内建段名与 identity 文本见 §9.5 的 P104-B27。**不要求逐条移植**：账本按行为项收口（§9.5 下表 = 技术方案附录 A 的 29 行），TS 用例是「这条行为项的来源证据」。
 
-## 9. 行为项（P101 组 29 行 + P102 组 22 行 + P103 组 39 行 + P104 组 29 行 + P105 组 33 行 = 152 行）
+## 9. 行为项（P101 组 29 行 + P102 组 22 行 + P103 组 39 行 + P105 组 33 行 + P104 组 29 行 = 152 行；组序 = 小节序：§9.4 是 P105、§9.5 是后加组 P104，不重编号）
 
 每个需求单元一组：`P101` = issue #88「会话数据模型与事件日志」（P1-01）；`P102` = issue #89「会话持久化 v4（JSONL）」（P1-02，**本轮落 22 行**：B1–B9、B13–B25；B10–B12 随迁移卡后补）；`P103` = issue #90「LLM 接口契约与 DeepSeek 适配器」（P1-03，**39 行**：B1–B39，零豁免）；`P105` = issue #92「工具注册与执行管线」（P1-05，**33 行**：B1–B33，零豁免）；`P104` = issue #91「系统提示词装配」（P1-04，**29 行**：B1–B29，零豁免）。列序 / 编号 / 判据 / 豁免规则同 §2。
 
@@ -205,7 +205,7 @@
 
 ### 9.5 P104 · 系统提示词装配（29 行）
 
-`P104` = issue #91「系统提示词装配」（P1-04；技术方案 `cordis-rs-issue91-P1-04-系统提示词装配-技术方案-v1.0.md` 附录 A 的 29 行候选表，B1–B29 全部落账；3 行「落地（形态替换）」的处置列照写「落地」，机制差异写进结果列与 §10 的例外）。列序 / 编号 / 判据 / 豁免规则同 §2：**29 行全部「落地」、全部有具名用例、零豁免**（`EXPECTED_TOTAL=152`、`EXPECTED_EXEMPT=0`）；用例名是 `crates/dsh-core/tests/` 十二个新目标里**承载账本行**的七个目标中的 `#[test]` 函数名（逐字，`p104_b<n>_` 前缀；另五个 `p1_04_ac1_order_prefix` / `p1_04_ac2_tool_schema` / `p1_04_ac3_variables` / `p1_04_ac4_golden` / `p104_bridge_scope` 是 AC 契约与守恒断言，不对应账本行）：`p104_sections`（B1–B7）、`p104_context_vars`（B8、B9、B13–B16）、`p104_tools_order`（B10–B12、B29）、`p104_assemble`（B17–B19）、`p104_admission`（B20–B24、B28）、`p104_projection`（B25）、`p104_config`（B26、B27）。B17 还有两个同前缀用例（`p104_b17_assemble_retirement` / `p104_b17_assemble_requires_projection_for_session`）；这一行的登记名用 `p104_b17_assemble_collection`。
+`P104` = issue #91「系统提示词装配」（P1-04；**后加组**：本单元在 P1-05 之后收口，所以小节序是 §9.4 P105、§9.5 P104 —— 编号按组名不按节序，不重编号；技术方案 `cordis-rs-issue91-P1-04-系统提示词装配-技术方案-v1.0.md` 附录 A 的 29 行候选表，B1–B29 全部落账；3 行「落地（形态替换）」的处置列照写「落地」，机制差异写进结果列与 §10 的例外）。列序 / 编号 / 判据 / 豁免规则同 §2：**29 行全部「落地」、全部有具名用例、零豁免**（`EXPECTED_TOTAL=152`、`EXPECTED_EXEMPT=0`）；用例名是 `crates/dsh-core/tests/` 十二个新目标里**承载账本行**的七个目标中的 `#[test]` 函数名（逐字，`p104_b<n>_` 前缀；另五个 `p1_04_ac1_order_prefix` / `p1_04_ac2_tool_schema` / `p1_04_ac3_variables` / `p1_04_ac4_golden` / `p104_bridge_scope` 是 AC 契约与守恒断言，不对应账本行）：`p104_sections`（B1–B7）、`p104_context_vars`（B8、B9、B13–B16）、`p104_tools_order`（B10–B12、B29）、`p104_assemble`（B17–B19）、`p104_admission`（B20–B24、B28）、`p104_projection`（B25）、`p104_config`（B26、B27）。B17 还有两个同前缀用例（`p104_b17_assemble_retirement` / `p104_b17_assemble_requires_projection_for_session`）；这一行的登记名用 `p104_b17_assemble_collection`。
 
 | 编号 | 账本里的 dsh 行为 | 处置 | Rust 侧的可观察结果 | 用例 | 判法 | 来源（`e018ed8`） |
 | --- | --- | --- | --- | --- | --- | --- |
