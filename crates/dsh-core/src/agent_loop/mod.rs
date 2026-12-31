@@ -10,7 +10,9 @@
 //! | [`runtime_context`] | runtime-context 快照（链尾默认的 `user/message`，**上游口径**）：`<system-reminder>` 包裹 + 两段 intro + 清空文案 + 闭合标签转义 + `retained` 三态（无变化不写；**一律 append**，E-17） |
 //! | [`assistant_stream`] | 一次模型流尝试的帧与结算（[`AttemptSink`]：同一串 chunk 同时喂 `BlockAssembler` 与 `AssistantStreamAccumulator`） |
 //! | [`hardening`] | 硬化面 [`AgentLoop`] 服务 + 插件：四个投影注册、挂工厂、`{{provider}}` / `{{model}}` 变量、两个**现读**端口（时钟 / 执行器） |
-//! | [`listeners`] | 内建监听者的位置约定：模型切换通知（本卡）+ 重试监听者的登记位（T4） |
+//! | [`listeners`] | 内建监听者的位置约定：① 模型切换通知（T3）+ ② 重试决策（T4） |
+//! | [`retry`] | 重试面（§6.9 / D-P1-06-10）：[`RetryWait`] 端口 + [`RetryEngine`] + 内置监听者 `retry_listener`（`llm/retry` / `llm/retry-started` 的落盘与等待） |
+//! | [`recovery`] | 失败补 tool result（§6.11）：[`recover_step_tool_results`]（复用 P1-02 的 `ToolCallRecovery`）+ [`aggregate_failure`] |
 //!
 //! ## 本卡与 T3 的分工（Leader 已定）
 //!
@@ -56,6 +58,8 @@ pub mod driver;
 pub mod hardening;
 pub mod inbox;
 pub mod listeners;
+pub mod recovery;
+pub mod retry;
 pub mod runtime_context;
 pub mod values;
 pub mod wake;
@@ -80,7 +84,9 @@ pub use hardening::{
     AGENT_LOOP_CLOCK, AGENT_LOOP_PLUGIN_NAME, DEFAULT_MAX_PARALLEL_TOOL_CALLS, MODEL_VARIABLE,
     PROVIDER_VARIABLE,
 };
-pub use listeners::{model_switch_listener, variable_reader};
+pub use listeners::{model_switch_listener, retry_listener, variable_reader};
+pub use recovery::{aggregate_failure, recover_step_tool_results};
+pub use retry::{ImmediateRetryWait, RetryEngine, RetryWait, RetryWaitOutcome};
 pub use runtime_context::{
     escape_closing_tag, is_snapshot, project, retained, sections_changed, sections_of,
     sections_of_event, sections_of_message, snapshot_message, snapshot_text, Retained,

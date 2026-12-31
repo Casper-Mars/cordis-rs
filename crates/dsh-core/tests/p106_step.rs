@@ -1,8 +1,9 @@
-//! P1-06 / T3 的 step 面账本用例（方案 v1.3 §6.7 / §6.8 / §7.2；附录 A 的 P106-B18–B23）。
+//! P1-06 / T3 的 step 面账本用例（方案 v1.5 §6.7 / §6.8 / §6.9 / §7.2；附录 A 的 P106-B18–B24）。
 //!
-//! 六条账本用例名逐字是账本的用例列（T6 登记账本时按名比对）：
+//! 七条账本用例名逐字是账本的用例列（T6 登记账本时按名比对）：
 //! `p106_b18_pre_step_waterfall` / `p106_b19_admission_order` / `p106_b20_empty_first_step` /
-//! `p106_b21_model_selection` / `p106_b22_model_switch_notice` / `p106_b23_request_header`。
+//! `p106_b21_model_selection` / `p106_b22_model_switch_notice` / `p106_b23_request_header` /
+//! `p106_b24_request_finish_retry`（T4 加的最后一条）。
 //!
 //! 判据（§9.5 的写法）：事件序按 `type` 序列比；`turn/end.reason` 比 `kind` 与必要字段；
 //! 投影状态用 `ProjectionHandle::state_of` / 注册表 `read` 取；模型可见比 `derive_messages` 的角色序。
@@ -13,14 +14,19 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use cordis_core::Disposer;
-use dsh_core::agent::{ModelSelection, PreStepDecision};
-use dsh_core::agent_loop::runtime_context;
+use dsh_core::agent::{ModelSelection, PreStepDecision, RetryRequest, RetryResend};
+use dsh_core::agent_loop::{runtime_context, RetryWait};
+use dsh_core::error::DshError;
 use dsh_core::llm::LlmFailureCode;
+use dsh_core::llm_retry::{
+    policy_key, LlmRetryEventData, RetryId, RetryState, LLM_RETRY_PROJECTION_KEY,
+};
 use dsh_core::values::UserMessage;
 use serde_json::{json, Value as JsonValue};
 use support::loop_kit::{
     loop_harness, reason_kind, user_texts, LoopHarness, MOCK_MODEL_A, MOCK_MODEL_B, MOCK_PROVIDER,
 };
+use support::manual_retry_wait::ManualRetryWait;
 use support::runtime::user_message;
 use support::tools::{scripted_tool, ScriptedBody};
 
@@ -750,6 +756,517 @@ fn p106_t3_variables_and_projections() {
     assert_eq!(boundary.last_turn, 1, "the turn boundary folded turn 1");
 }
 
+/// P106-B24：`agent/request-finish` —— retry / beforeResend / 默认分流（方案 v1.5 §6.9；T4）。
+///
+/// 判法（附录 A）：retry 时不落 `assistant/message`；默认失败 ⇒ 失败结束；两轮请求 + 事件名序列。
+/// 另带 `llmRetry` 投影的三条（重放幂等 / 随事件推进 / `step/start` 与 `turn/end` 清零）。
+#[test]
+fn p106_b24_request_finish_retry() {
+    // ---- 一：内置重试监听者（可重试码 ⇒ `Retry`）：两轮请求、一个 step、不重装配 ----
+    {
+        let harness = loop_harness();
+        let wait = ManualRetryWait::new();
+        let port: Rc<dyn RetryWait> = Rc::clone(&wait) as Rc<dyn RetryWait>;
+        harness.loop_service.set_retry_wait(port);
+        let pre_steps = Rc::new(RefCell::new(0usize));
+        {
+            let pre_steps = Rc::clone(&pre_steps);
+            harness
+                .registry
+                .events()
+                .on_pre_step(&harness.root, move |_payload, next| {
+                    *pre_steps.borrow_mut() += 1;
+                    Box::pin(async move { next.call().await })
+                })
+                .expect("register the counting pre-step listener");
+        }
+        let agent = harness.create_agent("b24-retry");
+        harness
+            .mock
+            .script_failure(LlmFailureCode::RateLimit, "the provider is rate limited");
+        harness.mock.script_text("answered after a retry");
+        harness.run_turn(&agent, user_message("b24-u1", "hello"));
+        // 两轮请求都在**同一个** step 里：重试不重装配、不开新 step、不重跑 pre-step。
+        assert_eq!(
+            harness.mock.call_count(),
+            2,
+            "two requests: the failed attempt and the resend"
+        );
+        assert_eq!(
+            *pre_steps.borrow(),
+            1,
+            "the retry does not re-run agent/pre-step"
+        );
+        assert_eq!(harness.data_of(&agent, "step/start").len(), 1, "one step");
+        assert_eq!(
+            harness.data_of(&agent, "step/end").len(),
+            1,
+            "step/end is written once (I5)"
+        );
+        // 事件序：丢弃的那次落 `assistant/attempt`，重试的两次落盘夹在它与 `assistant/message` 之间；
+        // `request/header` / `request/context` 各只一条（I9：重试不重写请求侧）。
+        assert_eq!(
+            harness.event_names_without(&agent, &["agent/inbox/spliced"]),
+            vec![
+                "turn/start",
+                "step/start",
+                "system/message",
+                "user/message",
+                "request/header",
+                "request/context",
+                "assistant/attempt",
+                "llm/retry",
+                "llm/retry-started",
+                "assistant/message",
+                "step/end",
+                "turn/end",
+            ],
+            "the retry sequence: assistant/attempt → llm/retry → llm/retry-started → the resend"
+        );
+        assert_eq!(
+            harness.data_of(&agent, "assistant/attempt").len(),
+            1,
+            "the discarded attempt is settled as assistant/attempt, not assistant/message"
+        );
+        assert_eq!(
+            harness.data_of(&agent, "assistant/message").len(),
+            1,
+            "only the resent attempt becomes an assistant/message"
+        );
+        // `llm/retry` 的载荷（§5.4）：第 1 次、normal、5 次上界、抖动样本 0.5 ⇒ 500 ms。
+        let retry = harness.data_of(&agent, "llm/retry")[0].clone();
+        assert_eq!(retry["retry"], json!(1), "the first retry");
+        assert_eq!(retry["mode"], json!("normal"));
+        assert_eq!(retry["maxRetries"], json!(5));
+        assert_eq!(
+            retry["delayMs"],
+            json!(500),
+            "0.5 jitter sample ⇒ no jitter"
+        );
+        assert_eq!(retry["provider"], json!(MOCK_PROVIDER));
+        assert_eq!(retry["turn"], json!(1));
+        assert_eq!(retry["step"], json!(1));
+        let policy = dsh_core::llm::resolve_retry_policy(None).expect("the default retry policy");
+        assert_eq!(retry["policyKey"], json!(policy_key(&policy)));
+        // 等待走注入的端口，毫秒与载荷一致。
+        assert_eq!(
+            wait.waits(),
+            vec![500],
+            "the RetryWait port received the scheduled delay"
+        );
+        // `llm/retry-started` 与 `llm/retry` 是同一条链（同 retryId、同 retry 序号）。
+        let started = harness.data_of(&agent, "llm/retry-started")[0].clone();
+        assert_eq!(started["retryId"], retry["retryId"]);
+        assert_eq!(started["retry"], json!(1));
+        assert_eq!(started["turn"], json!(1));
+        assert_eq!(started["step"], json!(1));
+        assert_eq!(
+            reason_kind(&harness.turn_end_reasons(&agent)[0]),
+            "completed",
+            "the retried turn completes"
+        );
+    }
+    // ---- 一之二：状态账随事件推进（retry 1 → 2、同一条 retryId、退避翻倍）与不跨 step 缓存 ----
+    {
+        let harness = loop_harness();
+        let wait = ManualRetryWait::new();
+        let port: Rc<dyn RetryWait> = Rc::clone(&wait) as Rc<dyn RetryWait>;
+        harness.loop_service.set_retry_wait(port);
+        let agent = harness.create_agent("b24-two-retries");
+        harness
+            .mock
+            .script_failure(LlmFailureCode::RateLimit, "the provider is rate limited");
+        harness
+            .mock
+            .script_failure(LlmFailureCode::RateLimit, "the provider is rate limited");
+        harness.mock.script_text("third time lucky");
+        harness.run_turn(&agent, user_message("b24-u1b", "hello"));
+        assert_eq!(harness.mock.call_count(), 3, "three requests in one step");
+        assert_eq!(
+            harness.data_of(&agent, "step/start").len(),
+            1,
+            "both retries stay in the same step"
+        );
+        let retries = harness.data_of(&agent, "llm/retry");
+        assert_eq!(retries.len(), 2, "one llm/retry per retry");
+        assert_eq!(retries[0]["retry"], json!(1), "the first retry");
+        assert_eq!(
+            retries[1]["retry"],
+            json!(2),
+            "the state account advances within the step"
+        );
+        assert_eq!(
+            retries[1]["retryId"], retries[0]["retryId"],
+            "the same chain keeps its retryId"
+        );
+        assert_eq!(
+            retries[1]["delayMs"],
+            json!(1000),
+            "the local backoff doubles: 500 → 1000"
+        );
+        assert_eq!(
+            wait.waits(),
+            vec![500, 1000],
+            "both waits went through the port"
+        );
+        assert_eq!(
+            harness.data_of(&agent, "llm/retry-started").len(),
+            2,
+            "each wait is followed by llm/retry-started"
+        );
+        assert_eq!(
+            harness.data_of(&agent, "assistant/attempt").len(),
+            2,
+            "each discarded attempt is settled as assistant/attempt"
+        );
+        assert_eq!(
+            reason_kind(&harness.turn_end_reasons(&agent)[0]),
+            "completed"
+        );
+        // 不跨 step 缓存：下一轮重新从投影读（`turn/end` 已清零）⇒ 又从第 1 次起、新的一条链。
+        harness
+            .mock
+            .script_failure(LlmFailureCode::RateLimit, "the provider is rate limited");
+        harness.mock.script_text("a fresh turn, a fresh chain");
+        harness.run_turn(&agent, user_message("b24-u1c", "again"));
+        let retries = harness.data_of(&agent, "llm/retry");
+        assert_eq!(retries.len(), 3, "the second turn retried once");
+        assert_eq!(
+            retries[2]["retry"],
+            json!(1),
+            "a new step reads the cleared projection ⇒ retry counts from 1 again"
+        );
+        assert_ne!(
+            retries[2]["retryId"], retries[0]["retryId"],
+            "a new chain gets a new retryId"
+        );
+    }
+    // ---- 二：`before_resend` —— 第三方监听者回 `Retry`（带回调）：回调在重发之前跑，拿得到令牌 ----
+    {
+        let harness = loop_harness();
+        let ran: Rc<RefCell<Vec<(String, bool)>>> = Rc::new(RefCell::new(Vec::new()));
+        {
+            let ran = Rc::clone(&ran);
+            harness
+                .registry
+                .events()
+                .on_request_finish(&harness.root, move |payload, next| {
+                    // 不可重试码：内置监听者会调 `next()` 把机会让给下游（本监听者）。
+                    if !matches!(payload.reason, dsh_core::llm::FinishReason::Error { .. }) {
+                        return next.call();
+                    }
+                    let ran = Rc::clone(&ran);
+                    let session = payload.agent.session();
+                    let callback: RetryResend = Box::new(move |cancel| {
+                        let session = Rc::clone(&session);
+                        let ran = Rc::clone(&ran);
+                        Box::pin(async move {
+                            let last = session
+                                .own_events()
+                                .last()
+                                .map(|event| event.type_name().to_string())
+                                .unwrap_or_else(|| "<none>".to_string());
+                            ran.borrow_mut().push((last, cancel.is_cancelled()));
+                            Ok(())
+                        })
+                    });
+                    Box::pin(async move {
+                        Some(RetryRequest {
+                            before_resend: Some(callback),
+                        })
+                    })
+                })
+                .expect("register the retry-with-callback listener");
+        }
+        let agent = harness.create_agent("b24-before-resend");
+        harness
+            .mock
+            .script_failure(LlmFailureCode::Auth, "the provider refused the credentials");
+        harness.mock.script_text("resent after the callback");
+        harness.run_turn(&agent, user_message("b24-u2", "hello"));
+        let seen = ran.borrow().clone();
+        assert_eq!(seen.len(), 1, "before_resend ran exactly once");
+        assert_eq!(
+            seen[0].0, "assistant/attempt",
+            "before_resend runs after the attempt is settled and before the resend, got {:?}",
+            seen[0]
+        );
+        assert!(
+            !seen[0].1,
+            "the callback receives the turn's cancel token (not cancelled here)"
+        );
+        assert_eq!(
+            harness.mock.call_count(),
+            2,
+            "the callback ran before the resend"
+        );
+        // `llm/retry` 的落盘归内置监听者：这一条是第三方 `Retry`（没有策略命中）⇒ 一条都不写。
+        assert!(
+            harness.data_of(&agent, "llm/retry").is_empty(),
+            "a third-party Retry request does not write llm/retry"
+        );
+        assert_eq!(
+            reason_kind(&harness.turn_end_reasons(&agent)[0]),
+            "completed"
+        );
+    }
+    // ---- 三：`before_resend` 失败 ⇒ 这一 turn 失败（不再重发）----
+    {
+        let harness = loop_harness();
+        {
+            harness
+                .registry
+                .events()
+                .on_request_finish(&harness.root, move |payload, next| {
+                    if !matches!(payload.reason, dsh_core::llm::FinishReason::Error { .. }) {
+                        return next.call();
+                    }
+                    let callback: RetryResend = Box::new(move |_cancel| {
+                        Box::pin(async {
+                            Err(DshError::new(
+                                dsh_core::error::ErrorCode::EventEnvelope,
+                                "the compaction write failed",
+                            ))
+                        })
+                    });
+                    Box::pin(async move {
+                        Some(RetryRequest {
+                            before_resend: Some(callback),
+                        })
+                    })
+                })
+                .expect("register the failing-resend listener");
+        }
+        let agent = harness.create_agent("b24-before-resend-fails");
+        harness
+            .mock
+            .script_failure(LlmFailureCode::Auth, "the provider refused the credentials");
+        harness.mock.script_text("never resent");
+        harness.run_turn(&agent, user_message("b24-u3", "hello"));
+        let reasons = harness.turn_end_reasons(&agent);
+        assert_eq!(reasons.len(), 1, "one turn, one turn/end");
+        assert_eq!(reason_kind(&reasons[0]), "error", "the turn fails");
+        let message = reasons[0]
+            .get("error")
+            .and_then(|error| error.get("message"))
+            .and_then(JsonValue::as_str)
+            .unwrap_or("");
+        assert!(
+            message.contains("the compaction write failed"),
+            "the turn/end error carries the before_resend failure, got {message}"
+        );
+        assert_eq!(
+            harness.mock.call_count(),
+            1,
+            "no resend after a failed callback"
+        );
+        assert!(
+            harness.data_of(&agent, "assistant/message").is_empty(),
+            "no assistant/message is written for the failed attempt"
+        );
+        assert_eq!(
+            harness.data_of(&agent, "step/end").len(),
+            1,
+            "step/end (I5)"
+        );
+    }
+    // ---- 四：默认分流 —— 默认失败（不重试）⇒ 失败结束，不落 assistant/message ----
+    {
+        let harness = loop_harness();
+        let agent = harness.create_agent("b24-default-failure");
+        harness
+            .mock
+            .script_failure(LlmFailureCode::Auth, "the provider refused the credentials");
+        harness.run_turn(&agent, user_message("b24-u4", "hello"));
+        let reasons = harness.turn_end_reasons(&agent);
+        assert_eq!(reason_kind(&reasons[0]), "error");
+        assert_eq!(
+            reasons[0]
+                .get("error")
+                .and_then(|error| error.get("code"))
+                .and_then(JsonValue::as_str),
+            Some("AUTH"),
+            "a non-retryable failure ends the turn with its own code"
+        );
+        assert_eq!(
+            harness.mock.call_count(),
+            1,
+            "no retry for a non-retryable code"
+        );
+        assert!(harness.data_of(&agent, "llm/retry").is_empty());
+        assert_eq!(harness.data_of(&agent, "assistant/attempt").len(), 1);
+        assert!(harness.data_of(&agent, "assistant/message").is_empty());
+    }
+    // ---- 五：取消后不跑 —— `agent/request-finish` 里取消、又回 `Retry`（带回调）⇒ 回调不跑、turn 收 aborted ----
+    {
+        let harness = loop_harness();
+        let ran = Rc::new(RefCell::new(0usize));
+        {
+            let ran = Rc::clone(&ran);
+            harness
+                .registry
+                .events()
+                .on_request_finish(&harness.root, move |payload, next| {
+                    if !matches!(payload.reason, dsh_core::llm::FinishReason::Error { .. }) {
+                        return next.call();
+                    }
+                    payload
+                        .agent
+                        .cancel(dsh_core::agent::AgentCancelCause::User, false);
+                    let ran = Rc::clone(&ran);
+                    let callback: RetryResend = Box::new(move |_cancel| {
+                        let ran = Rc::clone(&ran);
+                        Box::pin(async move {
+                            *ran.borrow_mut() += 1;
+                            Ok(())
+                        })
+                    });
+                    Box::pin(async move {
+                        Some(RetryRequest {
+                            before_resend: Some(callback),
+                        })
+                    })
+                })
+                .expect("register the cancelling retry listener");
+        }
+        let agent = harness.create_agent("b24-cancelled-before-resend");
+        harness
+            .mock
+            .script_failure(LlmFailureCode::Auth, "the provider refused the credentials");
+        harness.mock.script_text("never resent");
+        harness.run_turn(&agent, user_message("b24-u5", "hello"));
+        assert_eq!(
+            *ran.borrow(),
+            0,
+            "a cancelled turn never runs before_resend (\u{a7}6.9 的第 2 步取消检查)"
+        );
+        assert_eq!(harness.mock.call_count(), 1, "no resend after the cancel");
+        let reasons = harness.turn_end_reasons(&agent);
+        assert_eq!(reason_kind(&reasons[0]), "aborted");
+        assert_eq!(
+            reasons[0]
+                .get("reason")
+                .and_then(|cause| cause.get("kind"))
+                .and_then(JsonValue::as_str),
+            Some("user")
+        );
+    }
+    // ---- 六：`llmRetry` 投影（键 v1，硬化面注册）—— 重放幂等 / 随事件推进 / 清零 ----
+    {
+        let harness = loop_harness();
+        let agent = harness.create_agent("b24-projection");
+        let session = agent.session();
+        let projections = support::loop_kit::projections(&harness.root);
+        let read_state = || -> RetryState {
+            let view = session.readonly_view();
+            let handle = projections
+                .read::<RetryState>(&*view, LLM_RETRY_PROJECTION_KEY)
+                .expect("read llmRetry")
+                .expect("the llmRetry projection is registered by the agent-loop plugin");
+            (*handle.value).clone()
+        };
+        let event = LlmRetryEventData::Normal {
+            retry_id: RetryId::new("chain-1"),
+            turn: 1,
+            step: 1,
+            provider: MOCK_PROVIDER.to_string(),
+            policy_key: "[]".to_string(),
+            retry: 1,
+            max_retries: 5,
+            delay_ms: 500,
+            failure: dsh_core::llm::LlmFailure::new(
+                "the provider is rate limited",
+                LlmFailureCode::RateLimit,
+            ),
+        };
+        assert!(read_state().is_empty(), "the retry state starts empty");
+        let first = session
+            .append(
+                dsh_core::session::EventInput::new(event.to_event_payload(), None)
+                    .expect("llm/retry is not a surface type"),
+            )
+            .expect("append llm/retry");
+        let _ = first;
+        let advanced = read_state();
+        assert_eq!(
+            advanced.entry(MOCK_PROVIDER, "[]"),
+            Some(&dsh_core::llm_retry::RetryStateEntry::new(
+                1,
+                RetryId::new("chain-1")
+            )),
+            "the projection folds llm/retry into the state account"
+        );
+        // 幂等：同一条载荷重放，状态不变（`apply_llm_retry_event` 的同一条转移）。
+        let replay = dsh_core::llm_retry::apply_llm_retry_event(advanced.clone(), &first);
+        assert_eq!(
+            replay, advanced,
+            "replaying the same llm/retry is idempotent"
+        );
+        session
+            .append(
+                dsh_core::session::EventInput::new(event.to_event_payload(), None)
+                    .expect("llm/retry is not a surface type"),
+            )
+            .expect("append the same llm/retry again");
+        assert_eq!(
+            read_state(),
+            advanced,
+            "a second identical llm/retry in the log folds to the same state"
+        );
+        // `step/start` 清零。
+        session
+            .append(
+                dsh_core::session::EventInput::new(
+                    dsh_core::session::EventPayload::Core(dsh_core::session::CoreEvent::StepStart(
+                        dsh_core::session::StepStartEvent {
+                            turn: 1,
+                            step: 2,
+                            extra: Default::default(),
+                        },
+                    )),
+                    None,
+                )
+                .expect("step/start is not a surface type"),
+            )
+            .expect("append step/start");
+        assert!(
+            read_state().is_empty(),
+            "step/start clears the retry state account"
+        );
+        // 再落一条，然后 `turn/end` 清零。
+        session
+            .append(
+                dsh_core::session::EventInput::new(event.to_event_payload(), None)
+                    .expect("llm/retry is not a surface type"),
+            )
+            .expect("append llm/retry after step/start");
+        assert_eq!(
+            read_state().len(),
+            1,
+            "the state account folded the new entry"
+        );
+        session
+            .append(
+                dsh_core::session::EventInput::new(
+                    dsh_core::session::EventPayload::Core(dsh_core::session::CoreEvent::TurnEnd(
+                        dsh_core::session::TurnEndEvent {
+                            turn: 1,
+                            reason: dsh_core::session::TurnEndReason::completed(),
+                            extra: Default::default(),
+                        },
+                    )),
+                    None,
+                )
+                .expect("turn/end is not a surface type"),
+            )
+            .expect("append turn/end");
+        assert!(
+            read_state().is_empty(),
+            "turn/end clears the retry state account"
+        );
+    }
+}
+
 /// 债-1：`step/end` 写不下来时 outcome 怎么并（`merge_step_end` 的两条路）——
 /// 成功路写不下 ⇒ 这一步**转成失败**；失败路写不下 ⇒ **原失败优先**，只多记一条 warn。
 /// 写失败靠测试侧的可注入包装（[`support::faulty_data::FaultySessionData`]）。
@@ -791,9 +1308,11 @@ fn p106_t35_step_end_write_failure() {
     {
         let harness = loop_harness();
         let faulty = faulty_agent(&harness, "t35-step-end-failed");
+        // T4 起内置重试监听者在册：可重试码（`RATE_LIMIT` / `SERVER` / …）会被重试，这里要的是
+        // 「**不重试**的失败路」⇒ 用不可重试码（`AUTH`；重试面由 `p106_b24_request_finish_retry` 判）。
         harness
             .mock
-            .script_failure(LlmFailureCode::RateLimit, "the provider is rate limited");
+            .script_failure(LlmFailureCode::Auth, "the provider refused the credentials");
         faulty.data.fail_next_append_of("step/end");
         harness.run_turn(&faulty.agent, user_message("t35-se-u2", "fail me"));
         assert_eq!(faulty.data.injected(), 1, "exactly one append was injected");
@@ -809,7 +1328,7 @@ fn p106_t35_step_end_write_failure() {
                 .get("error")
                 .and_then(|error| error.get("code"))
                 .and_then(JsonValue::as_str),
-            Some("RATE_LIMIT"),
+            Some("AUTH"),
             "the original failure stands (the step/end failure does not replace it), got {}",
             reasons[0]
         );
@@ -818,7 +1337,7 @@ fn p106_t35_step_end_write_failure() {
                 .get("error")
                 .and_then(|error| error.get("message"))
                 .and_then(JsonValue::as_str),
-            Some("the provider is rate limited"),
+            Some("the provider refused the credentials"),
             "the turn/end error is the model failure, not the step/end one, got {}",
             reasons[0]
         );

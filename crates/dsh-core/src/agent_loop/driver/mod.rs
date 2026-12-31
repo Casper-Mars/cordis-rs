@@ -5,7 +5,8 @@
 //!
 //! | 文件 | 职责 |
 //! |---|---|
-//! | `driver/mod.rs`（本文件） | 工厂（§7.1 创建序）· `AgentFace` 的 15 个方法 · `DriverCore` · `kick` 的 **turn 循环**（`driver_loop` / `run_turn` / `pre_step`）· 通用事件落盘小工具 |
+//! | `driver/mod.rs`（本文件） | 工厂（§7.1 创建序）· `AgentFace` 的 15 个方法 · `DriverCore` · `kick` 的 **turn 循环**（`driver_loop` / `run_turn`）· 通用事件落盘小工具 |
+//! | `driver/pre_step.rs` | **准入**（§6.7 的第 1–6 步）：claim → model.current → StepDeclarations → assemble → 链尾 `project(sections)` → `agent/pre-step`（T4 按债-2 的软阈值从 `mod.rs` 拆出） |
 //! | `driver/step.rs` | **一步**（§6.7 的 7–11 步）：尝试循环（`prepare_request` → 系统/用户批量 → 推流 → `agent/request-finish` → 重试骨架）· `assistant/message` / 取消结算 · 工具批 |
 //! | `driver/request.rs` | **请求**（§6.8）：`seed`（controls ∪ selection）· `agent/request` 校验 · `prepare_call` · `request/header` 四路径 · `developer/message` · `request/context` · 冻结 `GenerateRequest` |
 //!
@@ -36,15 +37,15 @@
 //! 3. **认领的归还只在失败 / 取消路径**（上游 `returnClaims` 只在 `turn()` 的 `catch` 里）：
 //!    `blocked` 与「首步空批次」两条路**不**归还认领（与 §7.6 的字面有差，回写同样记 errata）。
 //!
-//! ## 不归本卡的（T4 的登记位，锚点都在本目录）
+//! ## T4 落在哪（T3 留的三处锚点已收口）
 //!
-//! - `llm/retry` / `llm/retry-started` 的落盘、`plan_retry` 决策、`RetryWait` 注入端口、内置重试监听者
-//!   （位置见 [`crate::agent_loop::listeners`]）；
-//! - 失败补 tool result（§6.11）：**在 `driver/step.rs` 里 `run_step` 的 `step/end` 之前**留了锚点
-//!   （`// T4:` 注释）；
-//! - 分派前失败（`prepared.stream` / `llm.stream` 回 `Err`）目前按 `FinishReason::Error` 送进
-//!   `agent/request-finish`（上游是直接抛）—— **是否允许这类失败被重试由 T4 定**，锚点在
-//!   `driver/step.rs` 的分派点。
+//! - **重试**：`llm/retry` / `llm/retry-started` 的落盘、`plan_retry` 决策、[`crate::agent_loop::retry::RetryWait`]
+//!   端口、内置监听者 `retry_listener` 都在 [`crate::agent_loop::retry`]（登记在
+//!   [`crate::agent_loop::listeners`]，端口挂在 [`crate::agent_loop::AgentLoop::set_retry_wait`]）；
+//!   本目录只按 `Retry{before_resend}` 重来（[§6.9 的第 1、3、4、5 步]）；
+//! - **失败补 tool result**（§6.11）：`run_turn` 在 `run_step` 回来之后、写 `step/end` 之前调
+//!   [`crate::agent_loop::recovery::recover_step_tool_results`]（回放起点 = 本 step 的 `step/start`）；
+//! - **分派前失败不重试**（T4 裁定）：它们不进 `agent/request-finish`（`driver/step.rs` 的 `started` 门）。
 //!
 //! ## 两处已知的跨单元缺口（照实写，不静默）
 //!
@@ -75,6 +76,7 @@ use crate::agent::values::{
 };
 use crate::agent_loop::hardening::LoopServices;
 use crate::agent_loop::inbox::LoopInbox;
+use crate::agent_loop::recovery;
 use crate::agent_loop::runtime_context;
 use crate::agent_loop::values::aborted_turn_end_reason;
 use crate::agent_loop::wake::{DriverLoop, LoopControl, LoopControlConfig};
@@ -84,9 +86,9 @@ use crate::llm::chunk::FinishReason;
 use crate::llm::failure::LlmFailure;
 use crate::scope::{scope_of, ScopeKey};
 use crate::session::{
-    AssistantMessageEvent, CoreEvent, EventInput, EventPayload, SessionEvent, SessionSeq,
-    StepEndEvent, StepStartEvent, SurfaceIntent, SystemMessageEvent, TurnEndEvent, TurnEndReason,
-    TurnStartEvent,
+    AssistantMessageEvent, CoreEvent, EventInput, EventPayload, SessionEvent, SessionLogOffset,
+    SessionSeq, StepEndEvent, StepStartEvent, SurfaceIntent, SystemMessageEvent, TurnEndEvent,
+    TurnEndReason, TurnStartEvent,
 };
 use crate::session_data::OpenMode;
 use crate::session_store::Session;
@@ -98,10 +100,12 @@ use crate::values::{
 };
 
 mod agent;
+mod pre_step;
 mod request;
 mod step;
 
 pub use agent::{ReactLoopAgent, ReactLoopFactory};
+use pre_step::{pre_step, PreStep};
 use step::{run_step, StepOutcome};
 
 // ---- 驱动器与它的核心 ----
@@ -307,12 +311,16 @@ async fn run_turn(
             return TurnOutcome::Stalled;
         }
         // ---- step（§6.7 的 7–11 步）；`step/start` 与 `step/end` 在这里写 ----
-        if let Err(err) = append_step_start(core, turn, step_number) {
-            core.inbox.return_claims();
-            let failure = AgentFailure::unknown(error_text(&err));
-            core.emit_error(turn, step_number, failure.clone());
-            return TurnOutcome::Error(failure);
-        }
+        // `step/start` 的 seq 留着：失败 / 取消时补 tool/result 的回放起点（§6.11 第 2 步）。
+        let step_start = match append_step_start(core, turn, step_number) {
+            Ok(event) => event.seq,
+            Err(err) => {
+                core.inbox.return_claims();
+                let failure = AgentFailure::unknown(error_text(&err));
+                core.emit_error(turn, step_number, failure.clone());
+                return TurnOutcome::Error(failure);
+            }
+        };
         step = step_number;
         control.note_step(step);
         let plan = StepPlan {
@@ -327,6 +335,9 @@ async fn run_turn(
             assemble_ctx,
         };
         let outcome = run_step(core, &plan).await;
+        // §6.11 / §7.4 的 finally：失败 / 取消的这一步先补 tool/result（每个未应答调用恰一条），**再**写
+        // `step/end`；原失败原样保留（补结果失败 ⇒ 聚合错误，原失败仍是主因）。
+        let outcome = recover_pending_tool_calls(outcome, core, step_start).await;
         // `step/end` 恒写（I5 / §4.4 第 9 条）：写不下来就并进 outcome（原失败优先，不吞掉 —— major 7）。
         let outcome = merge_step_end(outcome, append_step_end(core, turn, step), core);
         match outcome {
@@ -380,6 +391,39 @@ async fn run_turn(
     }
 }
 
+/// §6.11：失败或取消的这一步，在 `step/end` **之前**补上每个未应答调用的一条错误 `tool/result`。
+///
+/// - `Finished` 不补（批已经把每条结果写完了，D-P1-06-17）；
+/// - 取消压过的调用由 P1-05 的批补 `ABORTED_BEFORE_DISPATCH` ⇒ 回放后没有待答项，这里一条都不写
+///   （照样调 `recover_step_tool_results`，它按日志回放是幂等的）；
+/// - 补结果失败 ⇒ 失败路**聚合错误**（原失败仍是主因，码与文本都在前），取消路只记一条 warn
+///   （`turn/end` 仍是 `aborted{cause}`）。
+async fn recover_pending_tool_calls(
+    outcome: StepOutcome,
+    core: &Rc<DriverCore>,
+    step_start: SessionSeq,
+) -> StepOutcome {
+    if matches!(outcome, StepOutcome::Finished { .. }) {
+        return outcome;
+    }
+    let from = SessionLogOffset::new(step_start.get());
+    match recovery::recover_step_tool_results(&core.session, from).await {
+        Ok(_) => outcome,
+        Err(err) => {
+            core.services.logger.warn(format!(
+                "agent \"{}\": could not patch the unanswered tool results of a failed step: {err}",
+                core.session.id()
+            ));
+            match outcome {
+                StepOutcome::Failed(failure) => {
+                    StepOutcome::Failed(recovery::aggregate_failure(failure, &err))
+                }
+                other => other,
+            }
+        }
+    }
+}
+
 /// `step/end` 的落盘结果并进 outcome（major 7）：原失败优先，只记一条 warn；成功路写不下来 ⇒ 转成失败。
 fn merge_step_end(
     outcome: StepOutcome,
@@ -403,151 +447,7 @@ fn merge_step_end(
     }
 }
 
-/// 一次准入的产物：否决，或进入这一步（带装配面与上下文）。
-enum PreStep {
-    /// `agent/pre-step` 否决。
-    Reject,
-    /// 进入这一步（装箱：`EnteredStep` 装得下装配面与两个夹具，`Reject` 一个字节都不带）。
-    Enter(Box<EnteredStep>),
-}
-
-/// 进入这一步要用的东西（装配面 / 装配上下文 / 消息 / 是否开新系列 / **准入期捕获的选择与声明**）。
-///
-/// 选择与逐步声明在 `pre_step` 里捕获一次，**直接随这里交出去**（上游 `PreparedStep` 也是把它们挂在
-/// 同一个对象上）—— 不再从装配上下文的扩展袋里读回来，所以没有 `expect` / panic 点。
-struct EnteredStep {
-    messages: Vec<UserMessage>,
-    starts_request_series: bool,
-    assembly: PromptAssembly,
-    assemble_ctx: AssembleContext,
-    selection: ModelSelection,
-    declarations: Rc<StepDeclarations>,
-}
-
-impl EnteredStep {
-    fn into_parts(
-        self,
-    ) -> (
-        Vec<UserMessage>,
-        bool,
-        PromptAssembly,
-        AssembleContext,
-        ModelSelection,
-        Rc<StepDeclarations>,
-    ) {
-        (
-            self.messages,
-            self.starts_request_series,
-            self.assembly,
-            self.assemble_ctx,
-            self.selection,
-            self.declarations,
-        )
-    }
-}
-
-/// 准入（上游 `preStep`）：claim → model.current → StepDeclarations → assemble → `agent/pre-step`。
-///
-/// 链尾默认（上游的同形）：`renderContextSections(assembly)` → `project(sections)` → 有快照就接在认领的
-/// 消息后面。**取消检查**在 assemble 之后与 waterfall 之后各一次（上游两处 `throwIfAborted`）。
-///
-/// # 例外
-///
-/// `AgentFailure` 是 T1 的值类型（`LlmFailure` 含 168 字节），不为 clippy 的阈值改签名。
-#[allow(clippy::result_large_err)]
-async fn pre_step(
-    core: &Rc<DriverCore>,
-    turn: u64,
-    step: u64,
-    target: InboxTarget,
-    token: &CancelToken,
-) -> Result<PreStep, AgentFailure> {
-    let claimed = core.inbox.claim(target, turn);
-    if token.is_cancelled() {
-        return Err(AgentFailure::unknown(
-            "cancelled before the step was proposed",
-        ));
-    }
-    // 2. selection = model.current()（没有 ⇒ `has no provider/model`，上游文案）。
-    let selection = match core.model.current() {
-        Ok(Some(selection)) => selection,
-        Ok(None) => {
-            return Err(AgentFailure::unknown(format!(
-                "agent \"{}\" has no provider/model: set AgentOptions.provider and AgentOptions.model or record a model selection",
-                core.session.id()
-            )))
-        }
-        Err(err) => return Err(AgentFailure::unknown(error_text(&err))),
-    };
-    // 3. 逐步声明：只捕获一次（重试不重捕）。
-    let declarations = match core.services.tools.get_all(core.scope.as_ref()) {
-        Ok(entries) => Rc::new(StepDeclarations::new(entries)),
-        Err(fault) => {
-            return Err(AgentFailure::unknown(format!(
-                "cannot read the tool registry: {fault}"
-            )))
-        }
-    };
-    // 4. 装配。
-    let assemble_ctx = assemble_context(core, token, &selection, &declarations);
-    let assembly = match core.services.system_prompt.assemble(&assemble_ctx) {
-        Ok(assembly) => assembly,
-        Err(fault) => {
-            return Err(AgentFailure::unknown(format!(
-                "system prompt assembly failed: {fault}"
-            )))
-        }
-    };
-    if token.is_cancelled() {
-        return Err(AgentFailure::unknown("cancelled after the prompt assembly"));
-    }
-    // 5. 链尾默认：`project(sections)`（有变化才有一条快照）。
-    let sections = match runtime_context::sections_of(&assembly) {
-        Ok(sections) => sections,
-        Err(err) => return Err(AgentFailure::unknown(error_text(&err))),
-    };
-    let context = match runtime_context::project(&core.session, &sections) {
-        Ok(context) => context,
-        Err(err) => return Err(AgentFailure::unknown(error_text(&err))),
-    };
-    let decision = {
-        let Some(events) = core.events() else {
-            return Err(AgentFailure::unknown("the agent handle is not bound"));
-        };
-        let terminal = default_pre_step_terminal(context);
-        events
-            .waterfall_pre_step(
-                claimed,
-                turn,
-                step,
-                token.clone(),
-                selection.clone(),
-                terminal,
-            )
-            .await
-    };
-    if token.is_cancelled() {
-        return Err(AgentFailure::unknown(
-            "cancelled after the pre-step waterfall",
-        ));
-    }
-    match decision {
-        PreStepDecision::Reject => Ok(PreStep::Reject),
-        PreStepDecision::Enter {
-            messages,
-            starts_request_series,
-        } => Ok(PreStep::Enter(Box::new(EnteredStep {
-            messages,
-            starts_request_series,
-            assembly,
-            assemble_ctx,
-            selection,
-            declarations,
-        }))),
-    }
-}
-
-/// 一次 step 的输入（准入阶段的产物）。
+/// 一次 step 的输入（准入阶段的产物；`pre_step` / `step` / `request` 三处共用）。
 struct StepPlan {
     turn: u64,
     step: u64,
@@ -558,34 +458,6 @@ struct StepPlan {
     selection: ModelSelection,
     assembly: PromptAssembly,
     assemble_ctx: AssembleContext,
-}
-
-/// 一次装配的上下文：会话 / 作用域 / 取消 + 两个扩展（`ModelSelection` 与 `StepDeclarations`）。
-fn assemble_context(
-    core: &Rc<DriverCore>,
-    token: &CancelToken,
-    selection: &ModelSelection,
-    declarations: &Rc<StepDeclarations>,
-) -> AssembleContext {
-    let mut context = AssembleContext::new().with_session(Rc::clone(&core.session));
-    if let Some(scope) = &core.scope {
-        context = context.with_scope(scope.clone());
-    }
-    context
-        .with_cancel(token.clone())
-        .with_extension::<ModelSelection>(Rc::new(selection.clone()))
-        .with_extension::<StepDeclarations>(Rc::clone(declarations))
-}
-
-/// `agent/pre-step` 的链尾默认（上游 `agent.ts` 的 terminal）：`enter(claimed [+ project(sections)])`。
-fn default_pre_step_terminal(context: Option<UserMessage>) -> PreStepTerminal {
-    Rc::new(move |payload: &PreStepPayload| {
-        let mut messages = payload.messages.clone();
-        if let Some(context) = &context {
-            messages.push(context.clone());
-        }
-        Box::pin(async move { PreStepDecision::enter(messages) })
-    })
 }
 
 // ---- 通用事件落盘小工具（step.rs 也用）----
