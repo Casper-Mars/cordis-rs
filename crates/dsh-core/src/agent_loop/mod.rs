@@ -25,7 +25,7 @@
 //! |---|---|---|
 //! | 造出 `Agent` 之后 | `inbox.attach_agent(&agent)`（live 通知的**必需**接线） | 命令面照常落盘（splice 一条不少），但 `agent/inbox/*` 三个通知不发；**第一次变更记一条 warn**（`LoopInbox::attach_agent`，不静默） |
 //! | 同上 | 注册投影（`inbox_projection()` 等，T3 的硬化模块） | 投影句柄读不到；`LoopInbox` 的读端口自己接（`state_of` 或 `fold_inbox`） |
-//! | `AgentHandle` teardown | ① `control.end_lifetime()`（= 关起驱动的门 + `cancel(disposed, keep_inbox=false)`）→ ② `control.when_idle().await`（在跑活动被 `disposed` 取消后收敛，**不会挂死**；之后没有 latch、没有 inline 兜底）→ ③ 摘会话 / 释放作用域（T1 的 `DetachFn` / scope） | 只调 `when_idle()` 不调 `end_lifetime()` ⇒ 活动没被取消、可能永久等下去；只调 `end_lifetime()` 不等收敛 ⇒ 拆解与在跑的写入交错 |
+//! | `AgentHandle` teardown（**已就绪**那支） | ① `control.end_lifetime()`（= 关起驱动的门 + `cancel(disposed, keep_inbox=false)`）→ ② `control.when_idle().await`（在跑活动被 `disposed` 取消后收敛，**不会挂死**；之后没有 latch、没有 inline 兜底）→ ③ 摘会话 / 释放作用域（T1 的 `DetachFn` / scope）。**`end_lifetime()` 不是拆解的唯一入口**：初始化失败 / 未就绪那一路由 T3 自己先 `cancel(Disposed, true)`（保留队列，上游 `index.ts:395` 的 `keepInbox: !ready` 读法）+ 等收敛，再走 ③ | 只调 `when_idle()` 不调 `end_lifetime()` ⇒ 活动没被取消、可能永久等下去；只调 `end_lifetime()` 不等收敛 ⇒ 拆解与在跑的写入交错 |
 //! | `spawn_local`（宿主实现） | **接受即返回 `Ok(())`，不得内联 poll 提交的任务**（契约；`dsh-core` 不引运行时依赖，只能写成契约） | `wake_driver` 的「起活动 → 收敛 → 记状态」会交错；产品侧已在提交返回后**复核相位**再记 `agent/status`，但宿主违约时的状态位仍不可信 |
 //!
 //! **待方案 errata（交 Leader 回写 §6.4）**：T1 的 `AgentInbox::replace` / `remove` 文档写的是「`next-turn` 里的一条」，本模块按上游 `ReactLoopInbox.locate` 的口径在**两个队列合计里按 id 找**（先 `next-turn` 再 `next-step`）。本卡不改 `agent/**`（T1 已交付）；行为与上游一致、与 trait 文档差一句，等你回写。

@@ -346,6 +346,11 @@ impl LoopControl {
     /// **再走一遍** [`LoopControl::cancel`]`(AgentCancelCause::Disposed, false)` —— 清两个队列 +
     /// 触发在跑活动的令牌（`disposed` 原因），所以在跑的活动会收敛，不会挂死。
     ///
+    /// **这是「已就绪」那支**（`keep_inbox = false`，清队列）：`end_lifetime()` **不是**拆解的唯一入口 ——
+    /// 初始化失败 / 未就绪那一路由 T3 自己先 `cancel(Disposed, true)`（保留队列；上游
+    /// `index.ts:395` 的 `keepInbox: !ready` / `agent.ts:196` 的 `if (!options.keepInbox) inbox.clear()`）
+    /// + 等收敛，不经过本方法。分支与序见 `mod.rs` 的分工表。
+    ///
     /// **dispose 的调用序**（T3 的 `AgentHandle` teardown 按这个序写，`mod.rs` 分工表同款）：
     ///
     /// 1. `control.end_lifetime()` —— 关起驱动的门 + `cancel(disposed, keep_inbox=false)`；

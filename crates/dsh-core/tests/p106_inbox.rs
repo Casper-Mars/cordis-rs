@@ -1211,7 +1211,7 @@ fn p106_b16_inbox_fold() {
         "step/start 之后 pending 空"
     );
 
-    // ③ turn/end：只有 reason.kind == "interrupted" 才把 pending 移进 interrupted
+    // ③ turn/end 结算 claim（上游 e018ed8 的覆盖口径：interrupted 用 pending 覆盖 / 非 interrupted 清空）
     let mut with_pending = InboxState::initial();
     with_pending.claim.pending = vec![user("p1", "p1")];
     with_pending.queues.next_turn = vec![user("q1", "q1")];

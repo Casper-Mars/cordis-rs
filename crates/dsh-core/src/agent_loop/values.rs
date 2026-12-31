@@ -431,15 +431,24 @@ pub fn cancel_reason_of(cause: &AgentCancelCause) -> CancelReason {
 /// `turn/end` 的 `aborted` 原因（§5.4 / §7.3）：**只抄** `AgentCancelCause` 的几个字段
 /// （`{kind}` 或 `{kind:"hook", reason}`），不带运行期字段。
 ///
-/// **不 panic**（本模块的姿态）：`TurnEndReason::new` 唯一的失败条件是 `kind` 为空，而这里给的是
-/// 常量 `"aborted"`，所以那条 `Err` 路不可达；保险起见仍不 `expect` —— 真走到不可达路就退回
-/// `completed`（不会把错误吞成 panic，也不改 `turn/end` 恒写的形状）。
+/// **不 panic**（本模块的姿态），但**也不静默降级**：`TurnEndReason::new` 唯一的失败条件是 `kind`
+/// 为空，而这里给的是常量 `"aborted"` —— 那条 `Err` 路在**不变量成立时不可达**。真被走到只能意味着
+/// 这个不变量被打破（有人改坏了 kind 的构造），所以那条路留一条可诊断痕迹：
+///
+/// - 调试构建 / 测试：`debug_assert!` 当场失败（归因到「被取消的 turn 被记成 completed」）；
+/// - release 构建：退回 `TurnEndReason::completed()`，不 panic、不改 `turn/end` 恒写的形状。
 #[must_use]
 pub fn aborted_turn_end_reason(cause: &AgentCancelCause) -> TurnEndReason {
     let mut fields = JsonMap::new();
     fields.insert("reason".to_string(), cause.to_json());
     match TurnEndReason::new("aborted", fields) {
         Ok(reason) => reason,
-        Err(_) => TurnEndReason::completed(),
+        Err(err) => {
+            debug_assert!(
+                false,
+                "aborted turn/end reason is unreachable (kind is the constant \"aborted\"): {err}"
+            );
+            TurnEndReason::completed()
+        }
     }
 }
