@@ -82,7 +82,7 @@
 | P101-B28 | 消息投影缝：缺投影即拒、投影改内容不改节点、卸载后拒读 | 落地 | 消息投影缝（`SessionMessageProjection`）：日志里有投影事件而没注册投影 → `session.projection_missing` 拒；投影只改消息内容不改节点表；注册被卸载之后读派生 → `session.projection_removed`；重复注册同 id → `session.projection_duplicate` | `p101_b28_message_projection_seam` | 缺投影 / 卸载后 / 重复注册各一条负例断言码；投影改内容段断言节点表不动、消息内容按投影变 | `packages/core/session-store/tests/message-projections.spec.ts` |
 | P101-B29 | 状态表生命周期 + 转移失败停在原位（每键一次 warn） | 落地 | 状态表（`session_data` 的 state map）：`register_state` 注册进 effect、卸载即摘；转移函数抛错时键停在原状态并记 warn（每键一次），错误不打断后续键；未注册读 → `session.state_unregistered`，类型不符 → `session.state_type_mismatch`，版本冲突 → `session.state_version_conflict` | `p101_b29_state_map_lifecycle` | 注册 / 推进 / 卸载各一段断言状态值；转移失败断言停在原位 + 码；未注册 / 类型 / 版本三条负例各断言码 | `packages/core/session-data/tests/state.spec.ts` / `packages/core/session-data/tests/state-map.spec.ts` |
 
-**当前结果（P101 组）**：29 行 / 落地 29 / 不适用豁免 0 / 缺项 0（`bash scripts/check-p1-parity-items.sh` 输出「152 行 / 缺项 0」并 exit 0；`EXPECTED_TOTAL=152` / `EXPECTED_EXEMPT=0` 硬断言与用例列逐字判据同在该脚本；已接进 CI 的 `gates` job 与 `make check-p1-parity`）。
+**当前结果（P101 组）**：29 行 / 落地 29 / 不适用豁免 0 / 缺项 0（`bash scripts/check-p1-parity-items.sh` 输出「185 行 / 缺项 0」并 exit 0；`EXPECTED_TOTAL=185` / `EXPECTED_EXEMPT=0` 硬断言与用例列逐字判据同在该脚本；已接进 CI 的 `gates` job 与 `make check-p1-parity`）。
 
 ### 9.2 P102 · 会话持久化 v4 JSONL（22 行：B1–B9、B13–B25）
 
@@ -111,11 +111,11 @@
 | P102-B24 | checkpoint 三个边界 + fail-closed | 落地 | `session_checkpoint_policy`（`before_model_request` / `before_tool_dispatch` / `before_step` = 取消检查 → `ctx.sessions.flush` → 取消复查 → 计数）：flush 失败 / 已取消 / 服务没挂 → 一律 `Err`（边界体由调用方在 `Ok` 之后才进入）；`CheckpointDiagnostics` 记 `calls` / `failures` / `last_error`；空载 flush 不算失败 | `p102_b24_checkpoint_boundaries` | 三边界各断言放行时刻文件已含全部已提交事件；fail-closed 四条（fsync 失败 / 写失败闩 / 取消 / 服务没挂）各断言入口回 `Err`（边界体由调用方在 `Ok` 之后才进入）+ 计数断言 | `session-checkpoint-policy/src/index.ts#apply` |
 | P102-B25 | 句柄拒绝面（关闭后 / 只读句柄 / 独占写 / 不存在 / 重复 id） | 落地 | `session_persistence_jsonl::backend` 的句柄状态机：关闭后 `read` / `append` / `flush` → `session.persistence_closed`（`close` 幂等）；读句柄 `append` / `flush` → `session.data_readonly`；同 id 第二个写方 → `session.persistence_owned`；`open` 不存在的会话 → `session.persistence_not_found`；`create` 复用已有 id → `session.store_duplicate_id` | `p102_b25_handle_refusals` | 五条负例各断言码 + 消息片段；`close` 幂等与读句柄可读断言 | `session-persistence/src/handle.ts`；`session-persistence-jsonl/src/storage.ts#JsonlSessionHandle` |
 
-**当前结果（P102 组）**：22 行 / 落地 22 / 不适用豁免 0 / 缺项 0（P102-B10–B12 随迁移卡，本轮不进账本；`EXPECTED_TOTAL=152` 是 P101 29 + P102 22 + P103 39 + P104 29 + P105 33 的和，不是含迁移三行的 155）。
+**当前结果（P102 组）**：22 行 / 落地 22 / 不适用豁免 0 / 缺项 0（P102-B10–B12 随迁移卡，本轮不进账本；`EXPECTED_TOTAL=185` 是 P101 29 + P102 22 + P103 39 + P104 29 + P105 33 + P106 33 的和，不是含迁移三行的 188）。
 
 ### 9.3 P103 · LLM 接口契约与 DeepSeek 适配器（39 行）
 
-`P103` = issue #90「LLM 接口契约与 DeepSeek 适配器」（P1-03；技术方案 `cordis-rs-issue90-P1-03-LLM接口契约与DeepSeek适配器-技术方案-v1.0.md` 附录 A 的 39 行候选表，B1–B39 全部落账）。列序 / 编号 / 判据 / 豁免规则同 §2：**39 行全部「落地」、全部有具名用例、零豁免**（`EXPECTED_TOTAL=152`、`EXPECTED_EXEMPT=0`）；用例名是 `crates/dsh-core/tests/` 与 `crates/dsh-provider-echo/tests/extension_point.rs` 里的 `#[test]` 函数名（逐字，`p103_b<n>_` 前缀）。B6 那一行有两条用例（`p103_b6_adapter_contract` 在 `crates/dsh-provider-echo/tests/extension_point.rs`、`p103_b6_llm_stays_provider_neutral` 在 `crates/dsh-core/tests/p1_03_ac1_vocabulary.rs`）。
+`P103` = issue #90「LLM 接口契约与 DeepSeek 适配器」（P1-03；技术方案 `cordis-rs-issue90-P1-03-LLM接口契约与DeepSeek适配器-技术方案-v1.0.md` 附录 A 的 39 行候选表，B1–B39 全部落账）。列序 / 编号 / 判据 / 豁免规则同 §2：**39 行全部「落地」、全部有具名用例、零豁免**（`EXPECTED_TOTAL=185`、`EXPECTED_EXEMPT=0`）；用例名是 `crates/dsh-core/tests/` 与 `crates/dsh-provider-echo/tests/extension_point.rs` 里的 `#[test]` 函数名（逐字，`p103_b<n>_` 前缀）。B6 那一行有两条用例（`p103_b6_adapter_contract` 在 `crates/dsh-provider-echo/tests/extension_point.rs`、`p103_b6_llm_stays_provider_neutral` 在 `crates/dsh-core/tests/p1_03_ac1_vocabulary.rs`）。
 
 | 编号 | 账本里的 dsh 行为 | 处置 | Rust 侧的可观察结果 | 用例 | 判法 | 来源（`e018ed8`） |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -163,7 +163,7 @@
 
 ### 9.4 P105 · 工具注册与执行管线（33 行）
 
-`P105` = issue #92「工具注册与执行管线」（P1-05；技术方案 `cordis-rs-issue92-P1-05-工具注册与执行管线-技术方案-v1.8.md` 附录 A 的 33 行候选表，B1–B33 全部落账；4 行「落地 · 形态替换」的处置列照写「落地」，机制差异写进结果列与 §10 的例外）。列序 / 编号 / 判据 / 豁免规则同 §2：**33 行全部「落地」、全部有具名用例、零豁免**（`EXPECTED_TOTAL=152`、`EXPECTED_EXEMPT=0`）；用例名是 `crates/dsh-core/tests/` 九个新目标里**承载账本行**的五个目标中的 `#[test]` 函数名（逐字，`p105_b<n>_` 前缀；另四个 `p1_05_ac*` 是 AC 契约用例，不对应账本行）：`p105_definition`（B1–B5 / B29）、`p105_registry`（B7–B10 / B18 / B31 / B33）、`p105_pipeline`（B6 / B11–B17 / B19–B21 / B24–B27）、`p105_timeout_batch`（B22 / B23 / B28 / B30）、`p105_ptc_interface`（B32）。
+`P105` = issue #92「工具注册与执行管线」（P1-05；技术方案 `cordis-rs-issue92-P1-05-工具注册与执行管线-技术方案-v1.8.md` 附录 A 的 33 行候选表，B1–B33 全部落账；4 行「落地 · 形态替换」的处置列照写「落地」，机制差异写进结果列与 §10 的例外）。列序 / 编号 / 判据 / 豁免规则同 §2：**33 行全部「落地」、全部有具名用例、零豁免**（`EXPECTED_TOTAL=185`、`EXPECTED_EXEMPT=0`）；用例名是 `crates/dsh-core/tests/` 九个新目标里**承载账本行**的五个目标中的 `#[test]` 函数名（逐字，`p105_b<n>_` 前缀；另四个 `p1_05_ac*` 是 AC 契约用例，不对应账本行）：`p105_definition`（B1–B5 / B29）、`p105_registry`（B7–B10 / B18 / B31 / B33）、`p105_pipeline`（B6 / B11–B17 / B19–B21 / B24–B27）、`p105_timeout_batch`（B22 / B23 / B28 / B30）、`p105_ptc_interface`（B32）。
 
 | 编号 | 账本里的 dsh 行为 | 处置 | Rust 侧的可观察结果 | 用例 | 判法 | 来源（`e018ed8`） |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -205,7 +205,7 @@
 
 ### 9.5 P104 · 系统提示词装配（29 行）
 
-`P104` = issue #91「系统提示词装配」（P1-04；**后加组**：本单元在 P1-05 之后收口，所以小节序是 §9.4 P105、§9.5 P104 —— 编号按组名不按节序，不重编号；技术方案 `cordis-rs-issue91-P1-04-系统提示词装配-技术方案-v1.0.md` 附录 A 的 29 行候选表，B1–B29 全部落账；**4 行**「落地（形态替换）」的行（P104-B18 / B19 / B26 / B29）处置列照写「落地」，机制差异写进结果列与 §10 的例外）。列序 / 编号 / 判据 / 豁免规则同 §2：**29 行全部「落地」、全部有具名用例、零豁免**（`EXPECTED_TOTAL=152`、`EXPECTED_EXEMPT=0`）；用例名是 `crates/dsh-core/tests/` 十二个新目标里**承载账本行**的七个目标中的 `#[test]` 函数名（逐字，`p104_b<n>_` 前缀；另五个 `p1_04_ac1_order_prefix` / `p1_04_ac2_tool_schema` / `p1_04_ac3_variables` / `p1_04_ac4_golden` / `p104_bridge_scope` 是 AC 契约与守恒断言，不对应账本行）：`p104_sections`（B1–B8、B13、B18、B19）、`p104_context_vars`（B14–B16）、`p104_tools_order`（B10–B12、B29）、`p104_assemble`（B9、B17）、`p104_admission`（B20–B24、B28）、`p104_projection`（B25）、`p104_config`（B26、B27）。B17 还有两个同前缀用例（`p104_b17_assemble_retirement` / `p104_b17_assemble_requires_projection_for_session`）；这一行的登记名用 `p104_b17_assemble_collection`。
+`P104` = issue #91「系统提示词装配」（P1-04；**后加组**：本单元在 P1-05 之后收口，所以小节序是 §9.4 P105、§9.5 P104 —— 编号按组名不按节序，不重编号；技术方案 `cordis-rs-issue91-P1-04-系统提示词装配-技术方案-v1.0.md` 附录 A 的 29 行候选表，B1–B29 全部落账；**4 行**「落地（形态替换）」的行（P104-B18 / B19 / B26 / B29）处置列照写「落地」，机制差异写进结果列与 §10 的例外）。列序 / 编号 / 判据 / 豁免规则同 §2：**29 行全部「落地」、全部有具名用例、零豁免**（`EXPECTED_TOTAL=185`、`EXPECTED_EXEMPT=0`）；用例名是 `crates/dsh-core/tests/` 十二个新目标里**承载账本行**的七个目标中的 `#[test]` 函数名（逐字，`p104_b<n>_` 前缀；另五个 `p1_04_ac1_order_prefix` / `p1_04_ac2_tool_schema` / `p1_04_ac3_variables` / `p1_04_ac4_golden` / `p104_bridge_scope` 是 AC 契约与守恒断言，不对应账本行）：`p104_sections`（B1–B8、B13、B18、B19）、`p104_context_vars`（B14–B16）、`p104_tools_order`（B10–B12、B29）、`p104_assemble`（B9、B17）、`p104_admission`（B20–B24、B28）、`p104_projection`（B25）、`p104_config`（B26、B27）。B17 还有两个同前缀用例（`p104_b17_assemble_retirement` / `p104_b17_assemble_requires_projection_for_session`）；这一行的登记名用 `p104_b17_assemble_collection`。
 
 | 编号 | 账本里的 dsh 行为 | 处置 | Rust 侧的可观察结果 | 用例 | 判法 | 来源（`e018ed8`） |
 | --- | --- | --- | --- | --- | --- | --- |

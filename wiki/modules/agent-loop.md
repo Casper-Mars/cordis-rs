@@ -47,7 +47,7 @@
 - **令牌每 turn 换一次**：`begin_next_turn` 是唯一换令牌的地方；驱动体在每个 turn 开头重读 `activity_token`，不缓存 —— 取消原因的两份面（`turn/end` 取活动里记着的 `AgentCancelCause`，`CancelToken` 只服务 `check`）因此不会分叉。
 - **收敛由控制面做**：驱动体返回后由 `LoopControl` 置 `idle` 并按 latch 重放；替身与真 driver 都不可能漏。
 - **默认模型只读**：配置由部署装配（插件 config）注入，不读 env、不建全局单例、不挂 `settings`；`current_selection()` 构造时映射并缓存（配置不可变）。
-- **口径**：账本 `EXPECTED_TOTAL=185`（零豁免）；`check-deps.sh` PASS 26；`check-test-shards.sh check` 绿（`dsh-core` 测试目标 97，P1-06 新增 6 个）；`cargo test -p dsh-core` 368 条基线之上加 P1-06 的用例。
+- **口径**：账本 `EXPECTED_TOTAL=185`（零豁免）；`check-deps.sh` PASS 26；`check-test-shards.sh check` 绿（`dsh-core` 测试目标 97，P1-06 新增 6 个）；`cargo test -p dsh-core` 现为 **368 passed / 0 failed**（取数口径：逐条 `test result:` 行的 passed 求和，命令 `cargo test -p dsh-core 2>&1 | grep '^test result:'`；P1-06 的六个新目标已含在内）。
 
 ## 例外（不在 §9 编号里）
 
