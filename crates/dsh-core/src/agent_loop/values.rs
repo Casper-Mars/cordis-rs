@@ -430,9 +430,16 @@ pub fn cancel_reason_of(cause: &AgentCancelCause) -> CancelReason {
 
 /// `turn/end` 的 `aborted` 原因（§5.4 / §7.3）：**只抄** `AgentCancelCause` 的几个字段
 /// （`{kind}` 或 `{kind:"hook", reason}`），不带运行期字段。
+///
+/// **不 panic**（本模块的姿态）：`TurnEndReason::new` 唯一的失败条件是 `kind` 为空，而这里给的是
+/// 常量 `"aborted"`，所以那条 `Err` 路不可达；保险起见仍不 `expect` —— 真走到不可达路就退回
+/// `completed`（不会把错误吞成 panic，也不改 `turn/end` 恒写的形状）。
 #[must_use]
 pub fn aborted_turn_end_reason(cause: &AgentCancelCause) -> TurnEndReason {
     let mut fields = JsonMap::new();
     fields.insert("reason".to_string(), cause.to_json());
-    TurnEndReason::new("aborted", fields).expect("\"aborted\" is a non-empty reason kind")
+    match TurnEndReason::new("aborted", fields) {
+        Ok(reason) => reason,
+        Err(_) => TurnEndReason::completed(),
+    }
 }

@@ -163,6 +163,9 @@ impl AgentFace for TestAgent {
 /// 替身活动体（[`DriverLoop`]）：与真 driver 的 `kick` 同形（有活就接着跑下一个 turn），但一个 turn
 /// 只有四步：`turn/start` → 认领（`next-step` 全清 + `next-turn` 一条）→ `user/message` → `turn/end`。
 ///
+/// **生产侧由 T3 的真 driver 断言**：下面两条是 `DriverLoop` 的产品侧契约（`wake.rs` 的 `DriverLoop`
+/// doc），本文件只是替身活动体 —— 真 turn 的写入序、`step/start`、工具批与推流由 T3 断言。
+///
 /// 与真 driver 共用的产品侧语义（这几条就是要被断言的）：
 /// - **每个 turn 开头重读令牌**（`activity_token`；换令牌只在 `begin_next_turn`），令牌已触发 ⇒
 ///   **不开 turn、不认领队列**（上游 `signal.throwIfAborted()` 在 `turn/start` 之前），直接收敛；
@@ -744,6 +747,50 @@ fn p106_b12_cancel_semantics() {
         }
     }
 
+    // 空闲 cancel = 清队列 + 不装备令牌（相位仍 idle、不发 status）；之后 followup 照常起 turn
+    let fx = fixture("s-b12-idle", Port::Manual);
+    let spawner = spawner_of(&fx);
+    fx.agent
+        .send(user("m1", "one"), InboxTarget::NextTurn, false);
+    assert_eq!(ids(&fx.inbox.next_turn()), vec!["m1"]);
+    let idle_start = fx.session.own_events().len();
+    fx.agent.cancel(AgentCancelCause::User, false);
+    assert!(fx.inbox.next_turn().is_empty(), "空闲 cancel 清队列");
+    assert_eq!(
+        fx.control.phase(),
+        Phase::Idle { last_turn: 0 },
+        "空闲 cancel 不装备令牌（相位不变）"
+    );
+    assert!(
+        fx.control.activity_token().is_none(),
+        "空闲时没有活动令牌可取消"
+    );
+    assert_eq!(
+        splices_since(&fx.session, idle_start).len(),
+        1,
+        "清队列落一条 splice（带 outcome: canceled）"
+    );
+    assert_eq!(spawner.submissions(), 0, "空闲 cancel 不提交 driver");
+    fx.agent.followup(user("m2", "two"));
+    assert_eq!(
+        spawner.submissions(),
+        1,
+        "空闲 cancel 之后 followup 照常起一个 turn"
+    );
+    assert_eq!(
+        splices_since(&fx.session, idle_start).len(),
+        2,
+        "followup 落的是纯插入那条 splice"
+    );
+    assert!(spawner.drain());
+    assert_eq!(turns(&fx.session), 1);
+    assert_eq!(
+        splices_since(&fx.session, idle_start).len(),
+        3,
+        "driver 认领 m2 再落一条（认领的 splice）"
+    );
+    assert_eq!(last_turn_end(&fx.session).kind(), "completed");
+
     // 取消原因的两份面（§5.4）：令牌上的 CancelReason 只服务 session.cancelled 文本
     assert!(matches!(
         dsh_core::agent_loop::cancel_reason_of(&AgentCancelCause::Disposed),
@@ -1195,13 +1242,35 @@ fn p106_b16_inbox_fold() {
         completed_state.claim.interrupted.is_empty(),
         "非 interrupted 的 turn/end 不把 pending 移进 interrupted"
     );
+    // 非 interrupted 的 turn/end **保留**已经记着的 interrupted（只清 pending）：
+    // 那批是 resume 要还回去的，只有 fork 的 `session/end-seed{inherited:true}` 能清（§7.6）。
     let mut with_interrupted = InboxState::initial();
     with_interrupted.claim.interrupted = vec![user("i1", "i1")];
+    with_interrupted.claim.pending = vec![user("p2", "p2")];
     let settled =
         apply_inbox(&with_interrupted, &turn_end(13, "completed")).expect("fold turn/end");
     assert!(
-        settled.claim.interrupted.is_empty(),
-        "turn/end 结算掉旧的 interrupted"
+        settled.claim.pending.is_empty(),
+        "非 interrupted 的 turn/end 清 pending"
+    );
+    assert_eq!(
+        ids(&settled.claim.interrupted),
+        vec!["i1"],
+        "非 interrupted 的 turn/end 不动 interrupted（只有 fork 的 end-seed 清）"
+    );
+    // 两次连续的 interrupted：**追加**，不丢第一批
+    let first =
+        apply_inbox(&with_pending, &turn_end(15, "interrupted")).expect("fold 1st interrupted");
+    assert_eq!(ids(&first.claim.interrupted), vec!["p1"]);
+    let mut second_input = first.clone();
+    second_input.claim.pending = vec![user("p2", "p2")];
+    let second =
+        apply_inbox(&second_input, &turn_end(16, "interrupted")).expect("fold 2nd interrupted");
+    assert!(second.claim.pending.is_empty());
+    assert_eq!(
+        ids(&second.claim.interrupted),
+        vec!["p1", "p2"],
+        "两次连续的 interrupted 追加，不丢第一批"
     );
     assert_eq!(
         apply_inbox(&empty, &turn_end(14, "completed")).expect("fold turn/end on empty"),
@@ -1551,16 +1620,64 @@ fn p106_b32_wake_drives() {
     );
     assert_eq!(turns(&fx.session), 0, "拆解后没有新 turn");
 
-    // ⑥ 生命周期结束（end_lifetime）之后不再起驱动、也不 latch
-    fx.control.end_lifetime();
-    fx.agent.followup(user("m3", "three"));
-    assert_eq!(spawner.submissions(), 1, "生命周期结束后不再提交");
-    let mut idle = Box::pin(fx.control.when_idle());
+    // ⑥ 生命周期结束（end_lifetime）= 关起驱动的门 + cancel(disposed, keep_inbox=false)：
+    //   在跑的活动被取消并**收敛**（不是挂死），之后不再起驱动、也不 latch。
+    let gate = Gate::new();
+    let lifetime = fixture_with_gate("s-b32-lifetime", Port::Manual, Some(Rc::clone(&gate)));
+    let lifetime_spawner = spawner_of(&lifetime);
+    lifetime.agent.followup(user("m1", "one"));
+    lifetime.agent.inject(user("m2", "two"));
+    assert!(!lifetime_spawner.poll_front(), "活动挂起在 turn 中间");
+    lifetime.agent.inject(user("q1", "q1"));
+    lifetime.control.end_lifetime();
+    assert!(lifetime.control.is_lifetime_ended());
+    assert_eq!(
+        lifetime
+            .control
+            .activity_token()
+            .map(|token| token.is_cancelled()),
+        Some(true),
+        "end_lifetime 取消在跑活动的令牌（disposed 原因）"
+    );
+    assert!(
+        lifetime.inbox.next_turn().is_empty() && lifetime.inbox.next_step().is_empty(),
+        "end_lifetime 走 cancel(disposed, keep_inbox=false) ⇒ 清两个队列"
+    );
+    let mut idle = Box::pin(lifetime.control.when_idle());
+    assert!(poll_once(&mut idle).is_none(), "活动还没收敛");
+    gate.open();
+    assert!(
+        lifetime_spawner.drain(),
+        "已取消的活动收敛（写 aborted + disposed 的 turn/end）"
+    );
+    let reason = last_turn_end(&lifetime.session);
+    assert_eq!(reason.kind(), "aborted");
+    assert_eq!(
+        reason.cancel_cause().map(|cause| cause.kind().to_string()),
+        Some("disposed".to_string()),
+        "turn/end 的 cause 是 disposed"
+    );
+    assert!(
+        poll_once(&mut idle).is_some(),
+        "end_lifetime 之后活动会收敛（不是挂死）"
+    );
+    assert_eq!(
+        lifetime_spawner.submissions(),
+        1,
+        "end_lifetime 不重放、不再提交"
+    );
+    lifetime.agent.followup(user("m3", "three"));
+    assert_eq!(lifetime_spawner.submissions(), 1, "生命周期结束后不再提交");
+    assert_eq!(
+        ids(&lifetime.inbox.next_turn()),
+        vec!["m3"],
+        "send 仍落队列，但不再驱动"
+    );
+    let mut idle = Box::pin(lifetime.control.when_idle());
     assert!(
         poll_once(&mut idle).is_some(),
         "没有 latch ⇒ when_idle 立刻完成（队列留着不跑）"
     );
-    assert_eq!(ids(&fx.inbox.next_turn()), vec!["m1", "m2", "m3"]);
 
     // ⑦ 端口缺席：when_idle() 兜底 inline（I15 唤醒位永不到丢）
     let fx = fixture("s-b32-absent", Port::Absent);

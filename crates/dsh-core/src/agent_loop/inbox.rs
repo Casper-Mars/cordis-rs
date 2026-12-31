@@ -17,6 +17,17 @@
 //!    `agent/inbox/inserted` —— 三个 live 通知走 T1 的 [`AgentEventChain`]（`emit` 模式，吞错）；
 //! 4. 两个队列合计的 `MessageId` **不重复**：命令面重复即拒（不落日志、不发通知、回假），
 //!    落盘 fold 读到重复按「非法持久化的 splice」拒。
+//! 5. `replace` / `remove` **按两个队列合计按 id 找**（先 `next-turn` 再 `next-step`，与上游
+//!    `ReactLoopInbox.locate` 同口径；T1 的 trait 文档只写了 `next-turn` —— **待方案 errata**，
+//!    已交 Leader 回写 §6.4；本卡不改 `agent/**`）。
+//! 6. `LoopInbox` 的命令面**只在 `impl AgentInbox` 里实现一份**（inherent 只留私有辅助）：调用方
+//!    `use AgentInbox` 即可，语义唯一不两份。
+//!
+//! **`AgentSpawner` 契约（本 crate 侧补写，`agent/**` 不改）**：`spawn_local` **接受即返回 `Ok(())`**，
+//! **不得在 `spawn_local` 里内联 poll 提交的任务** —— `LoopControl::wake_driver` 在提交返回后再复核相位
+//! 并记 `agent/status`（见 [`crate::agent_loop::wake`]）；内联 poll 会让「起活动 / 收敛 / 状态翻转」
+//! 交错，状态位就不可信。宿主的真实执行器（`RuntimeHandle::spawn_local`）天然满足；手控测试夹具
+//! （`tests/support/agent_spawner.rs`）也是入队不跑。
 //!
 //! **命令面与落盘是两套口径**（§5.1）：命令面在写之前把 `start` / `delete_count` 归一到队列长度上
 //! （[`InboxSplice::normalized`]），落盘读回按严格口径判（[`InboxSplice::from_json`] + 本文件的
@@ -72,7 +83,7 @@ pub fn inbox_wire_view(state: &InboxState) -> InboxQueues {
 /// |---|---|
 /// | `agent/inbox/spliced` | 严格读回 + 队列 splice + 认领 / 丢弃两义（见下） |
 /// | `step/start` | `claim.pending` 清空（**非空才动**） |
-/// | `turn/end` | `pending` 清空；**只有** `reason.kind == "interrupted"` 时把 `pending` 移进 `interrupted` |
+/// | `turn/end` | `pending` 清空；**只有** `reason.kind == "interrupted"` 时把 `pending` **移进** `interrupted`（追加，不覆盖）；`interrupted` 本身**只在 fork 清** |
 /// | `session/end-seed{inherited:true}` | 两个 claim 都清（fork 不继承父 turn 的未开步认领） |
 /// | 其它 | 原状态 |
 ///
@@ -102,14 +113,18 @@ pub fn apply_inbox(state: &InboxState, event: &SessionEvent) -> Result<InboxStat
             })
         }
         EventPayload::Core(CoreEvent::TurnEnd(end)) => {
-            if state.claim.pending.is_empty() && state.claim.interrupted.is_empty() {
+            // `turn/end` 只结算 `claim.pending`：**不**碰已经记着的 `claim.interrupted`
+            // （那个只在 fork 的 `session/end-seed{inherited:true}` 清、resume 时由
+            // `restore_interrupted()` 还回 —— §5.3 / §7.6）。
+            if state.claim.pending.is_empty() {
                 return Ok(state.clone());
             }
-            let interrupted = if end.reason.kind() == "interrupted" {
-                state.claim.pending.clone()
-            } else {
-                Vec::new()
-            };
+            let mut interrupted = state.claim.interrupted.clone();
+            if end.reason.kind() == "interrupted" {
+                // 只有 interrupted 的 turn/end 把 `pending` **移进** `interrupted`；**追加**而不是覆盖
+                // （连续两次 interrupted 不丢第一批）。
+                interrupted.extend(state.claim.pending.iter().cloned());
+            }
             Ok(InboxState {
                 queues: state.queues.clone(),
                 claim: InboxClaim {
@@ -298,6 +313,8 @@ pub struct LoopInbox {
     notify: RefCell<Option<InboxNotify>>,
     /// `clear` 丢掉过最新一次 `claim` 的那批 ⇒ `return_claims` 不归还（§7.6）。
     claim_discarded: Cell<bool>,
+    /// 没接 `attach_agent` 时的「warn 只记一次」标记。
+    notify_warned: Cell<bool>,
 }
 
 impl fmt::Debug for LoopInbox {
@@ -325,13 +342,18 @@ impl LoopInbox {
             chain,
             notify: RefCell::new(None),
             claim_discarded: Cell::new(false),
+            notify_warned: Cell::new(false),
         })
     }
 
     /// 挂上这个 inbox 属于哪个 Agent（通知的 `agent` 字段与作用域键从这里来）。
     ///
+    /// **必需接线**（造出 `Agent` 之后立刻调一次；分工表见 `agent_loop` 模块 doc）：三个 live 通知
+    /// （`inserted` / `claimed` / `discarded`）的 `agent` 字段与作用域键都从这里来。
+    ///
     /// 存的是 `Weak<dyn AgentFace>`（不是强引用）：**断掉「Agent → inbox → 通知 → Agent」的 `Rc` 环**。
-    /// 没挂过 / Agent 已释放 ⇒ 命令面照常落盘，只是不发 live 通知。
+    /// 漏调 / Agent 已释放 ⇒ 命令面照常落盘（splice 一条不少），但**不发通知**，且第一次变更时记一条
+    /// warn（不是静默降级）。
     pub fn attach_agent(&self, agent: &Agent) {
         *self.notify.borrow_mut() = Some(InboxNotify {
             chain: Rc::clone(&self.chain),
@@ -428,6 +450,10 @@ impl LoopInbox {
             ));
             return None;
         }
+        // 要发通知了：没接 attach_agent 的话，第一次变更记一条 warn（不静默降级）。
+        if !removed.is_empty() || !splice.inserted.is_empty() {
+            self.warn_if_detached();
+        }
         if discard_removed {
             for message in &removed {
                 self.emit(InboxEvent::Discarded, message, None);
@@ -454,143 +480,10 @@ impl LoopInbox {
         }
         None
     }
+}
 
-    /// `next-turn` 队列的当前内容（读投影，不缓存）。
-    #[must_use]
-    pub fn next_turn(&self) -> Vec<UserMessage> {
-        self.read()
-            .map(|state| state.queues.next_turn)
-            .unwrap_or_default()
-    }
-
-    /// `next-step` 队列的当前内容（读投影，不缓存）。
-    #[must_use]
-    pub fn next_step(&self) -> Vec<UserMessage> {
-        self.read()
-            .map(|state| state.queues.next_step)
-            .unwrap_or_default()
-    }
-
-    /// 两个队列里还有没有活。
-    #[must_use]
-    pub fn has_pending(&self) -> bool {
-        self.read()
-            .map(|state| !state.queues.next_turn.is_empty() || !state.queues.next_step.is_empty())
-            .unwrap_or(false)
-    }
-
-    /// 追加到 `next-turn` 尾（`false` = 没发生变更）。
-    pub fn append(&self, message: UserMessage) -> bool {
-        let Some(state) = self.read() else {
-            return false;
-        };
-        let len = state.queues.next_turn.len();
-        self.commit(
-            InboxTarget::NextTurn,
-            i64::try_from(len).unwrap_or(i64::MAX),
-            0,
-            vec![message],
-            true,
-        )
-        .is_some()
-    }
-
-    /// 插到 `next-turn` 头（`false` = 没发生变更）。
-    pub fn prepend(&self, message: UserMessage) -> bool {
-        self.commit(InboxTarget::NextTurn, 0, 0, vec![message], true)
-            .is_some()
-    }
-
-    /// 按 id 替换（两个队列里找；`false` = 找不到）。
-    pub fn replace(&self, id: &MessageId, message: UserMessage) -> bool {
-        let Some((target, index)) = self.locate(id) else {
-            return false;
-        };
-        let start = i64::try_from(index).unwrap_or(i64::MAX);
-        self.commit(target, start, 1, vec![message], true).is_some()
-    }
-
-    /// 按 id 删掉一条（丢弃；`false` = 找不到）。
-    pub fn remove(&self, id: &MessageId) -> bool {
-        let Some((target, index)) = self.locate(id) else {
-            return false;
-        };
-        let start = i64::try_from(index).unwrap_or(i64::MAX);
-        self.commit(target, start, 1, Vec::new(), true).is_some()
-    }
-
-    /// 在 `target` 队列上做一次 splice（§6.4）：回**被删除的那批消息**（按序）。
-    ///
-    /// `start` 负数从尾数（`max(len + start, 0)`）、正数夹到 `len`；`delete_count` 夹到
-    /// `[0, len - start]`；有删除 ⇒ 带 `outcome: canceled` 并发 `discarded`。
-    pub fn splice(
-        &self,
-        target: InboxTarget,
-        start: i64,
-        delete_count: u32,
-        inserted: Vec<UserMessage>,
-    ) -> Vec<UserMessage> {
-        self.commit(target, start, delete_count, inserted, true)
-            .unwrap_or_default()
-    }
-
-    /// 清空两个队列（**先 `next-step` 再 `next-turn`**），并标记 `claim` 已丢（§6.4 / §7.6）。
-    pub fn clear(&self) {
-        self.claim_discarded.set(true);
-        let Some(state) = self.read() else {
-            return;
-        };
-        let next_step = u32::try_from(state.queues.next_step.len()).unwrap_or(u32::MAX);
-        let next_turn = u32::try_from(state.queues.next_turn.len()).unwrap_or(u32::MAX);
-        self.commit(InboxTarget::NextStep, 0, next_step, Vec::new(), true);
-        self.commit(InboxTarget::NextTurn, 0, next_turn, Vec::new(), true);
-    }
-
-    /// 认领（§6.4 / §7.6）：先清 `next-step` 全部，`target == next-turn` 时再取一条；
-    /// 每条被认领的消息发一条 `agent/inbox/claimed`（带 `turn`）。
-    pub fn claim(&self, target: InboxTarget, turn: u64) -> Vec<UserMessage> {
-        self.claim_discarded.set(false);
-        let next_step = self
-            .read()
-            .map(|state| u32::try_from(state.queues.next_step.len()).unwrap_or(u32::MAX))
-            .unwrap_or(0);
-        let mut claimed = self
-            .commit(InboxTarget::NextStep, 0, next_step, Vec::new(), false)
-            .unwrap_or_default();
-        if target == InboxTarget::NextTurn {
-            let more = self
-                .commit(InboxTarget::NextTurn, 0, 1, Vec::new(), false)
-                .unwrap_or_default();
-            claimed.extend(more);
-        }
-        for message in &claimed {
-            self.emit(InboxEvent::Claimed, message, Some(turn));
-        }
-        claimed
-    }
-
-    /// 归还认领（§7.6）：turn 在 `step/start` 之前结束 ⇒ 把 `claim.pending` 还回 `next-turn` 头；
-    /// `clear` 丢过这批 ⇒ 不还（内部标记 `claim_discarded`）。按序插，跳过已在队列里的 id。
-    pub fn return_claims(&self) {
-        if !self.claim_discarded.get() {
-            let claims = self
-                .read()
-                .map(|state| state.claim.pending)
-                .unwrap_or_default();
-            self.return_claim(claims);
-        }
-    }
-
-    /// 恢复上次中断留下的认领（`resume` 时在 `agent/created` 之前）：把 `claim.interrupted`
-    /// 还回 `next-turn` 头（完成的 turn 之后是空操作）。
-    pub fn restore_interrupted(&self) {
-        let claims = self
-            .read()
-            .map(|state| state.claim.interrupted)
-            .unwrap_or_default();
-        self.return_claim(claims);
-    }
-
+impl LoopInbox {
+    /// 把一批认领还回 `next-turn` 头（跳过已在两个队列里的 id；没有新插入就不落日志）。
     fn return_claim(&self, claims: Vec<UserMessage>) {
         if claims.is_empty() {
             return;
@@ -614,37 +507,83 @@ impl LoopInbox {
         }
         self.commit(InboxTarget::NextTurn, 0, 0, inserted, true);
     }
+
+    /// 发一条 live 通知；没接 `attach_agent` 时记一条 **warn 一次**（不是静默降级）。
+    fn warn_if_detached(&self) {
+        if self.notify.borrow().is_some() || self.notify_warned.get() {
+            return;
+        }
+        self.notify_warned.set(true);
+        self.logger().warn(format!(
+            "agent inbox (session \"{}\"): live notifications are not wired; \
+             call LoopInbox::attach_agent(&agent) after constructing the Agent",
+            self.session.id()
+        ));
+    }
 }
 
 impl AgentInbox for LoopInbox {
+    /// `next-turn` 队列的当前内容（读投影，不缓存）。
     fn next_turn(&self) -> Vec<UserMessage> {
-        LoopInbox::next_turn(self)
+        self.read()
+            .map(|state| state.queues.next_turn)
+            .unwrap_or_default()
     }
 
+    /// `next-step` 队列的当前内容（读投影，不缓存）。
     fn next_step(&self) -> Vec<UserMessage> {
-        LoopInbox::next_step(self)
+        self.read()
+            .map(|state| state.queues.next_step)
+            .unwrap_or_default()
     }
 
+    /// 两个队列里还有没有活。
     fn has_pending(&self) -> bool {
-        LoopInbox::has_pending(self)
+        self.read()
+            .map(|state| !state.queues.next_turn.is_empty() || !state.queues.next_step.is_empty())
+            .unwrap_or(false)
     }
 
+    /// 追加到 `next-turn` 尾（`start = i64::MAX` ⇒ 归一化夹到 `len`，与 `LoopControl::send`
+    /// 同一种「追加到队尾」写法）；`false` = 没发生变更 / 被拒。
     fn append(&self, message: UserMessage) -> bool {
-        LoopInbox::append(self, message)
+        self.commit(InboxTarget::NextTurn, i64::MAX, 0, vec![message], true)
+            .is_some()
     }
 
+    /// 插到 `next-turn` 头（`start = 0`）；`false` = 没发生变更 / 被拒。
     fn prepend(&self, message: UserMessage) -> bool {
-        LoopInbox::prepend(self, message)
+        self.commit(InboxTarget::NextTurn, 0, 0, vec![message], true)
+            .is_some()
     }
 
+    /// 按 id 替换一条：**按两个队列合计按 id 找（先 `next-turn` 再 `next-step`）**；`false` = 找不到。
+    ///
+    /// **待方案 errata**：T1 的 `AgentInbox::replace` 文档写的是「`next-turn` 里的一条」，本文件按
+    /// 上游 `ReactLoopInbox.locate` 的口径在两队列合计里找（消息可能在 `next-step` 里排队）。
+    /// 本卡不改 `agent/**`（T1 已交付）；这条已交 Leader 回写方案 §6.4。
     fn replace(&self, id: &MessageId, message: UserMessage) -> bool {
-        LoopInbox::replace(self, id, message)
+        let Some((target, index)) = self.locate(id) else {
+            return false;
+        };
+        let start = i64::try_from(index).unwrap_or(i64::MAX);
+        self.commit(target, start, 1, vec![message], true).is_some()
     }
 
+    /// 按 id 删掉一条（丢弃；搜索范围同 [`AgentInbox::replace`]：两队列合计、先 `next-turn`
+    /// 再 `next-step`）；`false` = 找不到。
     fn remove(&self, id: &MessageId) -> bool {
-        LoopInbox::remove(self, id)
+        let Some((target, index)) = self.locate(id) else {
+            return false;
+        };
+        let start = i64::try_from(index).unwrap_or(i64::MAX);
+        self.commit(target, start, 1, Vec::new(), true).is_some()
     }
 
+    /// 在 `target` 队列上做一次 splice（§6.4）：回**被删除的那批消息**（按序）。
+    ///
+    /// `start` 负数从尾数（`max(len + start, 0)`）、正数夹到 `len`；`delete_count` 夹到
+    /// `[0, len - start]`；有删除 ⇒ 带 `outcome: canceled` 并发 `discarded`。
     fn splice(
         &self,
         target: InboxTarget,
@@ -652,22 +591,64 @@ impl AgentInbox for LoopInbox {
         delete_count: u32,
         inserted: Vec<UserMessage>,
     ) -> Vec<UserMessage> {
-        LoopInbox::splice(self, target, start, delete_count, inserted)
+        self.commit(target, start, delete_count, inserted, true)
+            .unwrap_or_default()
     }
 
+    /// 清空两个队列（**先 `next-step` 再 `next-turn`**），并标记 `claim` 已丢（§6.4 / §7.6）。
     fn clear(&self) {
-        LoopInbox::clear(self);
+        self.claim_discarded.set(true);
+        let Some(state) = self.read() else {
+            return;
+        };
+        let next_step = u32::try_from(state.queues.next_step.len()).unwrap_or(u32::MAX);
+        let next_turn = u32::try_from(state.queues.next_turn.len()).unwrap_or(u32::MAX);
+        self.commit(InboxTarget::NextStep, 0, next_step, Vec::new(), true);
+        self.commit(InboxTarget::NextTurn, 0, next_turn, Vec::new(), true);
     }
 
+    /// 认领（§6.4 / §7.6）：先清 `next-step` 全部，`target == next-turn` 时再取一条；
+    /// 每条被认领的消息发一条 `agent/inbox/claimed`（带 `turn`）。
     fn claim(&self, target: InboxTarget, turn: u64) -> Vec<UserMessage> {
-        LoopInbox::claim(self, target, turn)
+        self.claim_discarded.set(false);
+        let next_step = self
+            .read()
+            .map(|state| u32::try_from(state.queues.next_step.len()).unwrap_or(u32::MAX))
+            .unwrap_or(0);
+        let mut claimed = self
+            .commit(InboxTarget::NextStep, 0, next_step, Vec::new(), false)
+            .unwrap_or_default();
+        if target == InboxTarget::NextTurn {
+            let more = self
+                .commit(InboxTarget::NextTurn, 0, 1, Vec::new(), false)
+                .unwrap_or_default();
+            claimed.extend(more);
+        }
+        for message in &claimed {
+            self.emit(InboxEvent::Claimed, message, Some(turn));
+        }
+        claimed
     }
 
+    /// 归还认领（§7.6）：turn 在 `step/start` 之前结束 ⇒ 把 `claim.pending` 还回 `next-turn` 头；
+    /// `clear` 丢过这批 ⇒ 不还（内部标记 `claim_discarded`）。按序插，跳过已在队列里的 id。
     fn return_claims(&self) {
-        LoopInbox::return_claims(self);
+        if !self.claim_discarded.get() {
+            let claims = self
+                .read()
+                .map(|state| state.claim.pending)
+                .unwrap_or_default();
+            self.return_claim(claims);
+        }
     }
 
+    /// 恢复上次中断留下的认领（`resume` 时在 `agent/created` 之前）：把 `claim.interrupted`
+    /// 还回 `next-turn` 头（没有中断留下的 claim 时是空操作）。
     fn restore_interrupted(&self) {
-        LoopInbox::restore_interrupted(self);
+        let claims = self
+            .read()
+            .map(|state| state.claim.interrupted)
+            .unwrap_or_default();
+        self.return_claim(claims);
     }
 }

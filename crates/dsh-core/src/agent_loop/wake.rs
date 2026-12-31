@@ -43,7 +43,7 @@ use cordis_core::{LocalBoxFuture, Logger};
 
 use crate::agent::registry::AgentRegistry;
 use crate::agent::values::{
-    AgentCancelCause, AgentMaintenance, AgentSpawner, AgentStatus, InboxTarget,
+    AgentCancelCause, AgentInbox, AgentMaintenance, AgentSpawner, AgentStatus, InboxTarget,
 };
 use crate::agent_loop::inbox::LoopInbox;
 use crate::agent_loop::values::{cancel_reason_of, Phase};
@@ -61,6 +61,20 @@ use crate::values::UserMessage;
 ///
 /// **收敛由控制面做**（`kick` 返回后置 `idle` 并按 latch 重放）：驱动体**不要**自己调 `setPhase` /
 /// 重放（上游是 `kick` 的 `finally` 做；这里把它收进控制面，替身与真 driver 都不可能漏）。
+///
+/// **驱动体与产品侧的契约**（T3 的真 driver 必须照这几条写；本卡用例的替身活动体是同款形态）：
+///
+/// 1. **每个 turn 开头重读令牌**（[`LoopControl::activity_token`]）：换令牌只发生在
+///    [`LoopControl::begin_next_turn`]；令牌已触发 ⇒ **不再开新 turn、不认领队列、不写任何事件**，
+///    直接返回让控制面收敛（上游 `turn()` 的 `signal.throwIfAborted()` 在 `turn/start` 之前）。
+/// 2. **abort 结算的序**：活动在 turn 中被取消 ⇒ 先 [`AgentInbox::return_claims`]
+///    （队列没被 `clear` 时把认领还回 `next-turn` 头），**再**落 `turn/end` ——
+///    `reason` 用 [`crate::agent_loop::values::aborted_turn_end_reason`]`(&activity_cancel_cause())`
+///    （只抄 `AgentCancelCause` 的字段），然后返回收敛；
+/// 3. `turn/end` 的 `completed` / `max-tokens` / `error` / `blocked` 分支与队列还有活就
+///    [`LoopControl::begin_next_turn`] 的判断归真 driver（本卡替身只落 `completed` / `aborted` 两面）；
+/// 4. 记轮次 / 步号用 [`LoopControl::note_turn`] / [`LoopControl::note_step`]（`turn/start` /
+///    `step/start` 落盘之后）。
 pub type DriverLoop = Rc<dyn Fn(&Rc<LoopControl>) -> LocalBoxFuture<'static, ()>>;
 
 /// 完成信号（`when_idle` 等的那个「当前活动」）：resolve 一次，多个等者都能看见。
@@ -328,9 +342,19 @@ impl LoopControl {
     }
 
     /// 结束这个 agent 的生命周期（拆解起，等价于上游的 `lifetimeSignal.aborted`）：
-    /// 之后的 `wake_driver` / [`LoopControl::wake`] 一律空操作（不再起新驱动、不 latch）。
+    /// **先关掉起驱动的门**（之后的 `wake_driver` / [`LoopControl::wake`] 一律空操作、不 latch），
+    /// **再走一遍** [`LoopControl::cancel`]`(AgentCancelCause::Disposed, false)` —— 清两个队列 +
+    /// 触发在跑活动的令牌（`disposed` 原因），所以在跑的活动会收敛，不会挂死。
+    ///
+    /// **dispose 的调用序**（T3 的 `AgentHandle` teardown 按这个序写，`mod.rs` 分工表同款）：
+    ///
+    /// 1. `control.end_lifetime()` —— 关起驱动的门 + `cancel(disposed, keep_inbox=false)`；
+    /// 2. `control.when_idle().await` —— 等在跑的活动收敛（已取消 ⇒ 它写 `turn/end{aborted, disposed}`
+    ///    后返回；`end_lifetime` 之后没有 latch / 没有 inline 兜底，不会起新活动）；
+    /// 3. 摘会话 / 释放作用域（T1 的 `DetachFn` / scope，归 T3）。
     pub fn end_lifetime(&self) {
         self.state.borrow_mut().lifetime_ended = true;
+        self.cancel(AgentCancelCause::Disposed, false);
     }
 
     /// 生命周期是否已结束。
@@ -392,8 +416,12 @@ impl LoopControl {
 
     /// 取消（§6.10 / §6.13）：清队列（除非 `keep_inbox`）再触发活动令牌。
     ///
-    /// 队列先清（落两条 splice），令牌最后触发 —— 队列落盘失败不能挡住取消已准入的工作（上游同款
-    /// `try/finally`）。`keep_inbox = false` 时清掉活动期 latch；`keep_inbox = true` 保留。
+    /// 队列先清（落两条 splice，`next-step` 先、`next-turn` 后），令牌最后触发 —— 队列落盘失败不能挡住
+    /// 取消已准入的工作（上游同款 `try/finally`）。`keep_inbox = false` 时清掉活动期 latch；
+    /// `keep_inbox = true` 保留。
+    ///
+    /// **空闲时 cancel = 清队列 + 不装备令牌**：相位仍是 `idle`（不发 `agent/status`、不建活动），
+    /// 之后的 `followup` / `steer` 照常起一个新的 turn（`keep_inbox = true` 时空闲 cancel 什么都不动）。
     pub fn cancel(&self, cause: AgentCancelCause, keep_inbox: bool) {
         if !keep_inbox {
             self.inbox.clear();
@@ -522,9 +550,9 @@ impl LoopControl {
                 return;
             }
         }
-        if self.begin_running().is_none() {
+        let Some(done) = self.begin_running() else {
             return;
-        }
+        };
         let Some(spawner) = self.spawner.clone() else {
             self.latch_idle("no agent spawner is registered (AGENT_SPAWNER)");
             return;
@@ -537,8 +565,21 @@ impl LoopControl {
         });
         match spawner.spawn_local(task) {
             Ok(()) => {
-                self.registry
-                    .set_agent_status(&self.id, AgentStatus::Running);
+                // **先复核相位再记状态**：`AgentSpawner::spawn_local` 的契约是「接受即返回、不得内联
+                // poll 提交的任务」（`mod.rs` 的契约节），所以这里活动一定还在 `running`。要是宿主
+                // 违约把任务同步跑完了（相位已收敛 / 换成了别的活动），就别把状态误报成 `running`。
+                let still_running = {
+                    let state = self.state.borrow();
+                    matches!(state.phase, Phase::Running { .. })
+                        && state
+                            .activity
+                            .as_ref()
+                            .is_some_and(|activity| Rc::ptr_eq(activity, &done))
+                };
+                if still_running {
+                    self.registry
+                        .set_agent_status(&self.id, AgentStatus::Running);
+                }
             }
             Err(err) => {
                 self.latch_idle(&format!("submitting the driver task failed: {err}"));
