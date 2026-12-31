@@ -1,0 +1,433 @@
+//! **一步**的执行（**上游口径** `agent.ts` 的 `step()`；方案 v1.3 §6.7 的 7–11 步 / §6.9 的重来骨架）。
+//!
+//! 一次调用跑完这一步的全部尝试（上游的 `while (true)` 尝试循环）：
+//!
+//! ```text
+//! 每尝试一次:
+//!   prepare_request（seed → agent/request → prepare_call；每次重绑一个 PreparedCall）
+//!   → refresh_context + project(sections)（重试只在快照真变时才写）
+//!   → system_updates(retry = !首尝试) → 用户批量（首尝试；快照一律 append）→ 快照补写
+//!   → request/header 四路径 + developer/message + request/context → 冻结请求
+//!   → 推流（start / chunk / end 帧，逐帧 revision）
+//!   → 失败终态先落 assistant/attempt → agent/request-finish
+//!       ├─ Retry ⇒（未结算则）assistant/attempt → before_resend → 回到 prepare_request
+//!       └─ 默认 ⇒ 失败抛出；否则 assistant/message → max-tokens / 工具批 / completed
+//! ```
+//!
+//! **取消**（上游每处 `throwIfAborted`）：`agent/request` 之后、system_updates 写之前（取消落在 7、8 之间
+//! ⇒ system 与 user **两边都不写**）、用户批量之后、`build_request` 之后、推流之后各一次。
+//!
+//! **T4 留下的三处锚点**（都标了 `// T4:`）：
+//! 1. 失败补 tool result（§6.11）在 `step/end` **之前**（本文件由 `run_turn` 写 `step/end`，T4 在
+//!    `run_step` 的失败出口补结果即可）；
+//! 2. 分派前失败（`prepared.stream` / `llm.stream` 回 `Err`）现在被包成 `FinishReason::Error` 送进
+//!    `agent/request-finish`（上游直接抛）—— 是否允许这类失败被重试**由 T4 定**；
+//! 3. 工具批 `Err` 时 `additional_contexts` 拿不到（上游 `ToolBatchExecutionError.partial` 有，P1-05 的批
+//!    不带 partial）⇒ 这条路会把上下文丢掉（跨单元缺口，已知）。
+
+use super::request::{build_request, prepare_request, write_request_envelope};
+use super::*;
+use crate::agent::values::{
+    RequestFinishAction, RequestFinishPayload, RetryRequest, StreamEndOutcome,
+};
+use crate::agent_loop::assistant_stream::{
+    assistant_attempt_input, AttemptSettlement, AttemptSink, FrameEmitter, RevisionAllocator,
+};
+use crate::tools::batch::{BatchLog, ToolBatchInput};
+use crate::values::CallConfig;
+
+/// 一步的结算面。
+pub(super) enum StepOutcome {
+    /// 正常结算（`assistant/message` 已落盘、工具批已跑完）。
+    Finished {
+        /// 这一步有没有模型请求的工具调用（有 ⇒ 下一个 step 继续问模型）。
+        tool_calls: bool,
+        /// 工具批有没有 `concludes_turn`（有 ⇒ 结束 turn）。
+        concluded: bool,
+        /// 这一步的终态是不是 `max-tokens`。
+        max_tokens: bool,
+    },
+    /// 取消（写 `step/end` 之后 `turn/end{aborted}`）。
+    Aborted,
+    /// 失败（`turn/end{error}`）。
+    Failed(AgentFailure),
+}
+
+/// 跑一步（上游 `step()`）。
+pub(super) async fn run_step(core: &Rc<DriverCore>, plan: &StepPlan) -> StepOutcome {
+    let services = Rc::clone(&core.services);
+    let token = plan.token.clone();
+    let Some(events) = core.events() else {
+        return StepOutcome::Failed(AgentFailure::unknown("the agent handle is not bound"));
+    };
+    let mut first_attempt = true;
+    loop {
+        // ---- prepareRequest（每尝试一次）----
+        let prepared = match prepare_request(core, plan).await {
+            Ok(prepared) => prepared,
+            Err(failure) => return StepOutcome::Failed(failure),
+        };
+        if token.is_cancelled() {
+            return StepOutcome::Aborted;
+        }
+        // ---- refreshContext + project（每尝试一次）----
+        let assembly_now = if first_attempt {
+            plan.assembly.clone()
+        } else {
+            services
+                .system_prompt
+                .refresh_context(&plan.assembly, &plan.assemble_ctx)
+        };
+        let sections = match runtime_context::sections_of(&assembly_now) {
+            Ok(sections) => sections,
+            Err(err) => return StepOutcome::Failed(AgentFailure::unknown(error_text(&err))),
+        };
+        let context = match runtime_context::project(&core.session, &sections) {
+            Ok(context) => context,
+            Err(err) => return StepOutcome::Failed(AgentFailure::unknown(error_text(&err))),
+        };
+        if token.is_cancelled() {
+            return StepOutcome::Aborted;
+        }
+        // ---- 8. system_updates(retry = !first_attempt) ----
+        let updates = match services
+            .system_prompt
+            .system_updates(&assembly_now, !first_attempt)
+        {
+            Ok(updates) => updates,
+            Err(fault) => {
+                return StepOutcome::Failed(AgentFailure::unknown(format!(
+                    "system_updates failed: {fault}"
+                )))
+            }
+        };
+        // 取消落在 7、8 之间 ⇒ system 与 user 两边都不写（§6.7 的关键边界）。
+        if token.is_cancelled() {
+            return StepOutcome::Aborted;
+        }
+        for update in &updates {
+            if let Err(err) = append_system_message(core, plan.turn, plan.step, update) {
+                return StepOutcome::Failed(AgentFailure::unknown(error_text(&err)));
+            }
+        }
+        // ---- 9. 用户批量（首尝试）----
+        // 上游：`runtime-context` 源的占位消息**换成**这一步现算的快照（一律 append，E-17），认领到的
+        // 其它消息原样追加；监听者改写过 messages 时快照仍然补写（`if (context && !contextAdmitted)`）。
+        let mut context_admitted = false;
+        if first_attempt {
+            for message in &plan.messages {
+                if runtime_context::is_snapshot(message) {
+                    if let Some(context) = &context {
+                        if !context_admitted {
+                            if let Err(err) = append_user_message(core, context) {
+                                return StepOutcome::Failed(AgentFailure::unknown(error_text(
+                                    &err,
+                                )));
+                            }
+                            context_admitted = true;
+                        }
+                    }
+                } else if let Err(err) = append_user_message(core, message) {
+                    return StepOutcome::Failed(AgentFailure::unknown(error_text(&err)));
+                }
+            }
+        }
+        if let Some(context) = &context {
+            if !context_admitted {
+                if let Err(err) = append_user_message(core, context) {
+                    return StepOutcome::Failed(AgentFailure::unknown(error_text(&err)));
+                }
+            }
+        }
+        let starts_series = first_attempt && plan.starts_request_series;
+        first_attempt = false;
+        if token.is_cancelled() {
+            return StepOutcome::Aborted;
+        }
+        // ---- 10. 请求侧落盘 + 冻结请求 ----
+        if let Err(err) = write_request_envelope(
+            core,
+            plan,
+            &prepared.config,
+            &prepared.adapter_defaults,
+            starts_series,
+        ) {
+            return StepOutcome::Failed(AgentFailure::unknown(error_text(&err)));
+        }
+        if token.is_cancelled() {
+            return StepOutcome::Aborted;
+        }
+        let request = match build_request(core, plan, &prepared.config) {
+            Ok(request) => request,
+            Err(err) => return StepOutcome::Failed(AgentFailure::unknown(error_text(&err))),
+        };
+        // ---- 11. 推流（一次尝试）----
+        let attempt_id = core.next_attempt();
+        let revision: RevisionAllocator = {
+            let core = Rc::clone(core);
+            Rc::new(move || core.next_revision())
+        };
+        let emit: FrameEmitter = {
+            let core = Rc::clone(core);
+            Rc::new(move |frame| core.emit_frame(frame))
+        };
+        let clock = (services.clock)();
+        let mut live = AttemptSink::new(attempt_id.clone(), revision, clock, emit);
+        live.emit_start(plan.turn, plan.step);
+        let start_time = (services.clock)().now_ms();
+        // 每次尝试都拿这一步新绑的 `PreparedCall`（它只能分派一次）；`NO_ADAPTER` ⇒ 交给 `llm.stream`。
+        //
+        // T4: **分派前失败**（`NO_ADAPTER` / 闸门拒绝 / 适配器直接回 `Err` —— 下面回 `Err` 的那条路）现在：
+        //   ① 先发了一对 `Start` / `End` 帧（`live.emit_start` 在分派之前），
+        //   ② 又落了一条**空流**的 `assistant/attempt`（`failure.is_some()` 那条结算），
+        //   ③ 再把它包成 `FinishReason::Error` 送进 `agent/request-finish`。
+        //   上游 **不**这样：它在拿到 stream 之后才 `live.start()`（`agent.ts:481` `live.start()`，而
+        //   `live.settle` 只在 `if (!started || live.ended) throw` 之外跑 —— 即分派前失败既不落
+        //   `assistant/attempt` 也不发帧，直接抛）。
+        //   ⇒ **是否允许这类失败被重试、以及要不要补回上游的 `live.start()` 时序，由 T4 定口径时一并对齐上游**
+        //   （本卡保持现状，B19 / B29 的断言按现状写）。
+        let dispatched = match &prepared.prepared {
+            Some(prepared_call) => prepared_call.stream(&request, &mut live),
+            None => services.llm.stream(&request, &mut live),
+        };
+        let end_time = (services.clock)().now_ms().max(start_time);
+        // 取消压过推流：已出的正文落 `assistant/message{interrupted}`，一段都没出落 `assistant/attempt`。
+        if token.is_cancelled() {
+            return match settle_interrupted(&mut live, core, plan, &prepared.config) {
+                Ok(()) => StepOutcome::Aborted,
+                Err(err) => {
+                    live.emit_end(StreamEndOutcome::Abandoned);
+                    StepOutcome::Failed(AgentFailure::unknown(error_text(&err)))
+                }
+            };
+        }
+        let (finish, failure, usage) = match dispatched {
+            Ok(()) => match live.failure() {
+                Some(failure) => (
+                    FinishReason::Error {
+                        failure: failure.clone(),
+                    },
+                    Some(failure),
+                    live.usage(),
+                ),
+                None => (live.finish(), None, live.usage()),
+            },
+            Err(err) => {
+                let failure = err.failure().clone();
+                (
+                    FinishReason::Error {
+                        failure: failure.clone(),
+                    },
+                    Some(failure),
+                    None,
+                )
+            }
+        };
+        // 失败终态先落 `assistant/attempt`（上游 agent.ts:490-495：error / aborted 一律先落再进
+        // `agent/request-finish`）。
+        if failure.is_some() {
+            if let Err(err) = settle_assistant_attempt(&mut live, core, plan) {
+                live.emit_end(StreamEndOutcome::Abandoned);
+                return StepOutcome::Failed(AgentFailure::unknown(error_text(&err)));
+            }
+        }
+        // ---- agent/request-finish（链尾默认 None = 不重试）----
+        let action = {
+            let agent = core.agent.borrow().clone();
+            match agent {
+                Some(agent) => {
+                    let payload = RequestFinishPayload {
+                        agent,
+                        turn: plan.turn,
+                        step: plan.step,
+                        attempt_id: attempt_id.clone(),
+                        config: prepared.config.clone(),
+                        reason: finish.clone(),
+                        usage: usage.clone(),
+                        start_time,
+                        end_time,
+                        retry_policy: prepared.retry_policy.clone(),
+                        cancel: token.clone(),
+                    };
+                    let terminal: crate::agent::events::RequestFinishTerminal =
+                        Rc::new(|_payload: &RequestFinishPayload| {
+                            Box::pin(async { None as RequestFinishAction })
+                        });
+                    events.waterfall_request_finish(payload, terminal).await
+                }
+                None => None,
+            }
+        };
+        if let Some(RetryRequest { before_resend }) = action {
+            // 还没结算的那次补 `assistant/attempt`（失败的那次已在上面落过）。
+            if !live.ended() {
+                if let Err(err) = settle_assistant_attempt(&mut live, core, plan) {
+                    live.emit_end(StreamEndOutcome::Abandoned);
+                    return StepOutcome::Failed(AgentFailure::unknown(error_text(&err)));
+                }
+            }
+            if token.is_cancelled() {
+                return StepOutcome::Aborted;
+            }
+            if let Some(before_resend) = before_resend {
+                if let Err(err) = before_resend(token.clone()).await {
+                    // 上游的 `catch`：还没结终帧的就 `abandon`（这次已经结过 `assistant/attempt` 的不会）。
+                    if !live.ended() {
+                        live.emit_end(StreamEndOutcome::Abandoned);
+                    }
+                    return StepOutcome::Failed(AgentFailure::unknown(error_text(&err)));
+                }
+            }
+            if token.is_cancelled() {
+                return StepOutcome::Aborted;
+            }
+            // 回到尝试循环（不重跑 pre-step、不重准入；请求侧会重新 prepare 与落盘，但 header 没变就不写）。
+            continue;
+        }
+        // ---- 默认路：失败 / 取消 / 成功 ----
+        if let Some(failure) = failure {
+            if matches!(finish, FinishReason::Aborted { .. }) {
+                return StepOutcome::Aborted;
+            }
+            return StepOutcome::Failed(llm_failure(&failure));
+        }
+        let message = match live.message(&request.provider, &request.model) {
+            Ok(message) => message,
+            Err(err) => {
+                live.emit_end(StreamEndOutcome::Abandoned);
+                return StepOutcome::Failed(llm_failure(&err.failure));
+            }
+        };
+        let records = live.compact_records();
+        match append_assistant_message(
+            core,
+            plan.turn,
+            plan.step,
+            message.clone(),
+            records,
+            usage.clone(),
+            None,
+        ) {
+            Ok(seq) => {
+                let settlement = AttemptSettlement::Committed {
+                    event_type: "assistant/message".to_string(),
+                    seq,
+                };
+                live.emit_end(settlement.outcome());
+            }
+            Err(err) => {
+                live.emit_end(StreamEndOutcome::Abandoned);
+                return StepOutcome::Failed(AgentFailure::unknown(error_text(&err)));
+            }
+        }
+        if matches!(finish, FinishReason::MaxTokens { .. }) {
+            return StepOutcome::Finished {
+                tool_calls: false,
+                concluded: false,
+                max_tokens: true,
+            };
+        }
+        let tool_calls: Vec<crate::values::ToolCallBlock> = message
+            .content
+            .iter()
+            .filter_map(|block| match block {
+                ContentBlock::ToolCall(call) => Some(call.clone()),
+                _ => None,
+            })
+            .collect();
+        if tool_calls.is_empty() {
+            return StepOutcome::Finished {
+                tool_calls: false,
+                concluded: false,
+                max_tokens: false,
+            };
+        }
+        // ---- 工具批（批自己落 tool/call 与 tool/result；本单元不重复补，D-P1-06-17）----
+        // 缺口：`maxParallelToolCalls`（P1-05 的批没有这个参数）与「批 Err 时补 half 的
+        // additional_contexts」（上游 `ToolBatchExecutionError.partial`）都不在本期批的接口里，
+        // 见模块 doc 的 T4 锚点 3。
+        let input = ToolBatchInput {
+            calls: tool_calls,
+            scope: core.scope.clone(),
+            session: Some(Rc::clone(&core.session)),
+            cancel: token.clone(),
+            step: Some(Rc::clone(&plan.declarations)),
+            log: Some(BatchLog {
+                turn: plan.turn,
+                step: plan.step,
+            }),
+        };
+        match services.tools.execute_batch(&core.ctx, input).await {
+            Ok(result) => {
+                for context_message in result.additional_contexts {
+                    core.inbox
+                        .splice(InboxTarget::NextStep, i64::MAX, 0, vec![context_message]);
+                }
+                return StepOutcome::Finished {
+                    tool_calls: true,
+                    concluded: result.concluded,
+                    max_tokens: false,
+                };
+            }
+            // T4: 批级 Err 时上游会先补 `error.partial.additionalContexts` 再抛原错；本期批不带 partial。
+            Err(fault) => {
+                return StepOutcome::Failed(AgentFailure::unknown(format!(
+                    "tool batch failed: {fault}"
+                )))
+            }
+        }
+    }
+}
+
+/// 把丢弃 / 失败的那次落成 `assistant/attempt` 并结算 `End` 帧（上游 `live.settle('assistant/attempt', …)`）。
+fn settle_assistant_attempt(
+    live: &mut AttemptSink,
+    core: &Rc<DriverCore>,
+    plan: &StepPlan,
+) -> Result<(), DshError> {
+    let input = assistant_attempt_input(plan.turn, plan.step, live.compact_records())?;
+    let event = core.session.append(input)?;
+    let settlement = AttemptSettlement::Committed {
+        event_type: "assistant/attempt".to_string(),
+        seq: event.seq,
+    };
+    live.emit_end(settlement.outcome());
+    Ok(())
+}
+
+/// 取消压过推流时的结算（上游 `agent.ts:518-548`）：已出的正文落 `assistant/message{interrupted}`，
+/// 一段都没出落 `assistant/attempt`。
+fn settle_interrupted(
+    live: &mut AttemptSink,
+    core: &Rc<DriverCore>,
+    plan: &StepPlan,
+    config: &CallConfig,
+) -> Result<(), DshError> {
+    let blocks = live.interrupted_blocks();
+    if blocks.is_empty() {
+        return settle_assistant_attempt(live, core, plan);
+    }
+    let replay_state = live.replay_state().ok().flatten();
+    let message = model_sourced_message(
+        format!("assistant-interrupted-{}", live.frames_sent()),
+        blocks,
+        &config.provider,
+        &config.model,
+        replay_state,
+    )?;
+    let seq = append_assistant_message(
+        core,
+        plan.turn,
+        plan.step,
+        message,
+        live.compact_records(),
+        live.usage(),
+        Some(true),
+    )?;
+    let settlement = AttemptSettlement::Committed {
+        event_type: "assistant/message".to_string(),
+        seq,
+    };
+    live.emit_end(settlement.outcome());
+    Ok(())
+}

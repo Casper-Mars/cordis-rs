@@ -1,0 +1,729 @@
+//! P1-06 / T3 的 step 面账本用例（方案 v1.3 §6.7 / §6.8 / §7.2；附录 A 的 P106-B18–B23）。
+//!
+//! 六条账本用例名逐字是账本的用例列（T6 登记账本时按名比对）：
+//! `p106_b18_pre_step_waterfall` / `p106_b19_admission_order` / `p106_b20_empty_first_step` /
+//! `p106_b21_model_selection` / `p106_b22_model_switch_notice` / `p106_b23_request_header`。
+//!
+//! 判据（§9.5 的写法）：事件序按 `type` 序列比；`turn/end.reason` 比 `kind` 与必要字段；
+//! 投影状态用 `ProjectionHandle::state_of` / 注册表 `read` 取；模型可见比 `derive_messages` 的角色序。
+
+mod support;
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use cordis_core::Disposer;
+use dsh_core::agent::{ModelSelection, PreStepDecision};
+use dsh_core::agent_loop::runtime_context;
+use dsh_core::values::UserMessage;
+use serde_json::Value as JsonValue;
+use support::loop_kit::{
+    loop_harness, reason_kind, user_texts, LoopHarness, MOCK_MODEL_A, MOCK_MODEL_B, MOCK_PROVIDER,
+};
+use support::runtime::user_message;
+
+/// 一次 `request/header` 的 `reason` 字符串。
+fn header_reason(data: &JsonValue) -> String {
+    data.get("reason")
+        .and_then(JsonValue::as_str)
+        .unwrap_or("<none>")
+        .to_string()
+}
+
+/// 一条 `user/message` 的文本（日志序）。
+fn user_message_texts(harness: &LoopHarness, agent: &dsh_core::agent::Agent) -> Vec<String> {
+    user_texts(&harness.events(agent))
+}
+
+/// P106-B18：`agent/pre-step` 瀑布 —— reject / enter / 替换 messages / `startsRequestSeries` 四种回报各一条；
+/// `next()` 保留原 messages。
+#[test]
+fn p106_b18_pre_step_waterfall() {
+    // ---- 一：reject ⇒ `turn/end{blocked}`，零模型调用、零 assistant/message ----
+    {
+        let harness = loop_harness();
+        let agent = harness.create_agent("b18-reject");
+        harness.mock.script_text("never called");
+        harness
+            .registry
+            .events()
+            .on_pre_step(&harness.root, |_payload, _next| {
+                Box::pin(async { PreStepDecision::Reject })
+            })
+            .expect("register the rejecting listener");
+        harness.run_turn(&agent, user_message("b18-u1", "hello"));
+        assert_eq!(
+            reason_kind(&harness.turn_end_reasons(&agent)[0]),
+            "blocked",
+            "a rejected pre-step ends the turn blocked"
+        );
+        assert_eq!(harness.mock.call_count(), 0, "no model call on reject");
+        assert!(harness.data_of(&agent, "assistant/message").is_empty());
+        assert!(harness.data_of(&agent, "step/start").is_empty());
+    }
+    // ---- 二：调 next() 并原样返回 ⇒ 保留认领到的那批 messages（链尾加上快照）----
+    {
+        let harness = loop_harness();
+        let agent = harness.create_agent("b18-enter");
+        harness.mock.script_text("ok");
+        harness
+            .registry
+            .events()
+            .on_pre_step(&harness.root, |_payload, next| {
+                Box::pin(async move { next.call().await })
+            })
+            .expect("register the pass-through listener");
+        harness.run_turn(&agent, user_message("b18-u2", "keep me"));
+        assert!(
+            user_message_texts(&harness, &agent)
+                .iter()
+                .any(|text| text == "keep me"),
+            "next() keeps the claimed messages"
+        );
+        assert_eq!(
+            reason_kind(&harness.turn_end_reasons(&agent)[0]),
+            "completed"
+        );
+    }
+    // ---- 三：监听者自己回 Enter ⇒ messages **完全替换**（认领的那条不再写）----
+    {
+        let harness = loop_harness();
+        let agent = harness.create_agent("b18-replace");
+        harness.mock.script_text("ok");
+        let replacement: UserMessage = user_message("b18-replacement", "replaced text");
+        harness
+            .registry
+            .events()
+            .on_pre_step(&harness.root, move |_payload, _next| {
+                let replacement = replacement.clone();
+                Box::pin(async move { PreStepDecision::enter(vec![replacement]) })
+            })
+            .expect("register the replacing listener");
+        harness.run_turn(&agent, user_message("b18-u3", "dropped by the listener"));
+        let texts = user_message_texts(&harness, &agent);
+        assert!(
+            texts.iter().any(|text| text == "replaced text"),
+            "the listener's messages are written, got {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|text| text == "dropped by the listener"),
+            "replacing the messages drops the claimed one, got {texts:?}"
+        );
+    }
+    // ---- 四：`startsRequestSeries` 只有链上显式给出才真 ----
+    {
+        let harness = loop_harness();
+        let agent = harness.create_agent("b18-series");
+        harness.mock.script_text("ok");
+        harness
+            .registry
+            .events()
+            .on_pre_step(&harness.root, |_payload, next| {
+                Box::pin(async move {
+                    let decision = next.call().await;
+                    PreStepDecision::Enter {
+                        messages: decision.messages().to_vec(),
+                        starts_request_series: true,
+                    }
+                })
+            })
+            .expect("register the series listener");
+        harness.run_turn(&agent, user_message("b18-u4", "series"));
+        let headers = harness.data_of(&agent, "request/header");
+        assert_eq!(headers.len(), 1);
+        assert_eq!(
+            headers[0].get("startsSeries"),
+            Some(&JsonValue::Bool(true)),
+            "an explicit startsRequestSeries writes startsSeries: true"
+        );
+        assert_eq!(header_reason(&headers[0]), "initial");
+    }
+}
+
+/// P106-B19：准入序 + 重试不重装配 —— 首次与重试的写入序断言；重试零额外 pre-step。
+#[test]
+fn p106_b19_admission_order() {
+    let harness = loop_harness();
+    let agent = harness.create_agent("b19-agent");
+    harness.mock.script_text("first attempt");
+    harness.mock.script_text("second attempt");
+    // pre-step 计数（重试不该再进）。
+    let pre_steps = Rc::new(RefCell::new(0usize));
+    {
+        let pre_steps = Rc::clone(&pre_steps);
+        harness
+            .registry
+            .events()
+            .on_pre_step(&harness.root, move |_payload, next| {
+                *pre_steps.borrow_mut() += 1;
+                Box::pin(async move { next.call().await })
+            })
+            .expect("register the counting pre-step listener");
+    }
+    // 注入的时钟（major 4）：`RequestFinishPayload.start_time / end_time` 读它，不读系统时钟。
+    harness.clock.set(1_700_000_000);
+    let times: Rc<RefCell<Vec<(u64, u64)>>> = Rc::new(RefCell::new(Vec::new()));
+    {
+        let times = Rc::clone(&times);
+        harness
+            .registry
+            .events()
+            .on_request_finish(&harness.root, move |payload, next| {
+                times
+                    .borrow_mut()
+                    .push((payload.start_time, payload.end_time));
+                next.call()
+            })
+            .expect("register the timing listener");
+    }
+    // 第 1 次请求结束后要求重试一次（第二次不重试）。
+    let finishes = Rc::new(RefCell::new(0usize));
+    {
+        let finishes = Rc::clone(&finishes);
+        harness
+            .registry
+            .events()
+            .on_request_finish(&harness.root, move |_payload, _next| {
+                let mut seen = finishes.borrow_mut();
+                *seen += 1;
+                let action = if *seen == 1 {
+                    Some(dsh_core::agent::RetryRequest::plain())
+                } else {
+                    None
+                };
+                Box::pin(async move { action })
+            })
+            .expect("register the retry listener");
+    }
+    harness.run_turn(&agent, user_message("b19-u1", "hello"));
+    {
+        let times = times.borrow().clone();
+        assert_eq!(times.len(), 2, "two attempts reported their times");
+        assert!(
+            times
+                .iter()
+                .all(|(start, end)| *start == 1_700_000_000 && *end == 1_700_000_000),
+            "start_time / end_time come from the injected clock, got {times:?}"
+        );
+    }
+    assert_eq!(*pre_steps.borrow(), 1, "the retry does not re-run pre-step");
+    assert_eq!(harness.mock.call_count(), 2, "two model attempts");
+    // 写入序：step/start → system/message → user/message → request/header → request/context →
+    // assistant/attempt（丢弃的那次）→ assistant/message（重试成功的那次）→ step/end → turn/end。
+    let names = harness.event_names_without(&agent, &["agent/inbox/spliced"]);
+    assert_eq!(
+        names,
+        vec![
+            "turn/start",
+            "step/start",
+            "system/message",
+            "user/message",
+            "request/header",
+            "request/context",
+            "assistant/attempt",
+            "assistant/message",
+            "step/end",
+            "turn/end",
+        ],
+        "the admission and retry write order"
+    );
+    // 重试不重装配：system 只写一条、用户批量只写一条、请求头只写一条（I9）。
+    assert_eq!(harness.data_of(&agent, "system/message").len(), 1);
+    assert_eq!(harness.data_of(&agent, "user/message").len(), 1);
+    assert_eq!(harness.data_of(&agent, "request/header").len(), 1);
+    assert_eq!(harness.data_of(&agent, "request/context").len(), 1);
+    // 两次尝试的 attempt id 形状与 revision 单调（D-P1-06-13）。
+    assert_eq!(*finishes.borrow(), 2, "two request-finish waterfalls");
+    assert_eq!(
+        reason_kind(&harness.turn_end_reasons(&agent)[0]),
+        "completed"
+    );
+}
+
+/// P106-B20：首步空批次不花模型调用但开着 turn —— `turn/start` + `turn/end{completed}`，零 request/header。
+#[test]
+fn p106_b20_empty_first_step() {
+    let harness = loop_harness();
+    let agent = harness.create_agent("b20-agent");
+    harness.mock.script_text("never called");
+    // 监听者把这一批消息全部丢空（不调 next ⇒ 链尾的快照也不在）⇒ 首步 messages 为空。
+    harness
+        .registry
+        .events()
+        .on_pre_step(&harness.root, |_payload, _next| {
+            Box::pin(async { PreStepDecision::enter(Vec::new()) })
+        })
+        .expect("register the emptying listener");
+    harness.run_turn(&agent, user_message("b20-u1", "nothing to do"));
+    let names = harness.event_names_without(&agent, &["agent/inbox/spliced"]);
+    assert_eq!(
+        names,
+        vec!["turn/start", "turn/end"],
+        "the turn opens and closes"
+    );
+    assert_eq!(
+        reason_kind(&harness.turn_end_reasons(&agent)[0]),
+        "completed"
+    );
+    assert_eq!(harness.mock.call_count(), 0, "no model call");
+    assert!(
+        harness.data_of(&agent, "request/header").is_empty(),
+        "zero request/header"
+    );
+    assert!(harness.data_of(&agent, "step/start").is_empty());
+    // 上游口径：`returnClaims` 只在失败 / 取消的 `catch` 里 —— 首步空批次这条 `return false` 的路
+    // **不**归还认领（与 §7.6 的字面有差，记 errata）。
+    assert!(
+        agent.inbox().next_turn().is_empty(),
+        "upstream does not return the claim on an emptied first step"
+    );
+}
+
+/// 结构评审 minor：**非首步** `enter` 且 `messages` 空 ⇒ 直接关 turn（上游 `if (turnEnds && decision.messages.length === 0) break`），
+/// 零模型调用。
+#[test]
+fn p106_b20b_settled_turn_breaks_on_empty_step() {
+    let harness = loop_harness();
+    let agent = harness.create_agent("b20b-agent");
+    harness.mock.script_text("first step only");
+    // turn-stopping 的监听者 steer 一条 ⇒ 会再开一步；而 pre-step 监听者对**第 2 步**回空 messages。
+    let steered = Rc::new(RefCell::new(false));
+    {
+        let steered = Rc::clone(&steered);
+        harness
+            .registry
+            .events()
+            .on_turn_stopping(&harness.root, move |payload| {
+                let steered = Rc::clone(&steered);
+                let agent = payload.agent.clone();
+                Box::pin(async move {
+                    if !*steered.borrow() {
+                        *steered.borrow_mut() = true;
+                        agent.steer(user_message("b20b-steer", "ignored by the loop"));
+                    }
+                    Ok(())
+                })
+            })
+            .expect("register the steering listener");
+    }
+    let calls = Rc::new(RefCell::new(0usize));
+    {
+        let calls = Rc::clone(&calls);
+        harness
+            .registry
+            .events()
+            .on_pre_step(&harness.root, move |_payload, next| {
+                let first = {
+                    let mut seen = calls.borrow_mut();
+                    *seen += 1;
+                    *seen == 1
+                };
+                let calls = Rc::clone(&calls);
+                let _ = calls;
+                Box::pin(async move {
+                    if first {
+                        next.call().await
+                    } else {
+                        PreStepDecision::enter(Vec::new())
+                    }
+                })
+            })
+            .expect("register the emptying listener");
+    }
+    harness.run_turn(&agent, user_message("b20b-u1", "one step"));
+    assert_eq!(
+        *calls.borrow(),
+        2,
+        "the steered step reaches pre-step (and is emptied there)"
+    );
+    assert_eq!(
+        harness.data_of(&agent, "step/start").len(),
+        1,
+        "the emptied second step never opens"
+    );
+    assert_eq!(
+        harness.mock.call_count(),
+        1,
+        "no model call for the emptied step"
+    );
+    assert_eq!(
+        reason_kind(&harness.turn_end_reasons(&agent)[0]),
+        "completed",
+        "the turn keeps the reason its first step settled"
+    );
+}
+
+/// P106-B21：模型选择 —— `current` 的优先序（pending → lastUsed → 活 options）；`select` 的记录与 no-op。
+#[test]
+fn p106_b21_model_selection() {
+    let harness = loop_harness();
+    let agent = harness.create_agent("b21-agent");
+    harness.mock.script_text("ok");
+    // 一：还没记录任何选择 ⇒ 活 options 给的 `mock/mock-a`。
+    let from_options = agent
+        .model()
+        .current()
+        .expect("current")
+        .expect("options provide a route");
+    assert_eq!(from_options.provider(), MOCK_PROVIDER);
+    assert_eq!(from_options.model(), MOCK_MODEL_A);
+    assert_eq!(from_options.reasoning_effort(), None);
+    // 二：select 记一条 `model/selection`；current 立刻看到它（pending 优先）。
+    let next = ModelSelection::new(MOCK_PROVIDER, MOCK_MODEL_B, None).expect("selection");
+    agent.model().select(&next).expect("select");
+    assert_eq!(
+        harness.data_of(&agent, "model/selection").len(),
+        1,
+        "select writes one model/selection"
+    );
+    let after_select = agent.model().current().expect("current").expect("a route");
+    assert_eq!(after_select.model(), MOCK_MODEL_B);
+    // 三：相等的 select 是空操作（不写日志）。
+    agent.model().select(&next).expect("select again");
+    assert_eq!(
+        harness.data_of(&agent, "model/selection").len(),
+        1,
+        "an equal select writes nothing"
+    );
+    // 四：跑一个 turn ⇒ request/header 把 pending 用掉（lastUsed），pending 清空。
+    harness.run_turn(&agent, user_message("b21-u1", "use the new route"));
+    let headers = harness.data_of(&agent, "request/header");
+    assert_eq!(headers.len(), 1);
+    assert_eq!(
+        headers[0]
+            .get("header")
+            .and_then(|header| header.get("config"))
+            .and_then(|config| config.get("model"))
+            .and_then(JsonValue::as_str),
+        Some(MOCK_MODEL_B),
+        "the request header records the selected model"
+    );
+    let state = {
+        let projections = support::loop_kit::projections(&harness.root);
+        let session = agent.session();
+        let view = session.readonly_view();
+        let value = projections
+            .read::<dsh_core::agent::ModelSelectionProjectionState>(
+                &*view,
+                dsh_core::agent::MODEL_SELECTION_PROJECTION_KEY,
+            )
+            .expect("read modelSelection")
+            .expect("registered");
+        (*value.value).clone()
+    };
+    assert_eq!(
+        state.last_used.as_ref().map(|s| s.model().to_string()),
+        Some(MOCK_MODEL_B.to_string())
+    );
+    assert!(
+        state.pending.is_none(),
+        "the matching request header clears pending"
+    );
+    // 五：lastUsed 已等于它 ⇒ 再 select 同一条仍是空操作。
+    agent.model().select(&next).expect("select after use");
+    assert_eq!(
+        harness.data_of(&agent, "model/selection").len(),
+        1,
+        "selecting the used selection is a no-op"
+    );
+}
+
+/// P106-B22：模型切换通知 —— 只在固定路由与上一请求头不同时写；一条通知插在快照之前；effort-only 不写。
+#[test]
+fn p106_b22_model_switch_notice() {
+    let harness = loop_harness();
+    // 活文本的 runtime context（每轮改一次 ⇒ 快照每轮都真变，判「通知在快照之前」有落点）。
+    let context_text = Rc::new(RefCell::new("context one".to_string()));
+    let _context = harness.add_dynamic_context("test-context", Rc::clone(&context_text));
+    let agent = harness.create_agent("b22-agent");
+    harness.mock.script_text("ok");
+    // 第 1 轮：还没有上一份请求头 ⇒ 不写通知。
+    harness.run_turn(&agent, user_message("b22-u1", "first"));
+    let texts = user_message_texts(&harness, &agent);
+    assert!(
+        !texts.iter().any(|text| text.starts_with("[model changed:")),
+        "the first request has no previous route to switch from"
+    );
+    assert!(
+        texts.iter().any(|text| *text
+            == runtime_context::snapshot_text(
+                &[dsh_core::system_prompt::render::ContextSnapshotSection {
+                    name: "test-context".to_string(),
+                    text: "context one".to_string(),
+                }],
+                true
+            )),
+        "the first snapshot is written, got {texts:?}"
+    );
+    // 第 2 轮：换路由（mock-a → mock-b）⇒ 通知插在快照之前。
+    *context_text.borrow_mut() = "context two".to_string();
+    agent
+        .model()
+        .select(&ModelSelection::new(MOCK_PROVIDER, MOCK_MODEL_B, None).expect("selection"))
+        .expect("select the new route");
+    harness.run_turn(&agent, user_message("b22-u2", "second"));
+    let texts = user_message_texts(&harness, &agent);
+    let notice_at = texts
+        .iter()
+        .position(|text| text.starts_with("[model changed:"))
+        .unwrap_or_else(|| panic!("a model switch notice was written, got {texts:?}"));
+    let snapshot_at = texts
+        .iter()
+        .rposition(|text| text.starts_with("<system-reminder>"))
+        .expect("a snapshot was written");
+    assert!(
+        notice_at < snapshot_at,
+        "the notice comes before the runtime-context snapshot (notice at {notice_at}, snapshot at {snapshot_at})"
+    );
+    assert!(
+        texts[notice_at].contains("mock-a") && texts[notice_at].contains("mock-b"),
+        "the notice names both routes, got {}",
+        texts[notice_at]
+    );
+    assert!(
+        texts[snapshot_at].contains("context two"),
+        "the snapshot carries the new context, got {}",
+        texts[snapshot_at]
+    );
+    // 第 3 轮：只换推理档位（effort-only）⇒ 不写通知（路由没变）。
+    *context_text.borrow_mut() = "context three".to_string();
+    agent
+        .model()
+        .select(
+            &ModelSelection::new(MOCK_PROVIDER, MOCK_MODEL_B, Some("high".to_string()))
+                .expect("selection"),
+        )
+        .expect("select the effort");
+    harness.run_turn(&agent, user_message("b22-u3", "third"));
+    let texts = user_message_texts(&harness, &agent);
+    assert_eq!(
+        texts
+            .iter()
+            .filter(|text| text.starts_with("[model changed:"))
+            .count(),
+        1,
+        "an effort-only change writes no notice, got {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|text| text.contains("context three")),
+        "the third snapshot is written"
+    );
+}
+
+/// P106-B23：`request/header` 四路径（首次 / 变更 / 系列 / 无需）+ `developer/message` 工具增删。
+#[test]
+fn p106_b23_request_header() {
+    let harness = loop_harness();
+    let agent = harness.create_agent("b23-agent");
+    harness.mock.script_text("ok");
+    harness.mock.script_text("ok");
+    harness.mock.script_text("ok");
+    harness.mock.script_text("ok");
+    harness.mock.script_text("ok");
+
+    // ---- 一：首次 ⇒ initial ----
+    harness.run_turn(&agent, user_message("b23-u1", "turn one"));
+    let headers = harness.data_of(&agent, "request/header");
+    assert_eq!(headers.len(), 1);
+    assert_eq!(header_reason(&headers[0]), "initial");
+    assert!(harness.data_of(&agent, "developer/message").is_empty());
+
+    // ---- 二：工具清单变了 ⇒ change + 一条带 tool-addition 的 developer/message ----
+    let tool_disposer: Disposer = harness.register_tool_disposer(support::tools::scripted_tool(
+        "fake_echo",
+        support::tools::ScriptedBody::new(|_run| {}),
+    ));
+    harness.run_turn(&agent, user_message("b23-u2", "turn two"));
+    let headers = harness.data_of(&agent, "request/header");
+    assert_eq!(headers.len(), 2, "the tool change writes a new header");
+    assert_eq!(header_reason(&headers[1]), "change");
+    let developers = harness.data_of(&agent, "developer/message");
+    assert_eq!(
+        developers.len(),
+        1,
+        "one developer/message for the addition"
+    );
+    let blocks = developers[0]
+        .get("message")
+        .and_then(|message| message.get("content"))
+        .and_then(JsonValue::as_array)
+        .expect("developer message content");
+    assert_eq!(
+        blocks
+            .iter()
+            .filter_map(|block| block.get("type").and_then(JsonValue::as_str))
+            .collect::<Vec<_>>(),
+        vec!["tool-addition"],
+        "an addition writes a tool-addition block"
+    );
+    assert!(
+        developers[0]
+            .get("headerSeq")
+            .and_then(JsonValue::as_u64)
+            .is_some(),
+        "an addition carries headerSeq"
+    );
+
+    // ---- 三：显式开启新系列（配置没变）⇒ series + startsSeries ----
+    let series_listener = harness
+        .registry
+        .events()
+        .on_pre_step(&harness.root, |_payload, next| {
+            Box::pin(async move {
+                let decision = next.call().await;
+                PreStepDecision::Enter {
+                    messages: decision.messages().to_vec(),
+                    starts_request_series: true,
+                }
+            })
+        })
+        .expect("register the series listener");
+    harness.run_turn(&agent, user_message("b23-u3", "turn three"));
+    let headers = harness.data_of(&agent, "request/header");
+    assert_eq!(headers.len(), 3, "series writes a header");
+    assert_eq!(header_reason(&headers[2]), "series");
+    assert!(
+        headers[2].get("startsSeries").is_none(),
+        "upstream writes no startsSeries on the series path (the reason itself says it)"
+    );
+
+    // ---- 四：什么都没变 ⇒ 不写（无需路径）；先摘掉刚才那个「开新系列」的监听者 ----
+    support::runtime::block_on(series_listener.dispose());
+    harness.run_turn(&agent, user_message("b23-u4", "turn four"));
+    assert_eq!(
+        harness.data_of(&agent, "request/header").len(),
+        3,
+        "an unchanged header is not written"
+    );
+
+    // ---- 五：摘掉工具 ⇒ change + 一条带 tool-removal（且无 headerSeq）的 developer/message ----
+    support::runtime::block_on(tool_disposer.dispose());
+    harness.run_turn(&agent, user_message("b23-u5", "turn five"));
+    let headers = harness.data_of(&agent, "request/header");
+    assert_eq!(headers.len(), 4, "the tool removal writes a header");
+    assert_eq!(header_reason(&headers[3]), "change");
+    let developers = harness.data_of(&agent, "developer/message");
+    assert_eq!(
+        developers.len(),
+        2,
+        "one more developer/message for the removal"
+    );
+    let removal = &developers[1];
+    let blocks = removal
+        .get("message")
+        .and_then(|message| message.get("content"))
+        .and_then(JsonValue::as_array)
+        .expect("developer message content");
+    assert_eq!(
+        blocks
+            .iter()
+            .filter_map(|block| block.get("type").and_then(JsonValue::as_str))
+            .collect::<Vec<_>>(),
+        vec!["tool-removal"],
+        "a removal writes a tool-removal block"
+    );
+    assert!(
+        removal.get("headerSeq").is_none(),
+        "a removal carries no headerSeq"
+    );
+    // 模型可见面：developer 消息在派生消息里（角色序）。
+    let roles = support::loop_kit::derived(&agent.session())
+        .iter()
+        .map(|message| message.role.as_str().to_string())
+        .collect::<Vec<_>>();
+    assert!(
+        roles.iter().any(|role| role == "developer"),
+        "the developer message enters the derived history, got {roles:?}"
+    );
+}
+
+/// T3 的另外两条任务级验收（不属账本 33 行，用例名自定）：
+/// 1. `{{provider}}` / `{{model}}` 两个变量由 loop 插件注册、装配时能插出值；
+/// 2. 四个投影（`turnBoundary` v2 / `inbox` v3 / `modelSelection` v3 / `llmRetry` v1）在 loop 插件在册
+///    期间已注册、会话冷读可读。
+#[test]
+fn p106_t3_variables_and_projections() {
+    let harness = loop_harness();
+    let _section = harness.add_section("route", 5.0, "route={{provider}}/{{model}}");
+    let agent = harness.create_agent("t3-vars");
+    harness.mock.script_text("ok");
+    harness.run_turn(&agent, user_message("t3-u1", "hello"));
+    // 装配时插出了值（模型选择的 provider / model）：写进随后的 prompt 装配里。
+    // 本轮的 system/message 是在 section 注册之后的第一条 ⇒ 文本里带插值结果。
+    let sections = harness.data_of(&agent, "system/message");
+    assert!(!sections.is_empty(), "a system/message was written");
+    // 用投影 / 装配面直接验：再装配一次，段文本必须带 `mock/mock-a`。
+    let prompt = support::loop_kit::prompt_service(&harness.root);
+    let selection = agent.model().current().expect("current").expect("a route");
+    let context = dsh_core::system_prompt::context::AssembleContext::new()
+        .with_session(agent.session())
+        .with_extension::<ModelSelection>(Rc::new(selection.clone()));
+    let assembly = prompt.assemble(&context).expect("assemble");
+    let rendered = dsh_core::system_prompt::render::render_prompt(&assembly).expect("render");
+    assert!(
+        rendered.contains(&format!(
+            "route={}/{}",
+            selection.provider(),
+            selection.model()
+        )),
+        "the provider/model variables interpolate during assembly, got {rendered}"
+    );
+    assert!(
+        rendered.contains(&format!("route={}/{}", MOCK_PROVIDER, MOCK_MODEL_A)),
+        "the interpolated route is the agent's live selection"
+    );
+    // 四个投影都在册且会话冷读可读。
+    let projections = support::loop_kit::projections(&harness.root);
+    let session = agent.session();
+    let view = session.readonly_view();
+    assert!(
+        projections
+            .read::<dsh_core::agent::TurnBoundaryProjection>(
+                &*view,
+                dsh_core::agent::TURN_BOUNDARY_PROJECTION_KEY
+            )
+            .expect("read turnBoundary")
+            .is_some(),
+        "turnBoundary (v2) is registered"
+    );
+    assert!(
+        projections
+            .read::<dsh_core::agent_loop::InboxState>(
+                &*view,
+                dsh_core::agent_loop::INBOX_PROJECTION_KEY
+            )
+            .expect("read inbox")
+            .is_some(),
+        "inbox (v3) is registered"
+    );
+    assert!(
+        projections
+            .read::<dsh_core::agent::ModelSelectionProjectionState>(
+                &*view,
+                dsh_core::agent::MODEL_SELECTION_PROJECTION_KEY
+            )
+            .expect("read modelSelection")
+            .is_some(),
+        "modelSelection (v3) is registered"
+    );
+    assert!(
+        projections
+            .read::<dsh_core::llm_retry::RetryState>(
+                &*view,
+                dsh_core::llm_retry::LLM_RETRY_PROJECTION_KEY
+            )
+            .expect("read llmRetry")
+            .is_some(),
+        "llmRetry (v1) is registered"
+    );
+    // 四个键一次找齐：registration 计数至少四条（另有系统提示的 systemSections 等）。
+    let diagnostics = projections.diagnostics();
+    assert!(
+        diagnostics.active >= 4,
+        "four loop projections plus the system-prompt one are active, got {}",
+        diagnostics.active
+    );
+    // 会话冷读：turnBoundary 走注册表挂在 AgentRegistry 上的句柄。
+    let boundary = harness.registry.turn_boundary_of(&session);
+    assert_eq!(boundary.last_turn, 1, "the turn boundary folded turn 1");
+}

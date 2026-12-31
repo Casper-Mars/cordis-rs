@@ -8,6 +8,7 @@ pub mod deepseek;
 pub mod diy_driver;
 pub mod exchange;
 pub mod jsonl;
+pub mod loop_kit;
 pub mod loopback;
 pub mod p102;
 pub mod persistence;

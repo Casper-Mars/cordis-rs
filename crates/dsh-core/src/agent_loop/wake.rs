@@ -52,6 +52,11 @@ use crate::error::{DshError, ErrorCode};
 use crate::session::SessionId;
 use crate::values::UserMessage;
 
+/// 执行器端口的**现读**解析口（结构评审 major 5）：每次提交 driver 时调一次 —— 宿主在
+/// agent-loop **之后**才 `ctx.provide(AGENT_SPAWNER, …)` 也生效（T2 的构造期 `spawner` 是静态快照，
+/// 用例仍走它）。
+pub type SpawnerResolver = Rc<dyn Fn() -> Option<Rc<dyn AgentSpawner>>>;
+
 /// 驱动体（`kick`）：从队列跑 turn 的循环（T3 的 turn / step 主循环；本卡用例给替身活动体）。
 ///
 /// 入参是控制面自己 —— 驱动体从它读当前活动的取消令牌 / 取消原因（[`LoopControl::activity_token`] /
@@ -165,6 +170,7 @@ impl fmt::Debug for LoopControlConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("LoopControlConfig")
             .field("agent_id", &self.agent_id)
+            // 配置里只有构造期的静态端口（现读解析口在 `LoopControl` 上），这里的 `is_some()` 就是全部。
             .field("has_spawner", &self.spawner.is_some())
             .field("last_turn", &self.last_turn)
             .finish_non_exhaustive()
@@ -195,7 +201,10 @@ pub struct LoopControl {
     id: SessionId,
     registry: Rc<AgentRegistry>,
     inbox: Rc<LoopInbox>,
+    /// 构造期给的执行器端口（静态快照；T2 的用例走它）。
     spawner: Option<Rc<dyn AgentSpawner>>,
+    /// **现读**的执行器端口解析口（硬化模块接 `ctx.get(&AGENT_SPAWNER)`）。设了它就以它为准。
+    spawner_resolver: RefCell<Option<SpawnerResolver>>,
     kick: DriverLoop,
     logger: Logger,
     state: RefCell<ControlState>,
@@ -209,7 +218,8 @@ impl fmt::Debug for LoopControl {
             .field("phase", &state.phase)
             .field("wake_requested", &state.wake_requested)
             .field("idle_latch", &state.idle_latch)
-            .field("has_spawner", &self.spawner.is_some())
+            // 现读端口（major 5）：静态字段为 `None` 时也要打得出解析口给出的那一份。
+            .field("has_spawner", &self.has_spawner())
             .finish()
     }
 }
@@ -232,6 +242,7 @@ impl LoopControl {
             registry,
             inbox,
             spawner,
+            spawner_resolver: RefCell::new(None),
             kick,
             logger,
             state: RefCell::new(ControlState {
@@ -250,6 +261,26 @@ impl LoopControl {
     #[must_use]
     pub fn agent_id(&self) -> &SessionId {
         &self.id
+    }
+
+    /// 给执行器端口挂一个**现读**的解析口（结构评审 major 5）：每次提交 driver 时问它一次 ——
+    /// 宿主在 agent-loop **之后**才 provide 端口也生效；未设 ⇒ 回落到构造期的 `spawner`。
+    pub fn set_spawner_resolver(&self, resolver: SpawnerResolver) {
+        *self.spawner_resolver.borrow_mut() = Some(resolver);
+    }
+
+    /// 现在有没有可用的执行器端口（静态的或现读解析口给的）。
+    #[must_use]
+    pub fn has_spawner(&self) -> bool {
+        self.resolve_spawner().is_some()
+    }
+
+    fn resolve_spawner(&self) -> Option<Rc<dyn AgentSpawner>> {
+        let resolver = self.spawner_resolver.borrow().clone();
+        match resolver {
+            Some(resolve) => resolve(),
+            None => self.spawner.clone(),
+        }
     }
 
     /// 它的 inbox 命令面（驱动体与 `AgentFace::inbox()` 共用同一份）。
@@ -558,7 +589,8 @@ impl LoopControl {
         let Some(done) = self.begin_running() else {
             return;
         };
-        let Some(spawner) = self.spawner.clone() else {
+        // 端口**现读**（结构评审 major 5）：每次提交都问一次解析口，宿主后挂也生效。
+        let Some(spawner) = self.resolve_spawner() else {
             self.latch_idle("no agent spawner is registered (AGENT_SPAWNER)");
             return;
         };

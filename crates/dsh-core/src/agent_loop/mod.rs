@@ -6,6 +6,11 @@
 //! | [`values`] | 值层：[`InboxSplice`]（命令面归一化 + 落盘严格读回两套口径）、[`InboxState`]（`queues` + `claim`）、[`Phase`]、[`PreparedStep`]、`cancel_reason_of` / `aborted_turn_end_reason` |
 //! | [`inbox`] | `inbox` 投影（键 `inbox` / **v3**）的纯 fold（四个分支）+ 定义 + wire 视图（只给两个队列）+ 命令面 [`LoopInbox`]（`AgentInbox` 的实现：splice / 认领 / 归还 / 恢复 / 三个 live 通知） |
 //! | [`wake`] | 唤醒面 [`LoopControl`]：唤醒位 + 提交给 `AgentSpawner` + latch 重放 + `when_idle` 的 inline 兜底 + 维护期 + 取消 + `send` 的目标重分类 |
+//! | [`driver`] | 默认驱动 [`ReactLoopAgent`] + 工厂 [`ReactLoopFactory`]：turn / step 主循环（pre-step、准入序、请求构造、推流、工具批、`turn/end` 的取值） |
+//! | [`runtime_context`] | runtime-context 快照（链尾默认的 `user/message`，**上游口径**）：`<system-reminder>` 包裹 + 两段 intro + 清空文案 + 闭合标签转义 + `retained` 三态（无变化不写；**一律 append**，E-17） |
+//! | [`assistant_stream`] | 一次模型流尝试的帧与结算（[`AttemptSink`]：同一串 chunk 同时喂 `BlockAssembler` 与 `AssistantStreamAccumulator`） |
+//! | [`hardening`] | 硬化面 [`AgentLoop`] 服务 + 插件：四个投影注册、挂工厂、`{{provider}}` / `{{model}}` 变量、两个**现读**端口（时钟 / 执行器） |
+//! | [`listeners`] | 内建监听者的位置约定：模型切换通知（本卡）+ 重试监听者的登记位（T4） |
 //!
 //! ## 本卡与 T3 的分工（Leader 已定）
 //!
@@ -30,6 +35,14 @@
 //!
 //! **待方案 errata（交 Leader 回写 §6.4）**：T1 的 `AgentInbox::replace` / `remove` 文档写的是「`next-turn` 里的一条」，本模块按上游 `ReactLoopInbox.locate` 的口径在**两个队列合计里按 id 找**（先 `next-turn` 再 `next-step`）。本卡不改 `agent/**`（T1 已交付）；行为与上游一致、与 trait 文档差一句，等你回写。
 //!
+//! ## 与上游对齐的三处（口径裁定：以 `e018ed8` 的行为 / 语义为准；方案对应处记 errata）
+//!
+//! 1. **runtime-context 快照一律 `append`**（上游 `agent.ts:445-464`）—— 方案 §6.7 第 9 步的「就地替换」
+//!    让位，记 **E-17**；快照文案 / `source.form` / `retained` 三态全按上游（见 [`runtime_context`]）；
+//! 2. **`developer/message` 只在有基线请求头且本次写了请求头时落**（上游 `agent.ts:696` 的闸）；
+//! 3. **认领只在失败 / 取消路径归还**（上游 `returnClaims` 只在 `turn()` 的 `catch` 里）—— `blocked` 与
+//!    「首步空批次」不归还（与 §7.6 的字面有差，同记 errata）。
+//!
 //! ## 边界（方案 §4.2）
 //!
 //! - `agent_loop` **单向依赖** `agent`（句柄面 / 事件链 / 注册表 / 投影定义）；`agent` 不引本模块。
@@ -38,7 +51,12 @@
 //!   `Session` / `Context` / `AgentRegistry`。
 //! - `inbox` 键与 `stateVersion 3` 不改（D-P1-06-08）；失败不新增 `ErrorCode`（`error.rs` 一行不改）。
 
+pub mod assistant_stream;
+pub mod driver;
+pub mod hardening;
 pub mod inbox;
+pub mod listeners;
+pub mod runtime_context;
 pub mod values;
 pub mod wake;
 
@@ -51,3 +69,22 @@ pub use values::{
     InboxState, Phase, PreparedStep,
 };
 pub use wake::{DriverLoop, LoopControl, LoopControlConfig};
+
+pub use assistant_stream::{
+    assistant_attempt_input, attempt_id, AttemptSettlement, AttemptSink, FrameEmitter,
+    RevisionAllocator,
+};
+pub use driver::{ReactLoopAgent, ReactLoopFactory};
+pub use hardening::{
+    llm_retry_projection, AgentLoop, AgentLoopPlugin, LoopProjections, LoopServices, AGENT_LOOP,
+    AGENT_LOOP_CLOCK, AGENT_LOOP_PLUGIN_NAME, DEFAULT_MAX_PARALLEL_TOOL_CALLS, MODEL_VARIABLE,
+    PROVIDER_VARIABLE,
+};
+pub use listeners::{model_switch_listener, variable_reader};
+pub use runtime_context::{
+    escape_closing_tag, is_snapshot, project, retained, sections_changed, sections_of,
+    sections_of_event, sections_of_message, snapshot_message, snapshot_text, Retained,
+    RUNTIME_CONTEXT_CLEARED_MESSAGE, RUNTIME_CONTEXT_FIRST_INTRO, RUNTIME_CONTEXT_NEXT_INTRO,
+    RUNTIME_CONTEXT_SECTIONS_KEY, RUNTIME_CONTEXT_SOURCE_FORM, RUNTIME_CONTEXT_SOURCE_KIND,
+    RUNTIME_CONTEXT_TAG,
+};
