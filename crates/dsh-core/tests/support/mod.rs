@@ -3,6 +3,7 @@
 
 #![allow(dead_code)]
 
+pub mod agent_spawner;
 pub mod deepseek;
 pub mod diy_driver;
 pub mod exchange;
