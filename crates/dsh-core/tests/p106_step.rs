@@ -14,17 +14,22 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use cordis_core::Disposer;
-use dsh_core::agent::{ModelSelection, PreStepDecision, RetryRequest, RetryResend};
+use dsh_core::agent::{
+    AgentOptions, AgentStartOptions, CreateAgentOptions, LiveOptions, ModelSelection,
+    PreStepDecision, RetryRequest, RetryResend,
+};
 use dsh_core::agent_loop::{runtime_context, RetryWait};
 use dsh_core::error::DshError;
-use dsh_core::llm::LlmFailureCode;
+use dsh_core::llm::{resolve_retry_policy, FinishReason, LlmFailureCode, RetryPolicyConfig};
 use dsh_core::llm_retry::{
     policy_key, LlmRetryEventData, RetryId, RetryState, LLM_RETRY_PROJECTION_KEY,
 };
+use dsh_core::session::SessionId;
 use dsh_core::values::UserMessage;
 use serde_json::{json, Value as JsonValue};
 use support::loop_kit::{
-    loop_harness, reason_kind, user_texts, LoopHarness, MOCK_MODEL_A, MOCK_MODEL_B, MOCK_PROVIDER,
+    loop_harness, loop_harness_with_retry_policy, reason_kind, user_texts, LoopHarness,
+    MOCK_MODEL_A, MOCK_MODEL_B, MOCK_PROVIDER,
 };
 use support::manual_retry_wait::ManualRetryWait;
 use support::runtime::user_message;
@@ -1151,7 +1156,355 @@ fn p106_b24_request_finish_retry() {
             Some("user")
         );
     }
-    // ---- 六：`llmRetry` 投影（键 v1，硬化面注册）—— 重放幂等 / 随事件推进 / 清零 ----
+    // ---- 七：`always` 策略先委托下游（上游 `recover` 的 `settleDownstream`）----
+    {
+        // 一：下游回 `Retry` ⇒ 用下游的（内置监听者不排程、不写 `llm/retry`）。
+        let harness = loop_harness_with_retry_policy(Some(always_policy()));
+        let seen: Rc<RefCell<usize>> = Rc::new(RefCell::new(0));
+        let callback_ran: Rc<RefCell<usize>> = Rc::new(RefCell::new(0));
+        {
+            let seen = Rc::clone(&seen);
+            let callback_ran = Rc::clone(&callback_ran);
+            harness
+                .registry
+                .events()
+                .on_request_finish(&harness.root, move |payload, next| {
+                    if !matches!(payload.reason, FinishReason::Error { .. }) {
+                        return next.call();
+                    }
+                    *seen.borrow_mut() += 1;
+                    let callback_ran = Rc::clone(&callback_ran);
+                    let callback: RetryResend = Box::new(move |_cancel| {
+                        let callback_ran = Rc::clone(&callback_ran);
+                        Box::pin(async move {
+                            *callback_ran.borrow_mut() += 1;
+                            Ok(())
+                        })
+                    });
+                    Box::pin(async move {
+                        Some(RetryRequest {
+                            before_resend: Some(callback),
+                        })
+                    })
+                })
+                .expect("register the downstream retry listener");
+        }
+        let agent = harness.create_agent("b24-always-downstream");
+        harness
+            .mock
+            .script_failure(LlmFailureCode::Auth, "the provider refused the credentials");
+        harness
+            .mock
+            .script_text("the downstream listener retried it");
+        harness.run_turn(&agent, user_message("b24-u6", "hello"));
+        assert_eq!(
+            *seen.borrow(),
+            1,
+            "an always policy hands the failure to the downstream listener first"
+        );
+        assert_eq!(
+            *callback_ran.borrow(),
+            1,
+            "the downstream listener's Retry (with its own before_resend) is the one used"
+        );
+        assert_eq!(
+            harness.mock.call_count(),
+            2,
+            "the downstream retry resent the request"
+        );
+        assert!(
+            harness.data_of(&agent, "llm/retry").is_empty(),
+            "downstream took the retry ⇒ the built-in listener schedules nothing"
+        );
+        assert_eq!(
+            reason_kind(&harness.turn_end_reasons(&agent)[0]),
+            "completed"
+        );
+    }
+    {
+        // 二：下游回 `None`（它不重试）⇒ 内置监听者才按 `always` 自排程。
+        let harness = loop_harness_with_retry_policy(Some(always_policy()));
+        let seen: Rc<RefCell<usize>> = Rc::new(RefCell::new(0));
+        {
+            let seen = Rc::clone(&seen);
+            harness
+                .registry
+                .events()
+                .on_request_finish(&harness.root, move |payload, next| {
+                    if matches!(payload.reason, FinishReason::Error { .. }) {
+                        *seen.borrow_mut() += 1;
+                    }
+                    next.call()
+                })
+                .expect("register the pass-through downstream listener");
+        }
+        let agent = harness.create_agent("b24-always-fallback");
+        harness
+            .mock
+            .script_failure(LlmFailureCode::Auth, "the provider refused the credentials");
+        harness.mock.script_text("the built-in listener retried it");
+        harness.run_turn(&agent, user_message("b24-u7", "hello"));
+        assert_eq!(
+            *seen.borrow(),
+            1,
+            "an always policy delegates to downstream even when downstream declines"
+        );
+        assert_eq!(
+            harness.mock.call_count(),
+            2,
+            "the built-in scheduling resent it"
+        );
+        let retry = harness.data_of(&agent, "llm/retry")[0].clone();
+        assert_eq!(
+            retry["mode"],
+            json!("always"),
+            "the always policy is recorded"
+        );
+        assert!(
+            retry.get("maxRetries").is_none(),
+            "an always llm/retry carries no maxRetries, got {retry}"
+        );
+        assert_eq!(retry["retry"], json!(1));
+        assert_eq!(harness.data_of(&agent, "llm/retry-started").len(), 1);
+        assert_eq!(
+            reason_kind(&harness.turn_end_reasons(&agent)[0]),
+            "completed"
+        );
+    }
+    {
+        // 三：`started` 门 —— `always` 策略也不重试**分派前失败**（`NO_ADAPTER`），下游也看不到它。
+        let harness = loop_harness_with_retry_policy(Some(always_policy()));
+        let seen: Rc<RefCell<usize>> = Rc::new(RefCell::new(0));
+        {
+            let seen = Rc::clone(&seen);
+            harness
+                .registry
+                .events()
+                .on_request_finish(&harness.root, move |_payload, next| {
+                    *seen.borrow_mut() += 1;
+                    next.call()
+                })
+                .expect("register the counting downstream listener");
+        }
+        let handle = support::runtime::block_on(harness.registry.create(CreateAgentOptions {
+            id: Some(SessionId::new("b24-always-predispatch").expect("id")),
+            start: AgentStartOptions {
+                agent_options: Some(LiveOptions::constant(AgentOptions {
+                    provider: Some("no-such-provider".to_string()),
+                    model: Some("no-such-model".to_string()),
+                    reasoning_effort: None,
+                    max_tokens: None,
+                })),
+                ..AgentStartOptions::default()
+            },
+            ..CreateAgentOptions::default()
+        }))
+        .expect("create the agent");
+        let agent = Rc::clone(handle.agent());
+        harness.run_turn(&agent, user_message("b24-u8", "nobody routes this"));
+        assert_eq!(
+            *seen.borrow(),
+            0,
+            "a pre-dispatch failure never reaches agent/request-finish (the started gate)"
+        );
+        assert_eq!(harness.mock.call_count(), 0, "no adapter was ever called");
+        assert!(
+            harness.data_of(&agent, "llm/retry").is_empty()
+                && harness.data_of(&agent, "llm/retry-started").is_empty(),
+            "an always policy does not retry a pre-dispatch failure"
+        );
+        let reasons = harness.turn_end_reasons(&agent);
+        assert_eq!(reason_kind(&reasons[0]), "error");
+        assert_eq!(
+            reasons[0]
+                .get("error")
+                .and_then(|error| error.get("code"))
+                .and_then(JsonValue::as_str),
+            Some("NO_ADAPTER"),
+            "the dispatch failure reaches turn/end unchanged, got {}",
+            reasons[0]
+        );
+        assert_eq!(
+            harness.data_of(&agent, "step/end").len(),
+            1,
+            "step/end (I5)"
+        );
+    }
+    // ---- 八：三条降级路里的两条 fail-closed（`llm/retry` 写不下 ⇒ 不重试；`llm/retry-started` 写不下 ⇒ 不重发）----
+    {
+        // 一：`llm/retry` 写不下 ⇒ 记一条 warn、**不重试**（这一 turn 以原失败结束）。
+        let harness = loop_harness();
+        let wait = ManualRetryWait::new();
+        let port: Rc<dyn RetryWait> = Rc::clone(&wait) as Rc<dyn RetryWait>;
+        harness.loop_service.set_retry_wait(port);
+        let faulty = faulty_agent(&harness, "b24-retry-write-fails");
+        harness
+            .mock
+            .script_failure(LlmFailureCode::RateLimit, "the provider is rate limited");
+        harness.mock.script_text("never resent");
+        faulty.data.fail_next_append_of("llm/retry");
+        harness.run_turn(&faulty.agent, user_message("b24-u9", "hello"));
+        assert_eq!(faulty.data.injected(), 1, "exactly one append was injected");
+        assert_eq!(
+            harness.mock.call_count(),
+            1,
+            "no retry when llm/retry cannot be recorded"
+        );
+        assert!(harness.data_of(&faulty.agent, "llm/retry").is_empty());
+        assert!(
+            wait.waits().is_empty(),
+            "no wait is scheduled when llm/retry could not be recorded"
+        );
+        let reasons = harness.turn_end_reasons(&faulty.agent);
+        assert_eq!(reason_kind(&reasons[0]), "error");
+        assert_eq!(
+            reasons[0]
+                .get("error")
+                .and_then(|error| error.get("code"))
+                .and_then(JsonValue::as_str),
+            Some("RATE_LIMIT"),
+            "the turn ends with the original failure, got {}",
+            reasons[0]
+        );
+        assert_eq!(harness.data_of(&faulty.agent, "assistant/attempt").len(), 1);
+        assert_eq!(harness.data_of(&faulty.agent, "step/end").len(), 1);
+        let history = harness.root.logger_service().history(200);
+        assert!(
+            history.iter().any(|message| {
+                message.level == cordis_core::LogLevel::Warn
+                    && message
+                        .content
+                        .contains("could not record llm/retry for session")
+            }),
+            "the degradation records a warn, got {:?}",
+            history
+                .iter()
+                .map(|message| (message.level, message.content.clone()))
+                .collect::<Vec<_>>()
+        );
+    }
+    {
+        // 二：`llm/retry-started` 写不下 ⇒ 记一条 warn、**不重发**。
+        let harness = loop_harness();
+        let faulty = faulty_agent(&harness, "b24-retry-started-write-fails");
+        harness
+            .mock
+            .script_failure(LlmFailureCode::RateLimit, "the provider is rate limited");
+        harness.mock.script_text("never resent");
+        faulty.data.fail_next_append_of("llm/retry-started");
+        harness.run_turn(&faulty.agent, user_message("b24-u10", "hello"));
+        assert_eq!(faulty.data.injected(), 1, "exactly one append was injected");
+        assert_eq!(
+            harness.mock.call_count(),
+            1,
+            "no resend when llm/retry-started cannot be recorded"
+        );
+        assert_eq!(
+            harness.data_of(&faulty.agent, "llm/retry").len(),
+            1,
+            "llm/retry was already recorded before the wait"
+        );
+        assert!(harness
+            .data_of(&faulty.agent, "llm/retry-started")
+            .is_empty());
+        let reasons = harness.turn_end_reasons(&faulty.agent);
+        assert_eq!(reason_kind(&reasons[0]), "error");
+        assert_eq!(
+            reasons[0]
+                .get("error")
+                .and_then(|error| error.get("code"))
+                .and_then(JsonValue::as_str),
+            Some("RATE_LIMIT"),
+            "the turn ends with the original failure, got {}",
+            reasons[0]
+        );
+        let history = harness.root.logger_service().history(200);
+        assert!(
+            history.iter().any(|message| {
+                message.level == cordis_core::LogLevel::Warn
+                    && message
+                        .content
+                        .contains("could not record llm/retry-started for session")
+            }),
+            "the degradation records a warn, got {:?}",
+            history
+                .iter()
+                .map(|message| (message.level, message.content.clone()))
+                .collect::<Vec<_>>()
+        );
+    }
+    {
+        // 三：等待端口缺席 ⇒ **不等**（延迟被略过）、记一条 warn，语义照旧（照样重发并完成）。
+        let harness = loop_harness();
+        let agent = harness.create_agent("b24-no-wait-port");
+        harness
+            .mock
+            .script_failure(LlmFailureCode::RateLimit, "the provider is rate limited");
+        harness.mock.script_text("answered without waiting");
+        harness.run_turn(&agent, user_message("b24-u12", "hello"));
+        assert_eq!(harness.mock.call_count(), 2, "the retry still resends");
+        assert_eq!(harness.data_of(&agent, "llm/retry").len(), 1);
+        assert_eq!(harness.data_of(&agent, "llm/retry-started").len(), 1);
+        assert_eq!(
+            reason_kind(&harness.turn_end_reasons(&agent)[0]),
+            "completed"
+        );
+        let history = harness.root.logger_service().history(200);
+        assert!(
+            history.iter().any(|message| {
+                message.level == cordis_core::LogLevel::Warn
+                    && message.content.contains("no retry wait port is installed")
+            }),
+            "a missing wait port is not silent, got {:?}",
+            history
+                .iter()
+                .map(|message| (message.level, message.content.clone()))
+                .collect::<Vec<_>>()
+        );
+    }
+    // ---- 九：`normal` 次数耗尽（1 + 5 次）⇒ 以 `error` 收场，退避逐次翻倍 ----
+    {
+        let harness = loop_harness();
+        let wait = ManualRetryWait::new();
+        let port: Rc<dyn RetryWait> = Rc::clone(&wait) as Rc<dyn RetryWait>;
+        harness.loop_service.set_retry_wait(port);
+        let agent = harness.create_agent("b24-exhausted");
+        for _ in 0..6 {
+            harness
+                .mock
+                .script_failure(LlmFailureCode::RateLimit, "the provider is rate limited");
+        }
+        harness.run_turn(&agent, user_message("b24-u11", "hello"));
+        assert_eq!(
+            harness.mock.call_count(),
+            6,
+            "one initial attempt plus five retries"
+        );
+        assert_eq!(harness.data_of(&agent, "step/start").len(), 1, "one step");
+        assert_eq!(harness.data_of(&agent, "llm/retry").len(), 5);
+        assert_eq!(harness.data_of(&agent, "llm/retry-started").len(), 5);
+        assert_eq!(harness.data_of(&agent, "assistant/attempt").len(), 6);
+        assert_eq!(
+            wait.waits(),
+            vec![500, 1000, 2000, 4000, 8000],
+            "the local backoff doubles until the cap"
+        );
+        let reasons = harness.turn_end_reasons(&agent);
+        assert_eq!(reasons.len(), 1, "one turn, one turn/end");
+        assert_eq!(reason_kind(&reasons[0]), "error");
+        assert_eq!(
+            reasons[0]
+                .get("error")
+                .and_then(|error| error.get("code"))
+                .and_then(JsonValue::as_str),
+            Some("RATE_LIMIT"),
+            "after the retries run out the original failure ends the turn, got {}",
+            reasons[0]
+        );
+        assert!(harness.data_of(&agent, "assistant/message").is_empty());
+    }
+
+    // ---- 十：`llmRetry` 投影（键 v1，硬化面注册）—— 重放幂等 / 随事件推进 / 清零 ----
     {
         let harness = loop_harness();
         let agent = harness.create_agent("b24-projection");
@@ -1494,6 +1847,12 @@ fn p106_t35_tool_call_context_fields() {
         seen.3
     );
 }
+/// `always` 重试策略（`maxRetries` 无上界；T4 的 `always` 委托用例要它）。
+fn always_policy() -> dsh_core::llm::ResolvedRetryPolicy {
+    resolve_retry_policy(Some(&RetryPolicyConfig::Always { backoff: None }))
+        .expect("the always retry policy")
+}
+
 /// 一个跑在**可注入写失败的会话数据**上的 Agent（`create_from_data`：数据由用例自己造、自己包）。
 struct FaultyAgent {
     agent: dsh_core::agent::Agent,

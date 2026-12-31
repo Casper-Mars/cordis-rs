@@ -17,6 +17,17 @@
 //! **之后**被调用（`driver/step.rs`），而 `before_resend`（第 3 步）在 waterfall **返回之后**才跑
 //! （驱动里此时 `before_resend` 恒为 `None`，但顺序照旧成立）。
 //!
+//! ## `always` 策略先委托下游（上游 `recover` 的 `settleDownstream`）
+//!
+//! `mode === "always"` 时上游**先** `settleDownstream(next)`：下游回 `Retry` 就用下游的，否则才自排程。
+//! 本监听者照同一条编排做（`policy.max_retries().is_none()` 即 `always`）—— 不委托的话 P1-11 的压缩恢复
+//! 之类的下游监听者永远拿不到这次失败。`normal` 策略仍是不命中就交给下游、命中就自己回。
+//!
+//! **与上游差一处（照实写）**：本 crate 的 `agent/request-finish` 契约是 `Option<RetryRequest>`，
+//! **没有错误通道** ⇒ 下游「抛错」在这里只能是 panic（会打断整条链，无从回落），没有「抛错 ⇒ 记一条 warn
+//! 再回落自己的重发」那半。下游回 `None`（含它自己决定不重试）就是「没有更优先的重试」，本监听者接着
+//! 按策略排程 —— 与上游「下游没回 Retry 就自己兜底」同形。
+//!
 //! ## 取消（§6.9 的第 2 / 4 步）
 //!
 //! 三处各一次取消检查：写 `llm/retry` 之前（已取消 ⇒ **连 `llm/retry` 都不写**）、等待回来之后
@@ -34,7 +45,10 @@
 //!
 //! ## 不重试的三类（都不调 `next()` 之外的活；各自记一条 warn 或不记）
 //!
-//! 1. `payload.retry_policy` 缺席 / `reason` 不是 `error`（`aborted` / `stop` / `max-tokens`）⇒ 交给下游；
+//! 1. `reason` 不是 `error`（`aborted` / `stop` / `max-tokens`）⇒ 交给下游；`payload.retry_policy` 缺席同理
+//!    —— 那一支**今天不可达**（`prepared.retry_policy` 只在 `prepare_call` 没绑到适配器时是 `None`，而
+//!    `NO_ADAPTER` 属分派前失败、进不了这条 waterfall，见 `driver/step.rs` 的 `started` 门）。留着是给
+//!    「`NO_ADAPTER` 走中间件接流」那类跨单元变化的防御分支：读不懂就把失败原样交回下游；
 //! 2. `plan_retry` 回 `NoRetry`（码不可重试 / 次数用完 / `providerRetryAfterMs` 超上界）⇒ 交给下游；
 //! 3. 落盘失败（`llm/retry` 写不下）⇒ 记一条 warn、**不重试**（交给下游：这一 turn 以原失败结束）；
 //!    `llm/retry-started` 写不下 ⇒ 记一条 warn、不重发（`llm/retry` 已落盘，状态账不倒退）。
@@ -213,8 +227,10 @@ impl RetryEngine {
 /// ② `agent/request-finish` 的重试决策（§6.6 初始化清单的第 ⑥ 项；账本 P106-B24）。
 ///
 /// 命中就回 `Retry{before_resend: None}` 且**不调 `next()`**；不命中交给下游（链尾默认 `None`）。
-/// `llm/retry` / `llm/retry-started` 的落盘、[`RetryWait`] 的等待与三处取消检查都在这里
-/// （见模块文档）。
+/// **例外是 `always` 策略**：先调一次 `next()` 把这次失败交给下游（上游 `recover` 的 `settleDownstream`），
+/// 下游回了 `Retry` 就用它的，否则才按策略自排程（见模块文档）。
+///
+/// `llm/retry` / `llm/retry-started` 的落盘、[`RetryWait`] 的等待与三处取消检查都在这里。
 pub fn retry_listener(
     engine: Rc<RetryEngine>,
 ) -> impl Fn(
@@ -223,7 +239,8 @@ pub fn retry_listener(
 ) -> LocalBoxFuture<'static, RequestFinishAction> {
     move |payload: &RequestFinishPayload, next: Next<RequestFinishAction>| {
         let engine = Rc::clone(&engine);
-        // 1. 没有策略 ⇒ 不重试（交给下游）。
+        // 1. 没有策略 ⇒ 不重试（交给下游）。今天不可达：`prepared.retry_policy` 只有 `NO_ADAPTER` 那一路
+        //    是 `None`，而分派前失败进不了这条 waterfall（`driver/step.rs` 的 `started` 门）。
         let Some(policy) = payload.retry_policy.clone() else {
             return next.call();
         };
@@ -237,45 +254,57 @@ pub fn retry_listener(
         let step = payload.step;
         let provider = payload.config.provider.clone();
         let cancel = payload.cancel.clone();
-        // 3. 状态账：每 step 从投影读一次 ⇒ 这条 (provider, policyKey) 的 previous。
-        let state = engine.state_of_step(&session, turn, step);
-        let previous = state.entry(&provider, &policy_key(&policy)).cloned();
-        // 4. plan_retry（抖动样本取 0.5：不引随机数、不读时钟；retryId 由引擎计数）。
-        let plan = {
-            let mut random = || 0.5_f64;
-            let mut new_id = || engine.next_retry_id();
-            plan_retry(
-                &policy,
-                &failure,
-                previous.as_ref(),
-                &mut random,
-                &mut new_id,
-            )
-        };
-        let RetryPlan::Retry {
-            retry,
-            retry_id,
-            delay_ms,
-            ..
-        } = &plan
-        else {
-            return next.call();
-        };
-        let (retry, retry_id, delay_ms) = (*retry, retry_id.clone(), *delay_ms);
-        // 5. `llm/retry` 的载荷（`plan` 与 `policy` 不是同一条策略时 `from_plan` 回 `None`：不落盘、不重试）。
-        let Some(data) =
-            LlmRetryEventData::from_plan(turn, step, provider.clone(), &policy, &failure, &plan)
-        else {
-            return next.call();
-        };
-        let started = LlmRetryStartedEventData {
-            retry_id,
-            turn,
-            step,
-            retry,
-        };
         let logger = engine.logger.clone();
         Box::pin(async move {
+            // 3. `always` 先委托下游（上游 `settleDownstream`）：下游回 `Retry` 就用它的，否则自己排程。
+            //    `normal` 不预委托（命中就自己回、不命中才交给下游）。
+            if policy.max_retries().is_none() {
+                if let Some(downstream) = next.call().await {
+                    return Some(downstream);
+                }
+            }
+            // 4. 状态账：每 step 从投影读一次 ⇒ 这条 (provider, policyKey) 的 previous。
+            let state = engine.state_of_step(&session, turn, step);
+            let previous = state.entry(&provider, &policy_key(&policy)).cloned();
+            // 5. plan_retry（抖动样本取 0.5：不引随机数、不读时钟；retryId 由引擎计数）。
+            let plan = {
+                let mut random = || 0.5_f64;
+                let mut new_id = || engine.next_retry_id();
+                plan_retry(
+                    &policy,
+                    &failure,
+                    previous.as_ref(),
+                    &mut random,
+                    &mut new_id,
+                )
+            };
+            let RetryPlan::Retry {
+                retry,
+                retry_id,
+                delay_ms,
+                ..
+            } = &plan
+            else {
+                return next.call().await;
+            };
+            let (retry, retry_id, delay_ms) = (*retry, retry_id.clone(), *delay_ms);
+            // 6. `llm/retry` 的载荷（`plan` 与 `policy` 不是同一条策略时 `from_plan` 回 `None`：不落盘、不重试）。
+            let Some(data) = LlmRetryEventData::from_plan(
+                turn,
+                step,
+                provider.clone(),
+                &policy,
+                &failure,
+                &plan,
+            ) else {
+                return next.call().await;
+            };
+            let started = LlmRetryStartedEventData {
+                retry_id,
+                turn,
+                step,
+                retry,
+            };
             // §6.9 的第 2 步：取消检查（已取消 ⇒ 连 `llm/retry` 都不写）。
             if cancel.is_cancelled() {
                 return Some(RetryRequest::plain());

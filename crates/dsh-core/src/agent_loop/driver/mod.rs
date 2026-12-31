@@ -42,7 +42,7 @@
 //! - **重试**：`llm/retry` / `llm/retry-started` 的落盘、`plan_retry` 决策、[`crate::agent_loop::retry::RetryWait`]
 //!   端口、内置监听者 `retry_listener` 都在 [`crate::agent_loop::retry`]（登记在
 //!   [`crate::agent_loop::listeners`]，端口挂在 [`crate::agent_loop::AgentLoop::set_retry_wait`]）；
-//!   本目录只按 `Retry{before_resend}` 重来（[§6.9 的第 1、3、4、5 步]）；
+//!   本目录只按 `Retry{before_resend}` 重来（§6.9 的第 1、3、4、5 步）；
 //! - **失败补 tool result**（§6.11）：`run_turn` 在 `run_step` 回来之后、写 `step/end` 之前调
 //!   [`crate::agent_loop::recovery::recover_step_tool_results`]（回放起点 = 本 step 的 `step/start`）；
 //! - **分派前失败不重试**（T4 裁定）：它们不进 `agent/request-finish`（`driver/step.rs` 的 `started` 门）。

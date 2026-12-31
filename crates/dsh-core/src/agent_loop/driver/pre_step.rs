@@ -1,9 +1,10 @@
 //! **准入**（方案 v1.5 §6.7 的第 1–6 步；上游 `agent.ts` 的 `preStep`）。
 //!
-//! 从 `driver/mod.rs` 拆出来（遗留登记 §1 债-2 的**软阈值**：T4 落完后 `driver/mod.rs` 会涨到 ~800 行
-//! 以上，按那条把 `pre_step` 拆成 `driver/pre_step.rs`）。行为一字未改：`run_turn` 的 `pre_step` 调用、
+//! 从 `driver/mod.rs` 拆出来（结构评审的返工：`pre_step` 与 `mod.rs` 的 **turn 循环**是两个职责，按
+//! `遗留登记 §1 债-2` 的「出现第二个职责就拆」拆成 `driver/pre_step.rs`；拆完 `driver/mod.rs` 从 777 行
+//! 降到约 650 行）。**纯搬运、行为一字未改**：`run_turn` 的 `pre_step` 调用、
 //! `PreStep::Reject` / `PreStep::Enter` 的两种结果、链尾默认（`enter(claimed [+ project(sections)])`）
-//! 都在这里。
+//! 都在这里；可见性只在四处从私有变成 `pub(super)`（`PreStep` / `EnteredStep` / `into_parts` / `pre_step`）。
 //!
 //! 步骤：claim → `model.current()` → `StepDeclarations`（只此一次，重试不重捕）→ `system_prompt.assemble`
 //! → 链尾 `project(sections)` → `agent/pre-step`（waterfall）。取消检查两处（assemble 之后、

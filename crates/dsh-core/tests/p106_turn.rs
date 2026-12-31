@@ -435,6 +435,74 @@ fn p106_b26_tool_recovery() {
             "the cancel cause reaches turn/end"
         );
     }
+    // ---- 三：批写失败 + 补结果也写不下 ⇒ **聚合错误**（§6.11 第 4 步：原失败仍是主因）----
+    {
+        let harness = loop_harness();
+        harness.register_tool(scripted_tool("echo_one", ScriptedBody::new(|_run| {})));
+        let faulty = faulty_agent(&harness, "b26-aggregate");
+        harness.mock.script_tool_call("b26-c1", "echo_one", "{}");
+        // 连续两次 `tool/result` 的 append 都注入失败：第一次是批写（制造未应答调用），第二次是补结果。
+        faulty.data.fail_appends_of("tool/result", 2);
+        harness.run_turn(&faulty.agent, user_message("b26-u3", "run it"));
+        assert_eq!(
+            faulty.data.injected(),
+            2,
+            "both the batch result and the patch were injected"
+        );
+        assert!(
+            harness.data_of(&faulty.agent, "tool/result").is_empty(),
+            "neither the batch result nor the patch made it into the log"
+        );
+        assert_eq!(
+            harness.data_of(&faulty.agent, "tool/call").len(),
+            1,
+            "the call was recorded as started before the batch failed"
+        );
+        assert_eq!(
+            harness.data_of(&faulty.agent, "step/end").len(),
+            1,
+            "step/end is still written (I5)"
+        );
+        let reasons = harness.turn_end_reasons(&faulty.agent);
+        assert_eq!(reasons.len(), 1, "one turn, one turn/end (I4)");
+        assert_eq!(reason_kind(&reasons[0]), "error");
+        let error = &reasons[0]["error"];
+        assert_eq!(
+            error.get("code").and_then(JsonValue::as_str),
+            Some("UNKNOWN"),
+            "the aggregated failure keeps the original failure's code, got {error}"
+        );
+        let message = error
+            .get("message")
+            .and_then(JsonValue::as_str)
+            .unwrap_or("<none>");
+        assert!(
+            message.starts_with("tool batch failed:"),
+            "the original failure stands first in the aggregated message, got {message}"
+        );
+        assert!(
+            message.contains("(also: cannot patch the unanswered tool results: "),
+            "the patch failure is attached as the secondary cause, got {message}"
+        );
+        assert!(
+            message.ends_with("injected append failure (a faulty session data for tests))"),
+            "the aggregated message ends with the patch failure, got {message}"
+        );
+        let history = harness.root.logger_service().history(200);
+        assert!(
+            history.iter().any(|entry| {
+                entry.level == cordis_core::LogLevel::Warn
+                    && entry
+                        .content
+                        .contains("could not patch the unanswered tool results of a failed step")
+            }),
+            "the patch failure records a warn, got {:?}",
+            history
+                .iter()
+                .map(|entry| (entry.level, entry.content.clone()))
+                .collect::<Vec<_>>()
+        );
+    }
 }
 
 /// 一次响应里广告**两个**工具调用（`b26-c1` / `b26-c2`），`finish = tool-calls`。
