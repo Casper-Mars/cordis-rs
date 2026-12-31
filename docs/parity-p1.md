@@ -1,21 +1,21 @@
 # P1 行为账本：dsh 产品层 · 批次 1「单会话竖切」
 
-> 状态：v1.4（2026-12-25，P1-01 / T3 建页；2026-12-26 P1-02 / T8 加 P102 组 22 行 + §10 的 P1-02 例外，`EXPECTED_TOTAL` 29 → 51；2026-12-28 P1-03 / T9 加 P103 组 39 行 + §10 的 P1-03 十一条例外，`EXPECTED_TOTAL` 51 → 90；2026-12-30 P1-05 / T6 加 P105 组 33 行 + §10 的 P1-05 十三条例外（E1–E13），`EXPECTED_TOTAL` 90 → 123、§10 例外区 26 → 39 行；2026-12-30 P1-04 / T7 加 P104 组 29 行 + §10 的 P1-04 十一条例外（E1–E11），`EXPECTED_TOTAL` 123 → 152、§10 例外区 39 → 50 行）
+> 状态：v1.4（2026-12-25，P1-01 / T3 建页；2026-12-26 P1-02 / T8 加 P102 组 22 行 + §10 的 P1-02 例外，`EXPECTED_TOTAL` 29 → 51；2026-12-28 P1-03 / T9 加 P103 组 39 行 + §10 的 P1-03 十一条例外，`EXPECTED_TOTAL` 51 → 90；2026-12-30 P1-05 / T6 加 P105 组 33 行 + §10 的 P1-05 十三条例外（E1–E13），`EXPECTED_TOTAL` 90 → 123、§10 例外区 26 → 39 行；2026-12-30 P1-04 / T7 加 P104 组 29 行 + §10 的 P1-04 十一条例外（E1–E11），`EXPECTED_TOTAL` 123 → 152、§10 例外区 39 → 50 行；2026-12-31 P1-06 / T6 加 P106 组 33 行 + §10 的 P1-06 十一条例外（E1–E11），`EXPECTED_TOTAL` 152 → 185、§10 例外区 50 → 61 行）
 >
 > 口径头：**P1 产品层行为账本** · **上游基线 `e018ed8`**（deepseek-harness `e018ed8b99eca2bef24dcd5299146e4e9ab002c4`，dsh v0.4.0-alpha.1，2026-12-23）· 与 `docs/parity.md` 的**范围分工**：`docs/parity.md` 的取数范围是 dsh `vendor/` 的七个包（cordis / loader / include / group / timer / hmr / logger-console），它的范围声明写明**不登记产品层**；本页只登记 dsh 产品层（P1）的行为项，两页互不替代、不交叉登记。`docs/parity.md` 的既有内容与范围声明本页建页时**不动**。
 >
-> 关联：技术方案 `cordis-rs-issue88-P1-01-会话数据模型与事件日志-技术方案-v1.0.md` §9.3（门禁更新）/ 附录 D（本页 §9 的 29 行初稿）/ 附录 E（上游对照基线）· P1-03 技术方案 `cordis-rs-issue90-P1-03-LLM接口契约与DeepSeek适配器-技术方案-v1.0.md` §10.1 / §10.2（G6 / G7）/ 附录 A（本页 §9.3 的 39 行）· P1-05 技术方案 `cordis-rs-issue92-P1-05-工具注册与执行管线-技术方案-v1.8.md` §10.2（G4 / G6）/ 附录 A（本页 §9.4 的 33 行）/ 附录 D（本页 §10 的 E1–E13）· P1-04 技术方案 `cordis-rs-issue91-P1-04-系统提示词装配-技术方案-v1.0.md` §9.1 / §10.2（G1–G11）/ 附录 A（本页 §9.5 的 29 行）/ 附录 D（本页 §10 的 E1–E11）· 需求 `docs/tech/p1-single-session-requirements-v1.2.md` · [roadmap.md](roadmap.md) §12 第 31–35 条（D21，P1 立项）· `scripts/check-p1-parity-items.sh`
+> 关联：技术方案 `cordis-rs-issue88-P1-01-会话数据模型与事件日志-技术方案-v1.0.md` §9.3（门禁更新）/ 附录 D（本页 §9 的 29 行初稿）/ 附录 E（上游对照基线）· P1-03 技术方案 `cordis-rs-issue90-P1-03-LLM接口契约与DeepSeek适配器-技术方案-v1.0.md` §10.1 / §10.2（G6 / G7）/ 附录 A（本页 §9.3 的 39 行）· P1-05 技术方案 `cordis-rs-issue92-P1-05-工具注册与执行管线-技术方案-v1.8.md` §10.2（G4 / G6）/ 附录 A（本页 §9.4 的 33 行）/ 附录 D（本页 §10 的 E1–E13）· P1-04 技术方案 `cordis-rs-issue91-P1-04-系统提示词装配-技术方案-v1.0.md` §9.1 / §10.2（G1–G11）/ 附录 A（本页 §9.5 的 29 行）/ 附录 D（本页 §10 的 E1–E11）· P1-06 技术方案 `cordis-rs-issue93-P1-06-Agent契约与agent-loop-技术方案-v1.6.md` §6.1–§6.14 / §9.1（6 个新测试目标）/ §10.2 / 附录 A（本页 §9.6 的 33 行）/ 附录 D（本页 §10 的 E1–E11）· 需求 `docs/tech/p1-single-session-requirements-v1.2.md` · [roadmap.md](roadmap.md) §12 第 31–35 条（D21，P1 立项）· `scripts/check-p1-parity-items.sh`
 
 ## 1. 与 docs/parity.md 的分工
 
 | 页 | 取数范围 | 门禁 |
 | --- | --- | --- |
 | `docs/parity.md` | dsh `vendor/` 七个包（内核与核心插件层）；范围声明写明不登记 dsh 产品层 | `scripts/check-parity-items.sh`（42 条编号） |
-| `docs/parity-p1.md`（本页） | dsh 产品层 · 批次 1「单会话竖切」（P1，issue #86 总览；一单元一 issue #88–#101），组号 `P101` 起 | `scripts/check-p1-parity-items.sh`（P101 组 29 行 + P102 组 22 行 + P103 组 39 行 + P104 组 29 行 + P105 组 33 行 = 152 行） |
+| `docs/parity-p1.md`（本页） | dsh 产品层 · 批次 1「单会话竖切」（P1，issue #86 总览；一单元一 issue #88–#101），组号 `P101` 起 | `scripts/check-p1-parity-items.sh`（P101 组 29 行 + P102 组 22 行 + P103 组 39 行 + P104 组 29 行 + P105 组 33 行 + P106 组 33 行 = 185 行） |
 
-**已知差异（老门 vs 本页门）**：老门 `scripts/check-parity-items.sh`（M 侧 42 条编号）**没有** `EXPECTED_TOTAL` 硬断言（删一行账本它不会红）；本次不动老门 —— 它是 M1–M5 已结单的验收面，改它要单独核对那 42 条里的 2 条豁免（`O1-B5` / `O1-B6`）。本页的 `scripts/check-p1-parity-items.sh` 已有 `EXPECTED_TOTAL=152` / `EXPECTED_EXEMPT=0` 两个硬断言（技术方案 §12.3 第 2 行）。
+**已知差异（老门 vs 本页门）**：老门 `scripts/check-parity-items.sh`（M 侧 42 条编号）**没有** `EXPECTED_TOTAL` 硬断言（删一行账本它不会红）；本次不动老门 —— 它是 M1–M5 已结单的验收面，改它要单独核对那 42 条里的 2 条豁免（`O1-B5` / `O1-B6`）。本页的 `scripts/check-p1-parity-items.sh` 已有 `EXPECTED_TOTAL=185` / `EXPECTED_EXEMPT=0` 两个硬断言（技术方案 §12.3 第 2 行）。
 
-本页的组是「一个需求单元一组」：`P101` = issue #88「会话数据模型与事件日志」（P1-01，技术方案附录 D 的 29 行）；`P102` = issue #89「会话持久化 v4（JSONL）」（P1-02，技术方案附录 A 的 25 行里**本轮落 22 行**：B1–B9、B13–B25；B10–B12 随迁移卡）；`P103` = issue #90「LLM 接口契约与 DeepSeek 适配器」（P1-03，技术方案附录 A 的 39 行，B1–B39 全落：流式词汇 / 装配与 compact record / DeepSeek 适配器的 SSE·翻译·replay·序列化 / 重试 / 计量 / 传输与端点安全）；`P105` = issue #92「工具注册与执行管线」（P1-05，技术方案附录 A 的 33 行，B1–B33 全落：工具定义与 JSON Schema 闭环 / 注册表与可见性 / 钩子链与三阶段管线 / 审批闸门缝 / 超时 / 批 / 检查点接线 / 原生根与 PTC 接口面）；`P104` = issue #91「系统提示词装配」（P1-04，技术方案附录 A 的 29 行，B1–B29 全落：注册表面与作用域层表 / `assemble` 十步与两个事件 / 准入 append·replace·rebuild 与空 head 预留 / `source.sections` 记录与 `retry` / `systemSections` 投影 / 配置五字段与三个内建段 / 工具 `guidance` 派生）；后续单元（`P106` …）各自往本页 §9 加一节，编号规则与判据不变。
+本页的组是「一个需求单元一组」：`P101` = issue #88「会话数据模型与事件日志」（P1-01，技术方案附录 D 的 29 行）；`P102` = issue #89「会话持久化 v4（JSONL）」（P1-02，技术方案附录 A 的 25 行里**本轮落 22 行**：B1–B9、B13–B25；B10–B12 随迁移卡）；`P103` = issue #90「LLM 接口契约与 DeepSeek 适配器」（P1-03，技术方案附录 A 的 39 行，B1–B39 全落：流式词汇 / 装配与 compact record / DeepSeek 适配器的 SSE·翻译·replay·序列化 / 重试 / 计量 / 传输与端点安全）；`P105` = issue #92「工具注册与执行管线」（P1-05，技术方案附录 A 的 33 行，B1–B33 全落：工具定义与 JSON Schema 闭环 / 注册表与可见性 / 钩子链与三阶段管线 / 审批闸门缝 / 超时 / 批 / 检查点接线 / 原生根与 PTC 接口面）；`P104` = issue #91「系统提示词装配」（P1-04，技术方案附录 A 的 29 行，B1–B29 全落：注册表面与作用域层表 / `assemble` 十步与两个事件 / 准入 append·replace·rebuild 与空 head 预留 / `source.sections` 记录与 `retry` / `systemSections` 投影 / 配置五字段与三个内建段 / 工具 `guidance` 派生）；`P106` = issue #93「Agent 契约与 agent loop」（P1-06，技术方案附录 A 的 33 行，B1–B33 全落：注册表 / 句柄 / 生命周期 / 模型选择 / inbox 投影与命令面 / 唤醒面 / turn·step 主循环 / 重试·取消·失败补结果 / runtime-context / assistant-stream / 默认模型 / 工厂可替换）；后续单元（`P107` …）各自往本页 §9 加一节，编号规则与判据不变。
 
 ## 2. 口径
 
@@ -23,8 +23,8 @@
 - **列序**与 `docs/parity.md` §9 一致：编号 / 账本里的 dsh 行为 / 处置 / Rust 侧的可观察结果 / 用例 / 判法；末尾另加一列 **来源（`e018ed8`）**，标上游的文件与符号（不写行号）。
 - **处置**三类：**落地** = Rust 侧给出同语义的可观察结果；**形态替换** = 语义保留、机制不同（行里写清替换成什么）；**不适用** = JS / Node / 构建期细节（行里写清原因）。
 - **用例映射**：编号 → 用例名前缀 = **组小写 + `_b<n>_`**（`P101-B4` → `p101_b4_`；一个编号两条用例算命中，同编号多行按一个编号算）。另有**用例列逐字判据**（口径补记 3）：用例列反引号里的每个名字必须**逐字等于** `crates/` 里真实存在的 `#[test]` 函数名（不是前缀匹配）**且以该编号的前缀开头**（归属同一编号，不许张冠李戴）；两条都过才算命中，红时分清「编号没覆盖」与「用例列的名字不存在」。
-- **豁免规则**（按行内容判，不按编号硬编码）：只有**处置列写「不适用」且用例列是 `—`** 的行才没有用例、不算缺项；豁免行的**判法列必须非空**（写明为什么不适用），空则红。当前 P101 组 29 行 + P102 组 22 行 + P103 组 39 行 + P104 组 29 行 + P105 组 33 行 = 152 行**豁免 0 行**（全部落地，全部有具名用例），由 `EXPECTED_EXEMPT=0` 盯着（想豁免一行就要同时改常数，在 PR diff 里显形）。
-- **门禁**：`bash scripts/check-p1-parity-items.sh`（已接进 CI 的 `gates` job 与 `make check-p1-parity`）：读本页 §9 的 `P1xx-B<n>` 表格行 ↔ `crates/` 里 `#[test]` 函数的用例名，差集非空即红；另加两道期望条数硬断言 `EXPECTED_TOTAL=152` / `EXPECTED_EXEMPT=0`（`-eq` 比较，不符即红并打印期望 vs 实际）。抽取范围（只读 §9 的表格行、`#[test]` 后抽不到 `fn` 显式失败、空集显式失败）与当前条数（152 行 / 缺项 0 / 豁免 0）写在脚本头注释；账本增删行时要同步脚本顶部常数与本页「当前结果」。
+- **豁免规则**（按行内容判，不按编号硬编码）：只有**处置列写「不适用」且用例列是 `—`** 的行才没有用例、不算缺项；豁免行的**判法列必须非空**（写明为什么不适用），空则红。当前 P101 组 29 行 + P102 组 22 行 + P103 组 39 行 + P104 组 29 行 + P105 组 33 行 + P106 组 33 行 = 185 行**豁免 0 行**（全部落地，全部有具名用例），由 `EXPECTED_EXEMPT=0` 盯着（想豁免一行就要同时改常数，在 PR diff 里显形）。
+- **门禁**：`bash scripts/check-p1-parity-items.sh`（已接进 CI 的 `gates` job 与 `make check-p1-parity`）：读本页 §9 的 `P1xx-B<n>` 表格行 ↔ `crates/` 里 `#[test]` 函数的用例名，差集非空即红；另加两道期望条数硬断言 `EXPECTED_TOTAL=185` / `EXPECTED_EXEMPT=0`（`-eq` 比较，不符即红并打印期望 vs 实际）。抽取范围（只读 §9 的表格行、`#[test]` 后抽不到 `fn` 显式失败、空集显式失败）与当前条数（185 行 / 缺项 0 / 豁免 0）写在脚本头注释；账本增删行时要同步脚本顶部常数与本页「当前结果」。
 
 ## 3. 上游对照基线（`e018ed8`，技术方案附录 E 的口径）
 
@@ -44,9 +44,9 @@
 
 **P104 组的上游基线（`packages/core/system-prompt`，P1-04 技术方案 §1.1 / §3.2，`e018ed8`，同一口径）**：`src/` **3 文件 / 1,168 行**（`index.ts` 901 / `admission.ts` 194 / `projection.ts` 73），另有两份文档不计代码行数（`README.md` 222 行、`docs/subsystems/system-prompt.md` 273 行）；`tests/` **7 个 `*.spec.ts` / 2,726 行 / 147 条登记项（`each` 展开 175 条）** —— `admission` 54 / `system-prompt` 53 / `scoped` 16 / `tool-order` 12 / `tool-order-config` 6 / `include-config` 4 / `persona-config` 2（`it.each` / `it.for` 展开：24 块 → 52 例），统计口径同上（行首 `it(` / `test(` 计数、`each` 展开前）。服务面 11 个方法 + 两个事件；段名表 33 个（`HARNESS_IDENTITY` -1000 … `DEPLOYMENT_PERSONA_SUFFIX` 10200）、context 序表 8 个（`WORKING_DIRECTORY` 100 … `PLUGIN_CLIS` 220）；三个内建段名与 identity 文本见 §9.5 的 P104-B27。**不要求逐条移植**：账本按行为项收口（§9.5 下表 = 技术方案附录 A 的 29 行），TS 用例是「这条行为项的来源证据」。
 
-## 9. 行为项（P101 组 29 行 + P102 组 22 行 + P103 组 39 行 + P105 组 33 行 + P104 组 29 行 = 152 行；组序 = 小节序：§9.4 是 P105、§9.5 是后加组 P104，不重编号）
+## 9. 行为项（P101 组 29 行 + P102 组 22 行 + P103 组 39 行 + P105 组 33 行 + P104 组 29 行 + P106 组 33 行 = 185 行；组序 = 小节序：§9.4 是 P105、§9.5 是后加组 P104、§9.6 是后加组 P106，不重编号）
 
-每个需求单元一组：`P101` = issue #88「会话数据模型与事件日志」（P1-01）；`P102` = issue #89「会话持久化 v4（JSONL）」（P1-02，**本轮落 22 行**：B1–B9、B13–B25；B10–B12 随迁移卡后补）；`P103` = issue #90「LLM 接口契约与 DeepSeek 适配器」（P1-03，**39 行**：B1–B39，零豁免）；`P105` = issue #92「工具注册与执行管线」（P1-05，**33 行**：B1–B33，零豁免）；`P104` = issue #91「系统提示词装配」（P1-04，**29 行**：B1–B29，零豁免）。列序 / 编号 / 判据 / 豁免规则同 §2。
+每个需求单元一组：`P101` = issue #88「会话数据模型与事件日志」（P1-01）；`P102` = issue #89「会话持久化 v4（JSONL）」（P1-02，**本轮落 22 行**：B1–B9、B13–B25；B10–B12 随迁移卡后补）；`P103` = issue #90「LLM 接口契约与 DeepSeek 适配器」（P1-03，**39 行**：B1–B39，零豁免）；`P105` = issue #92「工具注册与执行管线」（P1-05，**33 行**：B1–B33，零豁免）；`P104` = issue #91「系统提示词装配」（P1-04，**29 行**：B1–B29，零豁免）；`P106` = issue #93「Agent 契约与 agent loop」（P1-06，**33 行**：B1–B33，零豁免）。列序 / 编号 / 判据 / 豁免规则同 §2。
 
 ### 9.1 P101 · 会话数据模型与事件日志（29 行）
 
@@ -82,7 +82,7 @@
 | P101-B28 | 消息投影缝：缺投影即拒、投影改内容不改节点、卸载后拒读 | 落地 | 消息投影缝（`SessionMessageProjection`）：日志里有投影事件而没注册投影 → `session.projection_missing` 拒；投影只改消息内容不改节点表；注册被卸载之后读派生 → `session.projection_removed`；重复注册同 id → `session.projection_duplicate` | `p101_b28_message_projection_seam` | 缺投影 / 卸载后 / 重复注册各一条负例断言码；投影改内容段断言节点表不动、消息内容按投影变 | `packages/core/session-store/tests/message-projections.spec.ts` |
 | P101-B29 | 状态表生命周期 + 转移失败停在原位（每键一次 warn） | 落地 | 状态表（`session_data` 的 state map）：`register_state` 注册进 effect、卸载即摘；转移函数抛错时键停在原状态并记 warn（每键一次），错误不打断后续键；未注册读 → `session.state_unregistered`，类型不符 → `session.state_type_mismatch`，版本冲突 → `session.state_version_conflict` | `p101_b29_state_map_lifecycle` | 注册 / 推进 / 卸载各一段断言状态值；转移失败断言停在原位 + 码；未注册 / 类型 / 版本三条负例各断言码 | `packages/core/session-data/tests/state.spec.ts` / `packages/core/session-data/tests/state-map.spec.ts` |
 
-**当前结果（P101 组）**：29 行 / 落地 29 / 不适用豁免 0 / 缺项 0（`bash scripts/check-p1-parity-items.sh` 输出「152 行 / 缺项 0」并 exit 0；`EXPECTED_TOTAL=152` / `EXPECTED_EXEMPT=0` 硬断言与用例列逐字判据同在该脚本；已接进 CI 的 `gates` job 与 `make check-p1-parity`）。
+**当前结果（P101 组）**：29 行 / 落地 29 / 不适用豁免 0 / 缺项 0（`bash scripts/check-p1-parity-items.sh` 输出「185 行 / 缺项 0」并 exit 0；`EXPECTED_TOTAL=185` / `EXPECTED_EXEMPT=0` 硬断言与用例列逐字判据同在该脚本；已接进 CI 的 `gates` job 与 `make check-p1-parity`）。
 
 ### 9.2 P102 · 会话持久化 v4 JSONL（22 行：B1–B9、B13–B25）
 
@@ -111,11 +111,11 @@
 | P102-B24 | checkpoint 三个边界 + fail-closed | 落地 | `session_checkpoint_policy`（`before_model_request` / `before_tool_dispatch` / `before_step` = 取消检查 → `ctx.sessions.flush` → 取消复查 → 计数）：flush 失败 / 已取消 / 服务没挂 → 一律 `Err`（边界体由调用方在 `Ok` 之后才进入）；`CheckpointDiagnostics` 记 `calls` / `failures` / `last_error`；空载 flush 不算失败 | `p102_b24_checkpoint_boundaries` | 三边界各断言放行时刻文件已含全部已提交事件；fail-closed 四条（fsync 失败 / 写失败闩 / 取消 / 服务没挂）各断言入口回 `Err`（边界体由调用方在 `Ok` 之后才进入）+ 计数断言 | `session-checkpoint-policy/src/index.ts#apply` |
 | P102-B25 | 句柄拒绝面（关闭后 / 只读句柄 / 独占写 / 不存在 / 重复 id） | 落地 | `session_persistence_jsonl::backend` 的句柄状态机：关闭后 `read` / `append` / `flush` → `session.persistence_closed`（`close` 幂等）；读句柄 `append` / `flush` → `session.data_readonly`；同 id 第二个写方 → `session.persistence_owned`；`open` 不存在的会话 → `session.persistence_not_found`；`create` 复用已有 id → `session.store_duplicate_id` | `p102_b25_handle_refusals` | 五条负例各断言码 + 消息片段；`close` 幂等与读句柄可读断言 | `session-persistence/src/handle.ts`；`session-persistence-jsonl/src/storage.ts#JsonlSessionHandle` |
 
-**当前结果（P102 组）**：22 行 / 落地 22 / 不适用豁免 0 / 缺项 0（P102-B10–B12 随迁移卡，本轮不进账本；`EXPECTED_TOTAL=152` 是 P101 29 + P102 22 + P103 39 + P104 29 + P105 33 的和，不是含迁移三行的 155）。
+**当前结果（P102 组）**：22 行 / 落地 22 / 不适用豁免 0 / 缺项 0（P102-B10–B12 随迁移卡，本轮不进账本；`EXPECTED_TOTAL=185` 是 P101 29 + P102 22 + P103 39 + P104 29 + P105 33 + P106 33 的和，不是含迁移三行的 188）。
 
 ### 9.3 P103 · LLM 接口契约与 DeepSeek 适配器（39 行）
 
-`P103` = issue #90「LLM 接口契约与 DeepSeek 适配器」（P1-03；技术方案 `cordis-rs-issue90-P1-03-LLM接口契约与DeepSeek适配器-技术方案-v1.0.md` 附录 A 的 39 行候选表，B1–B39 全部落账）。列序 / 编号 / 判据 / 豁免规则同 §2：**39 行全部「落地」、全部有具名用例、零豁免**（`EXPECTED_TOTAL=152`、`EXPECTED_EXEMPT=0`）；用例名是 `crates/dsh-core/tests/` 与 `crates/dsh-provider-echo/tests/extension_point.rs` 里的 `#[test]` 函数名（逐字，`p103_b<n>_` 前缀）。B6 那一行有两条用例（`p103_b6_adapter_contract` 在 `crates/dsh-provider-echo/tests/extension_point.rs`、`p103_b6_llm_stays_provider_neutral` 在 `crates/dsh-core/tests/p1_03_ac1_vocabulary.rs`）。
+`P103` = issue #90「LLM 接口契约与 DeepSeek 适配器」（P1-03；技术方案 `cordis-rs-issue90-P1-03-LLM接口契约与DeepSeek适配器-技术方案-v1.0.md` 附录 A 的 39 行候选表，B1–B39 全部落账）。列序 / 编号 / 判据 / 豁免规则同 §2：**39 行全部「落地」、全部有具名用例、零豁免**（`EXPECTED_TOTAL=185`、`EXPECTED_EXEMPT=0`）；用例名是 `crates/dsh-core/tests/` 与 `crates/dsh-provider-echo/tests/extension_point.rs` 里的 `#[test]` 函数名（逐字，`p103_b<n>_` 前缀）。B6 那一行有两条用例（`p103_b6_adapter_contract` 在 `crates/dsh-provider-echo/tests/extension_point.rs`、`p103_b6_llm_stays_provider_neutral` 在 `crates/dsh-core/tests/p1_03_ac1_vocabulary.rs`）。
 
 | 编号 | 账本里的 dsh 行为 | 处置 | Rust 侧的可观察结果 | 用例 | 判法 | 来源（`e018ed8`） |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -163,7 +163,7 @@
 
 ### 9.4 P105 · 工具注册与执行管线（33 行）
 
-`P105` = issue #92「工具注册与执行管线」（P1-05；技术方案 `cordis-rs-issue92-P1-05-工具注册与执行管线-技术方案-v1.8.md` 附录 A 的 33 行候选表，B1–B33 全部落账；4 行「落地 · 形态替换」的处置列照写「落地」，机制差异写进结果列与 §10 的例外）。列序 / 编号 / 判据 / 豁免规则同 §2：**33 行全部「落地」、全部有具名用例、零豁免**（`EXPECTED_TOTAL=152`、`EXPECTED_EXEMPT=0`）；用例名是 `crates/dsh-core/tests/` 九个新目标里**承载账本行**的五个目标中的 `#[test]` 函数名（逐字，`p105_b<n>_` 前缀；另四个 `p1_05_ac*` 是 AC 契约用例，不对应账本行）：`p105_definition`（B1–B5 / B29）、`p105_registry`（B7–B10 / B18 / B31 / B33）、`p105_pipeline`（B6 / B11–B17 / B19–B21 / B24–B27）、`p105_timeout_batch`（B22 / B23 / B28 / B30）、`p105_ptc_interface`（B32）。
+`P105` = issue #92「工具注册与执行管线」（P1-05；技术方案 `cordis-rs-issue92-P1-05-工具注册与执行管线-技术方案-v1.8.md` 附录 A 的 33 行候选表，B1–B33 全部落账；4 行「落地 · 形态替换」的处置列照写「落地」，机制差异写进结果列与 §10 的例外）。列序 / 编号 / 判据 / 豁免规则同 §2：**33 行全部「落地」、全部有具名用例、零豁免**（`EXPECTED_TOTAL=185`、`EXPECTED_EXEMPT=0`）；用例名是 `crates/dsh-core/tests/` 九个新目标里**承载账本行**的五个目标中的 `#[test]` 函数名（逐字，`p105_b<n>_` 前缀；另四个 `p1_05_ac*` 是 AC 契约用例，不对应账本行）：`p105_definition`（B1–B5 / B29）、`p105_registry`（B7–B10 / B18 / B31 / B33）、`p105_pipeline`（B6 / B11–B17 / B19–B21 / B24–B27）、`p105_timeout_batch`（B22 / B23 / B28 / B30）、`p105_ptc_interface`（B32）。
 
 | 编号 | 账本里的 dsh 行为 | 处置 | Rust 侧的可观察结果 | 用例 | 判法 | 来源（`e018ed8`） |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -205,7 +205,7 @@
 
 ### 9.5 P104 · 系统提示词装配（29 行）
 
-`P104` = issue #91「系统提示词装配」（P1-04；**后加组**：本单元在 P1-05 之后收口，所以小节序是 §9.4 P105、§9.5 P104 —— 编号按组名不按节序，不重编号；技术方案 `cordis-rs-issue91-P1-04-系统提示词装配-技术方案-v1.0.md` 附录 A 的 29 行候选表，B1–B29 全部落账；**4 行**「落地（形态替换）」的行（P104-B18 / B19 / B26 / B29）处置列照写「落地」，机制差异写进结果列与 §10 的例外）。列序 / 编号 / 判据 / 豁免规则同 §2：**29 行全部「落地」、全部有具名用例、零豁免**（`EXPECTED_TOTAL=152`、`EXPECTED_EXEMPT=0`）；用例名是 `crates/dsh-core/tests/` 十二个新目标里**承载账本行**的七个目标中的 `#[test]` 函数名（逐字，`p104_b<n>_` 前缀；另五个 `p1_04_ac1_order_prefix` / `p1_04_ac2_tool_schema` / `p1_04_ac3_variables` / `p1_04_ac4_golden` / `p104_bridge_scope` 是 AC 契约与守恒断言，不对应账本行）：`p104_sections`（B1–B8、B13、B18、B19）、`p104_context_vars`（B14–B16）、`p104_tools_order`（B10–B12、B29）、`p104_assemble`（B9、B17）、`p104_admission`（B20–B24、B28）、`p104_projection`（B25）、`p104_config`（B26、B27）。B17 还有两个同前缀用例（`p104_b17_assemble_retirement` / `p104_b17_assemble_requires_projection_for_session`）；这一行的登记名用 `p104_b17_assemble_collection`。
+`P104` = issue #91「系统提示词装配」（P1-04；**后加组**：本单元在 P1-05 之后收口，所以小节序是 §9.4 P105、§9.5 P104 —— 编号按组名不按节序，不重编号；技术方案 `cordis-rs-issue91-P1-04-系统提示词装配-技术方案-v1.0.md` 附录 A 的 29 行候选表，B1–B29 全部落账；**4 行**「落地（形态替换）」的行（P104-B18 / B19 / B26 / B29）处置列照写「落地」，机制差异写进结果列与 §10 的例外）。列序 / 编号 / 判据 / 豁免规则同 §2：**29 行全部「落地」、全部有具名用例、零豁免**（`EXPECTED_TOTAL=185`、`EXPECTED_EXEMPT=0`）；用例名是 `crates/dsh-core/tests/` 十二个新目标里**承载账本行**的七个目标中的 `#[test]` 函数名（逐字，`p104_b<n>_` 前缀；另五个 `p1_04_ac1_order_prefix` / `p1_04_ac2_tool_schema` / `p1_04_ac3_variables` / `p1_04_ac4_golden` / `p104_bridge_scope` 是 AC 契约与守恒断言，不对应账本行）：`p104_sections`（B1–B8、B13、B18、B19）、`p104_context_vars`（B14–B16）、`p104_tools_order`（B10–B12、B29）、`p104_assemble`（B9、B17）、`p104_admission`（B20–B24、B28）、`p104_projection`（B25）、`p104_config`（B26、B27）。B17 还有两个同前缀用例（`p104_b17_assemble_retirement` / `p104_b17_assemble_requires_projection_for_session`）；这一行的登记名用 `p104_b17_assemble_collection`。
 
 | 编号 | 账本里的 dsh 行为 | 处置 | Rust 侧的可观察结果 | 用例 | 判法 | 来源（`e018ed8`） |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -241,11 +241,53 @@
 
 **当前结果（P104 组）**：29 行 / 落地 29 / 不适用豁免 0 / 缺项 0 / 用例列名字不符 0。
 
-**当前结果（本页合计）**：152 行 / 落地 152 / 不适用豁免 0 / 缺项 0 / 用例列名字不符 0（`bash scripts/check-p1-parity-items.sh` 输出「152 行 / 缺项 0」并 exit 0）。
+### 9.6 P106 · Agent 契约与 agent loop（33 行）
+
+`P106` = issue #93「Agent 契约与 agent loop」（P1-06；**后加组**：本单元在 P1-04 之后收口，所以小节序是 §9.6 —— 编号按组名不按节序，不重编号；技术方案 `cordis-rs-issue93-P1-06-Agent契约与agent-loop-技术方案-v1.6.md` 附录 A 的 33 行候选表，B1–B33 全部落账，含 **B32（唤醒即驱动）** 与 **B33（工厂可替换）**；**33 行全部「落地」、全部有具名用例、零豁免**（`EXPECTED_TOTAL=185`、`EXPECTED_EXEMPT=0`）；B16 / B17 / B20 / B23 / B27 / B29 / B33 的判法按 v1.6 附录 A 已改过的文本逐字落）。用例名是 `crates/dsh-core/tests/` 六个新目标里的 `#[test]` 函数名（逐字，`p106_b<n>_` 前缀）：`p106_registry`（B1–B9、B33）、`p106_inbox`（B10–B17、B32）、`p106_step`（B18–B24）、`p106_turn`（B25–B29、B31）、`p106_flow`（B30）；第六个目标 `p1_06_ac` 是 AC1–AC5 契约用例（`p1_06_ac1_turn_step_inbox` / `p1_06_ac2_pre_step` / `p1_06_ac3_retry_cancel_failure` / `p1_06_ac4_inbox_multi_turn` / `p1_06_ac5_mock_llm_full_turn`）。**两段式判法与只在判法列点名的边界用例**：B5 / B7 / B9 用「契约面 + 生产序」两段式判法（契约用例名照旧，生产序断言并进 `p1_06_ac1_turn_step_inbox` / `p1_06_ac5_mock_llm_full_turn`，不新增用例名）；B20 的非首步空批次只在判法列提 `p106_b20b_settled_turn_breaks_on_empty_step`、B30 的配置边界只在判法列提 `p106_b30_default_model_rejects_bad_config`（**不进用例列**）。
+
+| 编号 | 账本里的 dsh 行为 | 处置 | Rust 侧的可观察结果 | 用例 | 判法 | 来源（`e018ed8`） |
+| --- | --- | --- | --- | --- | --- | --- |
+| P106-B1 | 注册表：create 分配 / 指定 id，get，list 保注册序 | 落地 | `list()` 按进入序；`get(id)` 取活条目；同 id 再进即拒 | `p106_b1_registry_create_get_list` | 三个活条目 + 一次冲突 | `packages/core/agent/src/index.ts#AgentRegistry.get` |
+| P106-B2 | `AgentHandle.dispose` 幂等、等同一份收敛、失败上抛 | 落地 | 两次 dispose 等同一份；拆解失败的原错原样上抛 | `p106_b2_handle_dispose` | 两次调用 + 注入一次失败 | `packages/core/agent/src/index.ts#AgentHandle.dispose` |
+| P106-B3 | `agent/created` 是 serial，`source = startup / resume` | 落地 | 监听者按序等完；source 值可断言 | `p106_b3_created_serial` | 两个监听者的调用序 + source | `packages/core/agent/src/index.ts#AgentRegistry.announce` |
+| P106-B4 | `agent/disposed` 是 emit，监听者失败被吞进日志 | 落地 | 一个监听者抛错不影响另一个；不阻断拆解 | `p106_b4_disposed_contained` | 抛错监听者 + 正常监听者 | `packages/core/agent/src/index.ts#emitDisposed` |
+| P106-B5 | `agent/status` 只在 idle ⇄ running 变换时发 | 落地 | 一 turn 起止恰两条 | `p106_b5_status_transitions` | 契约面：事件名序列（替身活动）；生产序并进 `p1_06_ac1_turn_step_inbox`（真 turn 起止恰两条 `agent/status`） | `packages/core/agent-loop/src/agent.ts#setPhase` |
+| P106-B6 | create 只起空会话：seeded / 继承事件输入被拒 | 落地 | 报错文本带 `AGENT_INVALID_OPTIONS` | `p106_b6_create_rejects_history` | 三个非法输入各一次 | `packages/core/agent/src/index.ts#freshSessionMeta` |
+| P106-B7 | 创建序：session/created → setup → commit → agent/created → 放行队列 | 落地 | 事件与回调的序可断言；队列在 created 之前不跑 | `p106_b7_creation_order` | 契约面：记录序 + 断言模型调用在 created 之后；生产序并进 `p1_06_ac1_turn_step_inbox`（真工厂的创建序） | `packages/core/agent-loop/src/index.ts#initializeAgent` |
+| P106-B8 | setup 失败回滚：逆序拆解、原错上抛、队列不跑 | 落地 | 已写事件保留；返回原错；零模型调用 | `p106_b8_setup_failure_rollback` | 失败注入 + 断言零调用 | `packages/core/agent-loop/src/index.ts#initializeAgent` |
+| P106-B9 | 活动归属：正在跑的活动属于那个 Agent | 落地 | `agent/error` / 事件链的 `agent` 字段是同一个句柄 | `p106_b9_agent_attribution` | 契约面：两个 Agent 并发时各收各的；生产序并进 `p1_06_ac5_mock_llm_full_turn`（载荷里的 `agent` 与活动持有的句柄同身份，按 `agents_same` 比） | `packages/core/agent/src/index.ts#withInitiator` |
+| P106-B10 | `send/followup/steer/inject` 的目标队列与唤醒位 | 落地 | next-turn / next-step 落位与唤醒位可断言 | `p106_b10_send_targets` | 四次 send + 队列内容 | `packages/core/agent-loop/src/agent.ts#send` |
+| P106-B11 | 已取消活动里的唤醒输入归 next-turn | 落地 | 落在 next-turn 而不是 next-step；不加入已取消的活动 | `p106_b11_wake_after_abort` | 取消后 send 一次 + 队列断言 | `packages/core/agent-loop/src/agent.ts#send` |
+| P106-B12 | `cancel(cause, keep_inbox)`：清队列 + 取消令牌 + cause 进 `turn/end` | 落地 | **四种 cause**（user / parent / disposed / hook）各一条；`keep_inbox` 真 / 假两条 | `p106_b12_cancel_semantics` | `turn/end.reason.kind` + `cause.kind`（hook 再比 `reason`）+ 队列内容 | `packages/core/agent-loop/src/agent.ts#cancel` |
+| P106-B13 | `when_idle` 等当前活动并跟着替换工作走 | 落地 | 活动被替换时继续等新活动；无活时立刻完成 | `p106_b13_when_idle` | 两段活动 + 一次空等 | `packages/core/agent-loop/src/agent.ts#whenIdle` |
+| P106-B14 | `run_maintenance` 只能从真空闲起；维护期 status 仍 idle；唤醒位延后 | 落地 | 维护期**零 `agent/status` 事件**、`status()` 仍报 `idle`；任务结算后接上排队活 | `p106_b14_maintenance` | 维护期间 send 一次 + 断言无 status 事件 | `packages/core/agent-loop/src/agent.ts#runMaintenance` |
+| P106-B15 | inbox splice 归一化 + 三个 live 通知 | 落地 | 每次变更恰一条归一化 splice；三条通知各起 | `p106_b15_inbox_splice` | splice 载荷 + 通知序 | `packages/core/agent-loop/src/inbox.ts#mutate` |
+| P106-B16 | inbox 投影 fold：claim / canceled 丢弃 / `step/start` 清 claim / `turn/end` **结算 claim**（interrupted 用 pending **覆盖**；非 interrupted **清空**；两个 claim 都空才原样返回）/ fork 不继承 | 落地 | 四个分支各一次，状态断言 | `p106_b16_inbox_fold` | `state_of` 比结构（按上游形态：覆盖 / 清空，E-16） | `packages/core/agent-loop/src/inbox.ts#foldInboxSplice` |
+| P106-B17 | 认领归还与恢复：**失败 / 取消路径**（`catch`）在 step/start 之前归还；resume 恢复；clear 后不归还 | 落地 | 一条消息的「认领 → 归还 → 再认领」 | `p106_b17_claim_return` | 队列内容 + `tool` 序（正常结束的 turn 不归还，E-24） | `packages/core/agent-loop/src/inbox.ts#returnClaims` |
+| P106-B18 | `agent/pre-step` 瀑布：reject / enter / 替换 messages / `startsRequestSeries` | 落地 | 四种回报各一条；`next()` 保留原 messages | `p106_b18_pre_step_waterfall` | 四种监听者 + `turn/end` | `packages/core/agent-loop/src/agent.ts#preStep` |
+| P106-B19 | 准入序 + 重试不重装配 | 落地 | 首次与重试的写入序断言；重试零额外 pre-step | `p106_b19_admission_order` | 事件名序列 + pre-step 计数 | `packages/core/agent-loop/src/agent.ts#step` |
+| P106-B20 | 首步空批次不花模型调用但开着 turn | 落地 | `turn/start` + `turn/end{completed}`，零 `request/header`；**认领不回队列**（留在 claim） | `p106_b20_empty_first_step` | 事件名序列 + **认领没回队列**（认领留在 claim、`turn/end` 结算后清空；上游 `return false` 不经过 `catch`，E-24）；非首步空批次由 `p106_b20b_settled_turn_breaks_on_empty_step` 覆盖（同判据） | `packages/core/agent-loop/src/agent.ts#turn` |
+| P106-B21 | 模型选择：`current` 的优先序；`select` 的记录与 no-op | 落地 | pending → lastUsed → options；相等的 select 不写 | `p106_b21_model_selection` | 三次读取 + 两次 select | `packages/core/agent/src/model-selection.ts#AgentModel`（本轮实读：文件 181 行，含 `AgentModel` / `modelSelectionProjectionDefinition` / `installModelSelection`） |
+| P106-B22 | 模型切换通知：只在固定路由与上一请求头不同时写 | 落地 | 一条通知插在快照之前；effort-only 不写 | `p106_b22_model_switch_notice` | `user/message` 序 + 文本前缀 | `packages/core/agent/src/model-selection.ts#installModelSelection` |
+| P106-B23 | `request/header` 四路径 + `developer/message` 工具增删（**有基线头才写**） | 落地 | 首次 / 变更 / 系列 / 无需四条各一次；增删各一条；**首轮没有基线头 ⇒ 不写 `developer/message`**，写时 `source.kind = "tool-registry"` | `p106_b23_request_header` | 事件名序列 + `reason`；首轮不写 `developer/message`（E-19） | `packages/core/agent-loop/src/agent.ts#buildRequest` |
+| P106-B24 | `agent/request-finish`：retry / beforeResend / 默认分流；**`always` 先委托下游**（E-26）；**2.5 步在监听者里**（E-27）；分派前失败不进 waterfall（E-29） | 落地 | retry 时不落 assistant/message；默认失败 ⇒ 失败结束；`always` 下游回 `Retry` 就用它（不写 `llm/retry`）、回 `None` 才自排程 | `p106_b24_request_finish_retry` | 两轮请求 + 事件名序列 + `always` 委托与 `delegated` 回落（九段；下游无 catch 按同义不同形，E-30） | `packages/core/agent-loop/src/agent.ts#step` |
+| P106-B25 | `turn/end` 取值：completed / max-tokens 粘性 / error / aborted / blocked | 落地 | 五种各一条 | `p106_b25_turn_end_reasons` | `reason.kind` + 关键字段 | `packages/core/agent-loop/src/agent.ts#turn` |
+| P106-B26 | 失败补 tool result：恰好一条、`step/end` 照写、原失败保留 | 落地 | 一调用补一条；补后 `step/end`；`turn/end` 仍是原错 | `p106_b26_tool_recovery` | 结果计数 + 事件序 | `packages/core/session/src/repair.ts#ToolCallRecovery` |
+| P106-B27 | runtime-context 快照：首快照（首份 intro）/ 无变化不写 / 清空文案（`CLEARED` 逐字）/ 闭合标签转义（`</` → `<\/`）/ 一律 **append**（不就地替换） | 落地 | 四种各一条；`derive_messages` 里新旧快照并存 | `p106_b27_runtime_context` | 文本前缀 + 写入计数 + `source.form = "snapshot"`（E-17） | `packages/core/agent-loop/src/runtime-context.ts#project` |
+| P106-B28 | 工具批接线：`additional_contexts` 进 next-step、`concluded` 结束 turn | 落地 | 两个分支各一次 | `p106_b28_tool_batch_wiring` | 队列内容 + `turn/end` | `packages/core/agent-loop/src/agent.ts#step` |
+| P106-B29 | assistant-stream 帧：start / chunk（索引稠密）/ end（committed 或 abandoned）；`revision` **逐帧分配** | 落地 | 三帧序 + 末尾 `index` = chunk 数；`revision` 整生命期严格递增（start / 每次 push / settle 各一条） | `p106_b29_assistant_stream_frames` | 帧序与索引 + `revision` 整生命期严格递增（E-18） | `packages/core/agent-loop/src/assistant-stream.ts` |
+| P106-B30 | 默认模型：从 volatile 配置读 `provider/model/effort` | 落地 | 三份配置三条断言；effort 缺省不写 null | `p106_b30_default_model` | `current_selection()`；配置边界（空字段 / 缺字段 / 未知键 / 非对象 ⇒ 插件加载失败、消息点名配置键）由 `p106_b30_default_model_rejects_bad_config` 覆盖（同 B20 先例） | `packages/core/agent-default-model/src/index.ts#currentSelection` |
+| P106-B31 | `agent/turn-stopping`：没活才跑；监听者 steer 后重读 | 落地 | 一次无 steer ⇒ 关 turn；一次 steer ⇒ 多一步 | `p106_b31_turn_stopping` | 事件序 + 步数 | `packages/core/agent-loop/src/agent.ts#turn` |
+| P106-B32 | **唤醒即驱动**：`followup / steer / wake` 落到队列后 driver 立刻被提交（对标 `wakeDriver`）；latch 在收敛时重放 | 落地 | 一次 `followup` 之后**不等** driver 也已被提交（spawner 的提交计数 ≥ 1）；`when_idle()` 只等收敛；维护期 / 已取消活动的唤醒位在收敛后重放；`disposed` 的取消不重放 | `p106_b32_wake_drives` | spawner 提交次数 + 事件名序列 | `packages/core/agent-loop/src/agent.ts#wakeDriver` |
+| P106-B33 | **工厂可替换**：`set_factory` 唯一注册、重复即拒（`lifecycle.service_conflict`）；`track_handle` 登记过的条目卸载时先拆活句柄再摘工厂；换一个 driver 只改装配、不改契约 | 落地 | 最小 DIY driver 夹具替掉默认 loop 能起一次 turn；默认 loop 与 DIY driver 同时注册时后者被拒；卸载默认 loop 先拆活句柄；**未 `track_handle` 的条目走 detach 分支**（只摘条目不拆句柄） | `p106_b33_loop_replacement` | 工厂加载成功数 + 注册冲突被拒 + dispose 后注册表为空 + 「未 track」反例走 detach 分支（E-9） | `packages/core/agent/src/index.ts#setFactory` |
+
+**当前结果（P106 组）**：33 行 / 落地 33 / 不适用豁免 0 / 缺项 0 / 用例列名字不符 0。
+
+**当前结果（本页合计）**：185 行 / 落地 185 / 不适用豁免 0 / 缺项 0 / 用例列名字不符 0（`bash scripts/check-p1-parity-items.sh` 输出「185 行 / 缺项 0」并 exit 0）。
 
 ## 10. 例外与差异（§9 之外）
 
-不在行为项编号里、但需要记账的口径差异：P1-01 的一条（技术方案 §12.1 口径补记 1；P1-02 不要求修）+ P1-02 的一组（方案 §5.11 的实现手段差异 + 各实现卡登记到 T8 的差异项，T8 收口时逐条固化）+ P1-03 的十一条（P1-03 技术方案 §10.1 / §10.2 G7 与附录里点名要登记的差异项，T9 收口时逐条固化；**G1「`LlmFailure` 同名两份」尚未拍板，本卡不为它登记行**）+ P1-05 的十三条（E1–E13，P1-05 技术方案附录 D 逐条固化，T6 收口；行首的 `**E<n>** ·` 就是该条的 E 编号，供 §9.4 的结果列与模块文档引用：E9 的口径列按 v1.6 扩写（含 `PtcDispatchRequest` / `PtcDispatchOutcome` 的字段留到批次 2）、E12 是 v1.4 新加的、E13 是 v1.7 新加的）+ P1-04 的十一条（E1–E11，P1-04 技术方案附录 D 逐条固化，**本单元收口卡 T7** 登记；行首的 `**E<n>** ·` 就是该条的 E 编号，供 §9.5 的结果列与模块文档引用（§9.4 的 P105-B23 也引 §10 的 E3，那是 P1-05 的 E3）；**P1-04 的 E 编号是它自己那一块的编号，与 P1-05 的 E1–E13 各自独立，引用时看单元**）。这些是**实现手段差异 / 已拍板的不做**，不是漏做：Rust 侧的可观察结果与 TS 的差处都写在口径列里。**当前 §10 例外区 50 行**（P1-01 1 + P1-02 14 + P1-03 11 + P1-05 13 + P1-04 11）。
+不在行为项编号里、但需要记账的口径差异：P1-01 的一条（技术方案 §12.1 口径补记 1；P1-02 不要求修）+ P1-02 的一组（方案 §5.11 的实现手段差异 + 各实现卡登记到 T8 的差异项，T8 收口时逐条固化）+ P1-03 的十一条（P1-03 技术方案 §10.1 / §10.2 G7 与附录里点名要登记的差异项，T9 收口时逐条固化；**G1「`LlmFailure` 同名两份」尚未拍板，本卡不为它登记行**）+ P1-05 的十三条（E1–E13，P1-05 技术方案附录 D 逐条固化，T6 收口；行首的 `**E<n>** ·` 就是该条的 E 编号，供 §9.4 的结果列与模块文档引用：E9 的口径列按 v1.6 扩写（含 `PtcDispatchRequest` / `PtcDispatchOutcome` 的字段留到批次 2）、E12 是 v1.4 新加的、E13 是 v1.7 新加的）+ P1-04 的十一条（E1–E11，P1-04 技术方案附录 D 逐条固化，**本单元收口卡 T7** 登记；行首的 `**E<n>** ·` 就是该条的 E 编号，供 §9.5 的结果列与模块文档引用（§9.4 的 P105-B23 也引 §10 的 E3，那是 P1-05 的 E3）；**P1-04 的 E 编号是它自己那一块的编号，与 P1-05 的 E1–E13 各自独立，引用时看单元**）+ P1-06 的十一条（E1–E11，P1-06 技术方案 v1.6 附录 D 逐条固化，T6 收口；行首的 `**E<n>** ·` 就是该条的 E 编号，供 §9.6 的结果列与模块文档引用；**P1-06 的 E 编号是它自己那一块的编号**，与 P1-04 的 E1–E11 / P1-05 的 E1–E13 各自独立，引用时看单元；**E9–E11 与 errata 的 E-9…（带连字符）不是同一套编号**：E9 ↔ errata E-8（`agent.ctx` 无自己的 fiber）、E10 ↔ errata E-22（`max_parallel_tool_calls` 不进 `execute_batch`）、E11 ↔ errata E-25（整数温度落成 `1.0`））。这些是**实现手段差异 / 已拍板的不做**，不是漏做：Rust 侧的可观察结果与 TS 的差处都写在口径列里。**当前 §10 例外区 61 行**（P1-01 1 + P1-02 14 + P1-03 11 + P1-05 13 + P1-04 11 + P1-06 11）。
 
 | 例外 | 口径 | 依据 |
 | --- | --- | --- |
@@ -299,3 +341,14 @@
 | **E9** · **监听者失败不回滚贡献** | `system-prompt/change` 的监听者 panic 被兜住、只记一条 warn、那次注册 / 释放的贡献仍生效、**没有计数字段**（上游把错误包进 `AggregateError` 并回滚注册）；`system-prompt/assemble` 的监听者回 `Err` **原样上抛**（那一次装配失败，监听者之间的贡献也不回滚），`next` 两次 ⇒ `PromptFault::Invariant`。方案 D-P1-04-12 的「抛错只记一条 warn + 计数」按本条读（只有 warn，没有计数） | 方案 D-P1-04-12；同 P1-05 的 E8；`crates/dsh-core/src/system_prompt/hooks.rs#ChangeListener` |
 | **E10** · **`MessageId` 由内容 + 来源派生** | `system-{:016x}`（FNV-1a 64，照 `llm/assembler` 先例）；上游 `randomUUID`。同一条日志里两次完全相同的 system 消息会共享 id（表面按 `seq` 落节点，不依赖 id 唯一）。**`fingerprint` 在 `system_prompt/admission.rs` 与 `llm/assembler.rs` 逐行相同 —— 两处必须同步改**（`wiki/modules/system-prompt.md` 记这一条） | 方案 D-P1-04-13；P1-03 的同类例外（§10 的「`BlockAssembler::message(source)`」行）；`crates/dsh-core/src/system_prompt/admission.rs#fingerprint` |
 | **E11** · **`PromptFault` 不进 `session.*` 码表** | 模块内 `#[non_exhaustive]` 枚举（**19 变体**）；投影读失败用 `PromptFault::Session(DshError)` 保留原码；畸形记录沿用 `session.log_corrupt`。**补方案 §6.10 一条**：带会话装配而 `systemSections` 投影句柄没挂（服务不经 `SystemPromptPlugin` 直接构造）⇒ `PromptFault::Session(DshError{ session.data_unavailable })`，消息点名 `systemSections`，且不计入 `assemblies` | 方案 §4.4 ⑦ / §5.6 / §6.10；`crates/dsh-core/src/system_prompt/fault.rs#PromptFault` |
+| **E1** · **执行器端口：驱动任务由宿主提供的 `AgentSpawner` 提交**（提交时现读，不在 `inject` 里，errata E-23；上游靠 JS 事件循环隐式调度） | 语义一致、**手段不同**（什么时候起、什么时候 latch、什么时候重放逐条照上游）；`dsh-core` 不引运行时依赖；端口缺席 / 提交失败时唤醒位成 latch、`when_idle()` 兜底 inline，唤醒位不到丢（I15）；宿主必须注入 `AgentSpawner`（P1-14 包 `RuntimeHandle::spawn_local`），不注入会退化到 `when_idle()` 的 inline 驱动（不丢活，但没有「发起即跑」） | 方案 §6.13 / §8 I15 / 附录 D E1；errata E-23；`wiki/modules/agent-loop.md` |
+| **E2** · **取消：不换令牌、不做 `AbortSignal.any`** | 三源合一靠查询 + 创建期取消位；P1-02 的 `CancelToken` 无监听器；语义等价、手段不同 | 方案 §6.10 / 附录 D E2 |
+| **E3** · **`agent_default_model.save_selection` 空操作** | 默认模型不能回写配置；本期无 `settings` / `configEditor` 服务；批次 2 补 | 方案 §6.12 / 附录 D E3 |
+| **E4** · **initiator 作用域不搬**（无 `AsyncLocalStorage`） | 无隐式归属；单线程内核无隐式异步上下文；归属由活动持有者显式给 | 方案 §6.3 / 附录 D E4 |
+| **E5** · **typert 协议面不做**（`lookups` / `contexts`） | 传输层的 Agent 查找未接；T5 传输层（批次 3） | 方案 §1 表 / 附录 D E5 |
+| **E6** · **`workspace/session-activity` / `session-stop` 不做** | 归档准入的 `turn` 家族无实现；`workspace` 属批次 2；语义记在账本 | 方案 §1 表 / 附录 D E6 |
+| **E7** · **`agent/paused` / `agent/resumed` 不产** | 审批 / 问答那种「阻塞等待」的可观察面缺一路；上游由审批与问答（P1-09 档）触发，本单元不属它的生产者，**事件名与载荷记在账本**、不实现；P1-09 落地时若需要就按 §6.3 的链加一条即可 | 方案 §6.3 / 附录 D E7 |
+| **E8** · **`SessionStartSource` 只产 `startup` / `resume`** | `agent/created.source` 永远不出现 `clear` / `compact`；那两值得由会话清理与压缩发射，属批次 2；类型保留四个值，不要收窄 | 方案 §5.4 / 附录 D E8 |
+| **E9** · **`agent.ctx` 没有自己的 fiber**（errata E-8；`create_scope` 只给作用域注解、不造 fiber） | 拿它注册的监听者 / 注册项随**注册方**（插件 / root）的 fiber 摘、**不随 `AgentHandle.dispose` 摘**；上游 TS 的 `createScope` 自带可 dispose 的 fiber。契约写死（§6.3 第 4 条 / §4.6 P1-11 行）：`agent.ctx` 只做**作用域准入**；要随 dispose 摘的消费者**自持 `Disposer`**；根治（带独立 fiber 的子 Context）归批次 2 + ADR | 方案 §6.3 第 4 条 / §4.6 P1-11 行 / 附录 D E9；errata E-8；遗留登记 v1.0 §2 |
+| **E10** · **`max_parallel_tool_calls` 不进 `execute_batch`**（errata E-22；P1-05 的 `ToolBatchInput` 没收这个字段） | 本期批是**顺序执行** ⇒ 无可观察差异；配置只在装配期读 + 校验（`AgentLoop::max_parallel_tool_calls()` 可读）；P1-05 / P1-13 follow-up 给 `ToolBatchInput` 加字段并透传，接上之前 §6.6 只承诺「读、校验、可读」，不承诺「传给每次批」 | 方案 §6.6 / 附录 D E10；errata E-22；遗留登记 v1.0 §2 |
+| **E11** · **整数温度落盘成 `1.0`**（errata E-25；P1-03 的 `CallConfig.temperature` 是 `f64`） | 语义一致、字节表示与上游 TS 的 `1` 不同；落点是 `request/header`（驱动在 `prepare_call` 前做形状校正）；判法归 **P1-14 对拍前**定（按解析后数值比较，`1` 与 `1.0` 等价）；要字节级一致则回 P1-03 加「整数值 f64 按整数序列化」（另开小卡） | 方案 §6.8 / 附录 D E11；errata E-25；遗留登记 v1.0 §2 |

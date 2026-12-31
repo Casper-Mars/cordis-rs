@@ -22,6 +22,10 @@
 //! （JSON）的键是 `provider` / `model` / `reasoningEffort`（与 `model/selection` 的落盘载荷同一套键，
 //! 见 [`ModelSelection::to_json`]）。**这就是 E3「只读」的前提**：配置面由装配给，本单元不写回。
 //!
+//! **键集是 [`ModelSelection::from_json`] 的第二份副本**：`provider` / `model` / `reasoningEffort`
+//! 三键在 [`AgentDefaultModelConfig::from_value`] 与 [`ModelSelection::from_json`] 各写一遍
+//! （`§5.2` 的落盘载荷口径）；**改 §5.2 时两处一起改**，别只动一处。
+//!
 //! ## 校验口径
 //!
 //! `provider` / `model` 必填非空；`reasoning_effort` 可缺省，给了就不得是空串 —— 与
@@ -189,6 +193,9 @@ impl AgentDefaultModel {
 
     /// 当前的默认模型选择（§6.12 的判法）：三份字段逐项映射到 [`ModelSelection`]；
     /// `reasoning_effort` 缺省时返回结构里**没有这个键**（不写 `null`）。
+    ///
+    /// **构造时映射并缓存，配置不可变**：映射在一次 [`Self::new`] 里做完（那一次校验也做完了），
+    /// 之后每次读取都是同一份快照的克隆；服务本身不改配置（`save_selection` 是空操作，E3）。
     pub fn current_selection(&self) -> ModelSelection {
         self.selection.clone()
     }
