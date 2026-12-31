@@ -14,6 +14,12 @@
 //! 尝试 index 从 0 稠密）/ `End`（结算：`Committed{event_type, seq}` 或 `Abandoned`，`index` = 发过的
 //! chunk 帧数）。**`settle` 先落盘再发帧**（上游同上）；落盘失败 ⇒ 发 `Abandoned` 并把错上抛。
 //!
+//! **`Start` 帧晚发**（上游 `agent.ts:481` `live.start()`：**拿到 stream 之后**才停靠）：分派前失败
+//! （`llm.stream` 原样回 `Err` 的两条路：`NO_ADAPTER`、请求前闸门拒绝 —— 适配器**自己在流里**失败不算，
+//! 那条被归一成终态 `Finish{Error}` 并回 `Ok`）一个帧都不发 —— 驱动不调 `emit_start`、也不落
+//! `assistant/attempt`。`Start` 由第一块 chunk（`push` 里补发）或驱动分派成功后的 `emit_start` 发出，
+//! 两者幂等，仍只一条。
+//!
 //! **attempt id 形状**（D-P1-06-13）：`<sessionId>:<n>`（n 按这个 Agent 的尝试序数，与 revision 无关）。
 
 use std::rc::Rc;
@@ -50,6 +56,10 @@ pub struct AttemptSink {
     compact: AssistantStreamAccumulator,
     finish: Option<FinishReason>,
     terminal: bool,
+    /// 这次尝试的 `(turn, step)`（[`AttemptSink::arm_start`] 给）：`Start` 帧用它。
+    start: Option<(u64, u64)>,
+    /// 这次尝试是否已经发过 `Start` 帧（`Start` 只发一次，晚发也算）。
+    started: bool,
 }
 
 impl std::fmt::Debug for AttemptSink {
@@ -82,6 +92,8 @@ impl AttemptSink {
             compact: AssistantStreamAccumulator::new(),
             finish: None,
             terminal: false,
+            start: None,
+            started: false,
         }
     }
 
@@ -107,8 +119,35 @@ impl AttemptSink {
         (self.next_revision)()
     }
 
-    /// 发 `Start` 帧（尝试开始；驱动在推流之前调一次）。
-    pub fn emit_start(&self, turn: u64, step: u64) {
+    /// 这次尝试是否已经发过 `Start` 帧。
+    #[must_use]
+    pub fn started(&self) -> bool {
+        self.started
+    }
+
+    /// 记下这次尝试的 `(turn, step)`，**先不发帧**：`Start` 帧要等**拿到流**（上游 `agent.ts:481`
+    /// `live.start()`）—— 第一块 chunk 进来，或驱动确认分派成功后调 [`AttemptSink::emit_start`]。
+    /// 分派前失败（`NO_ADAPTER` / 请求前闸门拒绝）一个帧都不发。
+    pub fn arm_start(&mut self, turn: u64, step: u64) {
+        self.start = Some((turn, step));
+    }
+
+    /// 发 `Start` 帧（尝试开始；驱动在**拿到流之后**调一次，上游 `live.start()`）。
+    /// 幂等：第一块 chunk 已经替它发过就什么都不做（帧仍然只发一条）。
+    pub fn emit_start(&mut self, turn: u64, step: u64) {
+        self.start = Some((turn, step));
+        self.latch_start();
+    }
+
+    /// 把 `Start` 帧补发出来（`arm_start` 给过 turn / step、还没发过才发）。
+    fn latch_start(&mut self) {
+        if self.started {
+            return;
+        }
+        let Some((turn, step)) = self.start else {
+            return;
+        };
+        self.started = true;
         (self.emit)(AssistantStreamFrame::Start {
             attempt_id: self.attempt_id.clone(),
             revision: self.revision(),
@@ -118,7 +157,10 @@ impl AttemptSink {
     }
 
     /// 收一块：发 `Chunk` 帧（index 稠密零基、revision 每次新分配）、喂两个累计器、记下 `finish`。
+    ///
+    /// 第一块 chunk 进来时先把 `Start` 帧补发出来（`Start` 永远在 `Chunk` 之前、revision 更小）。
     pub fn push(&mut self, chunk: StreamChunk) {
+        self.latch_start();
         let time = self.clock.now_ms();
         let index = self.index;
         self.index += 1;

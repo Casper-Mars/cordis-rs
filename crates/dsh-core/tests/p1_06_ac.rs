@@ -12,7 +12,10 @@ mod support;
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use dsh_core::agent::events::AgentStreamPayload;
+use dsh_core::agent::{agents_same, Agent};
 use dsh_core::agent_loop::{runtime_context, InboxState};
+use dsh_core::session_store::on_session_created;
 use serde_json::Value as JsonValue;
 use support::loop_kit::{chunk, loop_harness, reason_kind};
 use support::runtime::user_message;
@@ -23,7 +26,72 @@ use support::tools::{scripted_tool, ScriptedBody};
 #[test]
 fn p1_06_ac1_turn_step_inbox() {
     let harness = loop_harness();
+    // ---- E-7 的**生产序**两段（账本的契约面用例照旧在 `p106_registry.rs`；这里判真工厂 / 真 turn）----
+    // B5：真 turn 的起止恰两条 `agent/status`；B7：真工厂的创建序。监听者自己记 `(seq, 事件名)`。
+    let statuses: Rc<RefCell<Vec<(u64, String)>>> = Rc::new(RefCell::new(Vec::new()));
+    {
+        let statuses = Rc::clone(&statuses);
+        harness
+            .registry
+            .events()
+            .on_status(&harness.root, move |event| {
+                statuses.borrow_mut().push((
+                    event.agent.session().seq().get(),
+                    event.status.as_str().to_string(),
+                ));
+            })
+            .expect("register the agent/status listener");
+    }
+    let trace: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+    let session_listener = {
+        let trace = Rc::clone(&trace);
+        on_session_created(&harness.root, move |session| {
+            trace
+                .borrow_mut()
+                .push(format!("session/created:{}", session.id()));
+            Ok(())
+        })
+        .expect("register the session/created listener")
+    };
+    let created_live: Rc<RefCell<Vec<(String, bool)>>> = Rc::new(RefCell::new(Vec::new()));
+    let created_listener = {
+        let trace = Rc::clone(&trace);
+        let probe = Rc::clone(&created_live);
+        let registry = Rc::clone(&harness.registry);
+        harness
+            .registry
+            .events()
+            .on_created(&harness.root, move |event| {
+                let id = event.agent.id().as_str().to_string();
+                trace.borrow_mut().push(format!("agent/created:{id}"));
+                probe
+                    .borrow_mut()
+                    .push((id, registry.get(&event.agent.id()).is_some()));
+                Box::pin(async move { Ok(()) })
+            })
+            .expect("register the agent/created listener")
+    };
     let agent = harness.create_agent("ac1-agent");
+    // B7 生产序：真工厂先说 `session/created`、再说 `agent/created`，且 agent/created 那一刻条目已在册；
+    // 创建本身不发 `agent/status`。
+    assert_eq!(
+        trace.borrow().clone(),
+        vec![
+            "session/created:ac1-agent".to_string(),
+            "agent/created:ac1-agent".to_string(),
+        ],
+        "the real factory announces session/created before agent/created"
+    );
+    assert_eq!(
+        created_live.borrow().clone(),
+        vec![("ac1-agent".to_string(), true)],
+        "agent/created sees a live registry entry"
+    );
+    assert!(
+        statuses.borrow().is_empty(),
+        "creating an agent emits no agent/status, got {:?}",
+        statuses.borrow()
+    );
     harness.mock.script_text("first answer");
     harness.mock.script_text("second answer");
     agent.followup(user_message("ac1-u1", "hello"));
@@ -63,6 +131,36 @@ fn p1_06_ac1_turn_step_inbox() {
         2,
         "every step/start has its step/end (I5)"
     );
+    // B5 生产序：`agent/status` **只在空闲 ⇄ running 的变换上发**（上游 `setPhase`）—— 这两条消息在
+    // 活动起来之前就排好队，所以**一次活动**就把两个 turn 都走完：恰好一对 `running` / `idle`，不多发。
+    // （单独一个 turn 的「起止恰两条」在本用例末尾另判。）
+    let recorded = statuses.borrow().clone();
+    assert_eq!(
+        recorded
+            .iter()
+            .map(|(_, status)| status.as_str())
+            .collect::<Vec<_>>(),
+        vec!["running", "idle"],
+        "one activity publishes exactly one running/idle pair, got {recorded:?}"
+    );
+    let seqs_of = |name: &str| -> Vec<u64> {
+        harness
+            .events(&agent)
+            .iter()
+            .filter(|event| event.type_name() == name)
+            .map(|event| event.seq.get())
+            .collect()
+    };
+    let turn_starts = seqs_of("turn/start");
+    let turn_ends = seqs_of("turn/end");
+    assert!(
+        recorded[0].0 <= turn_starts[0],
+        "the running status is published before the first turn/start, got {recorded:?}"
+    );
+    assert!(
+        recorded[1].0 > turn_ends[1],
+        "the idle status is published after the last turn/end, got {recorded:?}"
+    );
     let reasons = harness.turn_end_reasons(&agent);
     assert_eq!(reasons.len(), 2, "one turn/end per turn (I4)");
     for reason in &reasons {
@@ -87,6 +185,22 @@ fn p1_06_ac1_turn_step_inbox() {
     // 两条 user/message 与两条 assistant/message 都落了盘。
     assert_eq!(harness.data_of(&agent, "user/message").len(), 2);
     assert_eq!(harness.data_of(&agent, "assistant/message").len(), 2);
+    // B5：**单独一个 turn**（队列空时 followup ⇒ 一次活动只带一个 turn）起止**恰两条** `agent/status`。
+    statuses.borrow_mut().clear();
+    harness.mock.script_text("one more answer");
+    harness.run_turn(&agent, user_message("ac1-u3", "one isolated turn"));
+    assert_eq!(
+        statuses
+            .borrow()
+            .iter()
+            .map(|(_, status)| status.as_str())
+            .collect::<Vec<_>>(),
+        vec!["running", "idle"],
+        "one turn driven on its own publishes exactly two agent/status events, got {:?}",
+        statuses.borrow()
+    );
+    support::runtime::block_on(session_listener.dispose());
+    support::runtime::block_on(created_listener.dispose());
 }
 
 /// AC2：pre-step 语义（钩子位与顺序）—— 监听者自己记 `(session.seq(), 最后一条事件名)`：
@@ -162,6 +276,30 @@ fn p1_06_ac2_pre_step() {
 #[test]
 fn p1_06_ac5_mock_llm_full_turn() {
     let harness = loop_harness();
+    // E-7 生产序（B9）：活动归属 —— 事件链载荷里的 `agent` 与这次活动持有的句柄是**同一份**
+    // （按身份比 `agents_same`）。监听者把载荷里的句柄记下来。
+    let activity: Rc<RefCell<Vec<Agent>>> = Rc::new(RefCell::new(Vec::new()));
+    {
+        let activity = Rc::clone(&activity);
+        harness
+            .registry
+            .events()
+            .on_status(&harness.root, move |event| {
+                activity.borrow_mut().push(Rc::clone(&event.agent));
+            })
+            .expect("register the agent/status listener");
+    }
+    let stream_agents: Rc<RefCell<Vec<Agent>>> = Rc::new(RefCell::new(Vec::new()));
+    {
+        let stream_agents = Rc::clone(&stream_agents);
+        harness
+            .registry
+            .events()
+            .on_assistant_stream(&harness.root, move |payload: &AgentStreamPayload| {
+                stream_agents.borrow_mut().push(Rc::clone(&payload.agent));
+            })
+            .expect("register the assistant-stream listener");
+    }
     harness.register_tool(scripted_tool("fake_echo", ScriptedBody::new(|_run| {})));
     let agent = harness.create_agent("ac5-agent");
     harness
@@ -241,4 +379,29 @@ fn p1_06_ac5_mock_llm_full_turn() {
         second_text.contains("all done"),
         "the derived history ends with the final assistant text, got: {second_text}"
     );
+    // B9 生产序：真活动的归属 —— 载荷里的 `agent` 与活动持有的那份句柄是同一个（`agents_same`）。
+    let recorded = activity.borrow().clone();
+    assert_eq!(
+        recorded.len(),
+        2,
+        "one running/idle pair for the single turn, got {}",
+        recorded.len()
+    );
+    for seen in &recorded {
+        assert!(
+            agents_same(seen, &agent),
+            "the agent/status payload carries the same handle the turn runs for"
+        );
+    }
+    let streamed = stream_agents.borrow().clone();
+    assert!(
+        !streamed.is_empty(),
+        "the turn streamed at least one attempt"
+    );
+    for seen in &streamed {
+        assert!(
+            agents_same(seen, &agent),
+            "the assistant-stream payload carries the same handle the turn runs for"
+        );
+    }
 }

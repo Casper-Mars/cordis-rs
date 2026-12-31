@@ -11,13 +11,17 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use dsh_core::agent::events::AgentStreamPayload;
-use dsh_core::agent::{AgentCancelCause, AssistantStreamFrame, PreStepDecision, StreamEndOutcome};
+use dsh_core::agent::{
+    AgentCancelCause, AgentOptions, AgentStartOptions, AssistantStreamFrame, CreateAgentOptions,
+    LiveOptions, PreStepDecision, StreamEndOutcome,
+};
 use dsh_core::agent_loop::{runtime_context, InboxState, INBOX_PROJECTION_KEY};
 use dsh_core::llm::{FinishReason, LlmFailureCode, StreamChunk};
+use dsh_core::session::SessionId;
 use dsh_core::system_prompt::render::ContextSnapshotSection;
 use serde_json::Value as JsonValue;
 use support::loop_kit::{chunk, loop_harness, reason_kind, user_texts, LoopHarness};
-use support::runtime::user_message;
+use support::runtime::{block_on, user_message};
 use support::tools::{scripted_tool, ScriptedBody};
 use support::TIME;
 
@@ -130,6 +134,9 @@ fn p106_b25_turn_end_reasons() {
         );
     }
     // ---- 三：error（带 LlmFailure 的码；失败先落 assistant/attempt，上游 agent.ts:490-495）----
+    // 适配器自己在流里失败（`llm.stream` 把适配器的 Err 归一成终态 `Finish{Error}`，回 `Ok`）⇒
+    // 这次尝试**已经拿到流**，落 `assistant/attempt` 再进 `agent/request-finish`。**分派前**失败（真正
+    // 一帧不发的那条路：`NO_ADAPTER` / 闸门拒绝）由 `p106_t35_predispatch_failure_keeps_no_frames` 判。
     {
         let harness = loop_harness();
         let agent = harness.create_agent("b25-error");
@@ -718,5 +725,132 @@ fn p106_b31_turn_stopping() {
         let reasons = harness.turn_end_reasons(&agent);
         assert_eq!(reasons.len(), 1, "one turn, one turn/end");
         assert_eq!(reason_kind(&reasons[0]), "completed");
+    }
+}
+
+/// 债-3（**对齐上游** `agent.ts:481` `live.start()`）：**拿到 stream 才算这次尝试开始了** ——
+/// 分派前失败（`llm.stream` 原样回 `Err` 的两条路：`NO_ADAPTER`、请求前闸门拒绝）不落
+/// `assistant/attempt`、一个 `assistant-stream` 帧都不发，失败直接进 `agent/request-finish` 的失败路；
+/// `turn/end{error}` 与 `step/end`（I5）照写。（适配器**自己在流里**失败走的是另一条：`llm.stream` 把
+/// 它归一成终态 `Finish{Error}` 并回 `Ok` —— 那次尝试已经拿到流，落 `assistant/attempt`，见 B25。）
+#[test]
+fn p106_t35_predispatch_failure_keeps_no_frames() {
+    // ---- 一：`llm.stream` 的 `NO_ADAPTER`（provider 没注册）：`prepare_call` 允许没绑到适配器，分派时才炸 ----
+    {
+        let harness = loop_harness();
+        let frames: Rc<RefCell<Vec<AssistantStreamFrame>>> = Rc::new(RefCell::new(Vec::new()));
+        {
+            let frames = Rc::clone(&frames);
+            harness
+                .registry
+                .events()
+                .on_assistant_stream(&harness.root, move |payload: &AgentStreamPayload| {
+                    frames.borrow_mut().push(payload.frame.clone());
+                })
+                .expect("register the stream listener");
+        }
+        let handle = block_on(harness.registry.create(CreateAgentOptions {
+            id: Some(SessionId::new("t35-noadapter").expect("id")),
+            start: AgentStartOptions {
+                agent_options: Some(LiveOptions::constant(AgentOptions {
+                    provider: Some("no-such-provider".to_string()),
+                    model: Some("no-such-model".to_string()),
+                    reasoning_effort: None,
+                    max_tokens: None,
+                })),
+                ..AgentStartOptions::default()
+            },
+            ..CreateAgentOptions::default()
+        }))
+        .expect("create the agent");
+        let agent = Rc::clone(handle.agent());
+        harness.run_turn(&agent, user_message("t35-u1", "nobody routes this"));
+        assert!(
+            frames.borrow().is_empty(),
+            "a pre-dispatch failure emits no Start / End frames, got {:?}",
+            frames.borrow()
+        );
+        assert!(
+            harness.data_of(&agent, "assistant/attempt").is_empty(),
+            "a stream that never started writes no assistant/attempt"
+        );
+        let reasons = harness.turn_end_reasons(&agent);
+        assert_eq!(reasons.len(), 1, "one turn, one turn/end");
+        assert_eq!(reason_kind(&reasons[0]), "error");
+        assert_eq!(
+            reasons[0]
+                .get("error")
+                .and_then(|error| error.get("code"))
+                .and_then(JsonValue::as_str),
+            Some("NO_ADAPTER"),
+            "the turn/end error carries the dispatch failure code, got {}",
+            reasons[0]
+        );
+        assert_eq!(
+            harness.data_of(&agent, "step/end").len(),
+            1,
+            "step/end is still written after a pre-dispatch failure (I5)"
+        );
+        assert!(harness.data_of(&agent, "assistant/message").is_empty());
+    }
+    // ---- 二：请求前闸门拒绝（`on_stream_preflight`；`llm.stream` 原样回 Err、一个 chunk 都不发）----
+    {
+        struct DenyingGate;
+        impl dsh_core::llm::StreamGate for DenyingGate {
+            fn before_request(
+                &self,
+                _request: &dsh_core::llm::GenerateRequest,
+            ) -> Result<(), dsh_core::llm::LlmError> {
+                Err(dsh_core::llm::LlmError::new(
+                    dsh_core::llm::LlmFailure::new(
+                        "the preflight gate refuses this request",
+                        LlmFailureCode::RateLimit,
+                    ),
+                ))
+            }
+        }
+        let harness = loop_harness();
+        let frames: Rc<RefCell<Vec<AssistantStreamFrame>>> = Rc::new(RefCell::new(Vec::new()));
+        {
+            let frames = Rc::clone(&frames);
+            harness
+                .registry
+                .events()
+                .on_assistant_stream(&harness.root, move |payload: &AgentStreamPayload| {
+                    frames.borrow_mut().push(payload.frame.clone());
+                })
+                .expect("register the stream listener");
+        }
+        let llm = harness.root.get(&dsh_core::llm::LLM).expect("llm service");
+        let _gate = llm.on_stream_preflight(Rc::new(DenyingGate));
+        let agent = harness.create_agent("t35-gate-denied");
+        harness.mock.script_text("never streamed");
+        harness.run_turn(&agent, user_message("t35-u2", "the gate refuses"));
+        assert_eq!(
+            harness.mock.call_count(),
+            0,
+            "the gate refuses before the adapter is even called"
+        );
+        assert!(
+            frames.borrow().is_empty(),
+            "an adapter that errors before streaming emits no frames, got {:?}",
+            frames.borrow()
+        );
+        assert!(
+            harness.data_of(&agent, "assistant/attempt").is_empty(),
+            "no assistant/attempt is written for a failed dispatch"
+        );
+        let reasons = harness.turn_end_reasons(&agent);
+        assert_eq!(reason_kind(&reasons[0]), "error");
+        assert_eq!(
+            reasons[0]
+                .get("error")
+                .and_then(|error| error.get("code"))
+                .and_then(JsonValue::as_str),
+            Some("RATE_LIMIT"),
+            "the original dispatch failure reaches turn/end, got {}",
+            reasons[0]
+        );
+        assert_eq!(harness.data_of(&agent, "step/end").len(), 1);
     }
 }

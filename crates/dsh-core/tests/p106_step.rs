@@ -15,12 +15,14 @@ use std::rc::Rc;
 use cordis_core::Disposer;
 use dsh_core::agent::{ModelSelection, PreStepDecision};
 use dsh_core::agent_loop::runtime_context;
+use dsh_core::llm::LlmFailureCode;
 use dsh_core::values::UserMessage;
-use serde_json::Value as JsonValue;
+use serde_json::{json, Value as JsonValue};
 use support::loop_kit::{
     loop_harness, reason_kind, user_texts, LoopHarness, MOCK_MODEL_A, MOCK_MODEL_B, MOCK_PROVIDER,
 };
 use support::runtime::user_message;
+use support::tools::{scripted_tool, ScriptedBody};
 
 /// 一次 `request/header` 的 `reason` 字符串。
 fn header_reason(data: &JsonValue) -> String {
@@ -60,6 +62,12 @@ fn p106_b18_pre_step_waterfall() {
         assert_eq!(harness.mock.call_count(), 0, "no model call on reject");
         assert!(harness.data_of(&agent, "assistant/message").is_empty());
         assert!(harness.data_of(&agent, "step/start").is_empty());
+        // AC9 边界：`blocked`（pre-step reject）**不归还认领** —— 上游走 `return false` 那条路、
+        // 不经 `catch`，认领留在 claim、没回队列。
+        assert!(
+            agent.inbox().next_turn().is_empty(),
+            "upstream does not return the claim on a rejected pre-step"
+        );
     }
     // ---- 二：调 next() 并原样返回 ⇒ 保留认领到的那批 messages（链尾加上快照）----
     {
@@ -526,6 +534,10 @@ fn p106_b23_request_header() {
     let headers = harness.data_of(&agent, "request/header");
     assert_eq!(headers.len(), 1);
     assert_eq!(header_reason(&headers[0]), "initial");
+    assert!(
+        headers[0].get("startsSeries").is_none(),
+        "the default pre-step path does not start a request series"
+    );
     assert!(harness.data_of(&agent, "developer/message").is_empty());
 
     // ---- 二：工具清单变了 ⇒ change + 一条带 tool-addition 的 developer/message ----
@@ -562,6 +574,16 @@ fn p106_b23_request_header() {
             .and_then(JsonValue::as_u64)
             .is_some(),
         "an addition carries headerSeq"
+    );
+    assert_eq!(
+        developers[0]
+            .get("message")
+            .and_then(|message| message.get("source"))
+            .and_then(|source| source.get("kind"))
+            .and_then(JsonValue::as_str),
+        Some("tool-registry"),
+        "the developer message source.kind is tool-registry, got {}",
+        developers[0]
     );
 
     // ---- 三：显式开启新系列（配置没变）⇒ series + startsSeries ----
@@ -726,4 +748,258 @@ fn p106_t3_variables_and_projections() {
     // 会话冷读：turnBoundary 走注册表挂在 AgentRegistry 上的句柄。
     let boundary = harness.registry.turn_boundary_of(&session);
     assert_eq!(boundary.last_turn, 1, "the turn boundary folded turn 1");
+}
+
+/// 债-1：`step/end` 写不下来时 outcome 怎么并（`merge_step_end` 的两条路）——
+/// 成功路写不下 ⇒ 这一步**转成失败**；失败路写不下 ⇒ **原失败优先**，只多记一条 warn。
+/// 写失败靠测试侧的可注入包装（[`support::faulty_data::FaultySessionData`]）。
+#[test]
+fn p106_t35_step_end_write_failure() {
+    // ---- 一：成功路写不下 ⇒ 转成失败（`assistant/message` 已落盘，`step/end` 没落）----
+    {
+        let harness = loop_harness();
+        let faulty = faulty_agent(&harness, "t35-step-end-ok");
+        harness.mock.script_text("the step settles");
+        faulty.data.fail_next_append_of("step/end");
+        harness.run_turn(&faulty.agent, user_message("t35-se-u1", "hello"));
+        assert_eq!(faulty.data.injected(), 1, "exactly one append was injected");
+        assert!(
+            harness.data_of(&faulty.agent, "step/end").is_empty(),
+            "the step/end append failed, so no step/end is in the log"
+        );
+        assert_eq!(
+            harness.data_of(&faulty.agent, "assistant/message").len(),
+            1,
+            "the step itself settled (the assistant message is in the log)"
+        );
+        let reasons = harness.turn_end_reasons(&faulty.agent);
+        assert_eq!(reasons.len(), 1, "one turn, one turn/end");
+        assert_eq!(reason_kind(&reasons[0]), "error");
+        assert_eq!(
+            reasons[0]
+                .get("error")
+                .and_then(|error| error.get("message"))
+                .and_then(JsonValue::as_str),
+            Some(
+                "step/end could not be recorded after the step settled: injected append failure (a faulty session data for tests)"
+            ),
+            "a settled step whose step/end cannot be recorded turns into a failure, got {}",
+            reasons[0]
+        );
+    }
+    // ---- 二：失败路写不下 ⇒ 原失败优先，只多一条 warn ----
+    {
+        let harness = loop_harness();
+        let faulty = faulty_agent(&harness, "t35-step-end-failed");
+        harness
+            .mock
+            .script_failure(LlmFailureCode::RateLimit, "the provider is rate limited");
+        faulty.data.fail_next_append_of("step/end");
+        harness.run_turn(&faulty.agent, user_message("t35-se-u2", "fail me"));
+        assert_eq!(faulty.data.injected(), 1, "exactly one append was injected");
+        assert!(
+            harness.data_of(&faulty.agent, "step/end").is_empty(),
+            "the step/end append failed, so no step/end is in the log"
+        );
+        let reasons = harness.turn_end_reasons(&faulty.agent);
+        assert_eq!(reasons.len(), 1, "one turn, one turn/end");
+        assert_eq!(reason_kind(&reasons[0]), "error");
+        assert_eq!(
+            reasons[0]
+                .get("error")
+                .and_then(|error| error.get("code"))
+                .and_then(JsonValue::as_str),
+            Some("RATE_LIMIT"),
+            "the original failure stands (the step/end failure does not replace it), got {}",
+            reasons[0]
+        );
+        assert_eq!(
+            reasons[0]
+                .get("error")
+                .and_then(|error| error.get("message"))
+                .and_then(JsonValue::as_str),
+            Some("the provider is rate limited"),
+            "the turn/end error is the model failure, not the step/end one, got {}",
+            reasons[0]
+        );
+        let history = harness.root.logger_service().history(200);
+        let warned = history.iter().any(|message| {
+            message.level == cordis_core::LogLevel::Warn
+                && message.content.contains(
+                    "step/end could not be recorded after a failed step (the original failure stands)",
+                )
+        });
+        assert!(
+            warned,
+            "the merge records a warn for the failed step/end append, got {:?}",
+            history
+                .iter()
+                .map(|message| (message.level, message.content.clone()))
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
+// ---- 下面两条是从验收副本收回仓库的边界断言（债-5；不新开测试目标）----
+
+/// 债-5（AC9 / §6.8）：控制项**数值形状**（整数值 temperature 落 f64、max_tokens 落整数，在
+/// `prepare_call` 之前就校正）+ **`agent/request` 守卫**（只许改 controls；改 provider ⇒ 报错、
+/// 不花模型调用）。
+#[test]
+fn p106_t35_request_controls_shape_and_guard() {
+    // ---- 一：数值形状校正（监听者写 `temperature: 1` / `max_tokens: 64` 两个整数）----
+    {
+        let harness = loop_harness();
+        harness
+            .registry
+            .events()
+            .on_request(&harness.root, |_payload, next| {
+                let seed = next.call();
+                Box::pin(async move {
+                    let mut config = seed.await;
+                    config.temperature = Some(json!(1));
+                    config.max_tokens = Some(json!(64));
+                    config
+                })
+            })
+            .expect("register the controls listener");
+        let agent = harness.create_agent("t35-controls");
+        harness.mock.script_text("ok");
+        harness.run_turn(&agent, user_message("t35-ctl-u1", "hello"));
+        let requests = harness.mock.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(
+            requests[0].temperature,
+            Some(1.0_f64),
+            "an integer temperature lands as f64"
+        );
+        assert_eq!(
+            requests[0].max_tokens,
+            Some(64_u64),
+            "max_tokens lands as an integer"
+        );
+        assert_eq!(
+            reason_kind(&harness.turn_end_reasons(&agent)[0]),
+            "completed"
+        );
+    }
+    // ---- 二：`agent/request` 改 provider ⇒ 报错、不花模型调用、`step/end` 照写 ----
+    {
+        let harness = loop_harness();
+        harness
+            .registry
+            .events()
+            .on_request(&harness.root, |_payload, next| {
+                let seed = next.call();
+                Box::pin(async move {
+                    let mut config = seed.await;
+                    config.provider = "someone-else".to_string();
+                    config
+                })
+            })
+            .expect("register the provider-changing listener");
+        let agent = harness.create_agent("t35-guard");
+        harness.mock.script_text("never called");
+        harness.run_turn(&agent, user_message("t35-guard-u1", "hello"));
+        let reasons = harness.turn_end_reasons(&agent);
+        assert_eq!(reasons.len(), 1);
+        assert_eq!(
+            reason_kind(&reasons[0]),
+            "error",
+            "changing the provider is rejected, got {}",
+            reasons[0]
+        );
+        let raw = reasons[0].to_string();
+        assert!(
+            raw.contains("agent/request proposed"),
+            "the error names the rejected proposal, got {raw}"
+        );
+        assert_eq!(
+            harness.mock.call_count(),
+            0,
+            "no model call after the guard rejects"
+        );
+        assert_eq!(
+            harness.data_of(&agent, "step/end").len(),
+            1,
+            "step/end is still written"
+        );
+    }
+}
+
+/// 债-5（AC7）：`ToolCallContext{scope, session, step}` 三个字段在工具批里都填上，
+/// 且这一步的 `step` 声明带本步捕获的工具（`StepDeclarations` 只此一次、重试不重捕）。
+#[test]
+fn p106_t35_tool_call_context_fields() {
+    let harness = loop_harness();
+    type Seen = (bool, bool, bool, Vec<String>);
+    let seen: Rc<RefCell<Option<Seen>>> = Rc::new(RefCell::new(None));
+    {
+        let seen = Rc::clone(&seen);
+        harness.register_tool(scripted_tool(
+            "ctx_probe",
+            ScriptedBody::new(move |run| {
+                let names = run
+                    .step
+                    .as_ref()
+                    .map(|step| {
+                        step.declarations()
+                            .iter()
+                            .map(|entry| entry.name.clone())
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                *seen.borrow_mut() = Some((
+                    run.scope.is_some(),
+                    run.session.is_some(),
+                    run.step.is_some(),
+                    names,
+                ));
+            }),
+        ));
+    }
+    let agent = harness.create_agent("t35-ctx");
+    harness
+        .mock
+        .script_tool_call("t35-call-1", "ctx_probe", "{}");
+    harness.mock.script_text("done");
+    harness.run_turn(&agent, user_message("t35-ctx-u1", "run the probe"));
+    let seen = seen.borrow().clone().expect("the probe tool ran");
+    assert!(
+        seen.0 && seen.1 && seen.2,
+        "scope / session / step are all filled, got {seen:?}"
+    );
+    assert!(
+        seen.3.iter().any(|name| name == "ctx_probe"),
+        "the step declarations carry the declared tool, got {:?}",
+        seen.3
+    );
+}
+/// 一个跑在**可注入写失败的会话数据**上的 Agent（`create_from_data`：数据由用例自己造、自己包）。
+struct FaultyAgent {
+    agent: dsh_core::agent::Agent,
+    data: Rc<support::faulty_data::FaultySessionData>,
+}
+
+fn faulty_agent(harness: &LoopHarness, id: &str) -> FaultyAgent {
+    let data = support::runtime::block_on(harness.store.data_service.create(
+        &dsh_core::session::SessionId::new(id).expect("session id"),
+        Some(dsh_core::session::SessionHeaderMeta::default()),
+    ))
+    .expect("create the session data");
+    let faulty = support::faulty_data::FaultySessionData::new(data);
+    let handle = support::runtime::block_on(harness.registry.create_from_data(
+        faulty.handle(),
+        dsh_core::agent::AgentStartOptions {
+            agent_options: Some(dsh_core::agent::LiveOptions::constant(
+                support::loop_kit::mock_options(MOCK_MODEL_A),
+            )),
+            ..dsh_core::agent::AgentStartOptions::default()
+        },
+    ))
+    .expect("create the agent over the faulty session data");
+    FaultyAgent {
+        agent: Rc::clone(handle.agent()),
+        data: faulty,
+    }
 }

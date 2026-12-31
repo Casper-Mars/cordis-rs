@@ -204,6 +204,11 @@ pub struct DiyFactory {
     pub sessions: Rc<SessionsService>,
     /// 记录序（`diy:*` 与 `teardown-*`）。
     pub log: Rc<RefCell<Vec<String>>>,
+    /// 造好句柄之后要不要调 `track_handle` 登记给注册表（§6.14 必须做的第 7 项）。
+    ///
+    /// `true` = 正常路径（工厂卸载时先停这个句柄、等收敛、再摘工厂）；`false` = **B33 的「未 track」
+    /// 反例**：条目退化成「只摘条目不拆句柄」—— 工厂卸载后句柄没被 `dispose`、活动没被拆。
+    pub track_handle: bool,
 }
 
 impl std::fmt::Debug for DiyFactory {
@@ -222,6 +227,7 @@ impl AgentFactory for DiyFactory {
         let data_service = Rc::clone(&self.data);
         let sessions = Rc::clone(&self.sessions);
         let log = Rc::clone(&self.log);
+        let track_handle = self.track_handle;
         Box::pin(async move {
             let (session_id, meta, start, given_data, source) = match request {
                 AgentStartRequest::Create {
@@ -337,7 +343,9 @@ impl AgentFactory for DiyFactory {
                 })
             };
             let handle = AgentHandle::new(agent, teardown);
-            registry.track_handle(&handle);
+            if track_handle {
+                registry.track_handle(&handle);
+            }
             Ok(handle)
         })
     }
