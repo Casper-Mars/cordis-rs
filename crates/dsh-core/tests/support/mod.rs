@@ -3,10 +3,15 @@
 
 #![allow(dead_code)]
 
+pub mod agent_spawner;
 pub mod deepseek;
+pub mod diy_driver;
 pub mod exchange;
+pub mod faulty_data;
 pub mod jsonl;
+pub mod loop_kit;
 pub mod loopback;
+pub mod manual_retry_wait;
 pub mod p102;
 pub mod persistence;
 pub mod prompt;
