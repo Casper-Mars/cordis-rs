@@ -28,9 +28,17 @@
 //! 再回落自己的重发」那半。下游回 `None`（含它自己决定不重试）就是「没有更优先的重试」，本监听者接着
 //! 按策略排程 —— 与上游「下游没回 Retry 就自己兜底」同形。
 //!
+//! 两条跟着来的规矩（二审收口，别改回去）：
+//!
+//! - **取消检查排在委托下游之前**（上游 `recover` 也是在 `always` 分支之前先看 `signal.aborted`）⇒
+//!   已取消的活动**不把这次失败交下游**、也不写 `llm/retry`；
+//! - `always` 已经问过下游一次（它回了 `None`）⇒ 后面 `llm/retry` / `llm/retry-started` 写不下时的回落
+//!   **不再问第二遍**（直接回 `None`）；`normal` 没预委托，写不下才交给下游。
+//!
 //! ## 取消（§6.9 的第 2 / 4 步）
 //!
-//! 三处各一次取消检查：写 `llm/retry` 之前（已取消 ⇒ **连 `llm/retry` 都不写**）、等待回来之后
+//! 三处各一次取消检查：写 `llm/retry` 之前（**排在 `always` 的委托下游之前**；已取消 ⇒ **连 `llm/retry` 都不写**）、
+//! 等待回来之后
 //! （被取消 ⇒ **不写** `llm/retry-started`）、写 `llm/retry-started` 之后。三处都回
 //! `Retry{before_resend: None}`，交给驱动在重发前的那次取消检查结算 ⇒ `turn/end{aborted}`
 //! （`driver/step.rs` 的 `if token.is_cancelled() { return StepOutcome::Aborted }`）。
@@ -255,10 +263,17 @@ pub fn retry_listener(
         let provider = payload.config.provider.clone();
         let cancel = payload.cancel.clone();
         let logger = engine.logger.clone();
+        // `always`：委托下游一次（见下面第 3 步）。写失败的回落路径要看它 —— 已经问过下游的**不再问第二遍**。
+        let delegated = policy.max_retries().is_none();
         Box::pin(async move {
+            // §6.9 的第 2 步：取消检查。**排在委托下游之前**（上游 `recover` 也是在 `always` 分支之前先看
+            // `signal.aborted` ⇒ 已取消的活动不把这次失败交下游、也不写 `llm/retry`）。
+            if cancel.is_cancelled() {
+                return Some(RetryRequest::plain());
+            }
             // 3. `always` 先委托下游（上游 `settleDownstream`）：下游回 `Retry` 就用它的，否则自己排程。
             //    `normal` 不预委托（命中就自己回、不命中才交给下游）。
-            if policy.max_retries().is_none() {
+            if delegated {
                 if let Some(downstream) = next.call().await {
                     return Some(downstream);
                 }
@@ -305,10 +320,6 @@ pub fn retry_listener(
                 step,
                 retry,
             };
-            // §6.9 的第 2 步：取消检查（已取消 ⇒ 连 `llm/retry` 都不写）。
-            if cancel.is_cancelled() {
-                return Some(RetryRequest::plain());
-            }
             // §6.9 的第 2.5 步：落 `llm/retry`。
             let event = match append(&session, data.to_event_payload()) {
                 Ok(event) => event,
@@ -316,6 +327,11 @@ pub fn retry_listener(
                     logger.warn(format!(
                         "agent-loop: could not record llm/retry for session \"{session_id}\": {err}; the attempt is not retried"
                     ));
+                    // `always` 已经委托过下游（它回了 `None`）⇒ 直接回 `None`，别再问第二遍；
+                    // `normal` 还没问过 ⇒ 交给下游。
+                    if delegated {
+                        return None;
+                    }
                     return next.call().await;
                 }
             };
@@ -335,11 +351,15 @@ pub fn retry_listener(
                 // 等待被打断：**不写** `llm/retry-started`，这一 turn 按取消结算。
                 return Some(RetryRequest::plain());
             }
-            // 落 `llm/retry-started`（写不下 ⇒ **不重发**：交给下游的默认失败路，这一 turn 以原失败结束）。
+            // 落 `llm/retry-started`（写不下 ⇒ **不重发**：这一 turn 以原失败结束）。
             if let Err(err) = append(&session, started.to_event_payload()) {
                 logger.warn(format!(
                     "agent-loop: could not record llm/retry-started for session \"{session_id}\": {err}; the attempt is not resent"
                 ));
+                // 同上面那条：`always` 已经问过下游，别再问第二遍。
+                if delegated {
+                    return None;
+                }
                 return next.call().await;
             }
             // §6.9 的第 4 步：取消复查。

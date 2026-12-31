@@ -14,9 +14,10 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use cordis_core::Disposer;
+use dsh_core::agent::events::AgentStreamPayload;
 use dsh_core::agent::{
-    AgentOptions, AgentStartOptions, CreateAgentOptions, LiveOptions, ModelSelection,
-    PreStepDecision, RetryRequest, RetryResend,
+    AgentCancelCause, AgentOptions, AgentStartOptions, AssistantStreamFrame, CreateAgentOptions,
+    LiveOptions, ModelSelection, PreStepDecision, RetryRequest, RetryResend,
 };
 use dsh_core::agent_loop::{runtime_context, RetryWait};
 use dsh_core::error::DshError;
@@ -1330,6 +1331,61 @@ fn p106_b24_request_finish_retry() {
             "step/end (I5)"
         );
     }
+    {
+        // 四：**已取消的活动不把这次失败交下游**（取消检查排在委托下游之前；上游 `recover` 也是先看
+        //     `signal.aborted`）。在这次的 `End` 帧里取消（那一点在推流后的取消检查之后、waterfall 之前）。
+        let harness = loop_harness_with_retry_policy(Some(always_policy()));
+        let seen: Rc<RefCell<usize>> = Rc::new(RefCell::new(0));
+        {
+            let seen = Rc::clone(&seen);
+            harness
+                .registry
+                .events()
+                .on_request_finish(&harness.root, move |_payload, next| {
+                    *seen.borrow_mut() += 1;
+                    next.call()
+                })
+                .expect("register the counting downstream listener");
+        }
+        {
+            harness
+                .registry
+                .events()
+                .on_assistant_stream(&harness.root, |payload: &AgentStreamPayload| {
+                    if matches!(payload.frame, AssistantStreamFrame::End { .. }) {
+                        payload.agent.cancel(AgentCancelCause::User, false);
+                    }
+                })
+                .expect("register the cancelling stream listener");
+        }
+        let agent = harness.create_agent("b24-always-cancelled");
+        harness
+            .mock
+            .script_failure(LlmFailureCode::Auth, "the provider refused the credentials");
+        harness.mock.script_text("never resent");
+        harness.run_turn(&agent, user_message("b24-u13", "hello"));
+        assert_eq!(
+            *seen.borrow(),
+            0,
+            "a cancelled activity does not hand the failure to the downstream listener"
+        );
+        assert_eq!(harness.mock.call_count(), 1, "no resend after the cancel");
+        assert!(
+            harness.data_of(&agent, "llm/retry").is_empty(),
+            "the cancelled listener records no llm/retry"
+        );
+        let reasons = harness.turn_end_reasons(&agent);
+        assert_eq!(reason_kind(&reasons[0]), "aborted");
+        assert_eq!(
+            reasons[0]
+                .get("reason")
+                .and_then(|cause| cause.get("kind"))
+                .and_then(JsonValue::as_str),
+            Some("user"),
+            "the turn/end carries the cancel cause, got {}",
+            reasons[0]
+        );
+    }
     // ---- 七：三条降级路里的两条 fail-closed（`llm/retry` 写不下 ⇒ 不重试；`llm/retry-started` 写不下 ⇒ 不重发）----
     {
         // 一：`llm/retry` 写不下 ⇒ 记一条 warn、**不重试**（这一 turn 以原失败结束）。
@@ -1461,6 +1517,68 @@ fn p106_b24_request_finish_retry() {
                 .map(|message| (message.level, message.content.clone()))
                 .collect::<Vec<_>>()
         );
+    }
+    {
+        // 四：`always` 下写失败的回落**不再二调下游** —— 委托下游那一步（`llm/retry` 写之前）已经问过一次、
+        //     下游回了 `None`；写不下时的回落直接回 `None`，下游监听者只被咨询一次。
+        for (case, type_name, expect_retry_started) in [
+            ("retry", "llm/retry", 0usize),
+            ("retry-started", "llm/retry-started", 0usize),
+        ] {
+            let harness = loop_harness_with_retry_policy(Some(always_policy()));
+            let seen: Rc<RefCell<usize>> = Rc::new(RefCell::new(0));
+            {
+                let seen = Rc::clone(&seen);
+                harness
+                    .registry
+                    .events()
+                    .on_request_finish(&harness.root, move |payload, next| {
+                        if matches!(payload.reason, FinishReason::Error { .. }) {
+                            *seen.borrow_mut() += 1;
+                        }
+                        next.call()
+                    })
+                    .expect("register the counting downstream listener");
+            }
+            let faulty = faulty_agent(&harness, &format!("b24-always-{case}-write-fails"));
+            harness
+                .mock
+                .script_failure(LlmFailureCode::Auth, "the provider refused the credentials");
+            harness.mock.script_text("never resent");
+            faulty.data.fail_next_append_of(type_name);
+            harness.run_turn(&faulty.agent, user_message("b24-u14", "hello"));
+            assert_eq!(
+                faulty.data.injected(),
+                1,
+                "[{case}] exactly one append was injected"
+            );
+            assert_eq!(
+                *seen.borrow(),
+                1,
+                "[{case}] the always delegation consults downstream exactly once (no second call on the write-failure fallback)"
+            );
+            assert_eq!(
+                harness.mock.call_count(),
+                1,
+                "[{case}] the failed write means no resend"
+            );
+            assert_eq!(
+                harness.data_of(&faulty.agent, "llm/retry-started").len(),
+                expect_retry_started,
+                "[{case}] no llm/retry-started is recorded"
+            );
+            let reasons = harness.turn_end_reasons(&faulty.agent);
+            assert_eq!(reason_kind(&reasons[0]), "error", "[{case}] the turn fails");
+            assert_eq!(
+                reasons[0]
+                    .get("error")
+                    .and_then(|error| error.get("code"))
+                    .and_then(JsonValue::as_str),
+                Some("AUTH"),
+                "[{case}] the original failure ends the turn, got {}",
+                reasons[0]
+            );
+        }
     }
     // ---- 八：`normal` 次数耗尽（1 + 5 次）⇒ 以 `error` 收场，退避逐次翻倍 ----
     {
