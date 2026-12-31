@@ -399,8 +399,14 @@ pub type RequestFinishAction = Option<RetryRequest>;
 
 /// 一次已结束的模型请求尝试（§5.4 / §6.9）：`agent/request-finish` 监听者收到的载荷。
 pub struct RequestFinishPayload {
-    /// 发出这次请求的 Agent（由融合派发器注入，见 [`crate::agent::events::agent_events`]）。
-    pub agent: crate::agent::registry::Agent,
+    /// 发出这次请求的 Agent。
+    ///
+    /// **谁写它**：融合派发器 [`crate::agent::events::agent_events`] 的
+    /// `waterfall_request_finish` 在派发前**强制覆盖**这个字段（`payload.agent = 派发器代表的那一个`）
+    /// —— 载荷里的 `agent` 与派发用的作用域键不可能分叉（§6.3 / 上游 `dispatch.ts` 的同一条约束）。
+    /// 所以调用方给的值**不会被采用**：调用方可以填自己手上那个句柄（同一身份时无差），也可以填任意
+    /// 占位句柄 —— 都被覆盖；这条覆盖语义写在 [`crate::agent::events::AgentEvents::waterfall_request_finish`]。
+    pub agent: crate::agent::face::Agent,
     /// 包含这次请求的轮次号。
     pub turn: u64,
     /// 包含这次尝试的步号。
@@ -775,9 +781,19 @@ pub trait AgentSpawner {
 /// **服务键的 Rust 签名与方案 §5.4 的一行差**（与 `tools::approval::APPROVAL` 同一处限制）：
 /// `ServiceKey<T>` 只收 `Sized` 的 `T`（内核 `PhantomData<fn() -> T>` + `Rc<T>` 的 downcast 都要求
 /// `Sized`），所以键的类型是 `ServiceKey<Rc<dyn AgentSpawner>>` 而不是 `ServiceKey<AgentSpawner>`；
-/// 提供方写 `ctx.provide(&AGENT_SPAWNER, Rc::new(spawner))`（`spawner: Rc<dyn AgentSpawner>`），
-/// 消费方经 `ctx.get(&AGENT_SPAWNER)` 拿 `Rc<Rc<dyn AgentSpawner>>` 再 `Rc::clone` 里层。
-/// `AgentSpawner::spawn_local` 的签名本身与 §5.4 逐字一致。
+/// 提供方写：
+///
+/// ```text
+/// let port: Rc<dyn AgentSpawner> = Rc::new(HostSpawner(handle));
+/// ctx.provide(AGENT_SPAWNER, Rc::new(port))?; // 键按值传（ServiceKey 是 Copy），值要**再包一层** Rc
+/// let port: Rc<Rc<dyn AgentSpawner>> = ctx.get(&AGENT_SPAWNER).expect("agentSpawner"); // 消费方读
+/// let spawner: &dyn AgentSpawner = port.as_ref();
+/// ```
+///
+/// 与 §6.13 的宿主示例（`ctx.provide(AGENT_SPAWNER, Rc::new(HostSpawner(handle)))`）的差异就这两处：
+/// 键是 `Copy` 按值传（不是 `&AGENT_SPAWNER`），值是 `Rc<Rc<dyn AgentSpawner>>`（里层那个 `Rc` 才是
+/// 端口对象；同形先例见 `tests/support/tools.rs` 的 `mount_approval`）。`AgentSpawner::spawn_local` 的
+/// 签名本身与 §5.4 逐字一致。
 pub const AGENT_SPAWNER: ServiceKey<Rc<dyn AgentSpawner>> = ServiceKey::new("agentSpawner");
 
 /// `AgentFace::run_maintenance` 的任务形态（§6.1）：带取消令牌、回一个 future。

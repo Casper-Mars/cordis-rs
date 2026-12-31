@@ -4,7 +4,8 @@
 //! |---|---|
 //! | [`values`] | 值层：`AgentOptions`（**纯数据快照**）/ `LiveOptions` / `ModelSelection` / `AgentStatus` / `PreStepDecision` / `RequestFinishAction` + `RequestFinishPayload` / `AssistantStreamFrame` / `AgentCancelCause` / `AgentFailure` / 两个投影的值形态 / inbox 的队列名与 `AgentInbox` 契约 / 执行器端口 `AgentSpawner` + `AGENT_SPAWNER` |
 //! | [`events`] | `agent/*` 的产品层钩子链 [`AgentEventChain`]（三个派发模式 + 9 条注册面，**加性**补 `on_assistant_stream`）、事件声明的载荷与名字常量、融合派发器 [`agent_events`]、提示词装配入口 [`assemble_context_for`] |
-//! | [`registry`] | 服务键 [`AGENTS`]（`agents`）与 [`AgentRegistry`]（`create` / `resume` / `create_from_data` / `get` / `list` / `enter` / `announce` / `set_factory` / `turn_boundary_of`）、**契约面** [`AgentFace`]（15 个方法）+ [`Agent`] = `Rc<dyn AgentFace>`、`AgentHandle`（幂等 `dispose`）、`AgentFactory` + `AgentStartRequest`、`AgentStatusCell` |
+//! | [`face`] | 契约面 [`AgentFace`]（15 个方法）+ [`Agent`] = `Rc<dyn AgentFace>` + [`agents_same`]（契约层：值层只引它、注册表转出它） |
+//! | [`registry`] | 服务键 [`AGENTS`]（`agents`）与 [`AgentRegistry`]（`create` / `resume` / `create_from_data` / `get` / `list` / `enter` / `announce` / `set_factory` / `track_handle` / `status_of` / `set_agent_status` / `turn_boundary_of`）、`AgentHandle`（幂等 `dispose`）、`AgentFactory` + `AgentStartRequest`、`AgentStatusCell`（状态位由注册表持有） |
 //! | [`model_selection`] | [`AgentModel`]（`current` / `select`）、`modelSelection` v3 投影定义、`model_switch_notice` |
 //! | [`projection`] | `turnBoundary` v2 投影定义与纯 fold |
 //! | [`consumed_work`] | `fold_consumed_work`（消耗工作的账） |
@@ -21,9 +22,16 @@
 //! - **`agent/*` 走产品层钩子链，不走内核事件总线**（D-P1-06-02）：`cordis-core` 的 `ctx.on` 收不到它们。
 //! - **契约面是 trait（可替换）**（§0 第 6 条 / §6.14）：`Agent` 是 `Rc<dyn AgentFace>`，默认驱动
 //!   （驱动层的 `ReactLoopAgent`）只是它的一个实现；换 driver = 换 `AgentFactory`（`set_factory`）。
+//! - **未落地的面（由 T3 断言）**：真 turn / step 的写入序、`agent/pre-step` 准入、活动归属的真实生产者
+//!   （驱动层）不在本模块；用例里 B5 / B7 / B9 的「活动」是替身活动体
+//!   （`tests/support/diy_driver.rs` 的 `run_minimal_turn`），被验的是注册表 / 状态位 / 事件链这些产品侧件；
+//!   真生产序由 T3 断言。
+//! - **监听者生命期**：事件链的每个 `on_*` 走 `ctx.effect` 挂到注册方 fiber 上 —— 卸载 / HMR 重载自动摘除；
+//!   `set_factory` 同理（卸载时先停活句柄、逐个等收敛、再摘工厂）。
 
 pub mod consumed_work;
 pub mod events;
+pub mod face;
 pub mod model_selection;
 pub mod projection;
 pub mod registry;
@@ -43,6 +51,7 @@ pub use events::{
     AGENT_PRE_STEP_EVENT, AGENT_REQUEST_EVENT, AGENT_REQUEST_FINISH_EVENT, AGENT_RESUMED_EVENT,
     AGENT_STATUS_EVENT, AGENT_TURN_STOPPING_EVENT,
 };
+pub use face::{agents_same, Agent, AgentFace};
 pub use model_selection::{
     apply_model_selection, bound_context_summary, fold_model_selection, model_selection_projection,
     model_switch_notice, selection_of_header, AgentModel, ReadModelSelectionState,
@@ -54,9 +63,9 @@ pub use projection::{
     TURN_BOUNDARY_PROJECTION_KEY, TURN_BOUNDARY_STATE_VERSION,
 };
 pub use registry::{
-    agents_same, Agent, AgentFace, AgentFactory, AgentHandle, AgentRegistry, AgentRegistryPlugin,
-    AgentSetup, AgentSetupCommit, AgentStartOptions, AgentStartRequest, AgentStatusCell,
-    AgentTeardown, CreateAgentOptions, DetachFn, ResumeAgentOptions, AGENTS,
+    AgentFactory, AgentHandle, AgentRegistry, AgentRegistryPlugin, AgentSetup, AgentSetupCommit,
+    AgentStartOptions, AgentStartRequest, AgentStatusCell, AgentTeardown, CreateAgentOptions,
+    DetachFn, ResumeAgentOptions, AGENTS,
 };
 pub use values::{
     AgentCancelCause, AgentFailure, AgentInbox, AgentMaintenance, AgentOptions, AgentSpawner,

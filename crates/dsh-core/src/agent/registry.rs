@@ -1,16 +1,13 @@
-//! Agent 注册表、句柄、契约面与生命周期（方案 v1.3 §4.1 / §5.4 / §6.1 / §6.2 / §7.1 / §6.14；
+//! Agent 注册表、句柄与生命周期（方案 v1.3 §4.1 / §5.4 / §6.1 / §6.2 / §6.14 / §7.1；
 //! 账本 P106-B1…B9 与 P106-B33）。
 //!
-//! - [AgentFace]：**契约面**（15 个方法）—— 消费者与驱动之间的**唯一**接口；默认驱动
-//!   （驱动层的 `ReactLoopAgent`，T3）只是它的一个实现，自写 loop 只要实现这 15 个方法（§6.14）。
-//!   注册表 / 事件 / 消费方一律用 [Agent] = `Rc<dyn AgentFace>`（不是具体结构体）。
-//! - [AgentRegistry]（服务键 [AGENTS] = `agents`，与 `tools` / `systemPrompt` 同形）：
-//!   `create` / `resume` / `create_from_data` / `get` / `list` / `enter` / `announce` / `set_factory` /
-//!   `turn_boundary_of`；
-//! - [AgentHandle]：消费者唯一能拆的那个句柄 —— `AgentHandle { agent, dispose }`，`dispose` **幂等**、
-//!   每次调用都等**同一份**收敛（挂起的那份也算），失败原样上抛；
-//! - [AgentFactory] + [AgentStartRequest]：创建归工厂 —— 驱动层的插件注册它的工厂（T3），本模块只做
-//!   校验、id 分配、委派与「进入 / 公告 / 摘除」三段（方案 §4.2 规则 1：`agent` 不引驱动层）。
+//! | 件 | 说明 |
+//! |---|---|
+//! | [AgentFace] / [Agent] | **契约面**的声明在 [`crate::agent::face`]（契约层；对象安全形态见那里的文档），本模块转出 |
+//! | [AgentRegistry] | 服务键 [AGENTS] = `agents`：`create` / `resume` / `create_from_data` / `get` / `list` / `enter` / `announce` / `set_factory` / `track_handle` / `status_of` / `set_agent_status` / `turn_boundary_of` |
+//! | [AgentHandle] | 消费者唯一能拆的句柄：`{agent, dispose}`，`dispose` **幂等**、每次调用等**同一份**收敛（挂起的那份也算）、失败原样上抛 |
+//! | [AgentFactory] + [AgentStartRequest] | 创建归工厂：驱动层（T3）注册的工厂与自写 loop 都是它的实现（§6.14） |
+//! | [AgentStatusCell] | 活条目的状态位（注册表持有）；换状态只在真的变了时发 `agent/status`（I11） |
 //!
 //! **三段生命周期**（§6.2 / 上游 `AgentRegistry`）：
 //!
@@ -19,14 +16,35 @@
 //! 2. [AgentRegistry::announce]：`agent/created` 的 `serial` 派发 —— **按注册序等完**，第一个 `Err`
 //!    上抛并跳过后面的监听者；只有 `enter` 过的活条目能公告，公告过（含正在公告）再公告即拒；
 //! 3. **摘除**：`announce` 期间到达的摘除请求**延后**到 serial 派发结算后执行（D-P1-06-06，监听者必须
-//!    看到同一个活条目）；没公告过的条目摘除**不发** `agent/disposed`；公告过的发（emit，监听者 panic
-//!    被吞进日志、不阻断拆解）。
+//!    看到同一个活条目）；摘除是否发 `agent/disposed` 见下面的配对口径。
+//!
+//! **配对口径（`agent/created` ↔ `agent/disposed`，I2）**：`announce` 在派发**前**就把条目记成
+//! `announced`（创建监听者里的重入不能造出第二条生命周期边），配对按**「已开始公告」**算 —— 公告
+//! 一开始（哪怕第一个创建监听者就抛错、`create` 随即回滚 detach），摘除时也补发一条 `agent/disposed`，
+//! 让见过它的监听者看到配对；从没开始过公告的条目摘除**不发**。
+//!
+//! **谁持有句柄 / 工厂卸载序（§6.2 / §6.14）**：
+//!
+//! - 工厂（[AgentFactory]）按 §7.1 造 `AgentHandle`（`enter` → `announce` → 交回句柄）；
+//! - 工厂在 `enter` 之后调 [AgentRegistry::track_handle] 把**同一个 `AgentHandle` 的一份克隆**登记给
+//!   注册表（`AgentHandle` 的克隆共享同一份收敛态）—— 注册表于是知道每个活条目的句柄在哪；
+//! - [AgentRegistry::set_factory] 注册时把清理挂到调用方 `ctx` 的 fiber 上（`ctx.effect`），卸载时
+//!   **先停全部活句柄、逐个等收敛**（对登记过的句柄调 `dispose()`；没登记过的条目直接摘除），
+//!   **再摘工厂槽**。个别句柄 dispose 失败只记一条 warn，不吞掉别的句柄的拆解。
+//!
+//! **`set_factory` 的收件人为什么是 `self: &Rc<Self>`**（与 `create` / `resume` / `enter` / `announce`
+//! 同一收件人样式）：Disposer 与卸载闭包都要 `'static` 地持有注册表（工厂槽、活条目遍历、摘除能力），
+//! 而注册表由服务表的 `Rc` 持有 —— 拿不到 `Rc<Self>` 就 `Clone` 不进闭包。
 //!
 //! **`list()` 保注册序**（账本 P106-B1）：条目表用 `Vec` 按进场序存（方案 D-P1-06-05 写的 `BTreeMap`
 //! 按 `SessionId` 排，会把注册序打掉，这里按可观察结果取 `Vec`）。
 //!
-//! **`set_factory` 可替换**（§6.2 / §6.14 / 账本 P106-B33）：唯一注册、重复即拒；回的 [Disposer]
-//! **卸载时先拆活句柄、再摘工厂**（在线换 driver = 断会话，上游同口径）。
+//! **缺省 id 分配**：`agent-<n>` 顺序发号，**遇到已在册的 id 就跳过**（显式建过 `agent-3` 再走缺省
+//! id 也不会撞号）；发过的号不回收。
+//!
+//! **未落地的面（由 T3 断言）**：真 turn / step 的写入序、`agent/pre-step` 准入、活动归属的真实生产者
+//! （驱动层）不在本模块；用例里 B5 / B7 / B9 的「活动」是替身活动体（`tests/support/diy_driver.rs` 的
+//! `run_minimal_turn`），被验的是注册表 / 状态位 / 事件链这些产品侧件；真生产序由 T3 断言。
 //!
 //! **`turn_boundary_of` 的读法**：键 `turnBoundary` 的**注册归驱动层的硬化模块**（方案 §4.6 末两行），
 //! 所以注册表不自己注册它 —— 它持有的投影句柄由注册方交给 [AgentRegistry::set_turn_boundary_handle]；
@@ -44,11 +62,10 @@ use cordis_core::{Context, CordisError, Disposer, LocalBoxFuture, Logger, Plugin
 use serde_json::Value;
 
 use crate::agent::events::{agent_events, AgentEventChain};
-use crate::agent::model_selection::AgentModel;
+pub use crate::agent::face::{agents_same, Agent, AgentFace};
 use crate::agent::projection::{fold_turn_boundary, TURN_BOUNDARY_PROJECTION_KEY};
 use crate::agent::values::{
-    AgentCancelCause, AgentInbox, AgentMaintenance, AgentOptions, AgentStatus, InboxTarget,
-    LiveOptions, SessionStartSource, TurnBoundaryProjection, AGENT_INVALID_OPTIONS,
+    AgentStatus, SessionStartSource, TurnBoundaryProjection, AGENT_INVALID_OPTIONS,
     NO_AGENT_FACTORY_MESSAGE,
 };
 use crate::cancel::CancelToken;
@@ -58,7 +75,6 @@ use crate::session_data::SessionData;
 use crate::session_persistence::ParentSource;
 use crate::session_projection::ProjectionHandle;
 use crate::session_store::Session;
-use crate::values::UserMessage;
 
 /// 服务键：`agents`（§6.2）。[AgentRegistry] 是它的提供方（[AgentRegistryPlugin]）。
 pub const AGENTS: ServiceKey<AgentRegistry> = ServiceKey::new("agents");
@@ -90,88 +106,13 @@ impl Plugin for AgentRegistryPlugin {
     }
 }
 
-// ---- 契约面（§6.1 / §6.14）----
+// ---- 状态位（注册表持有）----
 
-/// Agent 的**契约面**（方案 §6.1，v1.3）：消费者与驱动之间的**唯一**接口。
+/// 一个活 Agent 的状态位（`idle` / `running`；**dispose 不是第三个**）。
 ///
-/// 15 个方法逐条照 §6.1；默认驱动（驱动层的 `ReactLoopAgent`，T3）是它的一个实现，自写
-/// agent-loop 只要实现这 15 个方法（§6.14 必须做的第 1 项）。[Agent] = `Rc<dyn AgentFace>`，
-/// 注册表 / 事件载荷 / 消费方一律用它 —— **换 driver 不改契约、不改消费方**。
-///
-/// **为什么是对象安全形态**（两处与 §6.1 的字面差，都不改语义）：
-///
-/// 1. `inbox()` 回 `Rc<dyn AgentInbox>`：方案写的是 `inbox() -> LoopInbox`，但 `LoopInbox` 在
-///    驱动层模块（T2），而 `agent` 不引驱动层（§4.2 规则 1）—— 命令面由契约层的
-///    [AgentInbox] 定形（签名逐条照 §6.4），`LoopInbox` 实现它；
-///
-/// 2. `run_maintenance` 收 [AgentMaintenance]（类型擦成回 `Result<(), DshError>`）：泛型方法没有
-///    对象安全，而契约面必须以 `Rc<dyn AgentFace>` 存在；任务的**错误原样保留**。
-///
-/// `dispose` **不在**契约面上（§4.7 接口隔离：`dispose` 只在 [AgentHandle]）。
-pub trait AgentFace {
-    /// 身份（恒等于它的会话身份：`agent.id() == agent.session().id()`，上游同款）。
-    fn id(&self) -> SessionId;
-
-    /// 它驱动的那条会话（它的日志是落盘真值源）。
-    fn session(&self) -> Rc<Session>;
-
-    /// 当前的路由与输出控制**快照**（活取值经 [LiveOptions] 每读一次取一次；不校验）。
-    fn options(&self) -> AgentOptions;
-
-    /// 模型选择面（[AgentModel]）：`current` 读下一个 step 的选择，`select` 落一条 `model/selection`。
-    fn model(&self) -> AgentModel;
-
-    /// inbox 命令面（[AgentInbox]：§6.4 的 7 个命令 + 3 个内部命令）。
-    fn inbox(&self) -> Rc<dyn AgentInbox>;
-
-    /// 当前生命周期状态（只有 `idle` / `running`；dispose 不是第三个）。
-    fn status(&self) -> AgentStatus;
-
-    /// 它的**作用域子 Context**：消费者拿它注册监听者（作用域与生命周期天然对齐）。
-    fn ctx(&self) -> &Context;
-
-    /// 排队到 `next-turn` 并**立刻起驱动**（`wake_driver`，§6.13）。
-    fn followup(&self, message: UserMessage);
-
-    /// 排队到 `next-step` 并**立刻起驱动**（§6.13）。
-    fn steer(&self, message: UserMessage);
-
-    /// 排队到 `next-step`，**不唤醒**（下一条已开的步会把它带上）。
-    fn inject(&self, message: UserMessage);
-
-    /// 按目标队列送一条消息；`wakeup` 决定是否立刻起驱动（§6.13 的 latch 规则看它）。
-    fn send(&self, message: UserMessage, target: InboxTarget, wakeup: bool);
-
-    /// 队列有活就起驱动（对已收敛的 agent 是空操作；§6.13）。
-    fn wake(&self);
-
-    /// 清队列（除非 `keep_inbox`）再取消活动令牌（§6.10：单令牌、不换令牌）。
-    fn cancel(&self, cause: AgentCancelCause, keep_inbox: bool);
-
-    /// 等当前活动**收敛**（§6.13）：**不发起执行**、跟着替换工作走；端口缺席时兜底 inline 驱动一次。
-    fn when_idle(&self) -> LocalBoxFuture<'static, ()>;
-
-    /// 从真空闲起跑一次维护任务（§6.13 / §7.5）：带它自己的取消令牌；期间 `status` 仍报 `idle`；
-    /// 任务结算后立刻提交排队好的活；任务的错误**原样保留**。
-    fn run_maintenance(
-        &self,
-        task: AgentMaintenance,
-    ) -> LocalBoxFuture<'static, Result<(), DshError>>;
-}
-
-/// 契约面的句柄类型（§6.1）：注册表 / 事件载荷 / 消费方一律用它（**不是**具体实现类型）。
-pub type Agent = Rc<dyn AgentFace>;
-
-/// 两个 [Agent] 是不是同一个（`Rc` 同一性）：事件载荷里的 `agent` 字段与注册表里那个句柄按它判
-/// （账本 P106-B9 的判据）。
-pub fn agents_same(left: &Agent, right: &Agent) -> bool {
-    Rc::ptr_eq(left, right)
-}
-
-/// 一个 Agent 的状态位（`idle` / `running`；**dispose 不是第三个**）。
-///
-/// 换状态走 [AgentStatusCell::set]：只在真的变了的时候发一条 `agent/status`（I11 —— 一次 turn
-/// 起止恰两条）。契约面（[AgentFace::status]）与驱动共用这一份，别各写一套。
+/// **注册表持有**：每个活条目一个，读走 [AgentRegistry::status_of]、换状态走
+/// [AgentRegistry::set_agent_status]；契约实现（[AgentFace::status]）也从注册表读 —— 状态翻转与
+/// `agent/status` 的去重（I11：一次 turn 起止恰两条）是产品侧行为，不由各实现自己发明。
 #[derive(Debug)]
 pub struct AgentStatusCell {
     status: Cell<AgentStatus>,
@@ -226,6 +167,9 @@ struct DisposeShared {
 ///
 /// `dispose` **幂等**：第一次调用跑拆解闭包并把结果记下来，之后每次调用都回**同一份**结果
 /// （挂起的那次也一样 —— 后来者在同一个 future 上等，不重跑拆解）；失败原样上抛（账本 P106-B2）。
+///
+/// **克隆共享同一份收敛态**：工厂把一份克隆登记给注册表（[AgentRegistry::track_handle]），所以
+/// 消费者调 `dispose` 与工厂卸载时的 `dispose` 等的是**同一个**收敛。
 pub struct AgentHandle {
     agent: Agent,
     shared: Rc<DisposeShared>,
@@ -384,7 +328,7 @@ pub type AgentSetup = Rc<
 #[derive(Clone, Default)]
 pub struct AgentStartOptions {
     /// 路由与输出控制的活取值面。
-    pub agent_options: Option<LiveOptions>,
+    pub agent_options: Option<crate::agent::values::LiveOptions>,
     /// 组装回调（`session/created` 之后、公告之前）。
     pub setup: Option<AgentSetup>,
     /// 取消令牌：取消获取与 setup（拿到的句柄与它的取消无关）。
@@ -510,10 +454,11 @@ impl fmt::Debug for AgentStartRequest {
 ///
 /// 工厂负责 §7.1 的创建序：取数据 → 备会话 → 造驱动器与作用域子 Context → 进 `SessionStore` →
 /// 公告 `session/created` → 恢复中断 claim → `setup` → 可选 `commit` → [AgentRegistry::enter] →
-/// [AgentRegistry::announce] → 放行队列；任一步失败按逆序拆解、原错上抛、队列不跑。
+/// [AgentRegistry::announce] → [AgentRegistry::track_handle] → 放行队列；任一步失败按逆序拆解、
+/// 原错上抛、队列不跑。
 ///
-/// **换 driver = 换工厂**：默认 loop（驱动层模块，T3）与自写 loop 都是它的实现；自写的实现回
-/// 自己的 [AgentFace]（§6.14）。
+/// **换 driver = 换工厂**：默认 loop 与自写 loop 都是它的实现；自写的实现回自己的 [AgentFace]
+/// （§6.14）。
 pub trait AgentFactory {
     /// 走完一次创建 / 恢复，返回消费者拥有的句柄。
     fn start(
@@ -548,6 +493,8 @@ impl DetachFn {
 /// 一条注册过的 Agent 的生命周期状态（上游 `AgentEntry`）。
 struct AgentEntry {
     agent: Agent,
+    status: Rc<AgentStatusCell>,
+    handle: RefCell<Option<AgentHandle>>,
     announced: Cell<bool>,
     announcing: Cell<bool>,
     detach_requested: Cell<bool>,
@@ -594,13 +541,8 @@ impl AgentRegistry {
         }
     }
 
-    /// 事件链（消费者 / 驱动从这里挂监听者）。
+    /// 事件链（消费者 / 驱动从这里挂监听者；**唯一**的读取入口 —— 旧的 `chain()` 别名已并掉）。
     pub fn events(&self) -> &Rc<AgentEventChain> {
-        &self.chain
-    }
-
-    /// 注册表的事件链（别名，给工厂用）。
-    pub fn chain(&self) -> &Rc<AgentEventChain> {
         &self.chain
     }
 
@@ -627,43 +569,112 @@ impl AgentRegistry {
         fold_turn_boundary(&all_events(session))
     }
 
+    /// 读一个活条目的状态（§5.4 / I11）：没这个活条目回 `idle`（未入册的新 Agent 也是 `idle`）。
+    ///
+    /// 契约实现（[AgentFace::status]）与驱动都用这一条读 —— 状态位由注册表持有。
+    pub fn status_of(&self, id: &SessionId) -> AgentStatus {
+        self.entries
+            .borrow()
+            .iter()
+            .find(|entry| entry.agent.id() == *id)
+            .map_or(AgentStatus::Idle, |entry| entry.status.get())
+    }
+
+    /// 换一个活条目的状态（I11）：**只在真的变了**时发一条 `agent/status`，回 `true` 表示发了。
+    ///
+    /// 没这个活条目 ⇒ 空操作回 `false`（不为不在册的 Agent 发状态事件）。
+    pub fn set_agent_status(&self, id: &SessionId, next: AgentStatus) -> bool {
+        let entry = self
+            .entries
+            .borrow()
+            .iter()
+            .find(|entry| entry.agent.id() == *id)
+            .cloned();
+        match entry {
+            Some(entry) => entry.status.set(&self.chain, &entry.agent, next),
+            None => false,
+        }
+    }
+
+    /// 把工厂造好的 [AgentHandle] 登记给注册表（§6.2 / §6.14）：注册表据此在**工厂卸载时先停活句柄、
+    /// 等收敛、再摘工厂**。`AgentHandle` 的克隆共享同一份收敛态 —— 登进来的与交回消费者的等价。
+    ///
+    /// 条目不在册（已摘除 / 不是这个注册表的）⇒ 空操作（没有可登的活条目）。
+    pub fn track_handle(&self, handle: &AgentHandle) {
+        let entry = self
+            .entries
+            .borrow()
+            .iter()
+            .find(|entry| agents_same(&entry.agent, handle.agent()))
+            .cloned();
+        if let Some(entry) = entry {
+            *entry.handle.borrow_mut() = Some(handle.clone());
+        }
+    }
+
     /// 注册创建工厂（§6.2 / §6.14 / 上游 `setFactory`）：**唯一注册、重复即拒**。
     ///
-    /// 回的 [Disposer] **卸载时先拆活句柄、再摘工厂**（§6.2；在线换 driver 会打断正在跑的会话，
-    /// 上游同口径）：先把注册表里的活条目逐个摘掉（公告过的各发一条 `agent/disposed`，顺序 = 注册序），
-    /// 再清掉工厂槽。所以「换一个 driver」= 不装默认的 agent-loop，或先卸它再装自己的。
+    /// 注册本身挂到调用方 `ctx` 的 fiber 上（`ctx.effect`）：**返回的 [Disposer] 随注册方 fiber 卸载
+    /// 而摘**（§6.14 步 2），也能提前摘。卸载序（§6.2 / §6.14）：**先停全部活句柄、逐个等收敛**
+    /// （对登记过的句柄调 `dispose()`；没登记过的条目直接摘除），**再摘工厂槽**。在线换 driver 会
+    /// 打断正在跑的会话（上游同口径）。
     ///
     /// # Errors
     ///
-    /// `session.already_attached`：已经有一个工厂在册（文本 `an agent factory is already registered`；
-    /// 账本 P106-B33 的判据）。
+    /// `cordis_core::CordisError`：`lifecycle.service_conflict`（已有一个工厂在册；文本
+    /// `an agent factory is already registered`，账本 P106-B33 的判据）、
+    /// `lifecycle.inactive_effect`（注册方 fiber 正在卸载 / 已 dispose）。
     pub fn set_factory(
         self: &Rc<Self>,
+        ctx: &Context,
         factory: Rc<dyn AgentFactory>,
-    ) -> Result<Disposer, DshError> {
-        {
-            let mut slot = self.factory.borrow_mut();
-            if slot.is_some() {
-                return Err(DshError::new(
-                    ErrorCode::AlreadyAttached,
-                    "an agent factory is already registered",
-                ));
-            }
-            *slot = Some(factory);
+    ) -> Result<Disposer, CordisError> {
+        if self.factory.borrow().is_some() {
+            return Err(CordisError::new(
+                cordis_core::ErrorCode::LifecycleServiceConflict,
+                "an agent factory is already registered",
+            ));
         }
-        let slot = Rc::clone(&self.factory);
         let registry = Rc::clone(self);
-        Ok(Disposer::from_fn(move || {
-            registry.detach_all_live();
-            *slot.borrow_mut() = None;
-        }))
+        ctx.effect("agents/factory", move |_scope| {
+            *registry.factory.borrow_mut() = Some(factory);
+            let weak = Rc::downgrade(&registry);
+            Ok(Disposer::from_future(async move {
+                if let Some(registry) = weak.upgrade() {
+                    registry.teardown_live().await;
+                    *registry.factory.borrow_mut() = None;
+                }
+            }))
+        })
     }
 
-    /// 摘掉全部活条目（`set_factory` 的卸载序第一步：先拆活句柄；注册序、逐个摘）。
-    fn detach_all_live(&self) {
-        let live: Vec<Rc<AgentEntry>> = self.entries.borrow().clone();
-        for entry in live {
-            self.detach_entry(&entry);
+    /// 工厂卸载的卸载序（§6.2 / §6.14）：**先停全部活句柄、逐个等收敛**（注册序），没登记过句柄的
+    /// 条目直接摘除；个别句柄的 dispose 失败只记一条 warn。摘完之后才轮到「摘工厂槽」（调用方做）。
+    async fn teardown_live(&self) {
+        loop {
+            let next = self
+                .entries
+                .borrow()
+                .iter()
+                .find(|entry| !entry.detached.get())
+                .cloned();
+            let Some(entry) = next else {
+                break;
+            };
+            let handle = entry.handle.borrow().clone();
+            match handle {
+                Some(handle) => {
+                    if let Err(err) = handle.dispose().await {
+                        self.logger.warn(format!(
+                            "agent \"{}\" dispose failed while unloading the factory: {err}",
+                            entry.agent.id()
+                        ));
+                    }
+                    // 句柄的 teardown 正常会摘掉条目；万一它没摘，这里补摘（不让条目留下）。
+                    self.detach_entry(&entry);
+                }
+                None => self.detach_entry(&entry),
+            }
         }
     }
 
@@ -792,6 +803,8 @@ impl AgentRegistry {
         }
         let entry = Rc::new(AgentEntry {
             agent,
+            status: Rc::new(AgentStatusCell::new()),
+            handle: RefCell::new(None),
             announced: Cell::new(false),
             announcing: Cell::new(false),
             detach_requested: Cell::new(false),
@@ -805,7 +818,8 @@ impl AgentRegistry {
     }
 
     /// 摘掉一个条目（§6.2 / 上游 `detachEntered`）：公告期内的请求延后到 serial 派发结算后；
-    /// 没公告过的条目摘除**不发** `agent/disposed`；旧能力摘不掉后来同 id 的新条目（按条目身份比）。
+    /// 配对口径见模块文档（按「已开始公告」算：从没开始过公告的条目不发 `agent/disposed`）；
+    /// 旧能力摘不掉后来同 id 的新条目（按条目身份比）。
     fn detach_entry(&self, entry: &Rc<AgentEntry>) {
         if entry.detached.get() {
             return;
@@ -859,7 +873,7 @@ impl AgentRegistry {
                 ));
             }
             // 派发前先标记：创建监听者里的重入不能造出第二条生命周期边；摘除仍要配对一条已经部分
-            // 投出去的第一条边。
+            // 投出去的第一条边（配对口径 = 「已开始公告」，见模块文档）。
             entry.announcing.set(true);
             entry.announced.set(true);
             let outcome = agent_events(&registry.chain, &entry.agent)
@@ -873,11 +887,17 @@ impl AgentRegistry {
         })
     }
 
-    /// 分配一个新的会话 / Agent 身份（走 P1-01 的 `SessionId` 校验）。
+    /// 分配一个新的会话 / Agent 身份（走 P1-01 的 `SessionId` 校验）：`agent-<n>` 顺序发号，
+    /// **遇到已在册的 id 就跳过**（显式建过 `agent-3` 再走缺省 id 也不会撞号）；发过的号不回收。
     fn allocate_id(&self) -> Result<SessionId, DshError> {
-        let next = self.next_agent_id.get();
-        self.next_agent_id.set(next + 1);
-        SessionId::new(format!("agent-{next}"))
+        loop {
+            let next = self.next_agent_id.get();
+            self.next_agent_id.set(next + 1);
+            let candidate = SessionId::new(format!("agent-{next}"))?;
+            if self.get(&candidate).is_none() {
+                return Ok(candidate);
+            }
+        }
     }
 }
 

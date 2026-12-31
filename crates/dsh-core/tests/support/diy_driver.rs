@@ -1,26 +1,32 @@
 //! B33 的最小 DIY driver 夹具（方案 v1.3 §6.14）：**自己实现 `AgentFace`（15 个方法）与
-//! `AgentFactory`**、不接 LLM、不引 `agent_loop` —— 替掉默认 loop 能起一次 turn。
+//! `AgentFactory`**、不接 LLM、不引驱动层 —— 替掉默认 loop 能起一次 turn。
 //!
 //! 它做什么：
 //!
 //! - [DiyFactory]：走 §7.1 的创建序（取数据 → 备会话 → 作用域子 Context → 进 `SessionStore` →
 //!   公告 `session/created` → `setup` / `commit` → 注册表 `enter` → serial `agent/created` →
-//!   交回 `AgentHandle`），`log` 记每一步（用例按它判序）；
-//! - [DiyAgent]：15 个方法的最小形态；`followup` 起**一次最小 turn**（`running` → `turn/start` →
-//!   `user/message` → `turn/end{completed}` → `idle`），`turns` 记 turn 数；
-//! - [EmptyInbox]：`AgentInbox` 的**空**实现（T1 不落 inbox 命令面；T2 的 `LoopInbox` 才是真实现）。
+//!   `track_handle` → 交回 `AgentHandle`），`log` 记 `diy:*` 几步与 teardown 的起止（用例按它判序）；
+//! - [DiyAgent]：15 个方法的最小形态（`status()` 从注册表读 —— 状态位由产品侧持有）；
+//! - [run_minimal_turn]：**替身活动体**（一次最小 turn：`running` → `turn/start` → `user/message` →
+//!   `agent/error` → `turn/end{completed}` → `idle`），状态与事件都走**产品侧**
+//!   （`AgentRegistry::set_agent_status` / `agent_events` 的融合派发器）。真 turn 的写入序、真活动
+//!   归属由 T3 断言；这里只把「活动持有者显式带句柄」这条 E4 替代形态演出来；
+//! - [EmptyInbox]：`AgentInbox` 的**空**实现（T1 不落 inbox 命令面；T2 的 `LoopInbox` 才是真实现）；
+//! - [YieldOnce]：让出一次 poll 的 future（把 teardown 做成「必须被等」）。
 //!
-//! 只服务 `tests/p106_registry.rs` 的 `p106_b33_loop_replacement`。**最小夹具不是真驱动**：
-//! 不排队、不认领、不重试、不推流 —— 真驱动在 `agent_loop`（T2 / T3）。
+//! 只服务 `tests/p106_registry.rs` 的 `p106_b33_loop_replacement` 与 B5 / B7 / B8 / B9 的最小活体。
 
-use std::cell::{Cell, RefCell};
-use std::rc::{Rc, Weak};
+use std::cell::RefCell;
+use std::future::Future;
+use std::pin::Pin;
+use std::rc::Rc;
+use std::task::{Context as TaskContext, Poll};
 
 use cordis_core::{Context, LocalBoxFuture};
 use dsh_core::agent::{
-    fold_model_selection, Agent, AgentCancelCause, AgentFace, AgentFactory, AgentHandle,
-    AgentInbox, AgentMaintenance, AgentModel, AgentOptions, AgentRegistry, AgentStartRequest,
-    AgentStatus, AgentStatusCell, InboxTarget, LiveOptions,
+    agent_events, fold_model_selection, Agent, AgentCancelCause, AgentFace, AgentFactory,
+    AgentFailure, AgentHandle, AgentInbox, AgentMaintenance, AgentModel, AgentOptions,
+    AgentRegistry, AgentStartRequest, AgentStatus, InboxTarget, LiveOptions,
 };
 use dsh_core::cancel::CancelToken;
 use dsh_core::error::DshError;
@@ -31,7 +37,41 @@ use dsh_core::session::{
 };
 use dsh_core::session_data::SessionDataService;
 use dsh_core::session_store::{Session, SessionsService};
-use dsh_core::values::{MessageId, UserMessage};
+use dsh_core::values::{ContentBlock, MessageId, UserMessage};
+
+/// 让出一次 poll 的 future（第一次 poll 回 `Pending` 并自唤醒，之后 `Ready`）。
+///
+/// 用它把 DIY 的 teardown 做成「**必须被等**」：只要有人真正 await 这份 teardown，`teardown-end`
+/// 才会被记下；只摘条目不 await 的卸载路径会漏掉后半段（B33 的判据之一）。
+pub struct YieldOnce {
+    polled: bool,
+}
+
+impl YieldOnce {
+    /// 造一个「先让出一次」的 future。
+    pub fn new() -> Self {
+        YieldOnce { polled: false }
+    }
+}
+
+impl Default for YieldOnce {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Future for YieldOnce {
+    type Output = ();
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<()> {
+        if self.polled {
+            return Poll::Ready(());
+        }
+        self.polled = true;
+        cx.waker().wake_by_ref();
+        Poll::Pending
+    }
+}
 
 /// `AgentInbox` 的空实现（T1 不落 inbox 命令面：全部命令都回「没发生变更」）。
 #[derive(Debug, Default)]
@@ -87,25 +127,88 @@ impl AgentInbox for EmptyInbox {
     fn restore_interrupted(&self) {}
 }
 
+/// 一条消息的纯文本（取第一个文本块；没有就空串）。
+fn message_text(message: &UserMessage) -> String {
+    message
+        .content
+        .iter()
+        .find_map(|block| match block {
+            ContentBlock::Text(text) => Some(text.text.clone()),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+/// 一次**最小 turn**（替身活动体）：`running` → `turn/start` → `user/message` → `agent/error` →
+/// `turn/end{completed}` → `idle`。回轮次号。
+///
+/// 三件产品侧的东西都在这里被用到（用例据此断言它们的行为）：
+///
+/// - 状态翻转走 [`AgentRegistry::set_agent_status`]（状态位由注册表持有，I11 的去重在产品侧）；
+/// - 事件走 [`agent_events`] 的融合派发器：`agent` 字段与作用域键由派发器绑死（活动归属 = E4 的
+///   替代形态：活动持有者显式把自己的句柄交给派发器）；
+/// - 归因用的 `agent/error` 文本就是这条消息的文本（最小夹具没有真模型失败，拿它当失败文本）。
+///
+/// **不是真驱动**：不排队、不认领、不重试、不推流、不写 system/request 事件；真 turn 的写入序由 T3 断言。
+pub fn run_minimal_turn(registry: &Rc<AgentRegistry>, agent: &Agent, message: UserMessage) -> u64 {
+    let id = agent.id();
+    let session = agent.session();
+    let turn = session
+        .own_events()
+        .iter()
+        .filter(|event| event.payload.type_name() == "turn/start")
+        .count() as u64
+        + 1;
+    registry.set_agent_status(&id, AgentStatus::Running);
+    let start = EventInput::new(
+        EventPayload::Core(CoreEvent::TurnStart(TurnStartEvent {
+            turn,
+            extra: Default::default(),
+        })),
+        None,
+    );
+    if let Ok(input) = start {
+        let _ = session.append(input);
+    }
+    let text = message_text(&message);
+    let user = EventInput::new(
+        EventPayload::Core(CoreEvent::UserMessage(message)),
+        Some(SurfaceIntent::append()),
+    );
+    if let Ok(input) = user {
+        let _ = session.append(input);
+    }
+    agent_events(registry.events(), agent).emit_error(turn, 1, AgentFailure::unknown(text));
+    let end = EventInput::new(
+        EventPayload::Core(CoreEvent::TurnEnd(TurnEndEvent {
+            turn,
+            reason: TurnEndReason::completed(),
+            extra: Default::default(),
+        })),
+        None,
+    );
+    if let Ok(input) = end {
+        let _ = session.append(input);
+    }
+    registry.set_agent_status(&id, AgentStatus::Idle);
+    turn
+}
+
 /// 最小 DIY driver 的工厂（`AgentFactory` 的一个实现：自己造 `AgentFace`，不接默认 loop）。
 pub struct DiyFactory {
-    /// 注册表（事件链与 `enter` / `announce` 从这里拿）。
+    /// 注册表（事件链与 `enter` / `announce` / `track_handle` 从这里拿）。
     pub registry: Rc<AgentRegistry>,
     /// `ctx.sessionData`（`create` 取数据）。
     pub data: Rc<SessionDataService>,
     /// `ctx.sessions`（备会话 / 进场 / 公告）。
     pub sessions: Rc<SessionsService>,
-    /// 记录序（`diy:*` 几步）。
+    /// 记录序（`diy:*` 与 `teardown-*`）。
     pub log: Rc<RefCell<Vec<String>>>,
-    /// DIY driver 跑过的 turn 数（B33 的「能起一次 turn」判据）。
-    pub turns: Rc<Cell<usize>>,
 }
 
 impl std::fmt::Debug for DiyFactory {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("DiyFactory")
-            .field("turns", &self.turns.get())
-            .finish_non_exhaustive()
+        f.debug_struct("DiyFactory").finish_non_exhaustive()
     }
 }
 
@@ -119,7 +222,6 @@ impl AgentFactory for DiyFactory {
         let data_service = Rc::clone(&self.data);
         let sessions = Rc::clone(&self.sessions);
         let log = Rc::clone(&self.log);
-        let turns = Rc::clone(&self.turns);
         Box::pin(async move {
             let (session_id, meta, start, given_data, source) = match request {
                 AgentStartRequest::Create {
@@ -176,20 +278,14 @@ impl AgentFactory for DiyFactory {
                 Rc::new(move || fold_model_selection(&session.own_events()))
             };
             let model = AgentModel::new(reader, Rc::clone(&session), options.clone());
-            let status = Rc::new(AgentStatusCell::new());
-            let concrete = Rc::new(DiyAgent {
+            let agent: Agent = Rc::new(DiyAgent {
                 registry: Rc::clone(&registry),
                 session: Rc::clone(&session),
                 ctx: agent_ctx.clone(),
                 options,
                 model,
                 inbox: Rc::new(EmptyInbox),
-                status: Rc::clone(&status),
-                turns: Rc::clone(&turns),
-                me: RefCell::new(None),
             });
-            *concrete.me.borrow_mut() = Some(Rc::downgrade(&concrete));
-            let agent: Agent = Rc::clone(&concrete) as Agent;
             log.borrow_mut().push("diy:scope".to_string());
             // ④ 进 SessionStore → 公告 session/created
             let entered = sessions.enter(Rc::clone(&session))?;
@@ -227,16 +323,22 @@ impl AgentFactory for DiyFactory {
                 let _ = keep_data.close().await;
                 return Err(err);
             }
-            // ⑦ 交回句柄（放行队列由消费者 followup 触发 —— 最小夹具没有自己的队列）
+            // ⑦ 造句柄、登记给注册表（工厂卸载时它先停这个句柄再摘工厂），交回消费者
             log.borrow_mut().push("diy:ready".to_string());
+            let teardown_log = Rc::clone(&log);
             let teardown = move || -> LocalBoxFuture<'static, Result<(), DshError>> {
                 Box::pin(async move {
+                    teardown_log.borrow_mut().push("teardown-start".to_string());
+                    YieldOnce::new().await;
                     detach.detach();
                     entered.detach();
+                    teardown_log.borrow_mut().push("teardown-end".to_string());
                     Ok(())
                 })
             };
-            Ok(AgentHandle::new(agent, teardown))
+            let handle = AgentHandle::new(agent, teardown);
+            registry.track_handle(&handle);
+            Ok(handle)
         })
     }
 }
@@ -249,70 +351,23 @@ pub struct DiyAgent {
     options: LiveOptions,
     model: AgentModel,
     inbox: Rc<dyn AgentInbox>,
-    status: Rc<AgentStatusCell>,
-    turns: Rc<Cell<usize>>,
-    /// 自指（弱引用）：`agent/status` 的载荷需要那个 `Agent` 句柄面。
-    me: RefCell<Option<Weak<DiyAgent>>>,
 }
 
 impl std::fmt::Debug for DiyAgent {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DiyAgent")
             .field("id", &self.session.id())
-            .field("status", &self.status.get())
-            .field("turns", &self.turns.get())
             .finish_non_exhaustive()
     }
 }
 
 impl DiyAgent {
-    /// 自己的句柄面（`Rc<DiyAgent>` 强制转成 `Rc<dyn AgentFace>`；强弱环不泄漏）。
-    fn handle(&self) -> Option<Agent> {
-        self.me
-            .borrow()
-            .as_ref()
-            .and_then(Weak::upgrade)
-            .map(|rc| rc as Agent)
-    }
-
-    /// 起一次最小 turn：`running` → `turn/start` → `user/message` → `turn/end{completed}` → `idle`。
+    /// 起一次最小 turn（`followup` / `steer` / `send(wakeup=true)` 共用）：句柄从注册表按 id 取，
+    /// 活动归属由这个活动持有者显式给出（见 [`run_minimal_turn`]）。
     fn run_turn(&self, message: UserMessage) {
-        let Some(agent) = self.handle() else {
-            return;
-        };
-        let chain = self.registry.chain();
-        self.status.set(chain, &agent, AgentStatus::Running);
-        let turn = self.turns.get() as u64 + 1;
-        let start = EventInput::new(
-            EventPayload::Core(CoreEvent::TurnStart(TurnStartEvent {
-                turn,
-                extra: Default::default(),
-            })),
-            None,
-        );
-        if let Ok(input) = start {
-            let _ = self.session.append(input);
+        if let Some(agent) = self.registry.get(self.session.id()) {
+            run_minimal_turn(&self.registry, &agent, message);
         }
-        let user = EventInput::new(
-            EventPayload::Core(CoreEvent::UserMessage(message)),
-            Some(SurfaceIntent::append()),
-        );
-        if let Ok(input) = user {
-            let _ = self.session.append(input);
-        }
-        let end = EventInput::new(
-            EventPayload::Core(CoreEvent::TurnEnd(TurnEndEvent {
-                turn,
-                reason: TurnEndReason::completed(),
-                extra: Default::default(),
-            })),
-            None,
-        );
-        if let Ok(input) = end {
-            let _ = self.session.append(input);
-        }
-        self.turns.set(turn as usize);
-        self.status.set(chain, &agent, AgentStatus::Idle);
     }
 }
 
@@ -338,7 +393,7 @@ impl AgentFace for DiyAgent {
     }
 
     fn status(&self) -> AgentStatus {
-        self.status.get()
+        self.registry.status_of(self.session.id())
     }
 
     fn ctx(&self) -> &Context {
