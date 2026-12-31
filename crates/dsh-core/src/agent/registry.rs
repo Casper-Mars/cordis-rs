@@ -619,6 +619,10 @@ impl AgentRegistry {
     /// （对登记过的句柄调 `dispose()`；没登记过的条目直接摘除），**再摘工厂槽**。在线换 driver 会
     /// 打断正在跑的会话（上游同口径）。
     ///
+    /// **前提：卸载期不发生并发 create** —— [`AgentRegistry::teardown_live`] 的循环按「还有没摘的条目
+    /// 就继续」推进，所以卸载期间**新进册的条目也会被这一轮一起拆掉**（新 `create` 拿到的句柄会被卸掉）。
+    /// 单线程调度下卸载由 fiber unload / 调用方 `dispose()` 驱动，别在这段等待里发起 `create`。
+    ///
     /// # Errors
     ///
     /// `cordis_core::CordisError`：`lifecycle.service_conflict`（已有一个工厂在册；文本
@@ -650,6 +654,11 @@ impl AgentRegistry {
 
     /// 工厂卸载的卸载序（§6.2 / §6.14）：**先停全部活句柄、逐个等收敛**（注册序），没登记过句柄的
     /// 条目直接摘除；个别句柄的 dispose 失败只记一条 warn。摘完之后才轮到「摘工厂槽」（调用方做）。
+    ///
+    /// **前提：卸载期不发生并发 create**：循环看的是「还有没摘的条目」，所以这期间新进册的条目会被
+    /// 同一轮卸载一起拆掉（不是漏拆）；单线程调度下由调用方保证不在卸载等待里 `create`。
+    /// 每次迭代先把句柄克隆到局部变量再 `dispose()` —— 条目被摘除时 `detach_entry` 会把 `entry.handle`
+    /// 取走断环，不影响这一份局部句柄。
     async fn teardown_live(&self) {
         loop {
             let next = self
@@ -820,6 +829,10 @@ impl AgentRegistry {
     /// 摘掉一个条目（§6.2 / 上游 `detachEntered`）：公告期内的请求延后到 serial 派发结算后；
     /// 配对口径见模块文档（按「已开始公告」算：从没开始过公告的条目不发 `agent/disposed`）；
     /// 旧能力摘不掉后来同 id 的新条目（按条目身份比）。
+    ///
+    /// **摘条目即释放条目持有的句柄**：真的摘除时把 `entry.handle` 取走（`take`）—— 否则会留下
+    /// 「条目 → 句柄（`AgentHandle`）→ teardown 闭包 → `DetachFn` → 条目」的 `Rc` 环，条目永远不会被
+    /// 释放。`teardown_live` 在摘除前已经把句柄克隆到局部变量，取走不影响它。
     fn detach_entry(&self, entry: &Rc<AgentEntry>) {
         if entry.detached.get() {
             return;
@@ -830,6 +843,8 @@ impl AgentRegistry {
         }
         entry.detached.set(true);
         entry.detach_requested.set(false);
+        // 断掉「条目 → 句柄 → teardown 闭包 → DetachFn → 条目」的 Rc 环：摘除时把句柄交出来丢掉。
+        entry.handle.borrow_mut().take();
         self.entries
             .borrow_mut()
             .retain(|existing| !Rc::ptr_eq(existing, entry));
