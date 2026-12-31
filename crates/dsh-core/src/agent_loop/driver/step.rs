@@ -176,8 +176,16 @@ pub(super) async fn run_step(core: &Rc<DriverCore>, plan: &StepPlan) -> StepOutc
         live.emit_start(plan.turn, plan.step);
         let start_time = (services.clock)().now_ms();
         // 每次尝试都拿这一步新绑的 `PreparedCall`（它只能分派一次）；`NO_ADAPTER` ⇒ 交给 `llm.stream`。
-        // T4: 分派前失败（下面回 Err 的那条路）现在被包成 FinishReason::Error 送进 agent/request-finish；
-        // 是否允许这类失败被重试由 T4 定（上游直接抛）。
+        //
+        // T4: **分派前失败**（`NO_ADAPTER` / 闸门拒绝 / 适配器直接回 `Err` —— 下面回 `Err` 的那条路）现在：
+        //   ① 先发了一对 `Start` / `End` 帧（`live.emit_start` 在分派之前），
+        //   ② 又落了一条**空流**的 `assistant/attempt`（`failure.is_some()` 那条结算），
+        //   ③ 再把它包成 `FinishReason::Error` 送进 `agent/request-finish`。
+        //   上游 **不**这样：它在拿到 stream 之后才 `live.start()`（`agent.ts:481` `live.start()`，而
+        //   `live.settle` 只在 `if (!started || live.ended) throw` 之外跑 —— 即分派前失败既不落
+        //   `assistant/attempt` 也不发帧，直接抛）。
+        //   ⇒ **是否允许这类失败被重试、以及要不要补回上游的 `live.start()` 时序，由 T4 定口径时一并对齐上游**
+        //   （本卡保持现状，B19 / B29 的断言按现状写）。
         let dispatched = match &prepared.prepared {
             Some(prepared_call) => prepared_call.stream(&request, &mut live),
             None => services.llm.stream(&request, &mut live),

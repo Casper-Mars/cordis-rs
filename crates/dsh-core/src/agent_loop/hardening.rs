@@ -51,6 +51,7 @@ use crate::agent::{AgentRegistry, AGENTS};
 use crate::agent_loop::driver::ReactLoopFactory;
 use crate::agent_loop::inbox::{inbox_projection, ReadInboxState};
 use crate::agent_loop::values::InboxState;
+use crate::agent_loop::wake::SpawnerResolver;
 use crate::llm::service::{LlmRuntime, LLM};
 use crate::llm_retry::state::{apply_llm_retry_event, RetryState};
 use crate::llm_retry::{LLM_RETRY_PROJECTION_KEY, LLM_RETRY_STATE_VERSION};
@@ -83,8 +84,6 @@ pub const MODEL_VARIABLE: &str = "model";
 
 /// 现读的时钟端口（每次取时间问它一次；宿主后挂也生效）。
 pub type ClockResolver = Rc<dyn Fn() -> Rc<dyn ToolClock>>;
-/// 现读的执行器端口（每次提交 driver 问它一次）。
-pub type SpawnerResolver = Rc<dyn Fn() -> Option<Rc<dyn AgentSpawner>>>;
 
 /// 驱动层要用的一组服务（建 `ReactLoopFactory` 与驱动体时一起交出去）。
 pub struct LoopServices {

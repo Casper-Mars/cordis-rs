@@ -170,6 +170,7 @@ impl fmt::Debug for LoopControlConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("LoopControlConfig")
             .field("agent_id", &self.agent_id)
+            // 配置里只有构造期的静态端口（现读解析口在 `LoopControl` 上），这里的 `is_some()` 就是全部。
             .field("has_spawner", &self.spawner.is_some())
             .field("last_turn", &self.last_turn)
             .finish_non_exhaustive()
@@ -217,7 +218,8 @@ impl fmt::Debug for LoopControl {
             .field("phase", &state.phase)
             .field("wake_requested", &state.wake_requested)
             .field("idle_latch", &state.idle_latch)
-            .field("has_spawner", &self.spawner.is_some())
+            // 现读端口（major 5）：静态字段为 `None` 时也要打得出解析口给出的那一份。
+            .field("has_spawner", &self.has_spawner())
             .finish()
     }
 }

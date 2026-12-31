@@ -293,10 +293,11 @@ async fn run_turn(
                 return TurnOutcome::Error(failure);
             }
         };
-        let (messages, starts_request_series, assembly, assemble_ctx) = match prepared {
-            PreStep::Reject => return TurnOutcome::Blocked,
-            PreStep::Enter(enter) => enter.into_parts(),
-        };
+        let (messages, starts_request_series, assembly, assemble_ctx, selection, declarations) =
+            match prepared {
+                PreStep::Reject => return TurnOutcome::Blocked,
+                PreStep::Enter(enter) => enter.into_parts(),
+            };
         // 上游 `if (turnEnds && decision.messages.length === 0) break`：turn 已结算又没新消息 ⇒ 直接关。
         if turn_ends.is_some() && messages.is_empty() {
             break;
@@ -320,8 +321,8 @@ async fn run_turn(
             token: token.clone(),
             messages,
             starts_request_series,
-            declarations: Rc::clone(&prepared_declarations(&assemble_ctx)),
-            selection: selection_of(&assemble_ctx),
+            declarations,
+            selection,
             assembly,
             assemble_ctx,
         };
@@ -379,21 +380,6 @@ async fn run_turn(
     }
 }
 
-/// 准入阶段捕获的那份 `StepDeclarations`（存在装配上下文的扩展里，重试不重捕）。
-fn prepared_declarations(assemble_ctx: &AssembleContext) -> Rc<StepDeclarations> {
-    assemble_ctx
-        .extension::<StepDeclarations>()
-        .expect("the driver always stores the step declarations in the assembly context")
-}
-
-/// 准入阶段捕获的那份选择（同上，存在装配上下文的扩展里）。
-fn selection_of(assemble_ctx: &AssembleContext) -> ModelSelection {
-    assemble_ctx
-        .extension::<ModelSelection>()
-        .map(|selection| (*selection).clone())
-        .expect("the driver always stores the model selection in the assembly context")
-}
-
 /// `step/end` 的落盘结果并进 outcome（major 7）：原失败优先，只记一条 warn；成功路写不下来 ⇒ 转成失败。
 fn merge_step_end(
     outcome: StepOutcome,
@@ -421,25 +407,41 @@ fn merge_step_end(
 enum PreStep {
     /// `agent/pre-step` 否决。
     Reject,
-    /// 进入这一步。
-    Enter(EnteredStep),
+    /// 进入这一步（装箱：`EnteredStep` 装得下装配面与两个夹具，`Reject` 一个字节都不带）。
+    Enter(Box<EnteredStep>),
 }
 
-/// 进入这一步要用的东西（装配面 / 装配上下文 / 消息 / 是否开新系列）。
+/// 进入这一步要用的东西（装配面 / 装配上下文 / 消息 / 是否开新系列 / **准入期捕获的选择与声明**）。
+///
+/// 选择与逐步声明在 `pre_step` 里捕获一次，**直接随这里交出去**（上游 `PreparedStep` 也是把它们挂在
+/// 同一个对象上）—— 不再从装配上下文的扩展袋里读回来，所以没有 `expect` / panic 点。
 struct EnteredStep {
     messages: Vec<UserMessage>,
     starts_request_series: bool,
     assembly: PromptAssembly,
     assemble_ctx: AssembleContext,
+    selection: ModelSelection,
+    declarations: Rc<StepDeclarations>,
 }
 
 impl EnteredStep {
-    fn into_parts(self) -> (Vec<UserMessage>, bool, PromptAssembly, AssembleContext) {
+    fn into_parts(
+        self,
+    ) -> (
+        Vec<UserMessage>,
+        bool,
+        PromptAssembly,
+        AssembleContext,
+        ModelSelection,
+        Rc<StepDeclarations>,
+    ) {
         (
             self.messages,
             self.starts_request_series,
             self.assembly,
             self.assemble_ctx,
+            self.selection,
+            self.declarations,
         )
     }
 }
@@ -514,7 +516,14 @@ async fn pre_step(
         };
         let terminal = default_pre_step_terminal(context);
         events
-            .waterfall_pre_step(claimed, turn, step, token.clone(), selection, terminal)
+            .waterfall_pre_step(
+                claimed,
+                turn,
+                step,
+                token.clone(),
+                selection.clone(),
+                terminal,
+            )
             .await
     };
     if token.is_cancelled() {
@@ -527,12 +536,14 @@ async fn pre_step(
         PreStepDecision::Enter {
             messages,
             starts_request_series,
-        } => Ok(PreStep::Enter(EnteredStep {
+        } => Ok(PreStep::Enter(Box::new(EnteredStep {
             messages,
             starts_request_series,
             assembly,
             assemble_ctx,
-        })),
+            selection,
+            declarations,
+        }))),
     }
 }
 
