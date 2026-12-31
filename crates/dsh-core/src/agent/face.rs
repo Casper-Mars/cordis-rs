@@ -65,7 +65,11 @@ pub trait AgentFace {
     /// 状态位由注册表持有，实现从 [`crate::agent::registry::AgentRegistry::status_of`] 读。
     fn status(&self) -> AgentStatus;
 
-    /// 它的**作用域子 Context**：消费者拿它注册监听者（作用域与生命周期天然对齐）。
+    /// 它的**作用域子 Context**：消费者拿它注册监听者。
+    ///
+    /// **只做作用域准入**：`agent.ctx` **没有自己的 fiber**（`create_scope` 只注解、不造 fiber；方案 §10
+    /// 例外 E9）。注册**随注册方 fiber 摘**、**不随 `AgentHandle.dispose` 摘** —— 要跟着 dispose 一起摘的
+    /// 消费者**自持 `Disposer`**。
     fn ctx(&self) -> &Context;
 
     /// 排队到 `next-turn` 并**立刻起驱动**（`wake_driver`，§6.13）。

@@ -1486,6 +1486,7 @@ fn p106_b33_loop_replacement() {
                 data: Rc::clone(&store.data_service),
                 sessions: Rc::clone(&store.sessions),
                 log: Rc::clone(&log),
+                track_handle: true,
             }),
         )
         .expect("the DIY factory registers");
@@ -1531,6 +1532,7 @@ fn p106_b33_loop_replacement() {
                         data: Rc::clone(&probe_data),
                         sessions: Rc::clone(&probe_sessions),
                         log: Rc::new(RefCell::new(Vec::new())),
+                        track_handle: true,
                     }),
                 )
                 .is_err();
@@ -1635,6 +1637,7 @@ fn p106_b33_loop_replacement() {
                 data: Rc::clone(&store.data_service),
                 sessions: Rc::clone(&store.sessions),
                 log: Rc::new(RefCell::new(Vec::new())),
+                track_handle: true,
             }),
         )
         .expect_err("a second factory is rejected while the DIY one is loaded");
@@ -1715,6 +1718,7 @@ fn p106_b33_loop_replacement() {
                 data: Rc::clone(&store.data_service),
                 sessions: Rc::clone(&store.sessions),
                 log: Rc::clone(&turns_log),
+                track_handle: true,
             }),
         )
         .expect("a fresh factory can register after the old one is unloaded");
@@ -1760,6 +1764,69 @@ fn p106_b33_loop_replacement() {
     );
     block_on(replaced.dispose());
     assert!(registry.list().is_empty(), "everything is torn down again");
+
+    // ⑦ **反例（债-4；方案 §6.14 必须做的第 7 项 + 附录 A B33 的「未 track」判法）**：
+    //    工厂**不调 `track_handle`** ⇒ 该条目在工厂卸载时退化成「只摘条目不拆句柄」——
+    //    条目被摘（注册表空了），但句柄**没被 dispose**、活动没被拆（teardown 一次都没跑）。
+    let untracked_log: Log = Rc::new(RefCell::new(Vec::new()));
+    let untracked = registry
+        .set_factory(
+            &root,
+            Rc::new(DiyFactory {
+                registry: Rc::clone(&registry),
+                data: Rc::clone(&store.data_service),
+                sessions: Rc::clone(&store.sessions),
+                log: Rc::clone(&untracked_log),
+                track_handle: false,
+            }),
+        )
+        .expect("a factory that never tracks its handles registers");
+    let untracked_handle = block_on(registry.create(CreateAgentOptions {
+        id: Some(SessionId::new("diy-untracked").expect("id")),
+        ..CreateAgentOptions::default()
+    }))
+    .expect("create through the untracked factory");
+    assert!(
+        untracked_log
+            .borrow()
+            .iter()
+            .any(|step| step == "diy:ready"),
+        "the untracked factory walked the creation order and reached ready"
+    );
+    // 卸载工厂：条目被摘掉（`teardown_live` 走没登记句柄的那一支），句柄的 teardown 一次都没跑。
+    block_on(untracked.dispose());
+    assert!(
+        registry.list().is_empty(),
+        "the untracked entry is detached when the factory is unloaded"
+    );
+    assert!(
+        registry
+            .get(&SessionId::new("diy-untracked").expect("id"))
+            .is_none(),
+        "the untracked entry is gone from the registry"
+    );
+    assert_eq!(
+        disposed.borrow().last().map(String::as_str),
+        Some("diy-untracked"),
+        "detaching the entry still emits agent/disposed, got {:?}",
+        disposed.borrow()
+    );
+    assert!(
+        !untracked_log
+            .borrow()
+            .iter()
+            .any(|step| step == "teardown-start"),
+        "an entry that never called track_handle is detached WITHOUT disposing its handle: {:?}",
+        untracked_log.borrow()
+    );
+    // 句柄仍然活着：它自己在之后 dispose 才跑 teardown（活动没被工厂卸载拆掉）。
+    block_on(untracked_handle.dispose()).expect("dispose the untracked handle");
+    let steps = untracked_log.borrow().clone();
+    assert!(
+        steps.iter().any(|step| step == "teardown-start")
+            && steps.iter().any(|step| step == "teardown-end"),
+        "the handle was still live after the unload: its own dispose runs the teardown, got {steps:?}"
+    );
 
     block_on(created_listener.dispose());
     block_on(disposed_listener.dispose());

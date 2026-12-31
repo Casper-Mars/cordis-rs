@@ -28,7 +28,7 @@ use cordis_core::{Context, Fiber, LocalBoxFuture};
 use dsh_core::agent::{
     fold_model_selection, Agent, AgentCancelCause, AgentFace, AgentInbox, AgentMaintenance,
     AgentModel, AgentOptions, AgentRegistry, AgentRegistryPlugin, AgentSpawner, AgentStatus,
-    DetachFn, InboxEvent, InboxTarget, LiveOptions, AGENTS,
+    DetachFn, InboxEvent, InboxTarget, LiveOptions, AGENTS, AGENT_SPAWNER,
 };
 use dsh_core::agent_loop::{
     aborted_turn_end_reason, apply_inbox, fold_inbox, inbox_projection, inbox_wire_view,
@@ -48,6 +48,7 @@ use dsh_core::session_store::{Entered, Session};
 use dsh_core::values::{MessageId, UserMessage};
 use serde_json::{json, Value as JsonValue};
 use support::agent_spawner::{Gate, ManualSpawner};
+use support::loop_kit::{loop_harness, reason_kind};
 use support::runtime::{block_on, poll_once, setup_store_in, user_message, StoreHarness};
 use support::TIME;
 
@@ -1946,5 +1947,35 @@ fn p106_t2_splice_wire_shape() {
         InboxSplice::normalized(InboxTarget::NextTurn, 0, 0, 0, vec![user("x", "x")], None)
             .is_some(),
         "纯插入也是一次变更"
+    );
+}
+
+/// 债-5（AC9 / E-23；§6.13）：`agentSpawner` **不进 inject**，提交 driver 时**现读** ——
+/// 宿主在 loop 插件之后才 provide 的 spawner 也生效（后挂的端口接过「发起即跑」）。
+#[test]
+fn p106_t35_late_provided_spawner_takes_over() {
+    let harness = loop_harness();
+    let spawner = ManualSpawner::new();
+    let port: Rc<dyn AgentSpawner> = Rc::clone(&spawner) as Rc<dyn AgentSpawner>;
+    harness
+        .root
+        .provide(AGENT_SPAWNER, Rc::new(port))
+        .expect("provide the spawner after the loop plugin is active");
+    let agent = harness.create_agent("t35-late-spawner");
+    harness.mock.script_text("ok");
+    agent.followup(user_message("t35-ls-u1", "hello"));
+    assert!(
+        spawner.submissions() >= 1,
+        "the driver was submitted to the spawner provided after the plugin loaded, got {}",
+        spawner.submissions()
+    );
+    // 同文件惯例：`drain()` 在队首 `Pending` 时回 `false`（`Waker::noop()`）—— 回归成挂起时这条
+    // `assert!` 直接红，`while !drain() {}` 会空转卡死。
+    assert!(spawner.drain(), "后挂 spawner 里的 driver 跑完");
+    block_on(agent.when_idle());
+    assert_eq!(
+        reason_kind(&harness.turn_end_reasons(&agent)[0]),
+        "completed",
+        "the turn completes under the late-provided spawner"
     );
 }
