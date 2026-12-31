@@ -83,7 +83,7 @@ pub fn inbox_wire_view(state: &InboxState) -> InboxQueues {
 /// |---|---|
 /// | `agent/inbox/spliced` | 严格读回 + 队列 splice + 认领 / 丢弃两义（见下） |
 /// | `step/start` | `claim.pending` 清空（**非空才动**） |
-/// | `turn/end` | `pending` 清空；**只有** `reason.kind == "interrupted"` 时把 `pending` **移进** `interrupted`（追加，不覆盖）；`interrupted` 本身**只在 fork 清** |
+/// | `turn/end` | **结算 claim**（上游 `e018ed8` `inbox.ts:109-111` 同口径）：两个 claim 都空时原样返回；否则 `pending = []`、`interrupted = reason.kind == "interrupted" ? pending : []`（**覆盖**，不是追加） |
 /// | `session/end-seed{inherited:true}` | 两个 claim 都清（fork 不继承父 turn 的未开步认领） |
 /// | 其它 | 原状态 |
 ///
@@ -113,18 +113,25 @@ pub fn apply_inbox(state: &InboxState, event: &SessionEvent) -> Result<InboxStat
             })
         }
         EventPayload::Core(CoreEvent::TurnEnd(end)) => {
-            // `turn/end` 只结算 `claim.pending`：**不**碰已经记着的 `claim.interrupted`
-            // （那个只在 fork 的 `session/end-seed{inherited:true}` 清、resume 时由
-            // `restore_interrupted()` 还回 —— §5.3 / §7.6）。
-            if state.claim.pending.is_empty() {
+            // `turn/end` **结算 claim**（上游 `e018ed8` 的 `inbox.ts:109-111` 同口径，**覆盖**不是追加）：
+            //
+            // - `pending` 交回发生在 `turn/end` 之前（上游 `returnClaims` 的约束 —— 驱动在落
+            //   `turn/end` 之前先调 `return_claims()`），所以到这里只把 `pending` 结算掉；
+            // - `interrupted` 只保留**本轮** interrupted 留下的那一批：`reason.kind == "interrupted"`
+            //   时用 `pending` 覆盖，其余情况清空（不是「保留旧批」也不是「追加」）；
+            // - 两个 claim 都空时原样返回（**不能**只判 `pending` 空 —— `pending` 空但 `interrupted`
+            //   非空时，非 interrupted 的 `turn/end` 仍然要把它清掉，这也是上游的行为）。
+            //
+            // 交回那半走 resume 的 `restore_interrupted()`；fork 不继承那半走
+            // `session/end-seed{inherited:true}`（§7.6）。
+            if state.claim.pending.is_empty() && state.claim.interrupted.is_empty() {
                 return Ok(state.clone());
             }
-            let mut interrupted = state.claim.interrupted.clone();
-            if end.reason.kind() == "interrupted" {
-                // 只有 interrupted 的 turn/end 把 `pending` **移进** `interrupted`；**追加**而不是覆盖
-                // （连续两次 interrupted 不丢第一批）。
-                interrupted.extend(state.claim.pending.iter().cloned());
-            }
+            let interrupted = if end.reason.kind() == "interrupted" {
+                state.claim.pending.clone()
+            } else {
+                Vec::new()
+            };
             Ok(InboxState {
                 queues: state.queues.clone(),
                 claim: InboxClaim {

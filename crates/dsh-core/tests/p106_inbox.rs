@@ -1242,8 +1242,9 @@ fn p106_b16_inbox_fold() {
         completed_state.claim.interrupted.is_empty(),
         "非 interrupted 的 turn/end 不把 pending 移进 interrupted"
     );
-    // 非 interrupted 的 turn/end **保留**已经记着的 interrupted（只清 pending）：
-    // 那批是 resume 要还回去的，只有 fork 的 `session/end-seed{inherited:true}` 能清（§7.6）。
+    // 非 interrupted 的 turn/end **清空**已经记着的 interrupted（上游 `inbox.ts:109-111` 的覆盖口径：
+    // `interrupted = kind === "interrupted" ? pending : []`）；`pending` 空但 `interrupted` 非空时也照清
+    // （早返回条件是两个 claim 都空）。
     let mut with_interrupted = InboxState::initial();
     with_interrupted.claim.interrupted = vec![user("i1", "i1")];
     with_interrupted.claim.pending = vec![user("p2", "p2")];
@@ -1253,12 +1254,20 @@ fn p106_b16_inbox_fold() {
         settled.claim.pending.is_empty(),
         "非 interrupted 的 turn/end 清 pending"
     );
-    assert_eq!(
-        ids(&settled.claim.interrupted),
-        vec!["i1"],
-        "非 interrupted 的 turn/end 不动 interrupted（只有 fork 的 end-seed 清）"
+    assert!(
+        settled.claim.interrupted.is_empty(),
+        "非 interrupted 的 turn/end 清空 interrupted"
     );
-    // 两次连续的 interrupted：**追加**，不丢第一批
+    let mut only_interrupted = InboxState::initial();
+    only_interrupted.claim.interrupted = vec![user("i1", "i1")];
+    let settled =
+        apply_inbox(&only_interrupted, &turn_end(17, "completed")).expect("fold turn/end");
+    assert!(
+        settled.claim.interrupted.is_empty(),
+        "pending 空但 interrupted 非空时，非 interrupted 的 turn/end 照样清掉它（早返回只看两个 claim 都空）"
+    );
+    assert_eq!(settled, InboxState::initial(), "清完之后就是初始状态");
+    // interrupted 是**覆盖**不是追加：第二次 interrupted 的 pending 覆盖第一批
     let first =
         apply_inbox(&with_pending, &turn_end(15, "interrupted")).expect("fold 1st interrupted");
     assert_eq!(ids(&first.claim.interrupted), vec!["p1"]);
@@ -1269,8 +1278,8 @@ fn p106_b16_inbox_fold() {
     assert!(second.claim.pending.is_empty());
     assert_eq!(
         ids(&second.claim.interrupted),
-        vec!["p1", "p2"],
-        "两次连续的 interrupted 追加，不丢第一批"
+        vec!["p2"],
+        "第二次 interrupted 的 pending 覆盖第一次（覆盖，不追加）"
     );
     assert_eq!(
         apply_inbox(&empty, &turn_end(14, "completed")).expect("fold turn/end on empty"),
