@@ -95,10 +95,14 @@ pub enum Script {
 }
 
 /// mock LLM 适配器：按脚本队列逐次响应，并记下每份请求。
+///
+/// 重试策略缺省 `None`（`provider_retry_policy` 回 `None` ⇒ `llm` 服务用默认的 `normal` 策略）；
+/// 要 `always` 之类的策略用 [`MockAdapter::set_retry_policy`]（P1-06 / T4 的 `always` 委托用例要它）。
 pub struct MockAdapter {
     provider: String,
     scripts: RefCell<VecDeque<Script>>,
     requests: RefCell<Vec<GenerateRequest>>,
+    retry_policy: RefCell<Option<dsh_core::llm::ResolvedRetryPolicy>>,
 }
 
 impl std::fmt::Debug for MockAdapter {
@@ -119,6 +123,7 @@ impl MockAdapter {
             provider: MOCK_PROVIDER.to_string(),
             scripts: RefCell::new(VecDeque::new()),
             requests: RefCell::new(Vec::new()),
+            retry_policy: RefCell::new(None),
         })
     }
 
@@ -161,11 +166,22 @@ impl MockAdapter {
     pub fn pending_scripts(&self) -> usize {
         self.scripts.borrow().len()
     }
+
+    /// 定这个适配器的重试策略（`provider_retry_policy` 的回值；`None` = 走服务的默认 `normal` 策略）。
+    ///
+    /// **必须在 `ctx.llm.register_adapter` 之前调**：策略在注册那一刻被解析进路由，之后改没用。
+    pub fn set_retry_policy(&self, policy: Option<dsh_core::llm::ResolvedRetryPolicy>) {
+        *self.retry_policy.borrow_mut() = policy;
+    }
 }
 
 impl LlmAdapter for MockAdapter {
     fn provider_info(&self, provider: &str) -> ProviderInfo {
         ProviderInfo::minimal(provider)
+    }
+
+    fn provider_retry_policy(&self, _provider: &str) -> Option<dsh_core::llm::ResolvedRetryPolicy> {
+        self.retry_policy.borrow().clone()
     }
 
     fn resolve_model(&self, provider: &str, model: &str) -> Result<ResolvedModelInfo, LlmError> {
@@ -332,18 +348,37 @@ pub struct LoopHarness {
 /// 起一份夹具（**不注** `AGENT_SPAWNER`：驱动走 `when_idle()` 的 inline 兜底）。
 #[must_use]
 pub fn loop_harness() -> LoopHarness {
-    loop_harness_with(json!({}), false)
+    loop_harness_full(json!({}), false, None)
 }
 
 /// 起一份夹具并注队列式手控 spawner（要断言「发起即跑」时用）。
 #[must_use]
 pub fn loop_harness_with_spawner() -> LoopHarness {
-    loop_harness_with(json!({}), true)
+    loop_harness_full(json!({}), true, None)
+}
+
+/// 起一份夹具，并把 mock 适配器的**重试策略**换成给定那一份（`None` = 服务的默认 `normal` 策略）。
+///
+/// 策略在 `register_adapter` 那一刻就被解析进路由（`llm/service.rs` 的 `provider_retry_policy`）
+/// ⇒ 只能在这里给，**注册之后改适配器没用**（`always` 策略的用例要它）。
+#[must_use]
+pub fn loop_harness_with_retry_policy(
+    policy: Option<dsh_core::llm::ResolvedRetryPolicy>,
+) -> LoopHarness {
+    loop_harness_full(json!({}), false, policy)
 }
 
 /// 起一份夹具：`system-prompt` 的配置按 `prompt_config`（缺省 `{}` = 内建 identity 段生效）。
 #[must_use]
 pub fn loop_harness_with(prompt_config: JsonValue, with_spawner: bool) -> LoopHarness {
+    loop_harness_full(prompt_config, with_spawner, None)
+}
+
+fn loop_harness_full(
+    prompt_config: JsonValue,
+    with_spawner: bool,
+    retry_policy: Option<dsh_core::llm::ResolvedRetryPolicy>,
+) -> LoopHarness {
     let store = setup_store_in(&Context::root());
     let root = store.root.clone();
     let mut fibers = Vec::new();
@@ -406,6 +441,7 @@ pub fn loop_harness_with(prompt_config: JsonValue, with_spawner: bool) -> LoopHa
     let loop_service = root.get(&AGENT_LOOP).expect("agent_loop service");
     let llm = root.get(&LLM).expect("llm service");
     let mock = MockAdapter::new();
+    mock.set_retry_policy(retry_policy);
     llm.register_adapter(
         vec![MOCK_PROVIDER.to_string()],
         Rc::clone(&mock) as Rc<dyn LlmAdapter>,

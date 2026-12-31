@@ -1,10 +1,11 @@
-//! P1-06 的 AC 契约用例（方案 v1.3 §2 的 AC 覆盖表 / §9.2 / §9.5；**T3 只落 AC1 / AC2 / AC5 三条**，
-//! AC3 / AC4 归 T4 / T5）。
+//! P1-06 的 AC 契约用例（方案 v1.5 §2 的 AC 覆盖表 / §9.2 / §9.5；T3 落 AC1 / AC2 / AC5，
+//! **T4 落 AC3**；AC4 归 T5）。
 //!
 //! | 用例 | AC | 判据 |
 //! |---|---|---|
 //! | [`p1_06_ac1_turn_step_inbox`] | AC1（turn / step / inbox 生命周期） | 两条排队消息 ⇒ 两个 turn、各一个 step；inbox 投影冷读为空；`turn/end{completed}` 两条 |
 //! | [`p1_06_ac2_pre_step`] | AC2（pre-step 语义：钩子位与顺序） | 监听者自记 `(session.seq(), 最后一条事件名)`：`agent/pre-step` 在 `step/start` **之前**、`claim` **之后**；`next()` 的回值里带着 runtime-context 那条快照 |
+//! | [`p1_06_ac3_retry_cancel_failure`] | AC3（重试 / 取消 / 失败补 tool result 三面） | retry：两轮请求、不重装配、`llm/retry` → `llm/retry-started`；cancel：`cancel({user})` ⇒ 两条取消 splice + `turn/end{aborted, cause.kind=user}`，`keep_inbox` 保留队列（无 splice）；failure：每个未应答调用恰一条 `TOOL_OUTCOME_UNKNOWN` / `TOOL_NOT_STARTED`，`step/end` 照写、`turn/end{error}` 保留原失败 |
 //! | [`p1_06_ac5_mock_llm_full_turn`] | AC5（mock LLM + 假工具跑通一次完整 turn） | 事件名序列恰为约定的那串；**零网络**（mock 适配器只吃脚本） |
 
 mod support;
@@ -13,12 +14,19 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use dsh_core::agent::events::AgentStreamPayload;
-use dsh_core::agent::{agents_same, Agent};
-use dsh_core::agent_loop::{runtime_context, InboxState};
+use dsh_core::agent::{
+    agents_same, Agent, AgentCancelCause, AgentStartOptions, InboxTarget, LiveOptions,
+};
+use dsh_core::agent_loop::{runtime_context, InboxState, RetryWait};
+use dsh_core::llm::LlmFailureCode;
+use dsh_core::session::SessionId;
 use dsh_core::session_store::on_session_created;
 use serde_json::Value as JsonValue;
-use support::loop_kit::{chunk, loop_harness, reason_kind};
-use support::runtime::user_message;
+use support::loop_kit::{
+    chunk, loop_harness, loop_harness_with_spawner, reason_kind, MOCK_MODEL_A,
+};
+use support::manual_retry_wait::ManualRetryWait;
+use support::runtime::{block_on, user_message};
 use support::tools::{scripted_tool, ScriptedBody};
 
 /// AC1：turn / step / inbox 生命周期 —— 两条排队消息跑出两个 turn（各一个 step），
@@ -269,6 +277,351 @@ fn p1_06_ac2_pre_step() {
         *snapshot_seen.borrow(),
         "next() returned the runtime-context snapshot message"
     );
+}
+
+/// AC3：重试 / 取消 / 失败补 tool result —— 三条面各一段（§6.9 / §6.10 / §6.11；T4）。
+///
+/// 四种取消 cause × `keep_inbox` 真假的十二条在 `p106_b12_cancel_semantics`（替身活动）；这里判**真 driver**
+/// 的两条（`keep_inbox` 假 / 真），cause 用 `{user}`。
+#[test]
+fn p1_06_ac3_retry_cancel_failure() {
+    // ---- 一：重试面 —— `agent/request-finish` 回 `Retry` ⇒ `assistant/attempt` + `llm/retry` +
+    //      `llm/retry-started` + 重发，**不重装配**（pre-step 计数不增、不开第二个 step）----
+    {
+        let harness = loop_harness();
+        let wait = ManualRetryWait::new();
+        let port: Rc<dyn RetryWait> = Rc::clone(&wait) as Rc<dyn RetryWait>;
+        harness.loop_service.set_retry_wait(port);
+        let pre_steps = Rc::new(RefCell::new(0usize));
+        {
+            let pre_steps = Rc::clone(&pre_steps);
+            harness
+                .registry
+                .events()
+                .on_pre_step(&harness.root, move |_payload, next| {
+                    *pre_steps.borrow_mut() += 1;
+                    Box::pin(async move { next.call().await })
+                })
+                .expect("register the counting pre-step listener");
+        }
+        let agent = harness.create_agent("ac3-retry");
+        harness
+            .mock
+            .script_failure(LlmFailureCode::RateLimit, "the provider is rate limited");
+        harness.mock.script_text("answered after one retry");
+        harness.run_turn(&agent, user_message("ac3-u1", "hello"));
+        assert_eq!(
+            harness.mock.call_count(),
+            2,
+            "the retry resends the request (two model calls)"
+        );
+        assert_eq!(
+            *pre_steps.borrow(),
+            1,
+            "the retry does not re-run agent/pre-step (不重装配)"
+        );
+        assert_eq!(
+            harness.data_of(&agent, "step/start").len(),
+            1,
+            "still one step"
+        );
+        assert_eq!(harness.data_of(&agent, "assistant/attempt").len(), 1);
+        assert_eq!(harness.data_of(&agent, "assistant/message").len(), 1);
+        assert_eq!(harness.data_of(&agent, "llm/retry").len(), 1);
+        assert_eq!(harness.data_of(&agent, "llm/retry-started").len(), 1);
+        assert_eq!(
+            wait.waits(),
+            vec![500],
+            "the scheduled delay went through the injected RetryWait port"
+        );
+        // `llm/retry` 夹在 `assistant/attempt` 与 `assistant/message` 之间（§6.9 的第 2.5 步）。
+        let names = harness.event_names_without(&agent, &["agent/inbox/spliced"]);
+        let position = |name: &str| {
+            names
+                .iter()
+                .position(|entry| entry == name)
+                .unwrap_or_else(|| panic!("{name} is missing from {names:?}"))
+        };
+        assert!(
+            position("assistant/attempt") < position("llm/retry")
+                && position("llm/retry") < position("llm/retry-started")
+                && position("llm/retry-started") < position("assistant/message"),
+            "assistant/attempt → llm/retry → llm/retry-started → the resent attempt, got {names:?}"
+        );
+        assert_eq!(
+            reason_kind(&harness.turn_end_reasons(&agent)[0]),
+            "completed",
+            "the retried turn completes"
+        );
+    }
+    // ---- 二之一：取消面 `keep_inbox = false` —— 清两个队列（两条取消 splice）+ 取消令牌 ⇒
+    //      `turn/end{aborted, cause.kind=user}`；被取消的等待**不写** `llm/retry-started` ----
+    {
+        let harness = loop_harness_with_spawner();
+        let wait = ManualRetryWait::new();
+        wait.hold(true);
+        let port: Rc<dyn RetryWait> = Rc::clone(&wait) as Rc<dyn RetryWait>;
+        harness.loop_service.set_retry_wait(port);
+        let spawner = Rc::clone(
+            harness
+                .spawner
+                .as_ref()
+                .expect("loop_harness_with_spawner provides a manual spawner"),
+        );
+        let agent = harness.create_agent("ac3-cancel");
+        harness
+            .mock
+            .script_failure(LlmFailureCode::RateLimit, "the provider is rate limited");
+        agent.followup(user_message("ac3-c-u1", "hello"));
+        assert!(
+            !spawner.poll_front(),
+            "the driver suspends on the retry wait"
+        );
+        assert!(wait.hanging(), "the retry wait is hanging");
+        assert_eq!(wait.waits().len(), 1, "one retry was scheduled");
+        // 挂起期间往两个队列各排一条（`cancel(keep_inbox=false)` 要把它们清掉）。
+        agent.inject(user_message("ac3-c-q1", "next step"));
+        agent.send(
+            user_message("ac3-c-q2", "next turn"),
+            InboxTarget::NextTurn,
+            false,
+        );
+        let before = harness.events(&agent).len();
+        agent.cancel(AgentCancelCause::User, false);
+        agent.cancel(AgentCancelCause::User, false); // 幂等：第二次不再落 splice
+        let splices: Vec<JsonValue> = harness
+            .events(&agent)
+            .into_iter()
+            .skip(before)
+            .filter(|event| event.type_name() == "agent/inbox/spliced")
+            .map(|event| event.data_json())
+            .collect();
+        assert_eq!(
+            splices.len(),
+            2,
+            "cancel(keep_inbox=false) clears both queues ⇒ exactly two cancel splices, got {splices:?}"
+        );
+        assert_eq!(splices[0]["target"], serde_json::json!("next-step"));
+        assert_eq!(splices[1]["target"], serde_json::json!("next-turn"));
+        for splice in &splices {
+            assert_eq!(
+                splice["outcome"],
+                serde_json::json!("canceled"),
+                "a cleared queue leaves a canceled splice"
+            );
+        }
+        assert!(spawner.drain(), "the cancelled activity settles");
+        block_on(agent.when_idle());
+        assert!(
+            agent.inbox().next_step().is_empty() && agent.inbox().next_turn().is_empty(),
+            "both queues are cleared"
+        );
+        let reasons = harness.turn_end_reasons(&agent);
+        assert_eq!(reasons.len(), 1, "one turn, one turn/end (I4)");
+        assert_eq!(reason_kind(&reasons[0]), "aborted", "turn/end.reason.kind");
+        assert_eq!(
+            reasons[0]
+                .get("reason")
+                .and_then(|cause| cause.get("kind"))
+                .and_then(JsonValue::as_str),
+            Some("user"),
+            "turn/end.reason.reason.kind = user"
+        );
+        assert_eq!(
+            reasons[0]
+                .get("reason")
+                .and_then(|cause| cause.as_object())
+                .map(|cause| cause.len()),
+            Some(1),
+            "only the AgentCancelCause fields are copied (no runtime objects)"
+        );
+        assert_eq!(
+            harness.data_of(&agent, "llm/retry").len(),
+            1,
+            "llm/retry was written before the wait"
+        );
+        assert!(
+            harness.data_of(&agent, "llm/retry-started").is_empty(),
+            "a cancelled wait writes no llm/retry-started"
+        );
+        assert_eq!(
+            harness.data_of(&agent, "step/end").len(),
+            1,
+            "step/end is still written (I5)"
+        );
+        assert!(
+            harness.data_of(&agent, "assistant/message").is_empty(),
+            "no assistant/message for the discarded attempt"
+        );
+    }
+    // ---- 二之二：取消面 `keep_inbox = true` —— 不清队列（无取消 splice）、活动照旧取消；
+    //      保留的队列在收敛后仍由下一个活动接上（已取消活动不接新工作） ----
+    {
+        let harness = loop_harness_with_spawner();
+        let wait = ManualRetryWait::new();
+        wait.hold(true);
+        let port: Rc<dyn RetryWait> = Rc::clone(&wait) as Rc<dyn RetryWait>;
+        harness.loop_service.set_retry_wait(port);
+        let spawner = Rc::clone(
+            harness
+                .spawner
+                .as_ref()
+                .expect("loop_harness_with_spawner provides a manual spawner"),
+        );
+        let agent = harness.create_agent("ac3-cancel-keep");
+        harness
+            .mock
+            .script_failure(LlmFailureCode::RateLimit, "the provider is rate limited");
+        agent.followup(user_message("ac3-k-u1", "hello"));
+        assert!(
+            !spawner.poll_front(),
+            "the driver suspends on the retry wait"
+        );
+        agent.inject(user_message("ac3-k-q1", "kept"));
+        let before = harness.events(&agent).len();
+        agent.cancel(AgentCancelCause::User, true);
+        let splices = harness
+            .events(&agent)
+            .into_iter()
+            .skip(before)
+            .filter(|event| event.type_name() == "agent/inbox/spliced")
+            .count();
+        assert_eq!(
+            splices, 0,
+            "cancel(keep_inbox=true) leaves the queues alone ⇒ no splice"
+        );
+        assert_eq!(
+            agent
+                .inbox()
+                .next_step()
+                .iter()
+                .map(|message| message.id.as_str().to_string())
+                .collect::<Vec<_>>(),
+            vec!["ac3-k-q1".to_string()],
+            "the kept message is still queued"
+        );
+        // 活动收敛（已取消的那一 turn 收 aborted），保留的队列没被已取消的活动吃掉。
+        assert!(spawner.drain(), "the cancelled activity settles");
+        block_on(agent.when_idle());
+        assert_eq!(
+            agent
+                .inbox()
+                .next_step()
+                .iter()
+                .map(|message| message.id.as_str().to_string())
+                .collect::<Vec<_>>(),
+            vec!["ac3-k-q1".to_string()],
+            "the aborted activity does not touch the kept queue"
+        );
+        // 收敛之后再来一次唤醒：保留的那条由**下一个**活动接上。
+        harness
+            .mock
+            .script_text("the kept message runs in the next turn");
+        agent.wake();
+        assert!(spawner.drain(), "the fresh activity settles");
+        block_on(agent.when_idle());
+        let reasons = harness.turn_end_reasons(&agent);
+        let kinds: Vec<String> = reasons.iter().map(reason_kind).collect();
+        assert_eq!(
+            kinds,
+            vec!["aborted".to_string(), "completed".to_string()],
+            "the cancelled turn aborts, then the kept message runs a fresh turn, got {kinds:?}"
+        );
+        assert!(
+            agent.inbox().next_step().is_empty(),
+            "the kept message was consumed"
+        );
+        assert_eq!(
+            reasons[0]
+                .get("reason")
+                .and_then(|cause| cause.get("kind"))
+                .and_then(JsonValue::as_str),
+            Some("user")
+        );
+        assert_eq!(
+            harness.mock.call_count(),
+            2,
+            "the second request is the fresh turn"
+        );
+        assert!(
+            harness.data_of(&agent, "llm/retry-started").is_empty(),
+            "the cancelled wait never writes llm/retry-started"
+        );
+    }
+    // ---- 三：失败面 —— step 抛错 ⇒ 每个未应答调用恰一条 `TOOL_OUTCOME_UNKNOWN`，
+    //      `step/end` 照写、`turn/end{error}` 保留原失败 ----
+    {
+        let harness = loop_harness();
+        harness.register_tool(scripted_tool("ac3_echo", ScriptedBody::new(|_run| {})));
+        let data = block_on(harness.store.data_service.create(
+            &SessionId::new("ac3-failure").expect("session id"),
+            Some(dsh_core::session::SessionHeaderMeta::default()),
+        ))
+        .expect("create the session data");
+        let faulty = support::faulty_data::FaultySessionData::new(data);
+        let handle = block_on(harness.registry.create_from_data(
+            faulty.handle(),
+            AgentStartOptions {
+                agent_options: Some(LiveOptions::constant(support::loop_kit::mock_options(
+                    MOCK_MODEL_A,
+                ))),
+                ..AgentStartOptions::default()
+            },
+        ))
+        .expect("create the agent over the faulty session data");
+        let agent = Rc::clone(handle.agent());
+        harness
+            .mock
+            .script_tool_call("ac3-call-1", "ac3_echo", "{}");
+        // 批写 `tool/result` 时注入失败 ⇒ 这一步失败，`ac3-call-1` 成了未应答调用。
+        faulty.fail_next_append_of("tool/result");
+        harness.run_turn(&agent, user_message("ac3-u2", "run the tool"));
+        assert_eq!(faulty.injected(), 1, "exactly one append was injected");
+        let results = harness.data_of(&agent, "tool/result");
+        assert_eq!(
+            results.len(),
+            1,
+            "exactly one result for the single unanswered call, got {results:?}"
+        );
+        assert_eq!(
+            results[0]["error"]["code"].as_str(),
+            Some("TOOL_OUTCOME_UNKNOWN"),
+            "the recovered result names the recovery code, got {}",
+            results[0]
+        );
+        assert_eq!(results[0]["message"]["isError"], JsonValue::Bool(true));
+        assert_eq!(
+            results[0]["message"]["source"]["callId"].as_str(),
+            Some("ac3-call-1")
+        );
+        let names = harness.event_names_without(&agent, &["agent/inbox/spliced"]);
+        let tail: Vec<&String> = names.iter().rev().take(3).collect();
+        assert_eq!(
+            tail,
+            vec![
+                &"turn/end".to_string(),
+                &"step/end".to_string(),
+                &"tool/result".to_string(),
+            ],
+            "the recovered result lands before step/end, which lands before turn/end, got {names:?}"
+        );
+        let reasons = harness.turn_end_reasons(&agent);
+        assert_eq!(reasons.len(), 1, "one turn, one turn/end (I4)");
+        assert_eq!(reason_kind(&reasons[0]), "error");
+        let message = reasons[0]
+            .get("error")
+            .and_then(|error| error.get("message"))
+            .and_then(JsonValue::as_str)
+            .unwrap_or("");
+        assert!(
+            message.starts_with("tool batch failed:"),
+            "turn/end keeps the original failure, got {message}"
+        );
+        assert!(
+            harness.data_of(&agent, "assistant/message").len() == 1,
+            "the assistant/message that advertised the call is in the log"
+        );
+    }
 }
 
 /// AC5：mock LLM（第一次带一个 tool-call、第二次纯文本）+ 假工具跑完一个完整 turn，事件名序列

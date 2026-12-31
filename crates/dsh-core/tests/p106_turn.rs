@@ -1,9 +1,9 @@
-//! P1-06 / T3 的 turn 面账本用例（**上游口径** `e018ed8`；方案 v1.3 §4.4 第 8/9/10 条 / §6.7 / §7.3 /
-//! §8 的 I5·I12；附录 A 的 P106-B25、B27、B28、B29、B31）。
+//! P1-06 / T3 的 turn 面账本用例（**上游口径** `e018ed8`；方案 v1.5 §4.4 第 8/9/10 条 / §6.7 / §6.11 /
+//! §7.3；附录 A 的 P106-B25、B26、B27、B28、B29、B31）。
 //!
-//! 五条账本用例名逐字是账本的用例列（T6 登记账本时按名比对）：
-//! `p106_b25_turn_end_reasons` / `p106_b27_runtime_context` / `p106_b28_tool_batch_wiring` /
-//! `p106_b29_assistant_stream_frames` / `p106_b31_turn_stopping`。
+//! 六条账本用例名逐字是账本的用例列（T6 登记账本时按名比对）：
+//! `p106_b25_turn_end_reasons` / `p106_b26_tool_recovery`（T4 加）/ `p106_b27_runtime_context` /
+//! `p106_b28_tool_batch_wiring` / `p106_b29_assistant_stream_frames` / `p106_b31_turn_stopping`。
 
 mod support;
 
@@ -16,7 +16,7 @@ use dsh_core::agent::{
     LiveOptions, PreStepDecision, StreamEndOutcome,
 };
 use dsh_core::agent_loop::{runtime_context, InboxState, INBOX_PROJECTION_KEY};
-use dsh_core::llm::{FinishReason, LlmFailureCode, StreamChunk};
+use dsh_core::llm::{ContentBlockType, FinishReason, LlmFailureCode, StreamChunk};
 use dsh_core::session::SessionId;
 use dsh_core::system_prompt::render::ContextSnapshotSection;
 use serde_json::Value as JsonValue;
@@ -140,9 +140,11 @@ fn p106_b25_turn_end_reasons() {
     {
         let harness = loop_harness();
         let agent = harness.create_agent("b25-error");
+        // T4 起内置重试监听者在册：可重试码会先被重试（见 `p106_b24_request_finish_retry`），
+        // 这一条判的是「默认路 ⇒ 失败结束」⇒ 用不可重试码（`AUTH`）。
         harness
             .mock
-            .script_failure(LlmFailureCode::RateLimit, "the provider is rate limited");
+            .script_failure(LlmFailureCode::Auth, "the provider refused the credentials");
         harness.run_turn(&agent, user_message("b25-u4", "fail me"));
         let reasons = harness.turn_end_reasons(&agent);
         assert_eq!(reasons.len(), 1);
@@ -152,7 +154,7 @@ fn p106_b25_turn_end_reasons() {
                 .get("error")
                 .and_then(|error| error.get("code"))
                 .and_then(JsonValue::as_str),
-            Some("RATE_LIMIT"),
+            Some("AUTH"),
             "the turn/end error carries the LlmFailure code, got {}",
             reasons[0]
         );
@@ -255,6 +257,315 @@ fn p106_b25_turn_end_reasons() {
         let reasons = harness.turn_end_reasons(&agent);
         assert_eq!(reasons.len(), 1);
         assert_eq!(reason_kind(&reasons[0]), "blocked");
+    }
+}
+
+/// P106-B26：失败补 tool result（方案 v1.5 §6.11 / §7.4）—— 一调用补一条；补后 `step/end`；
+/// `turn/end` 仍是原错。**不硬编码合成消息的 id**（判据按「每个未应答调用恰一条结果 + 码名 + 文案前缀」）。
+#[test]
+fn p106_b26_tool_recovery() {
+    // ---- 一：step 抛错（批写 `tool/result` 失败）⇒ 两个未应答调用各补一条，码名分两种 ----
+    {
+        let harness = loop_harness();
+        harness.register_tool(scripted_tool("echo_two", ScriptedBody::new(|_run| {})));
+        let faulty = faulty_agent(&harness, "b26-recovery");
+        // 一次响应广告两个工具调用（`c1` / `c2`）。
+        harness.mock.script(two_tool_call_response());
+        // 批写第一条 `tool/result` 时注入失败 ⇒ 批级 `Err` ⇒ 这一步失败（`c1` 记过 `tool/call`，`c2` 没记过）。
+        faulty.data.fail_next_append_of("tool/result");
+        harness.run_turn(&faulty.agent, user_message("b26-u1", "run both"));
+        assert_eq!(faulty.data.injected(), 1, "exactly one append was injected");
+        // 一条 `assistant/message` 广告两个调用；只有 `c1` 记过 `tool/call`。
+        assert_eq!(harness.data_of(&faulty.agent, "assistant/message").len(), 1);
+        let calls = harness.data_of(&faulty.agent, "tool/call");
+        assert_eq!(
+            calls.len(),
+            1,
+            "only the first call was recorded as started"
+        );
+        assert_eq!(
+            calls[0].get("callId").and_then(JsonValue::as_str),
+            Some("b26-c1")
+        );
+        // 每个未应答调用**恰一条**结果：`c1` = TOOL_OUTCOME_UNKNOWN（记过 tool/call），
+        // `c2` = TOOL_NOT_STARTED（连 tool/call 都没记）。
+        let results = harness.data_of(&faulty.agent, "tool/result");
+        assert_eq!(
+            results.len(),
+            2,
+            "one result per unanswered call, got {results:?}"
+        );
+        let recovered: Vec<(String, String)> = results
+            .iter()
+            .map(|data| {
+                let call_id = data["message"]["source"]["callId"]
+                    .as_str()
+                    .unwrap_or("<none>")
+                    .to_string();
+                let code = data["error"]["code"].as_str().unwrap_or("<none>").to_string();
+                let text = data["message"]["content"][0]["text"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string();
+                assert_eq!(
+                    data["message"]["isError"],
+                    JsonValue::Bool(true),
+                    "a patched result is an error result"
+                );
+                if code == "TOOL_OUTCOME_UNKNOWN" {
+                    assert!(
+                        text.starts_with(
+                            "The tool call was interrupted after it was recorded, but no result was durably recorded."
+                        ),
+                        "the interrupted-after-record text, got {text}"
+                    );
+                } else {
+                    assert!(
+                        text.starts_with(
+                            "The tool call was interrupted before the Harness recorded it as started."
+                        ),
+                        "the interrupted-before-start text, got {text}"
+                    );
+                }
+                (call_id, code)
+            })
+            .collect();
+        assert_eq!(
+            recovered,
+            vec![
+                ("b26-c1".to_string(), "TOOL_OUTCOME_UNKNOWN".to_string()),
+                ("b26-c2".to_string(), "TOOL_NOT_STARTED".to_string()),
+            ],
+            "one result per unanswered call, in advertisement order"
+        );
+        // 补完再写 `step/end`；`turn/end` 仍是原错（批级失败），不被补结果替换。
+        let names = harness.event_names_without(&faulty.agent, &["agent/inbox/spliced"]);
+        let tail: Vec<&String> = names.iter().rev().take(4).collect();
+        assert_eq!(
+            tail,
+            vec![
+                &"turn/end".to_string(),
+                &"step/end".to_string(),
+                &"tool/result".to_string(),
+                &"tool/result".to_string(),
+            ],
+            "the patched results land before step/end, which lands before turn/end, got {names:?}"
+        );
+        let reasons = harness.turn_end_reasons(&faulty.agent);
+        assert_eq!(reasons.len(), 1, "one turn, one turn/end (I4)");
+        assert_eq!(reason_kind(&reasons[0]), "error");
+        let message = reasons[0]
+            .get("error")
+            .and_then(|error| error.get("message"))
+            .and_then(JsonValue::as_str)
+            .unwrap_or("");
+        assert!(
+            message.starts_with("tool batch failed:"),
+            "the original failure stands (the patch does not replace it), got {message}"
+        );
+        // 补出来的结果引用它那条 `tool/call`（`sourceEventSeqs` 用结果自带的那一段）。
+        let call_seq = harness
+            .events(&faulty.agent)
+            .iter()
+            .find(|event| event.type_name() == "tool/call")
+            .map(|event| event.seq.get())
+            .expect("a tool/call");
+        let sourced = harness
+            .events(&faulty.agent)
+            .iter()
+            .filter(|event| event.type_name() == "tool/result")
+            .filter(|event| {
+                event.surface.as_ref().is_some_and(|meta| {
+                    meta.source_event_seqs
+                        .iter()
+                        .any(|seq| seq.get() == call_seq)
+                })
+            })
+            .count();
+        assert_eq!(
+            sourced, 1,
+            "only the call that was recorded as started carries sourceEventSeqs"
+        );
+    }
+    // ---- 二：取消压过的调用由 P1-05 的批补 `ABORTED_BEFORE_DISPATCH`，本单元**不重补** ----
+    {
+        let harness = loop_harness();
+        harness.register_tool(scripted_tool("echo_one", ScriptedBody::new(|_run| {})));
+        // 成功回合的 `agent/request-finish` 里取消（不是失败 ⇒ 内置重试监听者让给下游，链尾回 None）。
+        harness
+            .registry
+            .events()
+            .on_request_finish(&harness.root, |payload, next| {
+                let agent = payload.agent.clone();
+                let rest = next.call();
+                Box::pin(async move {
+                    agent.cancel(AgentCancelCause::User, false);
+                    rest.await
+                })
+            })
+            .expect("register the cancelling request-finish listener");
+        let agent = harness.create_agent("b26-cancelled");
+        harness.mock.script_tool_call("b26-c1", "echo_one", "{}");
+        harness.run_turn(&agent, user_message("b26-u2", "cancelled before dispatch"));
+        let results = harness.data_of(&agent, "tool/result");
+        assert_eq!(
+            results.len(),
+            1,
+            "the batch writes exactly one ABORTED_BEFORE_DISPATCH result and this unit adds none, got {results:?}"
+        );
+        assert_eq!(
+            results[0]["error"]["code"].as_str(),
+            Some("ABORTED_BEFORE_DISPATCH"),
+            "the abort result comes from the tool batch, got {}",
+            results[0]
+        );
+        assert_eq!(
+            harness.data_of(&agent, "step/end").len(),
+            1,
+            "step/end is still written (I5)"
+        );
+        let reasons = harness.turn_end_reasons(&agent);
+        assert_eq!(reason_kind(&reasons[0]), "aborted");
+        assert_eq!(
+            reasons[0]
+                .get("reason")
+                .and_then(|cause| cause.get("kind"))
+                .and_then(JsonValue::as_str),
+            Some("user"),
+            "the cancel cause reaches turn/end"
+        );
+    }
+    // ---- 三：批写失败 + 补结果也写不下 ⇒ **聚合错误**（§6.11 第 4 步：原失败仍是主因）----
+    {
+        let harness = loop_harness();
+        harness.register_tool(scripted_tool("echo_one", ScriptedBody::new(|_run| {})));
+        let faulty = faulty_agent(&harness, "b26-aggregate");
+        harness.mock.script_tool_call("b26-c1", "echo_one", "{}");
+        // 连续两次 `tool/result` 的 append 都注入失败：第一次是批写（制造未应答调用），第二次是补结果。
+        faulty.data.fail_appends_of("tool/result", 2);
+        harness.run_turn(&faulty.agent, user_message("b26-u3", "run it"));
+        assert_eq!(
+            faulty.data.injected(),
+            2,
+            "both the batch result and the patch were injected"
+        );
+        assert!(
+            harness.data_of(&faulty.agent, "tool/result").is_empty(),
+            "neither the batch result nor the patch made it into the log"
+        );
+        assert_eq!(
+            harness.data_of(&faulty.agent, "tool/call").len(),
+            1,
+            "the call was recorded as started before the batch failed"
+        );
+        assert_eq!(
+            harness.data_of(&faulty.agent, "step/end").len(),
+            1,
+            "step/end is still written (I5)"
+        );
+        let reasons = harness.turn_end_reasons(&faulty.agent);
+        assert_eq!(reasons.len(), 1, "one turn, one turn/end (I4)");
+        assert_eq!(reason_kind(&reasons[0]), "error");
+        let error = &reasons[0]["error"];
+        assert_eq!(
+            error.get("code").and_then(JsonValue::as_str),
+            Some("UNKNOWN"),
+            "the aggregated failure keeps the original failure's code, got {error}"
+        );
+        let message = error
+            .get("message")
+            .and_then(JsonValue::as_str)
+            .unwrap_or("<none>");
+        assert!(
+            message.starts_with("tool batch failed:"),
+            "the original failure stands first in the aggregated message, got {message}"
+        );
+        assert!(
+            message.contains("(also: cannot patch the unanswered tool results: "),
+            "the patch failure is attached as the secondary cause, got {message}"
+        );
+        assert!(
+            message.ends_with("injected append failure (a faulty session data for tests))"),
+            "the aggregated message ends with the patch failure, got {message}"
+        );
+        let history = harness.root.logger_service().history(200);
+        assert!(
+            history.iter().any(|entry| {
+                entry.level == cordis_core::LogLevel::Warn
+                    && entry
+                        .content
+                        .contains("could not patch the unanswered tool results of a failed step")
+            }),
+            "the patch failure records a warn, got {:?}",
+            history
+                .iter()
+                .map(|entry| (entry.level, entry.content.clone()))
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
+/// 一次响应里广告**两个**工具调用（`b26-c1` / `b26-c2`），`finish = tool-calls`。
+fn two_tool_call_response() -> Vec<StreamChunk> {
+    let mut chunks = Vec::new();
+    for (index, call_id) in ["b26-c1", "b26-c2"].into_iter().enumerate() {
+        let id = dsh_core::values::ToolCallId::new(call_id).expect("tool call id");
+        let index = index as u32;
+        chunks.push(StreamChunk::BlockStart {
+            index,
+            block_type: ContentBlockType::ToolCall,
+        });
+        chunks.push(StreamChunk::ToolCallDelta {
+            index,
+            id: id.clone(),
+            name: Some("echo_two".to_string()),
+            arguments_delta: "{}".to_string(),
+        });
+        chunks.push(StreamChunk::BlockEnd {
+            index,
+            block: dsh_core::values::ContentBlock::ToolCall(dsh_core::values::ToolCallBlock {
+                id,
+                name: "echo_two".to_string(),
+                arguments: "{}".to_string(),
+                extra: Default::default(),
+            }),
+        });
+    }
+    chunks.push(StreamChunk::Finish {
+        reason: FinishReason::ToolCalls,
+        replay_state: None,
+        request_id: None,
+        trace_id: None,
+    });
+    chunks
+}
+
+/// 一个跑在**可注入写失败的会话数据**上的 Agent（`create_from_data`；同 `p106_step.rs` 的夹具）。
+struct FaultyAgent {
+    agent: dsh_core::agent::Agent,
+    data: Rc<support::faulty_data::FaultySessionData>,
+}
+
+fn faulty_agent(harness: &LoopHarness, id: &str) -> FaultyAgent {
+    let data = block_on(harness.store.data_service.create(
+        &SessionId::new(id).expect("session id"),
+        Some(dsh_core::session::SessionHeaderMeta::default()),
+    ))
+    .expect("create the session data");
+    let faulty = support::faulty_data::FaultySessionData::new(data);
+    let handle = block_on(harness.registry.create_from_data(
+        faulty.handle(),
+        AgentStartOptions {
+            agent_options: Some(LiveOptions::constant(support::loop_kit::mock_options(
+                support::loop_kit::MOCK_MODEL_A,
+            ))),
+            ..AgentStartOptions::default()
+        },
+    ))
+    .expect("create the agent over the faulty session data");
+    FaultyAgent {
+        agent: Rc::clone(handle.agent()),
+        data: faulty,
     }
 }
 

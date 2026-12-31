@@ -8,12 +8,12 @@
 //!
 //! | # | 监听者 | 事件 | 归属 |
 //! |---|---|---|---|
-//! | ① | [`model_switch_listener`] | `agent/pre-step`（waterfall） | **T3（本卡）**：路由变了才插一条 `model_switch_notice`（账本 P106-B22） |
-//! | ② | `retry_listener`（**未落地**） | `agent/request-finish`（waterfall） | **T4**：读 `payload.retry_policy` → `plan_retry` → 命中回 `Retry{before_resend: None}`（§6.6 的初始化清单第 ⑥ 项） |
+//! | ① | [`model_switch_listener`] | `agent/pre-step`（waterfall） | **T3**：路由变了才插一条 `model_switch_notice`（账本 P106-B22） |
+//! | ② | [`retry_listener`] | `agent/request-finish`（waterfall） | **T4**：读 `payload.retry_policy` → `plan_retry` → 命中回 `Retry{before_resend: None}`（§6.6 的初始化清单第 ⑥ 项；账本 P106-B24） |
 //!
-//! **T4 要做的**：把 `retry_listener` 加进本文件、在 `hardening` 的 `apply` 里紧接 ① 之后挂上
-//! （`listeners::register_all` 的位置），`llm/retry` 与 `llm/retry-started` 的落盘与 `RetryWait` 也归它。
-//! 驱动的 `agent/request-finish` 调用点已就位（`agent_loop::driver::step`），`Retry` 的重来骨架也在。
+//! 两条的落点：① 在本文件；② 的实现与 `llm/retry` / `llm/retry-started` 的落盘、[`crate::agent_loop::retry::RetryWait`] 的等待
+//! 都在 [`crate::agent_loop::retry`]（本文件只登记并转出，免得「监听者散在两处」）。两者的注册序见
+//! [`crate::agent_loop::hardening::AgentLoopPlugin`] 的 `apply`（① 之后紧跟 ②）。
 //!
 //! ## 变量取值口
 //!
@@ -29,6 +29,12 @@ use crate::agent::model_selection::{model_switch_notice, selection_of_header};
 use crate::agent::values::{ModelSelection, PreStepDecision};
 use crate::agent_loop::hardening::VariableReader;
 use crate::system_prompt::context::AssembleContext;
+
+/// ② 重试决策（`agent/request-finish` waterfall；实现在 [`crate::agent_loop::retry`]）。
+///
+/// 本文件只做**登记**：实现、`llm/retry` 与 `llm/retry-started` 的落盘、[`crate::agent_loop::retry::RetryWait`]
+/// 的等待与三处取消检查都在 `retry` 模块（模块 doc 写明了为什么 2.5 步在监听者里）。
+pub use crate::agent_loop::retry::retry_listener;
 
 /// `{{provider}}` / `{{model}}` 的取值：从装配上下文里捕获的 `ModelSelection` 扩展读（`None` = 没捕获）。
 pub fn variable_reader(pick: fn(&ModelSelection) -> String) -> VariableReader {

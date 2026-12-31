@@ -15,12 +15,16 @@ use dsh_core::session::{SessionEvent, SessionHeader, SessionId, SessionLogOffset
 use dsh_core::session_data::state::{RawStateEntry, StateFailure, StateSnapshot};
 use dsh_core::session_data::{ReadonlySessionData, SessionData};
 
-/// 可注入写失败的会话数据：把「下一次含指定事件类型的 `append`」改成 `Err`（一次）。
+/// 可注入写失败的会话数据：把「下一次（或下 N 次）含指定事件类型的 `append`」改成 `Err`。
+///
+/// `fail_next_append_of` 只失败一次（债-1 的既有用法：批写失败 ⇒ 补结果照常写）；要**连着失败两次**
+/// （批写 `tool/result` 失败、补结果那次 `tool/result` 也失败 —— 聚合错误的用例）用
+/// `fail_appends_of(type, 2)`。
 pub struct FaultySessionData {
     inner: Rc<dyn SessionData>,
-    /// 要失败的那一类事件名（`None` = 不注入）。
-    fail_on: RefCell<Option<String>>,
-    /// 已经注入过几次（用例断言「只失败一次」）。
+    /// 要失败的那一类事件名 + 还剩几次（`None` = 不注入）。
+    fail_on: RefCell<Option<(String, usize)>>,
+    /// 已经注入过几次。
     injected: Cell<usize>,
 }
 
@@ -46,7 +50,16 @@ impl FaultySessionData {
 
     /// 让**下一次**含 `type_name` 事件的 `append` 回 `Err`（只失败一次）。
     pub fn fail_next_append_of(&self, type_name: &str) {
-        *self.fail_on.borrow_mut() = Some(type_name.to_string());
+        self.fail_appends_of(type_name, 1);
+    }
+
+    /// 让接下来 `times` 次含 `type_name` 事件的 `append` 都回 `Err`（用完自动停）。
+    pub fn fail_appends_of(&self, type_name: &str, times: usize) {
+        *self.fail_on.borrow_mut() = if times == 0 {
+            None
+        } else {
+            Some((type_name.to_string(), times))
+        };
     }
 
     /// 已经注入过几次失败。
@@ -112,13 +125,21 @@ impl SessionData for FaultySessionData {
     /// 命中注入的事件类型 ⇒ 这一次回 `Err`（注入只生效一次），其余照常写内层。
     fn append(&self, events: &[Rc<SessionEvent>]) -> Result<(), DshError> {
         let hit = {
-            let fail_on = self.fail_on.borrow();
-            fail_on
-                .as_deref()
-                .is_some_and(|name| events.iter().any(|event| event.payload.type_name() == name))
+            let mut fail_on = self.fail_on.borrow_mut();
+            match fail_on.as_mut() {
+                Some((name, remaining))
+                    if events.iter().any(|event| event.payload.type_name() == name) =>
+                {
+                    *remaining -= 1;
+                    if *remaining == 0 {
+                        *fail_on = None;
+                    }
+                    true
+                }
+                _ => false,
+            }
         };
         if hit {
-            *self.fail_on.borrow_mut() = None;
             self.injected.set(self.injected.get() + 1);
             return Err(DshError::new(
                 ErrorCode::DataUnavailable,

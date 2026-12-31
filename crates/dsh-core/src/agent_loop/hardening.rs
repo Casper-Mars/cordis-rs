@@ -6,7 +6,8 @@
 //! | 挂工厂（[AgentRegistry::set_factory]） | §6.6 / §6.14 | 换 driver = 换工厂；卸载序由注册表做 |
 //! | 注册 `{{provider}}` / `{{model}}` 两个变量 | §6.6 / §4.6 | 提示词里这两个占位由本单元插值（来源 = 装配时捕获的 `ModelSelection`） |
 //! | 建 [AgentLoop] 服务（`agent_loop`） | §6.6 | 注入面 + 两个**现读**端口（时钟 / 执行器）+ 配置 |
-//! | 注册内建监听者 | §6.5 / §6.6 | 见 [`crate::agent_loop::listeners`]（模型切换通知在册；重试监听者是 T4 的登记位） |
+//! | 注册内建监听者 | §6.5 / §6.6 | 见 [`crate::agent_loop::listeners`]（① 模型切换通知 + ② 重试决策，两条都在册） |
+//! | 重试等待端口（[`crate::agent_loop::retry::RetryWait`]） | §6.9 / D-P1-06-10 | **不新建服务键**（红线）：挂在 [`AgentLoop::set_retry_wait`] 上，缺省 = 不等 |
 //!
 //! ## 两个可选端口：**现读**，不进 `inject`
 //!
@@ -25,8 +26,15 @@
 //! ## 内建监听者的位置约定
 //!
 //! 内建监听者都放 [`crate::agent_loop::listeners`]（一处一个函数 + 一份登记表），由本插件按固定顺序注册：
-//! ① 模型切换通知（本卡落地，`model_switch_listener`）；② 重试决策（`plan_retry` + `llm/retry` 落盘 +
-//! `RetryWait`，**T4**）。位置先留好，T4 只加文件不改本插件的顺序。
+//! ① 模型切换通知（`model_switch_listener`，T3）；② 重试决策（`retry_listener`：`plan_retry` + `llm/retry` 落盘 +
+//! `RetryWait` + `llm/retry-started`，**T4**，紧跟 ① 之后）。
+//!
+//! ## 重试等待端口为什么不走服务键
+//!
+//! §6.9 / D-P1-06-10 要一个注入的 `RetryWait` 端口，而本卡的红线是**不新建服务键**（§6.6 的可选端口
+//! 只有时钟与执行器两个）。所以端口挂在已有的 `agent_loop` 服务上：
+//! `ctx.get(&AGENT_LOOP)?.set_retry_wait(port)`（**现读**：挂晚了也生效；不挂 ⇒ [`crate::agent_loop::retry::ImmediateRetryWait`]
+//! 立刻放行并记一条 warn）。端口类型与缺省实现在 [`crate::agent_loop::retry`]。
 //!
 //! **teardown**：投影句柄 / 变量 / 工厂 / 监听者都是 `ctx.effect`（挂插件 fiber）——卸载自动摘；工厂的
 //! disposer 自己会先停全部活句柄、等收敛、再摘工厂槽（§6.2 / §6.14）。
@@ -50,6 +58,7 @@ use crate::agent::values::{AgentSpawner, ModelSelectionProjectionState, AGENT_SP
 use crate::agent::{AgentRegistry, AGENTS};
 use crate::agent_loop::driver::ReactLoopFactory;
 use crate::agent_loop::inbox::{inbox_projection, ReadInboxState};
+use crate::agent_loop::retry::{ReadRetryState, RetryEngine, RetryStateReader, RetryWait};
 use crate::agent_loop::values::InboxState;
 use crate::agent_loop::wake::SpawnerResolver;
 use crate::llm::service::{LlmRuntime, LLM};
@@ -126,6 +135,8 @@ impl std::fmt::Debug for LoopServices {
 pub struct AgentLoop {
     services: Rc<LoopServices>,
     ctx: Context,
+    /// 内置重试监听者的引擎（`llmRetry` 读手 + `RetryWait` 端口 + `retryId` 计数；见 `agent_loop::retry`）。
+    retry: Rc<RetryEngine>,
 }
 
 impl std::fmt::Debug for AgentLoop {
@@ -144,8 +155,7 @@ impl std::fmt::Debug for AgentLoop {
 pub struct LoopProjections {
     inbox: ProjectionHandle<InboxState>,
     model_selection: ProjectionHandle<ModelSelectionProjectionState>,
-    /// `llmRetry` 键 v1：注册归本模块，定义与转移归 P1-03（读取归 T4，本卡只保证它在册）。
-    #[allow(dead_code)]
+    /// `llmRetry` 键 v1：注册归本模块，定义与转移归 P1-03，读端口归 [`Self::llm_retry_reader`]（T4）。
     llm_retry: ProjectionHandle<RetryState>,
 }
 
@@ -190,6 +200,23 @@ impl LoopProjections {
                 .map(|state| (*state).clone())
         })
     }
+
+    /// `llmRetry` 投影的读端口（重试引擎在**每 step 开头**读一次：`RetryState` 的计次与 `retryId`）。
+    ///
+    /// 投影自己在 `step/start` / `turn/end` 清零（P1-03 的 `apply_llm_retry_event`），所以这里读到的
+    /// 就是「这一步开头」的那份状态；读不出来（投影缺席）由调用方兜底。
+    #[must_use]
+    pub fn llm_retry_reader(self: &Rc<Self>, session: &Rc<Session>) -> ReadRetryState {
+        let projections = Rc::clone(self);
+        let session = Rc::clone(session);
+        Rc::new(move || {
+            let view = session.readonly_view();
+            projections
+                .llm_retry
+                .state_of(view.as_ref())
+                .map(|state| (*state).clone())
+        })
+    }
 }
 
 impl AgentLoop {
@@ -215,6 +242,14 @@ impl AgentLoop {
     #[must_use]
     pub fn model_selection_reader(&self, session: &Rc<Session>) -> ReadModelSelectionState {
         self.services.projections.model_selection_reader(session)
+    }
+
+    /// 挂上重试等待端口（D-P1-06-10；**不新建服务键** ⇒ 端口挂在 `agent_loop` 服务上）。
+    ///
+    /// 现读：挂晚了也生效；不挂 ⇒ 缺省实现 [`crate::agent_loop::retry::ImmediateRetryWait`]（不等，
+    /// 记一条 warn）。真实等待由宿主（P1-14）注入，测试注入手控实现。
+    pub fn set_retry_wait(&self, port: Rc<dyn RetryWait>) {
+        self.retry.set_wait_port(port);
     }
 
     /// 会话结束时清掉提示词侧的保留表（D-P1-06-18 / P1-04 的 `forget_session`）。
@@ -365,18 +400,30 @@ impl Plugin for AgentLoopPlugin {
                     }),
                 )
                 .map_err(|fault| invalid(format!("cannot register the model variable: {fault}")))?;
-            // ⑥ 内建监听者（顺序见 `listeners` 模块 doc）：模型切换通知在册；重试监听者是 T4 的登记位。
+            // ⑥ 内建监听者（顺序见 `listeners` 模块 doc）：① 模型切换通知 → ② 重试决策。
             Rc::clone(registry.events())
                 .on_pre_step(&ctx, crate::agent_loop::listeners::model_switch_listener)
                 .map_err(|err| {
                     invalid(format!("cannot register the model switch listener: {err}"))
                 })?;
+            // ② 的重试引擎：`llmRetry` 读手 + `RetryWait` 端口（缺省 `ImmediateRetryWait`，宿主后挂）。
+            let reader_projections = Rc::clone(&services.projections);
+            let reader: RetryStateReader =
+                Rc::new(move |session: &Rc<Session>| reader_projections.llm_retry_reader(session));
+            let retry = RetryEngine::new(reader, logger.clone());
+            Rc::clone(registry.events())
+                .on_request_finish(
+                    &ctx,
+                    crate::agent_loop::listeners::retry_listener(Rc::clone(&retry)),
+                )
+                .map_err(|err| invalid(format!("cannot register the retry listener: {err}")))?;
             // ⑦ provide 服务（投影 / 变量 / 工厂 / 监听者都已就位）。
             ctx.provide(
                 AGENT_LOOP,
                 Rc::new(AgentLoop {
                     services: Rc::clone(&services),
                     ctx: ctx.clone(),
+                    retry,
                 }),
             )?;
             Ok(())
