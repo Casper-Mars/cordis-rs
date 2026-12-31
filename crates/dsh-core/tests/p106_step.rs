@@ -1156,7 +1156,7 @@ fn p106_b24_request_finish_retry() {
             Some("user")
         );
     }
-    // ---- 七：`always` 策略先委托下游（上游 `recover` 的 `settleDownstream`）----
+    // ---- 六：`always` 策略先委托下游（上游 `recover` 的 `settleDownstream`）----
     {
         // 一：下游回 `Retry` ⇒ 用下游的（内置监听者不排程、不写 `llm/retry`）。
         let harness = loop_harness_with_retry_policy(Some(always_policy()));
@@ -1330,7 +1330,7 @@ fn p106_b24_request_finish_retry() {
             "step/end (I5)"
         );
     }
-    // ---- 八：三条降级路里的两条 fail-closed（`llm/retry` 写不下 ⇒ 不重试；`llm/retry-started` 写不下 ⇒ 不重发）----
+    // ---- 七：三条降级路里的两条 fail-closed（`llm/retry` 写不下 ⇒ 不重试；`llm/retry-started` 写不下 ⇒ 不重发）----
     {
         // 一：`llm/retry` 写不下 ⇒ 记一条 warn、**不重试**（这一 turn 以原失败结束）。
         let harness = loop_harness();
@@ -1462,7 +1462,7 @@ fn p106_b24_request_finish_retry() {
                 .collect::<Vec<_>>()
         );
     }
-    // ---- 九：`normal` 次数耗尽（1 + 5 次）⇒ 以 `error` 收场，退避逐次翻倍 ----
+    // ---- 八：`normal` 次数耗尽（1 + 5 次）⇒ 以 `error` 收场，退避逐次翻倍 ----
     {
         let harness = loop_harness();
         let wait = ManualRetryWait::new();
@@ -1504,7 +1504,7 @@ fn p106_b24_request_finish_retry() {
         assert!(harness.data_of(&agent, "assistant/message").is_empty());
     }
 
-    // ---- 十：`llmRetry` 投影（键 v1，硬化面注册）—— 重放幂等 / 随事件推进 / 清零 ----
+    // ---- 九：`llmRetry` 投影（键 v1，硬化面注册）—— 重放幂等 / 随事件推进 / 清零 ----
     {
         let harness = loop_harness();
         let agent = harness.create_agent("b24-projection");
