@@ -45,6 +45,7 @@
 #![deny(rustdoc::broken_intra_doc_links)]
 #![forbid(unsafe_code)]
 
+pub mod agent;
 pub mod cancel;
 pub mod error;
 pub mod llm;
