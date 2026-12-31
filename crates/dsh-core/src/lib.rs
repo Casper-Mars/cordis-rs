@@ -46,6 +46,7 @@
 #![forbid(unsafe_code)]
 
 pub mod agent;
+pub mod agent_default_model;
 pub mod agent_loop;
 pub mod cancel;
 pub mod error;

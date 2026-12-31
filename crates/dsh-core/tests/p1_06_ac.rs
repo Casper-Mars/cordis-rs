@@ -1,11 +1,12 @@
-//! P1-06 的 AC 契约用例（方案 v1.5 §2 的 AC 覆盖表 / §9.2 / §9.5；T3 落 AC1 / AC2 / AC5，
-//! **T4 落 AC3**；AC4 归 T5）。
+//! P1-06 的 AC 契约用例（方案 v1.6 §2 的 AC 覆盖表 / §9.2 / §9.5；T3 落 AC1 / AC2 / AC5，
+//! T4 落 AC3，**T5 落 AC4**）。
 //!
 //! | 用例 | AC | 判据 |
 //! |---|---|---|
 //! | [`p1_06_ac1_turn_step_inbox`] | AC1（turn / step / inbox 生命周期） | 两条排队消息 ⇒ 两个 turn、各一个 step；inbox 投影冷读为空；`turn/end{completed}` 两条 |
 //! | [`p1_06_ac2_pre_step`] | AC2（pre-step 语义：钩子位与顺序） | 监听者自记 `(session.seq(), 最后一条事件名)`：`agent/pre-step` 在 `step/start` **之前**、`claim` **之后**；`next()` 的回值里带着 runtime-context 那条快照 |
 //! | [`p1_06_ac3_retry_cancel_failure`] | AC3（重试 / 取消 / 失败补 tool result 三面） | retry：两轮请求、不重装配、`llm/retry` → `llm/retry-started`；cancel：`cancel({user})` ⇒ 两条取消 splice + `turn/end{aborted, cause.kind=user}`，`keep_inbox` 保留队列（无 splice）；failure：每个未应答调用恰一条 `TOOL_OUTCOME_UNKNOWN` / `TOOL_NOT_STARTED`，`step/end` 照写、`turn/end{error}` 保留原失败 |
+//! | [`p1_06_ac4_inbox_multi_turn`] | AC4（inbox：排队 / 打断 / 多轮） | 一个 turn 期间 `steer` 的消息落在 `next-step`、由下一步认领（同 turn 的第二个 step）；turn 结束后的 `next-turn` 第二条消息开第二个 turn；队列 / 认领按 T2 的投影读（`next_turn` / `next_step` / `claim.pending`） |
 //! | [`p1_06_ac5_mock_llm_full_turn`] | AC5（mock LLM + 假工具跑通一次完整 turn） | 事件名序列恰为约定的那串；**零网络**（mock 适配器只吃脚本） |
 
 mod support;
@@ -622,6 +623,215 @@ fn p1_06_ac3_retry_cancel_failure() {
             "the assistant/message that advertised the call is in the log"
         );
     }
+}
+
+/// AC4：inbox —— 排队、打断、多轮（§6.4 / §7.3 / §7.6；T5）。
+///
+/// 一个 turn 期间 `steer` 进来的消息落在 `next-step`，由**下一步**认领（同一个 turn 的第二个 step）；
+/// 同时排进 `next-turn` 的第二条消息等 turn 结束后**开第二个 turn**。队列 / 认领按 T2 的投影读
+/// （`queues.next_turn` / `queues.next_step` / `claim.pending`），每次 `agent/pre-step` 那一刻快照一份。
+#[test]
+fn p1_06_ac4_inbox_multi_turn() {
+    /// 一次 `agent/pre-step` 那一刻的 inbox 快照（投影冷读，不缓存）。
+    #[derive(Debug)]
+    struct Seen {
+        next_turn: Vec<String>,
+        next_step: Vec<String>,
+        claim_pending: Vec<String>,
+        claimed: Vec<String>,
+    }
+    let harness = loop_harness();
+    let projections = support::loop_kit::projections(&harness.root);
+    let agent = harness.create_agent("ac4-agent");
+    let seen: Rc<RefCell<Vec<Seen>>> = Rc::new(RefCell::new(Vec::new()));
+    {
+        let seen = Rc::clone(&seen);
+        let projections = Rc::clone(&projections);
+        harness
+            .registry
+            .events()
+            .on_pre_step(&harness.root, move |payload, next| {
+                let session = payload.agent.session();
+                let view = session.readonly_view();
+                let state = projections
+                    .read::<InboxState>(&*view, dsh_core::agent_loop::INBOX_PROJECTION_KEY)
+                    .expect("read the inbox projection")
+                    .expect("the inbox projection is registered by the agent-loop plugin");
+                let ids = |messages: &[dsh_core::values::UserMessage]| -> Vec<String> {
+                    messages
+                        .iter()
+                        .map(|message| message.id.as_str().to_string())
+                        .collect()
+                };
+                let first = seen.borrow().is_empty();
+                let snapshot = Seen {
+                    next_turn: ids(&state.value.queues.next_turn),
+                    next_step: ids(&state.value.queues.next_step),
+                    claim_pending: ids(&state.value.claim.pending),
+                    claimed: payload
+                        .messages
+                        .iter()
+                        .map(|message| message.id.as_str().to_string())
+                        .collect(),
+                };
+                seen.borrow_mut().push(snapshot);
+                if first {
+                    // 这一步挂在 turn 1 / step 1 的 claim 之后、`step/start` 之前：此刻 `steer` 一条
+                    // （→ next-step，由下一步认领）并往 next-turn 排一条（唤醒位关：不另起活动）。
+                    payload.agent.steer(user_message("ac4-steer", "steer me"));
+                    payload.agent.send(
+                        user_message("ac4-second-turn", "second turn"),
+                        InboxTarget::NextTurn,
+                        false,
+                    );
+                }
+                Box::pin(async move { next.call().await })
+            })
+            .expect("register the inbox-watching pre-step listener");
+    }
+    harness.mock.script_text("first answer");
+    harness.mock.script_text("steered answer");
+    harness.mock.script_text("second turn answer");
+    // 排队：第一条 followup 进 next-turn；还没开 turn，两个队列就这点东西。
+    agent.followup(user_message("ac4-first", "first"));
+    assert_eq!(
+        agent
+            .inbox()
+            .next_turn()
+            .iter()
+            .map(|message| message.id.as_str().to_string())
+            .collect::<Vec<_>>(),
+        vec!["ac4-first".to_string()],
+        "the followup waits in next-turn before any turn starts"
+    );
+    assert!(
+        agent.inbox().next_step().is_empty(),
+        "nothing is queued for the next step before the turn starts"
+    );
+    harness.drive(&agent);
+    // ---- 每次 pre-step 那一刻的队列 / 认领（T2 的投影口径）----
+    let seen = seen.borrow();
+    assert_eq!(
+        seen.len(),
+        3,
+        "three steps: turn 1 step 1, the steered step 2, then turn 2 step 1"
+    );
+    // step 1（turn 1）：turn 边界从 next-turn 认领一条，claim.pending 装着它直到 step/start 清空。
+    assert_eq!(seen[0].claimed, vec!["ac4-first".to_string()]);
+    assert_eq!(
+        seen[0].claim_pending,
+        vec!["ac4-first".to_string()],
+        "the claim holder carries the claimed message before step/start"
+    );
+    assert!(
+        seen[0].next_turn.is_empty() && seen[0].next_step.is_empty(),
+        "both queues were drained by the turn-boundary claim"
+    );
+    // step 2（同一 turn）：steer 进来的那条由**这一步**认领（next-step 已空、claim.pending 是它）；
+    // next-turn 里那条安安静静等到 turn 结束。
+    assert_eq!(
+        seen[1].claimed,
+        vec!["ac4-steer".to_string()],
+        "the steered message is claimed by the next step"
+    );
+    assert_eq!(seen[1].claim_pending, vec!["ac4-steer".to_string()]);
+    assert!(
+        seen[1].next_step.is_empty(),
+        "the steered message left next-step when this step claimed it"
+    );
+    assert_eq!(
+        seen[1].next_turn,
+        vec!["ac4-second-turn".to_string()],
+        "the next-turn message keeps waiting during turn 1"
+    );
+    // step 3（turn 2 step 1）：turn 结束后 next-turn 里的第二条被认领，开第二个 turn。
+    assert_eq!(
+        seen[2].claimed,
+        vec!["ac4-second-turn".to_string()],
+        "the next-turn message opens the second turn"
+    );
+    assert_eq!(seen[2].claim_pending, vec!["ac4-second-turn".to_string()]);
+    assert!(
+        seen[2].next_turn.is_empty() && seen[2].next_step.is_empty(),
+        "nothing is left in either queue when turn 2 claims"
+    );
+    drop(seen);
+    // ---- 步 / 轮的结构：steer 加的是同一个 turn 的第二步；第二条消息开的是新 turn ----
+    let steps = harness.data_of(&agent, "step/start");
+    assert_eq!(
+        steps
+            .iter()
+            .map(|data| (
+                data.get("turn").and_then(JsonValue::as_u64).unwrap_or(0),
+                data.get("step").and_then(JsonValue::as_u64).unwrap_or(0),
+            ))
+            .collect::<Vec<_>>(),
+        vec![(1u64, 1u64), (1u64, 2u64), (2u64, 1u64)],
+        "turn 1 has two steps (the steered message), turn 2 has one"
+    );
+    assert_eq!(harness.data_of(&agent, "turn/start").len(), 2, "two turns");
+    assert_eq!(
+        harness.data_of(&agent, "step/end").len(),
+        3,
+        "every step/start has its step/end (I5)"
+    );
+    let reasons = harness.turn_end_reasons(&agent);
+    assert_eq!(reasons.len(), 2, "one turn/end per turn (I4)");
+    for reason in &reasons {
+        assert_eq!(reason_kind(reason), "completed", "got {reason}");
+    }
+    // ---- 两条用户消息落在各自的步 / 轮里 ----
+    let events = harness.events(&agent);
+    let seq_of_name = |name: &str| -> Vec<u64> {
+        events
+            .iter()
+            .filter(|event| event.type_name() == name)
+            .map(|event| event.seq.get())
+            .collect()
+    };
+    let seq_of_user = |text: &str| -> u64 {
+        events
+            .iter()
+            .filter_map(|event| support::loop_kit::user_text(event).map(|t| (t, event.seq.get())))
+            .find(|(t, _)| t == text)
+            .map(|(_, seq)| seq)
+            .unwrap_or_else(|| panic!("missing the user/message \"{text}\""))
+    };
+    let step_starts = seq_of_name("step/start");
+    let step_ends = seq_of_name("step/end");
+    let turn_ends = seq_of_name("turn/end");
+    let steer_seq = seq_of_user("steer me");
+    assert!(
+        step_starts[1] < steer_seq && steer_seq < step_ends[1],
+        "the steered user/message belongs to the second step of turn 1 (got seq {steer_seq}, step 2 spans {}..{})",
+        step_starts[1],
+        step_ends[1]
+    );
+    let second_seq = seq_of_user("second turn");
+    assert!(
+        turn_ends[0] < second_seq && step_starts[2] < second_seq && second_seq < step_ends[2],
+        "the second message is written in turn 2 (after turn 1's turn/end), got seq {second_seq}"
+    );
+    // ---- 收敛后两队列与两个 claim 都空（冷读投影）----
+    let session = agent.session();
+    let view = session.readonly_view();
+    let state = projections
+        .read::<InboxState>(&*view, dsh_core::agent_loop::INBOX_PROJECTION_KEY)
+        .expect("read the inbox projection")
+        .expect("the inbox projection is registered by the agent-loop plugin");
+    assert!(
+        state.value.queues.next_turn.is_empty() && state.value.queues.next_step.is_empty(),
+        "both queues are drained after both turns"
+    );
+    assert!(
+        state.value.claim.pending.is_empty() && state.value.claim.interrupted.is_empty(),
+        "no claim is left pending (step/start cleared it)"
+    );
+    assert_eq!(
+        harness.mock.call_count(),
+        3,
+        "three model calls: turn 1 step 1, the steered step, turn 2 step 1"
+    );
 }
 
 /// AC5：mock LLM（第一次带一个 tool-call、第二次纯文本）+ 假工具跑完一个完整 turn，事件名序列
