@@ -1,0 +1,92 @@
+{
+  "schema": "p1-04-golden-v1",
+  "function": "orderTools",
+  "name": "tool-order/lexicographic-utf16",
+  "description": "无配置 ⇒ 按名字字典序；补充平面 𝔘（U+1D518）排在 U+E000 与 U+FF21 之前（UTF-16 码元序，不是 UTF-8 / 标量值序）",
+  "input": {
+    "schemas": [
+      {
+        "name": "",
+        "description": "tool ",
+        "parameters": {
+          "type": "object"
+        }
+      },
+      {
+        "name": "𝔘",
+        "description": "tool 𝔘",
+        "parameters": {
+          "type": "object"
+        }
+      },
+      {
+        "name": "zeta",
+        "description": "tool zeta",
+        "parameters": {
+          "type": "object"
+        }
+      },
+      {
+        "name": "Ａ",
+        "description": "tool Ａ",
+        "parameters": {
+          "type": "object"
+        }
+      },
+      {
+        "name": "alpha",
+        "description": "tool alpha",
+        "parameters": {
+          "type": "object"
+        }
+      }
+    ],
+    "order": null,
+    "knownNames": [
+      "alpha",
+      "zeta",
+      "𝔘",
+      "",
+      "Ａ"
+    ]
+  },
+  "expect": {
+    "ok": [
+      {
+        "name": "alpha",
+        "description": "tool alpha",
+        "parameters": {
+          "type": "object"
+        }
+      },
+      {
+        "name": "zeta",
+        "description": "tool zeta",
+        "parameters": {
+          "type": "object"
+        }
+      },
+      {
+        "name": "𝔘",
+        "description": "tool 𝔘",
+        "parameters": {
+          "type": "object"
+        }
+      },
+      {
+        "name": "",
+        "description": "tool ",
+        "parameters": {
+          "type": "object"
+        }
+      },
+      {
+        "name": "Ａ",
+        "description": "tool Ａ",
+        "parameters": {
+          "type": "object"
+        }
+      }
+    ]
+  }
+}

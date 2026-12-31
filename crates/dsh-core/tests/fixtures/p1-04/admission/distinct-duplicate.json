@@ -1,0 +1,29 @@
+{
+  "schema": "p1-04-golden-v1",
+  "function": "assertDistinctSections",
+  "name": "admission/distinct-duplicate",
+  "description": "assertDistinctSections：同名两段 ⇒ 报错",
+  "input": {
+    "sections": [
+      {
+        "kind": "active",
+        "name": "dup",
+        "order": 1,
+        "text": "x",
+        "complete": false
+      },
+      {
+        "kind": "retired",
+        "name": "dup",
+        "order": 2,
+        "notice": "notice",
+        "complete": false
+      }
+    ]
+  },
+  "expect": {
+    "error": {
+      "message": "duplicate assembled prompt section \"dup\""
+    }
+  }
+}

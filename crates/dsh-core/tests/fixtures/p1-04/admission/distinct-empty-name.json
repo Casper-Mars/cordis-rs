@@ -1,0 +1,22 @@
+{
+  "schema": "p1-04-golden-v1",
+  "function": "assertDistinctSections",
+  "name": "admission/distinct-empty-name",
+  "description": "assertDistinctSections：空段名 ⇒ 报错",
+  "input": {
+    "sections": [
+      {
+        "kind": "active",
+        "name": "",
+        "order": 1,
+        "text": "x",
+        "complete": false
+      }
+    ]
+  },
+  "expect": {
+    "error": {
+      "message": "assembled prompt section name must be nonempty"
+    }
+  }
+}

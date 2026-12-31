@@ -1,0 +1,55 @@
+{
+  "schema": "p1-04-golden-v1",
+  "function": "assembleSystemAdmission",
+  "name": "admission/delta-order-only",
+  "description": "只改 order ⇒ 写且不带通知",
+  "input": {
+    "state": {
+      "sections": [
+        {
+          "name": "alpha",
+          "order": 100,
+          "text": "hello"
+        }
+      ],
+      "complete": false,
+      "needsRebuild": false
+    },
+    "sections": [
+      {
+        "kind": "active",
+        "name": "alpha",
+        "order": 200,
+        "text": "hello",
+        "complete": false
+      }
+    ]
+  },
+  "expect": {
+    "ok": {
+      "kind": "append",
+      "messages": [
+        {
+          "role": "system",
+          "content": [
+            {
+              "type": "text",
+              "text": "hello"
+            }
+          ],
+          "source": {
+            "kind": "system-prompt",
+            "sections": [
+              {
+                "name": "alpha",
+                "order": 200,
+                "state": "active",
+                "contentIndex": 0
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

@@ -9,6 +9,7 @@ pub mod jsonl;
 pub mod loopback;
 pub mod p102;
 pub mod persistence;
+pub mod prompt;
 pub mod runtime;
 pub mod t5;
 pub mod tools;

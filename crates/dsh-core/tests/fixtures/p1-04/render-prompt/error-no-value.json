@@ -1,0 +1,26 @@
+{
+  "schema": "p1-04-golden-v1",
+  "function": "renderPrompt",
+  "name": "render-prompt/error-no-value",
+  "description": "插值报错（四）：注册了但本次无值（null = TS undefined）",
+  "input": {
+    "sections": [
+      {
+        "name": "novalue",
+        "order": 1,
+        "text": "{{model}}"
+      }
+    ],
+    "variables": [
+      {
+        "name": "model",
+        "value": null
+      }
+    ]
+  },
+  "expect": {
+    "error": {
+      "message": "prompt variable \"{{model}}\" has no value for this assembly (section \"novalue\")"
+    }
+  }
+}

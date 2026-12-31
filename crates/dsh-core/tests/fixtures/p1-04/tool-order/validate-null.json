@@ -1,0 +1,12 @@
+{
+  "schema": "p1-04-golden-v1",
+  "function": "validateToolOrder",
+  "name": "tool-order/validate-null",
+  "description": "validateToolOrder：null ⇒ 未配置（输出 null）",
+  "input": {
+    "order": null
+  },
+  "expect": {
+    "ok": null
+  }
+}

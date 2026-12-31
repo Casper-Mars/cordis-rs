@@ -1,0 +1,21 @@
+{
+  "schema": "p1-04-golden-v1",
+  "function": "renderPrompt",
+  "name": "render-prompt/error-malformed-slice",
+  "description": "插值报错（一）的 16 码元截断：at 是出错位置起最多 16 个 UTF-16 码元",
+  "input": {
+    "sections": [
+      {
+        "name": "slice",
+        "order": 1,
+        "text": "{{a}bcdefghijklmnopqrstuvwxyz}} tail"
+      }
+    ],
+    "variables": []
+  },
+  "expect": {
+    "error": {
+      "message": "malformed prompt variable reference at \"{{a}bcdefghijklm…\" in section \"slice\" (references are complete simple {{name}} groups)"
+    }
+  }
+}

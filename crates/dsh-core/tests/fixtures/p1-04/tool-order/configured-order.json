@@ -1,0 +1,81 @@
+{
+  "schema": "p1-04-golden-v1",
+  "function": "orderTools",
+  "name": "tool-order/configured-order",
+  "description": "配置序：列名先展开，rest 处插入未列名的（按名字排序）",
+  "input": {
+    "schemas": [
+      {
+        "name": "read",
+        "description": "tool read",
+        "parameters": {
+          "type": "object"
+        }
+      },
+      {
+        "name": "write",
+        "description": "tool write",
+        "parameters": {
+          "type": "object"
+        }
+      },
+      {
+        "name": "glob",
+        "description": "tool glob",
+        "parameters": {
+          "type": "object"
+        }
+      },
+      {
+        "name": "bash",
+        "description": "tool bash",
+        "parameters": {
+          "type": "object"
+        }
+      }
+    ],
+    "order": [
+      "write",
+      "<unlisted-tools>",
+      "read"
+    ],
+    "knownNames": [
+      "read",
+      "write",
+      "glob",
+      "bash"
+    ]
+  },
+  "expect": {
+    "ok": [
+      {
+        "name": "write",
+        "description": "tool write",
+        "parameters": {
+          "type": "object"
+        }
+      },
+      {
+        "name": "bash",
+        "description": "tool bash",
+        "parameters": {
+          "type": "object"
+        }
+      },
+      {
+        "name": "glob",
+        "description": "tool glob",
+        "parameters": {
+          "type": "object"
+        }
+      },
+      {
+        "name": "read",
+        "description": "tool read",
+        "parameters": {
+          "type": "object"
+        }
+      }
+    ]
+  }
+}

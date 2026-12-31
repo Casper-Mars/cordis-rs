@@ -1,0 +1,49 @@
+{
+  "schema": "p1-04-golden-v1",
+  "function": "assembleSystemAdmission",
+  "name": "admission/append-first",
+  "description": "空状态 + 新段 ⇒ append 一条（无通知）",
+  "input": {
+    "state": {
+      "sections": [],
+      "complete": false,
+      "needsRebuild": false
+    },
+    "sections": [
+      {
+        "kind": "active",
+        "name": "alpha",
+        "order": 100,
+        "text": "hello",
+        "complete": false
+      }
+    ]
+  },
+  "expect": {
+    "ok": {
+      "kind": "append",
+      "messages": [
+        {
+          "role": "system",
+          "content": [
+            {
+              "type": "text",
+              "text": "hello"
+            }
+          ],
+          "source": {
+            "kind": "system-prompt",
+            "sections": [
+              {
+                "name": "alpha",
+                "order": 100,
+                "state": "active",
+                "contentIndex": 0
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

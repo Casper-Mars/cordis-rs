@@ -1,0 +1,30 @@
+{
+  "schema": "p1-04-golden-v1",
+  "function": "renderPrompt",
+  "name": "render-prompt/interpolate-false",
+  "description": "interpolate:false 的段原样保留（只被 trim），同批的普通段照常插值",
+  "input": {
+    "sections": [
+      {
+        "name": "literal",
+        "order": 1,
+        "text": "  {{model}} stays  ",
+        "interpolate": false
+      },
+      {
+        "name": "vars",
+        "order": 2,
+        "text": "{{model}}"
+      }
+    ],
+    "variables": [
+      {
+        "name": "model",
+        "value": "m"
+      }
+    ]
+  },
+  "expect": {
+    "ok": "{{model}} stays\n\nm"
+  }
+}

@@ -1,0 +1,53 @@
+{
+  "schema": "p1-04-golden-v1",
+  "function": "renderContextSections",
+  "name": "context-snapshot/render-sections-basic",
+  "description": "归因（name + text）：空 text 过滤、不 trim、interpolate:false 原样、普通段插值",
+  "input": {
+    "contexts": [
+      {
+        "name": "cwd",
+        "order": 100,
+        "text": "  /work  "
+      },
+      {
+        "name": "empty",
+        "order": 105,
+        "text": ""
+      },
+      {
+        "name": "literal",
+        "order": 110,
+        "text": "{{model}}",
+        "interpolate": false
+      },
+      {
+        "name": "model",
+        "order": 115,
+        "text": "model={{model}}"
+      }
+    ],
+    "variables": [
+      {
+        "name": "model",
+        "value": "deepseek"
+      }
+    ]
+  },
+  "expect": {
+    "ok": [
+      {
+        "name": "cwd",
+        "text": "  /work  "
+      },
+      {
+        "name": "literal",
+        "text": "{{model}}"
+      },
+      {
+        "name": "model",
+        "text": "model=deepseek"
+      }
+    ]
+  }
+}

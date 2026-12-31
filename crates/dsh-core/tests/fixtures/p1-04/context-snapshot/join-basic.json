@@ -1,0 +1,21 @@
+{
+  "schema": "p1-04-golden-v1",
+  "function": "joinContextSections",
+  "name": "context-snapshot/join-basic",
+  "description": "快照头逐字 + 两个换行 + body；段间两个换行",
+  "input": {
+    "sections": [
+      {
+        "name": "a",
+        "text": "one"
+      },
+      {
+        "name": "b",
+        "text": "two"
+      }
+    ]
+  },
+  "expect": {
+    "ok": "Current runtime context. This snapshot supersedes earlier runtime-context snapshots.\n\none\n\ntwo"
+  }
+}

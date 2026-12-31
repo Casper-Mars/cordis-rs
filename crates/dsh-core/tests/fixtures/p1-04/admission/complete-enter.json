@@ -1,0 +1,61 @@
+{
+  "schema": "p1-04-golden-v1",
+  "function": "assembleSystemAdmission",
+  "name": "admission/complete-enter",
+  "description": "complete 进入（false → true）⇒ 整份替换：complete supersession + 段、reset:true + complete:true",
+  "input": {
+    "state": {
+      "sections": [
+        {
+          "name": "alpha",
+          "order": 100,
+          "text": "hello"
+        }
+      ],
+      "complete": false,
+      "needsRebuild": false
+    },
+    "sections": [
+      {
+        "kind": "active",
+        "name": "alpha",
+        "order": 100,
+        "text": "hello",
+        "complete": true
+      }
+    ]
+  },
+  "expect": {
+    "ok": {
+      "kind": "append",
+      "messages": [
+        {
+          "role": "system",
+          "content": [
+            {
+              "type": "text",
+              "text": "From this point onward, the following complete system prompt replaces all earlier system-prompt sections."
+            },
+            {
+              "type": "text",
+              "text": "hello"
+            }
+          ],
+          "source": {
+            "kind": "system-prompt",
+            "sections": [
+              {
+                "name": "alpha",
+                "order": 100,
+                "state": "active",
+                "contentIndex": 1
+              }
+            ],
+            "reset": true,
+            "complete": true
+          }
+        }
+      ]
+    }
+  }
+}

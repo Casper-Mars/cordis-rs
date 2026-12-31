@@ -1,0 +1,29 @@
+{
+  "schema": "p1-04-golden-v1",
+  "function": "renderPrompt",
+  "name": "render-prompt/basic-trim-join",
+  "description": "逐段 trim、纯空白段丢掉、段间恰两个换行；段内部空白原样保留",
+  "input": {
+    "sections": [
+      {
+        "name": "alpha",
+        "order": 1,
+        "text": "  first line\n  second line  "
+      },
+      {
+        "name": "blank",
+        "order": 2,
+        "text": "  \n\t "
+      },
+      {
+        "name": "beta",
+        "order": 3,
+        "text": "\nbeta\r\n"
+      }
+    ],
+    "variables": []
+  },
+  "expect": {
+    "ok": "first line\n  second line\n\nbeta"
+  }
+}

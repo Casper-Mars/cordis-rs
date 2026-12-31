@@ -1,0 +1,26 @@
+{
+  "schema": "p1-04-golden-v1",
+  "function": "renderPrompt",
+  "name": "render-prompt/error-invalid-name-spaces",
+  "description": "插值报错（二）：{{ model }} 带空白 ⇒ 不合 /^[a-z][a-z0-9_]*$/",
+  "input": {
+    "sections": [
+      {
+        "name": "spaced",
+        "order": 1,
+        "text": "x {{ model }} y"
+      }
+    ],
+    "variables": [
+      {
+        "name": "model",
+        "value": "m"
+      }
+    ]
+  },
+  "expect": {
+    "error": {
+      "message": "malformed prompt variable reference \"{{ model }}\" in section \"spaced\" (variable names match /^[a-z][a-z0-9_]*$/)"
+    }
+  }
+}

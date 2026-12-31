@@ -1,0 +1,17 @@
+{
+  "schema": "p1-04-golden-v1",
+  "function": "validateToolOrder",
+  "name": "tool-order/validate-missing-rest",
+  "description": "validateToolOrder：缺 rest 项 ⇒ 报错",
+  "input": {
+    "order": [
+      "write",
+      "read"
+    ]
+  },
+  "expect": {
+    "error": {
+      "message": "toolOrder must contain the \"<unlisted-tools>\" rest entry (where unlisted tools are inserted)"
+    }
+  }
+}
