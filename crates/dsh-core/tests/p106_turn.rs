@@ -729,10 +729,13 @@ fn p106_b31_turn_stopping() {
 }
 
 /// 债-3（**对齐上游** `agent.ts:481` `live.start()`）：**拿到 stream 才算这次尝试开始了** ——
-/// 分派前失败（`llm.stream` 原样回 `Err` 的两条路：`NO_ADAPTER`、请求前闸门拒绝）不落
-/// `assistant/attempt`、一个 `assistant-stream` 帧都不发，失败直接进 `agent/request-finish` 的失败路；
-/// `turn/end{error}` 与 `step/end`（I5）照写。（适配器**自己在流里**失败走的是另一条：`llm.stream` 把
-/// 它归一成终态 `Finish{Error}` 并回 `Ok` —— 那次尝试已经拿到流，落 `assistant/attempt`，见 B25。）
+/// 分派前失败（`prepared_call.stream` / `llm.stream` 回 `Err` 的那条路，**三类来源**：`llm.stream` 的
+/// `NO_ADAPTER`、`llm.stream` 的请求前闸门拒绝、`prepared_call.stream` 的两处 `INVALID_PREPARED_CALL`
+/// —— `llm/adapter.rs:163-174`）不落 `assistant/attempt`、一个 `assistant-stream` 帧都不发，失败直接进
+/// `agent/request-finish` 的失败路；`turn/end{error}` 与 `step/end`（I5）照写。（下面判了 ① 与 ② 两条；
+/// ③ 是 `PreparedCall` 复用 / 配置不等那次拒绝，本单元不构造。适配器**自己在流里**失败不算这一类：
+/// `llm.stream` 把它归一成终态 `Finish{Error}` 并回 `Ok` —— 那次尝试已经拿到流，落 `assistant/attempt`，
+/// 见 B25。）
 #[test]
 fn p106_t35_predispatch_failure_keeps_no_frames() {
     // ---- 一：`llm.stream` 的 `NO_ADAPTER`（provider 没注册）：`prepare_call` 允许没绑到适配器，分派时才炸 ----

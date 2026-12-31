@@ -1969,7 +1969,9 @@ fn p106_t35_late_provided_spawner_takes_over() {
         "the driver was submitted to the spawner provided after the plugin loaded, got {}",
         spawner.submissions()
     );
-    while !spawner.drain() {}
+    // 同文件惯例：`drain()` 在队首 `Pending` 时回 `false`（`Waker::noop()`）—— 回归成挂起时这条
+    // `assert!` 直接红，`while !drain() {}` 会空转卡死。
+    assert!(spawner.drain(), "后挂 spawner 里的 driver 跑完");
     block_on(agent.when_idle());
     assert_eq!(
         reason_kind(&harness.turn_end_reasons(&agent)[0]),

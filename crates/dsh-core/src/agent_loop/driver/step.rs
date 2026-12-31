@@ -17,12 +17,16 @@
 //! **取消**（上游每处 `throwIfAborted`）：`agent/request` 之后、system_updates 写之前（取消落在 7、8 之间
 //! ⇒ system 与 user **两边都不写**）、用户批量之后、`build_request` 之后、推流之后各一次。
 //!
-//! **T4 留下的两处锚点 + 一处已对齐**（锚点都标了 `// T4:`）：
+//! **T4 留下的两处锚点 + 一处已对齐**（正文里 `git grep '// T4:' driver/step.rs` 能找齐；锚点 1 在
+//! `run_step` 的失败出口、锚点 2 在 `agent/request-finish` 调用处、锚点 3 在工具批的 `Err` 分支）：
 //! 1. 失败补 tool result（§6.11）在 `step/end` **之前**（本文件由 `run_turn` 写 `step/end`，T4 在
 //!    `run_step` 的失败出口补结果即可）；
-//! 2. 分派前失败（`prepared.stream` / `llm.stream` 回 `Err`）被包成 `FinishReason::Error` 送进
-//!    `agent/request-finish`（上游直接抛）—— 是否允许这类失败被重试**由 T4 定**；**帧与落盘已对齐**
-//!    上游（拿到 stream 才 `live.start()`：不发 `Start` / `End` 帧、不落空的 `assistant/attempt`）；
+//! 2. **分派前失败**被包成 `FinishReason::Error` 送进 `agent/request-finish`（上游直接抛）—— 是否允许
+//!    这类失败被重试**由 T4 定**。分派前失败是 `prepared_call.stream` / `llm.stream` 回 `Err` 的那条路，
+//!    **三类来源**：`llm.stream` 的 `NO_ADAPTER`、`llm.stream` 的请求前闸门拒绝、`prepared_call.stream` 的
+//!    两处 `INVALID_PREPARED_CALL`（`llm/adapter.rs:163-174`）。**帧与落盘已对齐**上游（拿到 stream 才
+//!    `live.start()`：不发 `Start` / `End` 帧、不落空的 `assistant/attempt`）—— T4 加重试时要按
+//!    `AttemptSink::started` 判「这次有没有可结算的尝试」；
 //! 3. 工具批 `Err` 时 `additional_contexts` 拿不到（上游 `ToolBatchExecutionError.partial` 有，P1-05 的批
 //!    不带 partial）⇒ 这条路会把上下文丢掉（跨单元缺口，已知）。
 
@@ -173,9 +177,16 @@ pub(super) async fn run_step(core: &Rc<DriverCore>, plan: &StepPlan) -> StepOutc
             Rc::new(move |frame| core.emit_frame(frame))
         };
         let clock = (services.clock)();
-        let mut live = AttemptSink::new(attempt_id.clone(), revision, clock, emit);
-        // 这次尝试的 `(turn, step)` 先交给 sink，但**不发 `Start` 帧**：上游拿到 stream 之后才 `live.start()`。
-        live.arm_start(plan.turn, plan.step);
+        // `(turn, step)` 随 sink 一起给定（`Start` 帧的 turn / step 漏不了），但**先不发 `Start` 帧**：
+        // 上游拿到 stream 之后才 `live.start()`。
+        let mut live = AttemptSink::new(
+            attempt_id.clone(),
+            plan.turn,
+            plan.step,
+            revision,
+            clock,
+            emit,
+        );
         let start_time = (services.clock)().now_ms();
         // 每次尝试都拿这一步新绑的 `PreparedCall`（它只能分派一次）；`NO_ADAPTER` ⇒ 交给 `llm.stream`。
         let dispatched = match &prepared.prepared {
@@ -184,14 +195,19 @@ pub(super) async fn run_step(core: &Rc<DriverCore>, plan: &StepPlan) -> StepOutc
         };
         let end_time = (services.clock)().now_ms().max(start_time);
         // **拿到 stream 才算这次尝试开始了**（上游 `agent.ts:481` `live.start()`，`if (!started || live.ended)
-        // throw`）：分派前失败（`llm.stream` 原样回 `Err` 的 `NO_ADAPTER` / 请求前闸门拒绝）**不发
-        // `Start` / `End` 帧、也不落空的 `assistant/attempt`**（下面三处 `started` 门），失败直接进
-        // `agent/request-finish` 的失败路。已经推过 chunk 的那次当然算开始过 —— 它必须被结算，
-        // 不留孤立的 `Start`。
+        // throw`）。分派前失败有**三类**来源（模块 doc 锚点 2 的同一份清单，别只按 `llm.stream` 一条看）：
+        //   ① `llm.stream` 的 `NO_ADAPTER`（provider 没路由）；
+        //   ② `llm.stream` 的请求前闸门拒绝（`run_preflight`）；
+        //   ③ `prepared_call.stream` 的两处 `INVALID_PREPARED_CALL`（`llm/adapter.rs:163-174`：已分派过 /
+        //      请求的调用配置与捕获的 `CallConfig` 不等）。
+        // 它们都**不发 `Start` / `End` 帧、也不落空的 `assistant/attempt`**（下面三处 `started` 门），
+        // 失败直接进 `agent/request-finish` 的失败路。已经推过 chunk 的那次当然算开始过 —— 它必须被
+        // 结算，不留孤立的 `Start`。（适配器**自己在流里**失败不算这一类：`llm.stream` 把它归一成终态
+        // `Finish{Error}` 并回 `Ok`，那次尝试已经拿到流、照旧落 `assistant/attempt`。）
         let started = dispatched.is_ok() || live.started();
         if started {
             // 幂等：第一块 chunk 已经替它发过时什么都不做。
-            live.emit_start(plan.turn, plan.step);
+            live.emit_start();
         }
         // 取消压过推流：已出的正文落 `assistant/message{interrupted}`，一段都没出落 `assistant/attempt`。
         // 分派前就取消（这次尝试没开始过）⇒ 没有可结算的尝试。
@@ -238,6 +254,11 @@ pub(super) async fn run_step(core: &Rc<DriverCore>, plan: &StepPlan) -> StepOutc
             }
         }
         // ---- agent/request-finish（链尾默认 None = 不重试）----
+        // T4: 锚点 2（见模块 doc）—— **分派前失败**（三类来源：`llm.stream` 的 `NO_ADAPTER` / 请求前闸门拒绝、
+        // `prepared_call.stream` 的两处 `INVALID_PREPARED_CALL`）也照旧被包成 `FinishReason::Error` 送进
+        // 这条 waterfall（上游直接抛）；**是否允许这类失败被重试由 T4 定**。`started` 门保证这一类
+        // 不落 `assistant/attempt`、不发帧 —— 加 `driver/retry.rs` 时按 `AttemptSink::started` 判
+        // 「这次尝试有没有可结算的东西」。
         let action = {
             let agent = core.agent.borrow().clone();
             match agent {
@@ -294,6 +315,8 @@ pub(super) async fn run_step(core: &Rc<DriverCore>, plan: &StepPlan) -> StepOutc
         }
         // ---- 默认路：失败 / 取消 / 成功 ----
         if let Some(failure) = failure {
+            // T4: 锚点 1（见模块 doc）—— 失败补 tool result（§6.11）要落在 `step/end` **之前**：
+            // 这条失败出口就是 T4 补结果的地方（`run_turn` 在这之后才写 `step/end`）。
             if matches!(finish, FinishReason::Aborted { .. }) {
                 return StepOutcome::Aborted;
             }

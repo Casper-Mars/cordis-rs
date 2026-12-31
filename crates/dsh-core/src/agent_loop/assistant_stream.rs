@@ -56,8 +56,11 @@ pub struct AttemptSink {
     compact: AssistantStreamAccumulator,
     finish: Option<FinishReason>,
     terminal: bool,
-    /// 这次尝试的 `(turn, step)`（[`AttemptSink::arm_start`] 给）：`Start` 帧用它。
-    start: Option<(u64, u64)>,
+    /// 这次尝试属于哪个 `(turn, step)`（[`AttemptSink::new`] 给的，之后不改）：`Start` 帧用它。
+    /// 收进构造函数而不是后补，`Start` 帧的 turn / step 就**漏不了**（没人能在没给 turn / step 的
+    /// sink 上推 chunk）。
+    turn: u64,
+    step: u64,
     /// 这次尝试是否已经发过 `Start` 帧（`Start` 只发一次，晚发也算）。
     started: bool,
 }
@@ -75,15 +78,27 @@ impl std::fmt::Debug for AttemptSink {
 
 impl AttemptSink {
     /// 造一次尝试的累计器（`emit_start` / `push` / `emit_end` 各向 `next_revision` 要一个新数）。
+    ///
+    /// **`turn` / `step` 在这里一次性给定**（`Start` 帧用它们，之后改不了）：`Start` 帧的
+    /// turn / step 因此**不可能漏** —— 没有「先造 sink、忘了给它 turn / step 就推 chunk」那条路
+    /// （`Start` 仍要等拿到流才发，见 [`AttemptSink::emit_start`] / [`AttemptSink::push`]）。
+    ///
+    /// **签名变更（相对上一个 commit 的 `&self` / 无 turn、step 版）**：构造多收 `turn`、`step` 两个
+    /// 参数（原来的 `arm_start(turn, step)` 后补口已删）；`emit_start` 由 `&self` 变 `&mut self` 且
+    /// 不再带参数 —— 见 [`AttemptSink::emit_start`] 的说明。
     #[must_use]
     pub fn new(
         attempt_id: impl Into<String>,
+        turn: u64,
+        step: u64,
         next_revision: RevisionAllocator,
         clock: Rc<dyn ToolClock>,
         emit: FrameEmitter,
     ) -> Self {
         AttemptSink {
             attempt_id: attempt_id.into(),
+            turn,
+            step,
             next_revision,
             index: 0,
             clock,
@@ -92,7 +107,6 @@ impl AttemptSink {
             compact: AssistantStreamAccumulator::new(),
             finish: None,
             terminal: false,
-            start: None,
             started: false,
         }
     }
@@ -125,40 +139,36 @@ impl AttemptSink {
         self.started
     }
 
-    /// 记下这次尝试的 `(turn, step)`，**先不发帧**：`Start` 帧要等**拿到流**（上游 `agent.ts:481`
-    /// `live.start()`）—— 第一块 chunk 进来，或驱动确认分派成功后调 [`AttemptSink::emit_start`]。
-    /// 分派前失败（`NO_ADAPTER` / 请求前闸门拒绝）一个帧都不发。
-    pub fn arm_start(&mut self, turn: u64, step: u64) {
-        self.start = Some((turn, step));
-    }
-
-    /// 发 `Start` 帧（尝试开始；驱动在**拿到流之后**调一次，上游 `live.start()`）。
-    /// 幂等：第一块 chunk 已经替它发过就什么都不做（帧仍然只发一条）。
-    pub fn emit_start(&mut self, turn: u64, step: u64) {
-        self.start = Some((turn, step));
+    /// 发 `Start` 帧（尝试开始；驱动在**拿到流之后**调一次，上游 `agent.ts:481` `live.start()`）。
+    ///
+    /// 幂等：第一块 chunk 已经替它发过就什么都不做（帧仍然只发一条）。分派前失败
+    /// （`prepared_call.stream` 的两处 `INVALID_PREPARED_CALL` / `llm.stream` 的 `NO_ADAPTER` 与
+    /// 请求前闸门拒绝）**不许调它**，那次尝试一个帧都不发。
+    ///
+    /// **签名变更（相对上一个 commit）**：由 `&self` 变 `&mut self`（要写 `started` 那位）且不再带
+    /// `turn` / `step` 参数 —— 那两个数在 [`AttemptSink::new`] 里一次性给定，改不了也漏不了。
+    pub fn emit_start(&mut self) {
         self.latch_start();
     }
 
-    /// 把 `Start` 帧补发出来（`arm_start` 给过 turn / step、还没发过才发）。
+    /// 把 `Start` 帧补发出来（还没发过才发；turn / step 来自 [`AttemptSink::new`]，不会缺）。
     fn latch_start(&mut self) {
         if self.started {
             return;
         }
-        let Some((turn, step)) = self.start else {
-            return;
-        };
         self.started = true;
         (self.emit)(AssistantStreamFrame::Start {
             attempt_id: self.attempt_id.clone(),
             revision: self.revision(),
-            turn,
-            step,
+            turn: self.turn,
+            step: self.step,
         });
     }
 
     /// 收一块：发 `Chunk` 帧（index 稠密零基、revision 每次新分配）、喂两个累计器、记下 `finish`。
     ///
-    /// 第一块 chunk 进来时先把 `Start` 帧补发出来（`Start` 永远在 `Chunk` 之前、revision 更小）。
+    /// 第一块 chunk 进来时先把 `Start` 帧补发出来（`Start` 永远在 `Chunk` 之前、revision 更小）；
+    /// turn / step 来自 [`AttemptSink::new`]，`push` **不可能**推出「有 chunk、没 `Start`」的一次尝试。
     pub fn push(&mut self, chunk: StreamChunk) {
         self.latch_start();
         let time = self.clock.now_ms();
@@ -182,7 +192,15 @@ impl AttemptSink {
     }
 
     /// 发 `End` 帧（结算；驱动在落盘 / 丢弃之后调一次）。终帧只发一次。
+    ///
+    /// **只在 `Start` 之后**（`debug_assert!` 守着，不是靠调用方记性）：分派前失败的那次尝试没开始
+    /// 过，不该调到这儿 —— 驱动调它之前先看 [`AttemptSink::started`]，没开始过就一个帧都不发
+    /// （不许留一条孤立的 `End`）。
     pub fn emit_end(&mut self, outcome: StreamEndOutcome) {
+        debug_assert!(
+            self.started,
+            "AttemptSink::emit_end before emit_start: an End frame without a Start frame leaks a bare terminal frame"
+        );
         if self.terminal {
             return;
         }
