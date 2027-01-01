@@ -891,6 +891,9 @@ fn ac5_real_run_bwrap(policy: &SandboxPolicy, workspace: &str) -> Result<String,
     let _outside_cleanup = OutsideCleanup {
         path: outside.clone(),
     };
+    // 先显式清一次同名残渣（`/var/tmp` 跨重启保留；同 pid 进程上次被 SIGKILL 会留下同名文件）：
+    // 不清的话下面的「宿主侧无残留」断言会把环境残渣误报成「workspace 外写落到宿主了」的沙箱回归。
+    let _ = stdfs::remove_file(&outside);
     // workspace 内写应成功；workspace 外写应失败（bash 把 redirection 的 EROFS 写去 stderr，不重定向掉）。
     // 路径走环境变量传进脚本（不拼进单引号串）：`TMPDIR` 带 `'` 也不会撇断引号。
     let script = "printf 'ac5-inside-ok' > \"$AC5_INSIDE\" || exit 11; \
