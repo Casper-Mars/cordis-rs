@@ -115,5 +115,5 @@ E1–E11 / E1–E13 各自独立，引用时看单元。
 - [决策 D21：dsh 产品层落入本仓库（批次 1 立项为 P1）](../decisions.md)
 - [沙箱接缝 sandbox](sandbox.md)（`SandboxProvider` / roots / 诊断 / 升级词汇 / bwrap profile）
 - [策略服务 sandbox-policy](sandbox-policy.md)（`ctx.sandboxPolicy` / 四级优先序 / 注册口 / 投影 / 上下文段）
-- 技术方案：`cordis-rs-issue94-P1-07-fs与沙箱策略-技术方案-v1.0.md` + v1.1–v1.8 修订页（冲突以 v1.8 为准）
+- 技术方案：`cordis-rs-issue94-P1-07-fs与沙箱策略-技术方案-v1.0.md` + v1.1–v1.9 修订页（冲突以 v1.9 为准）
 - 门禁命令：`bash scripts/check-p1-parity-items.sh`、`bash scripts/lint-wiki.sh`、`cargo test -p dsh-core --test p1_07_ac`

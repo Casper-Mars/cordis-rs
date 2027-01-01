@@ -105,5 +105,5 @@ E19（`register_writable_root` 的失败面与上游不同：`RegisterWritableRo
 
 - [沙箱接缝 sandbox](sandbox.md)（`SandboxMode` 闭集、`SandboxExecutionPolicy` / `SandboxInvalidRootError` 来自那一侧）
 - [文件系统接缝 fs](fs.md)（`fs_sandbox` 在无 per-call 策略时调 `ctx.sandboxPolicy.resolve()`；`sandbox_mode()` = 部署默认模式）
-- 技术方案：`cordis-rs-issue94-P1-07-fs与沙箱策略-技术方案-v1.0.md` + v1.1–v1.8 修订页（`ctx` 签名与 B59 / B60 以 v1.7 为准，可缺省）
+- 技术方案：`cordis-rs-issue94-P1-07-fs与沙箱策略-技术方案-v1.0.md` + v1.1–v1.9 修订页（`ctx` 签名与 B59 / B60 以 v1.7 为准；日志口径与 E21–E26 以 v1.9 为准）
 - 门禁命令：`bash scripts/check-p1-parity-items.sh`、`bash scripts/lint-wiki.sh`、`cargo test -p dsh-core --test p107_sandbox_policy`
