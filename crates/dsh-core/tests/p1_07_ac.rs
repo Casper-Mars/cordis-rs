@@ -11,9 +11,11 @@
 //! ## 逐后端回归记录（方案 §9.4；AC5 的载体）
 //!
 //! - **Linux bwrap**：① argv 形状 / ② 方言与失败规则 = 本用例断言（纯函数 + `confine`，任一平台可跑；
-//!   单候选链**不探针**）。③ **真跑：未执行（容器不允许建 mount namespace）** —— 本卡的开发容器
-//!   `docker exec` 没有 `CAP_SYS_ADMIN`，bwrap 建 namespace 会失败；按卡片口径本卡不做真跑，只断言
-//!   argv / profile / 方言（**不伪造真跑**，也不靠 skip 把它写成绿）。
+//!   单候选链**不探针**）。③ **真跑**（方案 §9.4 ③）：先探测（`bwrap --version`）再试探建 mount
+//!   namespace，两步都过才真 spawn —— 写 workspace 内应落地、写 workspace 外（`/var/tmp`，在 ro-bind `/`
+//!   下）应被拒且 stderr 含 `BWRAP_DENIAL_SIGNATURES`、宿主侧无残留。环境不满足（无 bwrap / 建不了
+//!   namespace）⇒ 打印「未执行（原因）」并跳过，**不 fail**（**不伪造真跑**：skip 分支绝不打印 executed）；
+//!   `DSH_AC5_REQUIRE_REAL_RUN=1` 时任何 skip 都变 panic（CI 上不许静默退化）。
 //! - **macOS Seatbelt**：① profile 文本 / ② argv / ③ 方言 = 本用例断言。**真跑：未执行（无 macOS 环境）**。
 //! - **Landlock / windows-acl**：不落（E5 / E6）⇒ 无链 ⇒ `confine` 报 `SANDBOX_UNAVAILABLE`（I7 兜底）。
 //!
@@ -24,6 +26,7 @@ mod support;
 
 use std::fs as stdfs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -35,9 +38,10 @@ use dsh_core::fs_local::FsLocalPlugin;
 use dsh_core::fs_patch::PatchHunk;
 use dsh_core::fs_sandbox::FsSandboxPlugin;
 use dsh_core::sandbox::{
-    writable_roots, ConfinedSandboxMode, SandboxBackendDescription, SandboxEnforcement,
-    SandboxErrorCode, SandboxExecutionPolicy, SandboxMode, SandboxPolicy, SandboxProvider,
-    SandboxRunner, SandboxUnavailableError, BWRAP_RUNNER_FAILURE_RULES,
+    bwrap_profile_args, writable_roots, ConfinedSandboxMode, SandboxBackendDescription,
+    SandboxEnforcement, SandboxErrorCode, SandboxExecutionPolicy, SandboxMode, SandboxPolicy,
+    SandboxProvider, SandboxRunner, SandboxUnavailableError, BWRAP_DENIAL_SIGNATURES,
+    BWRAP_RUNNER_FAILURE_RULES,
 };
 use dsh_core::sandbox_local::{
     LocalSandboxConfig, LocalSandboxProvider, SEATBELT_RUNNER_FAILURE_RULES,
@@ -803,9 +807,119 @@ fn p1_07_ac4_boundary_denial_readable() {
 
 // ---- AC5：平台后端逐后端回归（Linux bwrap / macOS Seatbelt） ----
 
+/// 文本的第一行（去行尾空白；没有行就是空串）。
+fn first_line(text: &str) -> String {
+    text.lines().next().unwrap_or("").trim().to_string()
+}
+
+/// AC5 ③ 的 Linux bwrap 真跑（方案 §9.4 ③）：探测 → 试探 → 真跑 → 断言。
+///
+/// `Ok(summary)` = 真跑过并全部断言通过；`Err(reason)` = 环境不满足（无 bwrap / 建不了 mount
+/// namespace），**不 fail**，由调用方打印「未执行（reason）」并决定是否按 `DSH_AC5_REQUIRE_REAL_RUN` 升级。
+fn ac5_real_run_bwrap(policy: &SandboxPolicy, workspace: &str) -> Result<String, String> {
+    // ① 探测：bwrap 在不在（spawn 失败 ⇒ 无 bwrap）。
+    let version = match Command::new("bwrap").arg("--version").output() {
+        Ok(out) if out.status.success() => first_line(&String::from_utf8_lossy(&out.stdout)),
+        Ok(out) => {
+            return Err(format!(
+                "bwrap --version 退出码 {:?}: {}",
+                out.status.code(),
+                first_line(&String::from_utf8_lossy(&out.stderr))
+            ))
+        }
+        Err(err) => {
+            println!("（bwrap --version spawn 失败：{err}）");
+            return Err("无 bwrap".to_string());
+        }
+    };
+    // ② 试探：能不能建 mount namespace（无 CAP_SYS_ADMIN / 禁用 unprivileged userns 的容器会失败）。
+    let probe = Command::new("bwrap")
+        .args([
+            "--ro-bind",
+            "/",
+            "/",
+            "--dev",
+            "/dev",
+            "--unshare-pid",
+            "--proc",
+            "/proc",
+            "--die-with-parent",
+            "--",
+            "true",
+        ])
+        .output()
+        .map_err(|err| {
+            println!("（bwrap 试探 spawn 失败：{err}）");
+            "无 bwrap".to_string()
+        })?;
+    if !probe.status.success() {
+        return Err(format!(
+            "bwrap 无法创建 mount namespace: {}",
+            first_line(&String::from_utf8_lossy(&probe.stderr))
+        ));
+    }
+
+    // ③ 真跑：被测的 `bwrap_profile_args` 生 argv，末尾 `--` 后包一层 `/bin/bash -c`。
+    let profile =
+        bwrap_profile_args(policy).map_err(|err| format!("bwrap profile 生成失败：{err:?}"))?;
+    let nonce = format!(
+        "{}-{}",
+        std::process::id(),
+        OUTSIDE_COUNTER.fetch_add(1, Ordering::Relaxed)
+    );
+    let inside = Path::new(workspace).join(format!("ac5-inside-{nonce}.txt"));
+    let outside = format!("/var/tmp/dsh-p1-07-ac5-outside-{nonce}");
+    // workspace 内写应成功；workspace 外写应失败（bash 把 redirection 的 EROFS 写去 stderr，不重定向掉）。
+    let script = format!(
+        "printf 'ac5-inside-ok' > '{inside}' || exit 11; \
+         if printf 'ac5-outside-ok' > '{outside}'; then exit 12; fi; \
+         exit 0",
+        inside = inside.display(),
+    );
+    let mut command = Command::new("bwrap");
+    command.args(&profile);
+    command.arg("--");
+    command.arg("/bin/bash");
+    command.arg("-c");
+    command.arg(&script);
+    let output = command.output().map_err(|err| {
+        println!("（bwrap 真跑 spawn 失败：{err}）");
+        "无 bwrap".to_string()
+    })?;
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(
+        output.status.success(),
+        "bwrap 真跑应 exit 0（11 = workspace 内写失败，12 = workspace 外写竟然成功）：code={:?}，stderr={stderr}",
+        output.status.code()
+    );
+    assert_eq!(
+        stdfs::read_to_string(&inside).unwrap_or_default(),
+        "ac5-inside-ok",
+        "workspace 内的写应真落地且内容对（{}）",
+        inside.display()
+    );
+    // 方言判法按 `BWRAP_DENIAL_SIGNATURES` 的口径：大小写不敏感的 stderr 子串。
+    let lowered = stderr.to_lowercase();
+    assert!(
+        BWRAP_DENIAL_SIGNATURES
+            .iter()
+            .any(|signature| lowered.contains(&signature.to_lowercase())),
+        "workspace 外的写应被 ro-bind / 拒掉且 stderr 含 {BWRAP_DENIAL_SIGNATURES:?}：stderr={stderr}"
+    );
+    // 宿主侧无残留（在 ro-bind / 下写不到宿主的 /var/tmp）：有就清掉再红，不留垃圾。
+    if Path::new(&outside).exists() {
+        let _ = stdfs::remove_file(&outside);
+        panic!("workspace 外的写落到宿主了：{outside} 应被 read-only bind 拒掉（已清理残留）");
+    }
+    Ok(format!(
+        "{version}；workspace 内写落地且内容对、workspace 外写被拒（stderr 含拒绝方言）、宿主侧无残留"
+    ))
+}
+
 /// AC5：逐后端断言 argv / profile / 方言 / 失败规则 / `describe`；无可用后端（windows / 未知平台）
-/// 一律 `SANDBOX_UNAVAILABLE`（fail-closed，I7）。**真跑记录见模块文档**：Linux 未执行（容器不允许建
-/// mount namespace）、macOS 未执行（无 macOS 环境）—— 不伪造真跑。
+/// 一律 `SANDBOX_UNAVAILABLE`（fail-closed，I7）。Linux ③ 真跑见模块文档（探测 → 真跑 → 断言；环境
+/// 不满足打印「未执行（原因）」；`DSH_AC5_REQUIRE_REAL_RUN=1` 时不许 skip）。macOS 真跑未执行
+/// （无 macOS 环境）—— 不伪造真跑。
 #[test]
 fn p1_07_ac5_backend_regression() {
     let tmp = TmpDir::new("ac5");
@@ -826,7 +940,7 @@ fn p1_07_ac5_backend_regression() {
     const SEATBELT_BASE_SBPL: &str =
         "(version 1) (allow default) (deny file-write*) (allow file-write* (literal \"/dev/null\"))";
 
-    // ---- Linux bwrap：① argv 形状 ② 方言 / 失败规则 ③ 真跑 = 未执行（容器不允许建 mount namespace） ----
+    // ---- Linux bwrap：① argv 形状 ② 方言 / 失败规则 ③ 真跑（探测后真跑；环境不满足打印「未执行（原因）」） ----
     let linux = LocalSandboxProvider::new_with_platform(LocalSandboxConfig::default(), "linux")
         .expect("a linux provider");
     let write_policy = confined_policy(ConfinedSandboxMode::WorkspaceWrite, &workspace, None);
@@ -885,6 +999,20 @@ fn p1_07_ac5_backend_regression() {
         confined_ro.argv, expected_ro,
         "read-only bwrap profile stays at the base forms"
     );
+
+    // ---- Linux bwrap ③ 真跑（方案 §9.4）：探测 → 试探 → 真跑 → 断言；环境不满足打印「未执行（原因）」 ----
+    // `DSH_AC5_REQUIRE_REAL_RUN=1`（CI 上设）时任何 skip 都变 panic —— 不许静默退化；默认不设，本地低权环境跳过。
+    let require_real_run = std::env::var("DSH_AC5_REQUIRE_REAL_RUN").as_deref() == Ok("1");
+    match ac5_real_run_bwrap(&write_policy, &canonical_workspace) {
+        Ok(summary) => println!("P1_07_AC5_REAL_RUN=executed {summary}"),
+        Err(reason) => {
+            println!("P1_07_AC5_REAL_RUN=skipped 真跑：未执行（{reason}）");
+            assert!(
+                !require_real_run,
+                "DSH_AC5_REQUIRE_REAL_RUN=1 但 bwrap 真跑未执行（{reason}）——CI 上不许静默退化"
+            );
+        }
+    }
 
     // ---- macOS Seatbelt：① profile 文本 ② argv ③ 方言；真跑 = 未执行（无 macOS 环境） ----
     let macos = LocalSandboxProvider::new_with_platform(LocalSandboxConfig::default(), "macos")
