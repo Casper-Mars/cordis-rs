@@ -114,6 +114,10 @@ pub enum ApplyHunksResult {
 }
 
 /// 语法失败：带原始输入（含外层包装）里的 1-based 行号与原因。
+///
+/// `#[non_exhaustive]`：字段集合只由本模块维护，外部用 [`PatchParseError::new`] 构造（照仓库
+/// 「公开错误类型带 `#[non_exhaustive]`、用 `new` 构造」的约定）。
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PatchParseError {
     /// 原始输入里的 1-based 行号（含外层包装）。

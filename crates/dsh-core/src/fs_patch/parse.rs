@@ -18,6 +18,7 @@
 //!
 //! 不读盘、不改文件、不碰任何服务模块（不变式 I17）。
 
+use super::trim_whitespace;
 use super::types::{PatchHunk, PatchOperation, PatchParseError};
 
 const BEGIN: &str = "*** Begin Patch";
@@ -36,17 +37,6 @@ struct InputLine {
     number: usize,
 }
 
-/// Unicode `White_Space`（= 上游的 `/\p{White_Space}/u`；Rust `char::is_whitespace` 即该属性，
-/// 不含 BOM——上游特意不用 JS 内建 `trim` 也是为了不剥 BOM）。
-fn trim_ws(value: &str) -> &str {
-    value.trim_matches(|ch: char| ch.is_whitespace())
-}
-
-/// 只去尾部 Unicode `White_Space`（上游 `trimEnd`）。
-fn trim_end_ws(value: &str) -> &str {
-    value.trim_end_matches(|ch: char| ch.is_whitespace())
-}
-
 /// 把整段补丁切成带行号的输入行（上游 `patchLines`）：数首部空白里的换行定行号偏移、去外层
 /// heredoc 包装、校验 `*** Begin Patch` / `*** End Patch` 头尾、按上游顺序剥两次 CR。
 fn patch_lines(patch: &str) -> Result<Vec<InputLine>, PatchParseError> {
@@ -56,7 +46,7 @@ fn patch_lines(patch: &str) -> Result<Vec<InputLine>, PatchParseError> {
         .map(|(index, _)| index)
         .unwrap_or(patch.len());
     let offset = patch[..leading_bytes].matches('\n').count();
-    let trimmed = trim_ws(patch);
+    let trimmed = trim_whitespace(patch, true);
 
     let mut texts: Vec<String> = trimmed.split('\n').map(str::to_string).collect();
     // `split(/\r?\n/)` 会把 CRLF 的 CR 当分隔符的一部分吃掉（最后一段除外）。
@@ -75,8 +65,8 @@ fn patch_lines(patch: &str) -> Result<Vec<InputLine>, PatchParseError> {
         })
         .collect();
 
-    // split 恒至少产出一行；去掉 heredoc 包装后仍至少剩两行（上游条件 `lines.length >= 4`）。
     let first = &lines[0];
+    // 理由：`trimmed.split('\n')` 在空串上也会产出一个元素，所以 `lines` 恒非空。
     let last = lines.last().expect("split always yields at least one line");
     if matches!(first.text.as_str(), "<<EOF" | "<<'EOF'" | "<<\"EOF\"")
         && last.text.ends_with("EOF")
@@ -88,14 +78,15 @@ fn patch_lines(patch: &str) -> Result<Vec<InputLine>, PatchParseError> {
     let start = &lines[0];
     let end = lines
         .last()
+        // 理由：heredoc 包装只在 `lines.len() >= 4` 时切掉首尾各一行（上游条件），切完至少剩两行。
         .expect("removing a wrapper retains at least two lines");
-    if trim_ws(&start.text) != BEGIN {
+    if trim_whitespace(&start.text, true) != BEGIN {
         return Err(PatchParseError::new(
             start.number,
             format!("Expected '{BEGIN}'"),
         ));
     }
-    if trim_ws(&end.text) != END {
+    if trim_whitespace(&end.text, true) != END {
         return Err(PatchParseError::new(
             end.number,
             format!("Expected '{END}'"),
@@ -165,7 +156,7 @@ fn read_update(
     hunks: &mut Vec<PatchHunk>,
     line: &InputLine,
 ) -> Result<(), PatchParseError> {
-    let text = trim_end_ws(&line.text);
+    let text = trim_whitespace(&line.text, false);
     let marker = text == "@@" || text.starts_with("@@ ");
     if hunks.last().is_some_and(|hunk| hunk.is_end_of_file) {
         if text.is_empty() {
@@ -265,12 +256,12 @@ pub fn parse_patch(patch: &str) -> Result<Vec<PatchOperation>, PatchParseError> 
         // update 模式下的中间行只去尾部空白（锚与内容保留行首空格）。
         let header = if matches!(operations.last(), Some(PatchOperation::Update { .. })) && !is_last
         {
-            trim_end_ws(&line.text)
+            trim_whitespace(&line.text, false)
         } else {
-            trim_ws(&line.text)
+            trim_whitespace(&line.text, true)
         };
         if ended && !is_last {
-            if !trim_ws(&line.text).is_empty() {
+            if !trim_whitespace(&line.text, true).is_empty() {
                 return Err(PatchParseError::new(
                     line.number,
                     format!("Unexpected content after '{END}'"),

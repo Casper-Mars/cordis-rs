@@ -21,18 +21,38 @@
 //!
 //! 不读盘、不碰任何服务模块（不变式 I17）。
 
+use std::borrow::Cow;
+
+use super::trim_whitespace;
 use super::types::{ApplyHunksResult, HunkApplyFailure, HunkApplyStage, PatchHunk};
 
-/// 四遍匹配的归一方式（上游 `MATCH_PASSES` 的下标）：原样 / 去尾空白 / 去首尾空白 / 统一标点。
-const MATCH_PASSES: usize = 4;
+/// 四遍匹配的归一方式（上游 `MATCH_PASSES` 的同形函数表）：原样 / 去尾空白 / 去首尾空白 / 统一标点。
+/// 遍数由表长决定（`seek_sequence` 直接遍历这张表），不再有与表外常量同步的第二处编码。
+const NORMALIZERS: [for<'a> fn(&'a str) -> Cow<'a, str>; 4] = [
+    normalize_exact,
+    normalize_trim_end,
+    normalize_trim,
+    normalize_punctuation_owned,
+];
 
-/// 去空白：`leading` 为真时去首尾 Unicode `White_Space`，为假时只去尾部（上游 `trimWhitespace`）。
-fn trim_whitespace(value: &str, leading: bool) -> &str {
-    if leading {
-        value.trim_matches(|ch: char| ch.is_whitespace())
-    } else {
-        value.trim_end_matches(|ch: char| ch.is_whitespace())
-    }
+/// 第 1 遍：原样。
+fn normalize_exact(value: &str) -> Cow<'_, str> {
+    Cow::Borrowed(value)
+}
+
+/// 第 2 遍：只去尾部 Unicode `White_Space`（上游 `trimWhitespace(value, false)`）。
+fn normalize_trim_end(value: &str) -> Cow<'_, str> {
+    Cow::Borrowed(trim_whitespace(value, false))
+}
+
+/// 第 3 遍：去首尾 Unicode `White_Space`（上游 `trimWhitespace(value, true)`）。
+fn normalize_trim(value: &str) -> Cow<'_, str> {
+    Cow::Borrowed(trim_whitespace(value, true))
+}
+
+/// 第 4 遍：统一标点（借用不了就分配）。
+fn normalize_punctuation_owned(value: &str) -> Cow<'_, str> {
+    Cow::Owned(normalize_punctuation(value))
 }
 
 /// 统一标点（上游 `normalizePunctuation`）：先按 `leading = true` 去空白，再把弯引号 / 破折号 /
@@ -53,16 +73,6 @@ fn normalize_punctuation(value: &str) -> String {
     out
 }
 
-/// 第 `pass` 遍归一后的文本（借用能借用就借用，统一标点才分配）。
-fn normalize(value: &str, pass: usize) -> std::borrow::Cow<'_, str> {
-    match pass {
-        0 => std::borrow::Cow::Borrowed(value),
-        1 => std::borrow::Cow::Borrowed(trim_whitespace(value, false)),
-        2 => std::borrow::Cow::Borrowed(trim_whitespace(value, true)),
-        _ => std::borrow::Cow::Owned(normalize_punctuation(value)),
-    }
-}
-
 /// 在一段行里找一个连续 pattern 的起点（上游 `seekSequence`）。
 ///
 /// 空 pattern 返回 `start`；pattern 比行数长返回 `None`。`eof` 为真时只试尾部候选
@@ -77,13 +87,12 @@ fn seek_sequence(lines: &[String], pattern: &[String], start: usize, eof: bool) 
     }
     let last = lines.len() - pattern.len();
     let first = if eof { last } else { start };
-    for pass in 0..MATCH_PASSES {
-        let expected: Vec<std::borrow::Cow<'_, str>> =
-            pattern.iter().map(|line| normalize(line, pass)).collect();
+    for normalize in NORMALIZERS {
+        let expected: Vec<Cow<'_, str>> = pattern.iter().map(|line| normalize(line)).collect();
         // 区间为空（first > last）时不迭代：游标越过最后一个可放下的位置即本遍无候选。
         for index in first..=last {
             let matched = (0..pattern.len()).all(|offset| {
-                normalize(&lines[index + offset], pass).as_ref() == expected[offset].as_ref()
+                normalize(&lines[index + offset]).as_ref() == expected[offset].as_ref()
             });
             if matched {
                 return Some(index);
@@ -130,6 +139,8 @@ pub fn apply_hunks(before: &str, hunks: &[PatchHunk]) -> ApplyHunksResult {
         if hunk.old_lines.is_empty() {
             // 纯插入：末尾若是空行就插在它前面，否则插在最后（与上游 `original.at(-1) === ''`
             // 的分支一致）。
+            // 可达（不是恒假）：`before` 以空行结尾（如 `"a\n\n"`）时初始只 pop 一个末尾空段，
+            // `original` 仍以空行结尾，这里的 `last() == ""` 为真、插入点落在那一行空行之前。
             let start = if original.last().is_some_and(String::is_empty) {
                 original.len() - 1
             } else {
@@ -175,7 +186,9 @@ pub fn apply_hunks(before: &str, hunks: &[PatchHunk]) -> ApplyHunksResult {
     replacements.sort_by_key(|replacement| replacement.start);
     let mut lines = original;
     for replacement in replacements.iter().rev() {
-        // JS `splice` 会把越界下标夹到长度上；这里同样夹住，避免 Rust `splice` 因越界而 panic。
+        // 上游用 `slice` 前后拼接（apply.ts:107-113）：越界下标由 JS `slice` 夹到长度上。这里照样
+        // 先夹再 `splice`，避免 Rust `splice` 因越界而 panic。当前算法下替换区间来自原文本的行下标
+        // （同一遍搜索的结果），越界**不可达**；夹取只是照 JS `slice` 语义兜底、不改可达路径的行为。
         let start = replacement.start.min(lines.len());
         let end = replacement
             .start

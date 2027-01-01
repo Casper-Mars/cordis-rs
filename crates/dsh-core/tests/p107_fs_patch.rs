@@ -2,9 +2,12 @@
 //!
 //! 两条具名用例（差集门按 `p107_b69_` / `p107_b70_` 前缀认，T7 的账本与 `TABLE_TEST` 按名字接）：
 //! - `p107_b69_patch_parse`：B69 `parsePatch`——四类样本（纯新增 / 上下文+删除 / `*** End of File` /
-//!   `*** Move to:`）+ delete / 隐式 hunk / heredoc 包装 + 两个非法输入（+ 一条 add 内容非法）；
+//!   `*** Move to:`）+ delete / 隐式 hunk / heredoc 包装 + 全部错误分支（缺 Begin / 缺 End / 空 hunk 三处 /
+//!   `*** End of File` 后非 `@@` / update 非法行 / `*** End Patch` 后多余内容 / Environment ID / 未知顶层行 /
+//!   add 内容非法）；
 //! - `p107_b70_patch_apply`：B70 `applyHunks`——命中 / 锚失配（`context`）/ 旧行失配（`oldLines`）/
-//!   多 hunk 顺次各一条，失败**不含部分文本**（+ 游标、EOF 尾部候选、结尾空行哨兵、结尾换行、标点归一）。
+//!   多 hunk 顺次各一条，失败**不含部分文本**（+ 游标、EOF 尾部候选、结尾空行哨兵、结尾换行、标点归一、
+//!   空文本、空行结尾的纯插入）。
 //!
 //! 纯函数，不碰盘、不装服务。
 
@@ -177,6 +180,95 @@ fn p107_b69_patch_parse() {
         bad_add,
         PatchParseError::new(
             3,
+            "Expected an Add File, Delete File, or Update File header; added content must start with +"
+        )
+    );
+
+    // 错误分支全覆盖（覆盖债）：尾缺失、空 hunk 三处（ensureUpdate / 下一个 @@ 前 / EOF 前）、EOF 后非 @@、
+    // update 非法行、End Patch 后多余内容、Environment ID、未知顶层行。
+    let missing_end = parse_patch("*** Begin Patch\n*** Delete File: a.txt\n")
+        .expect_err("missing End Patch is rejected");
+    assert_eq!(
+        missing_end,
+        PatchParseError::new(2, "Expected '*** End Patch'")
+    );
+
+    let empty_last_hunk = parse_patch("*** Begin Patch\n*** Update File: a.txt\n@@\n*** End Patch")
+        .expect_err("empty trailing hunk is rejected");
+    assert_eq!(
+        empty_last_hunk,
+        PatchParseError::new(
+            4,
+            "Update hunk must contain context, added, or removed lines"
+        )
+    );
+
+    let empty_before_marker =
+        parse_patch("*** Begin Patch\n*** Update File: a.txt\n@@\n@@\n*** End Patch")
+            .expect_err("empty hunk before a new @@ is rejected");
+    assert_eq!(
+        empty_before_marker,
+        PatchParseError::new(
+            4,
+            "Update hunk must contain context, added, or removed lines"
+        )
+    );
+
+    let empty_before_eof =
+        parse_patch("*** Begin Patch\n*** Update File: a.txt\n@@\n*** End of File\n*** End Patch")
+            .expect_err("empty hunk before End of File is rejected");
+    assert_eq!(
+        empty_before_eof,
+        PatchParseError::new(
+            4,
+            "Update hunk must contain context, added, or removed lines"
+        )
+    );
+
+    let eof_then_non_marker = parse_patch(
+        "*** Begin Patch\n*** Update File: a.txt\n@@\n-old\n*** End of File\njunk\n*** End Patch",
+    )
+    .expect_err("non-@@ line after End of File is rejected");
+    assert_eq!(
+        eof_then_non_marker,
+        PatchParseError::new(6, "Expected '@@' after '*** End of File'")
+    );
+
+    let bad_update_line =
+        parse_patch("*** Begin Patch\n*** Update File: a.txt\n@@\n?bad\n*** End Patch")
+            .expect_err("unknown update line prefix is rejected");
+    assert_eq!(
+        bad_update_line,
+        PatchParseError::new(
+            4,
+            "Expected a context (' '), added ('+'), removed ('-') line, or '@@'"
+        )
+    );
+
+    let content_after_end =
+        parse_patch("*** Begin Patch\n*** Delete File: a.txt\n*** End Patch\nstray\n*** End Patch")
+            .expect_err("content after End Patch is rejected");
+    assert_eq!(
+        content_after_end,
+        PatchParseError::new(4, "Unexpected content after '*** End Patch'")
+    );
+
+    let environment_id = parse_patch("*** Begin Patch\n*** Environment ID: 123\n*** End Patch")
+        .expect_err("Environment ID header is rejected");
+    assert_eq!(
+        environment_id,
+        PatchParseError::new(
+            2,
+            "Environment ID headers are unsupported; the caller selects the filesystem provider"
+        )
+    );
+
+    let unknown_top_level = parse_patch("*** Begin Patch\n*** Frobnicate: a.txt\n*** End Patch")
+        .expect_err("unknown top-level line is rejected");
+    assert_eq!(
+        unknown_top_level,
+        PatchParseError::new(
+            2,
             "Expected an Add File, Delete File, or Update File header; added content must start with +"
         )
     );
@@ -374,6 +466,23 @@ fn p107_b70_patch_apply() {
     // 纯插入（old_lines 为空）：插在末尾（末尾有空行时插在它前面）。
     assert_eq!(
         apply_hunks("a\n", &[hunk(3, None, &[], &["new"], false)]),
+        ApplyHunksResult::Ok {
+            after: "a\nnew\n".to_string(),
+        }
+    );
+
+    // 空文本：`before == ""` ⇒ `after == ""`（结尾 LF 补齐分支不把空文本变成 "\n"）。
+    assert_eq!(
+        apply_hunks("", &[]),
+        ApplyHunksResult::Ok {
+            after: String::new(),
+        }
+    );
+
+    // 纯插入且 `before` 以空行结尾（"a\n\n"）：初始只 pop 一个末尾空段，原文本仍以空行结尾，
+    // `original.last() == ""` 的插入分支可达、插入点在那行空行之前（不是恒假分支）。
+    assert_eq!(
+        apply_hunks("a\n\n", &[hunk(2, None, &[], &["new"], false)]),
         ApplyHunksResult::Ok {
             after: "a\nnew\n".to_string(),
         }
