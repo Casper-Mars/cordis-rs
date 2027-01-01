@@ -2,7 +2,7 @@
 //!
 //! | 用例 | 账本行 | 判据 |
 //! |---|---|---|
-//! | [`p107_b45_platform_chain`] | P107-B45 | 平台链：`linux` ⇒ `[bwrap]`、`macos` ⇒ `[seatbelt]`、其余（含 `windows`）⇒ 空；单候选选中**不探针**；选择只缓存一次；+ I8 的源码断言（不碰进程 / 文件系统 API、不 `use` 服务模块） |
+//! | [`p107_b45_platform_chain`] | P107-B45 | 平台链：`linux` ⇒ `[bwrap]`、`macos` ⇒ `[seatbelt]`、其余（含 `windows`）⇒ 空；单候选选中**不探针**；选择只缓存一次；+ I8 的源码断言（只扫代码行、注释跳过；表完备性运行期互比；不碰进程 / 文件系统 API、不 `use` 服务模块） |
 //! | [`p107_b46_unavailable_fails_closed`] | P107-B46 | 无可用后端 ⇒ `confine` 回 `SANDBOX_UNAVAILABLE`，**绝不**返回未约束 argv（两种 confined mode 各一次） |
 //! | [`p107_b47_confine_result`] | P107-B47 | 一条完整 argv（runner + profile + `--` + 调用方 argv）+ 四个字段；坏追加根在返回 argv 之前就被拒 |
 //! | [`p107_b48_canonical_and_describe`] | P107-B48 | `confine` 先 canonical 化 `workspace_root`（符号链 root 被规范化）；`describe` 的五个分支 |
@@ -106,9 +106,14 @@ const BWRAP_BASE: [&str; 9] = [
 const SEATBELT_BASE_SBPL: &str =
     "(version 1) (allow default) (deny file-write*) (allow file-write* (literal \"/dev/null\"))";
 
-/// `sandbox_local` 的源文件（`include_str!` 编译期读入，测试期不碰盘）。
+/// `sandbox_local` 的源文件（`include_str!` 编译期读入；断言只扫**代码行**，注释行跳过）。
 ///
-/// **新增 `src/sandbox_local/` 源文件必须同步此表**（数组长度写死）：漏加就是 I8 源码断言静默漏检。
+/// **新增 `src/sandbox_local/` 源文件必须同步此表**。漏改数组不再是静默漏检：
+/// [`assert_source_table_is_exhaustive`] 会在运行期拿 `read_dir(src/sandbox_local)` 的 `.rs` 文件集合与本表
+/// 的 name 集合互比，不等即红。
+///
+/// 注：断言跳过注释行，但 `scripts/check-deps.sh` 第 6 条对 `src/sandbox_local/` 没有白名单（`src/sandbox/`
+/// 才有），所以源文件注释里也别写被禁的两个模块路径字面量 —— 否则门禁会先红。
 const SANDBOX_LOCAL_SOURCES: [(&str, &str); 2] = [
     ("mod.rs", include_str!("../src/sandbox_local/mod.rs")),
     (
@@ -134,6 +139,43 @@ const FORBIDDEN_SOURCE_MARKERS: [&str; 14] = [
     "crate::llm",
     "crate::sandbox_policy",
 ];
+
+/// I8 / I4 源码断言的表完备性校验（运行期）：`src/sandbox_local/` 下的 `.rs` 文件集合必须与
+/// [`SANDBOX_LOCAL_SOURCES`] 的 name 集合**逐项相等**。
+///
+/// 为什么要有这一条：`SANDBOX_LOCAL_SOURCES` 是 `include_str!` 的定长数组，将来目录里多一个 `.rs` 而忘了
+/// 改数组时，源码断言会**静默漏检**那个文件 —— 这里把「漏检」变成 `assert!` 红。
+fn assert_source_table_is_exhaustive() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src")
+        .join("sandbox_local");
+    let mut on_disk: Vec<String> = std::fs::read_dir(&dir)
+        .expect("src/sandbox_local is readable")
+        .map(|entry| {
+            entry
+                .expect("a directory entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .filter(|name| name.ends_with(".rs"))
+        .collect();
+    on_disk.sort();
+    let mut listed: Vec<String> = SANDBOX_LOCAL_SOURCES
+        .iter()
+        .map(|(name, _)| (*name).to_string())
+        .collect();
+    listed.sort();
+    assert_eq!(
+        listed, on_disk,
+        "SANDBOX_LOCAL_SOURCES must list every src/sandbox_local/*.rs file (no silent gaps in the I8 source assertion)"
+    );
+}
+
+/// 一行源码的**代码部分**：`//` 起头与行尾注释都跳过（模块正文没有含 `//` 的字符串字面量，朴素切分即可）。
+fn code_part(line: &str) -> &str {
+    line.split("//").next().unwrap_or("")
+}
 
 // ---- P107-B45：平台链选择（判法：选中结果 / Unavailable）+ I8 的源码断言 ----
 
@@ -220,14 +262,23 @@ fn p107_b45_platform_chain() {
         .expect("the trait object wraps like the concrete provider");
     assert_eq!(via_trait.argv[0], "bwrap");
 
-    // ⑦ I8 / I4 的源码断言（方案 §8）：sandbox_local 不碰进程 API（P1 不 spawn）、不碰文件系统 API、
-    //    不 `use` 任何 fs* 模块与服务模块。
+    // ⑦ I8 / I4 的源码断言（方案 §8）：sandbox_local 的**代码行**不碰进程 API（P1 不 spawn）、不碰文件
+    //    系统 API、不 `use` 任何 fs* 模块与服务模块。注释行（`//`、`///`、`//!`）与行尾注释跳过 —— 文档里
+    //    说明「不碰什么」不算代码命中；判据本身（14 个禁词）一个字没放宽。
+    assert_source_table_is_exhaustive();
     for (name, source) in SANDBOX_LOCAL_SOURCES {
-        for marker in FORBIDDEN_SOURCE_MARKERS {
-            assert!(
-                !source.contains(marker),
-                "{name} must not contain {marker} (I4 / I8)"
-            );
+        for (index, line) in source.lines().enumerate() {
+            let code = code_part(line);
+            if code.trim().is_empty() {
+                continue;
+            }
+            for marker in FORBIDDEN_SOURCE_MARKERS {
+                assert!(
+                    !code.contains(marker),
+                    "{name}:{} code must not contain {marker} (I4 / I8): {code}",
+                    index + 1
+                );
+            }
         }
     }
 }

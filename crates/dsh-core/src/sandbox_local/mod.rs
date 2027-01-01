@@ -23,13 +23,32 @@
 //!   `Some`；未选且链长 1 ⇒ `Some({runner, 静态 enforcement})`；未选且链长 ≠ 1 ⇒ `None`。
 //! - **配置校验**四条，消息逐字（§6.6 / §5.3）：签名的成对两条、签名非空单行、`probeTimeoutMs` 正数。
 //!
+//! ## 公开面（测试与 P1-08 消费；改字面量 = 改契约）
+//!
+//! 本模块的常量、两张表、平台链、静态表与构造口是**公开面**，不是内部实现：
+//! [`PLUGIN_NAME`] / [`BWRAP_PROGRAM`] / [`SEATBELT_PROGRAM`] / [`DEFAULT_PROBE_TIMEOUT_MS`]、四条配置消息
+//! [`ERR_SIGNATURES_WITHOUT_COMMAND`] / [`ERR_COMMAND_WITHOUT_SIGNATURES`] / [`ERR_SIGNATURE_SHAPE`] /
+//! [`ERR_PROBE_TIMEOUT`]、方言表（[`LANDLOCK_DENIAL_SIGNATURES`] / [`SEATBELT_DENIAL_SIGNATURES`] /
+//! [`WINDOWS_ACL_DENIAL_SIGNATURES`] / [`RUNNER_COMMAND_DENIAL_SIGNATURES`] 与 [`denial_signatures`]）、
+//! 失败规则表（[`LANDLOCK_RUNNER_FAILURE_RULES`] / [`SEATBELT_RUNNER_FAILURE_RULES`] /
+//! [`WINDOWS_ACL_RUNNER_FAILURE_RULES`] 与 [`runner_failure_rules`]）、[`platform_chain`] /
+//! [`static_enforcement`]、[`LocalSandboxConfig`] / [`LocalSandboxProvider`] / [`SandboxLocalPlugin`]。
+//! 断言（`tests/p107_sandbox_local.rs` 的 B45–B53）与 P1-08 都认这些字面量，**删一个常量 / 改一个签名 =
+//! 改契约**。
+//!
+//! [`seatbelt_profile_args`] 有**两条路径**：根转出（`sandbox_local::seatbelt_profile_args`）与子模块
+//! （`sandbox_local::profiles::seatbelt_profile_args`）—— 它们是同一个函数，**两条都保留**，不要当内部
+//! 实现删掉其中一处（`mod.rs` 的 `pub use profiles::seatbelt_profile_args;` 与 `profiles.rs` 的定义是配套的）。
+//!
 //! ## 边界
 //!
 //! - **依赖面**（I4 / I8，方案 §4.2 / §8）：只 `use` `crate::sandbox` 的值层与 `crate::cancel::CancelToken`；
 //!   一个 `fs*` 模块都不 `use`，**服务模块一个都不 `use`**（`tools` / `system_prompt` /
 //!   `session_projection` / `session_store` / `session_data` / `agent*` / `llm*` / `sandbox_policy`）；
 //!   不碰进程 API（**P1 不 spawn 任何进程**，E16）也不直接碰文件系统（canonical / 根的推导在
-//!   `sandbox::roots` 里）。
+//!   `sandbox::roots` 里）。**正文（含注释）里不要写那两个模块路径的字面量**：`scripts/check-deps.sh`
+//!   第 6 条对 `src/sandbox_local/` 没有白名单（`src/sandbox/` 才有），注释里写也会红 —— 说「不碰进程 API /
+//!   不直接碰文件系统」即可（测试侧的 I8 源码断言已按行跳过注释，见 `tests/p107_sandbox_local.rs`）。
 //! - **不落**：Landlock 档（E5）、Windows ACL 档（E6）、探针执行（E16）、ACL 诊断 skill（E6）。
 //!   `landlock` / `windows-acl` 两档的方言与失败规则表**照写**（B50 / B53 断言表内容）但不可路由。
 //! - **`confine` 不读 `cancel`**：本接缝的错误面只有 `SandboxFault`（`SandboxErrorCode` 那 8 个码，没有
@@ -196,6 +215,10 @@ pub struct LocalSandboxConfig {
     /// 与 `runner_command` **必须成对**：有命令就要至少一条，有签名就要有命令。
     pub runner_failure_signatures: Vec<String>,
     /// 每次功能探针的超时（毫秒；必须 > 0）。P1 不跑探针（单候选链，E16），字段保留。
+    ///
+    /// **域口径**：本仓收 `u64` 全域（`from_value` 接受 `1..=u64::MAX` 的整数）；上游是 JS 的**安全整数域**
+    /// （`z.natural()`）。**P1 只存不用**（E16：不跑探针），所以本轮**不收口**（收口会借用消息 ④「must be a
+    /// positive finite number」，语义不贴）；批次 2 若真要拿它做超时，再按安全整数域收紧并把消息单独定。
     pub probe_timeout_ms: u64,
 }
 

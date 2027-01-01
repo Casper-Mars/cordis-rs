@@ -9,6 +9,8 @@
 //!
 //! **I4 / I8**：本模块只 `use` 自己的 `sandbox` 值层与 `sandbox::roots`，不 `use` 任何 `fs*` / 服务模块，
 //! 也不碰进程 API（P1 不 spawn 任何进程），不直接碰文件系统（文件系统访问全在 `sandbox::roots` 里）。
+//! 正文（含注释）里不写那两个模块路径的字面量 —— `scripts/check-deps.sh` 第 6 条对 `src/sandbox_local/`
+//! 没有白名单。
 
 use crate::sandbox::roots::writable_roots;
 use crate::sandbox::values::{SandboxInvalidRootError, SandboxPolicy};
