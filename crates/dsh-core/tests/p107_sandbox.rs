@@ -5,7 +5,8 @@
 //! 字段（B43）/ bwrap profile 与它的两张表（B44）。
 //!
 //! 末尾的 `p107_fault_conversion_and_error_code_domains` 是**覆盖债补的辅助断言**（不是账本行，不改 B34–B44
-//! 的口径）：准备 / 升级两个错误的码域与 `SandboxFault::from` 转码。
+//! 的口径）：准备 / 升级两个错误的码域与 `SandboxFault::from` 转码 + 相对拼写走 `roots.rs` 的相对变体支
+//! （④ 用测试进程 cwd 下真实存在的 `src`，整句按 `canonical_path("src")` 比等值）。
 //!
 //! 判法口径（方案 §9.5）：**码稳定 + 逐字文案** —— 沙箱侧的消息与升级文案是模型可见契约，所以整句比；
 //! canonical 与临时目录按「包含关系 + 去重」比，不假设宿主上 `/tmp` 一定是某个物理路径。
@@ -949,21 +950,36 @@ fn p107_fault_conversion_and_error_code_domains() {
     assert_eq!(fault.code, SandboxErrorCode::SandboxUnavailable);
     assert_eq!(fault.message, unavailable.message());
 
-    // ④ 相对拼写的追加根拿到的是「相对变体」那句（不是 symlinked 那句）；符号链那句留给账本 B35 的第三类坏根。
+    // ④ 相对拼写的追加根走的是「相对变体」那一支（roots.rs 的 `!Path::is_absolute` 分支）：拼写用
+    //    `src` —— 它在**测试进程自己的 cwd**（cargo 起集成测试时 cwd = 包根 `crates/dsh-core`）下真实
+    //    存在，所以 `canonicalize` 一定成功、绝不会落到「cannot read the directory」那支；整句按
+    //    `canonical_path("src")` 拼出来比等值，尾句单独再钉一次（把相对变体那一支删掉这条就会红）。
+    let physical = canonical_path("src");
+    assert!(
+        Path::new(&physical).is_absolute(),
+        "相对拼写 src 必须能解析成绝对物理路径（否则这条用例测的是 cannot read 那一支）：{physical}"
+    );
     let policy = execution_policy(
         SandboxMode::WorkspaceWrite,
         "/workspace",
-        Some(strings(&["relative/dir"])),
+        Some(strings(&["src"])),
     );
     let error = workspace_writable_roots(&policy)
         .expect_err("相对拼写一律拒（方案 §6.6 的拼写 == canonical）");
     assert_eq!(error.code(), SandboxErrorCode::SandboxInvalidRoot);
-    assert_eq!(error.path(), "relative/dir", "被拒的是调用方拼写");
+    assert_eq!(error.path(), "src", "被拒的是调用方拼写");
+    assert_eq!(
+        error.message(),
+        format!(
+            "Invalid additional writable directory \"src\": use the physical directory path \"{physical}\"; relative grants are not accepted"
+        ),
+        "整句等值：相对变体那句（既不是 cannot read 那支，也不是 symlinked 那句）"
+    );
     assert!(
         error
             .message()
-            .starts_with("Invalid additional writable directory \"relative/dir\": "),
-        "消息形状逐字：{}",
+            .ends_with("relative grants are not accepted"),
+        "尾句钉死：{}",
         error.message()
     );
 }

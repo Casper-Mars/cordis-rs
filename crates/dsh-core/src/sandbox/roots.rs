@@ -16,6 +16,7 @@
 use std::env;
 use std::fs;
 use std::io;
+use std::path::Path;
 
 use crate::sandbox::values::{quote, SandboxExecutionPolicy, SandboxInvalidRootError, SandboxMode};
 
@@ -99,27 +100,36 @@ fn additional_root(path: &str) -> Result<String, SandboxInvalidRootError> {
         ));
     }
     let physical_text = physical.to_string_lossy().into_owned();
-    if !path.starts_with('/') {
-        return Err(SandboxInvalidRootError::new(
+    // 绝对拼写用 `Path::is_absolute`（可移植：Windows 的 `C:\…` 也是绝对；硬判 `starts_with('/')`
+    // 会把它误报成 relative）。
+    if !Path::new(path).is_absolute() {
+        return Err(physical_spelling_error(
             path,
-            format!(
-                "use the physical directory path {}; relative grants are not accepted",
-                quote(&physical_text)
-            ),
-            None,
+            &physical_text,
+            "relative grants are not accepted",
         ));
     }
     if lexical_path(path) != physical_text {
-        return Err(SandboxInvalidRootError::new(
+        return Err(physical_spelling_error(
             path,
-            format!(
-                "use the physical directory path {}; symlinked grants are not supported",
-                quote(&physical_text)
-            ),
-            None,
+            &physical_text,
+            "symlinked grants are not supported",
         ));
     }
     Ok(physical_text)
+}
+
+/// 「拼写与物理路径不一致」那两条共用的前半段：
+/// `use the physical directory path "<physical>"; <tail>`（尾句由调用方给，两条消息逐字不变）。
+fn physical_spelling_error(path: &str, physical: &str, tail: &str) -> SandboxInvalidRootError {
+    SandboxInvalidRootError::new(
+        path,
+        format!(
+            "use the physical directory path {}; {tail}",
+            quote(physical)
+        ),
+        None,
+    )
 }
 
 /// 读目录失败的那条消息（上游 `cannot read the directory: ${String(error)}`）：`realpath` 与

@@ -486,9 +486,9 @@ impl SandboxPreparationError {
     /// 用码与消息造一个错误（码取 `SANDBOX_PREPARATION_FAILED` 或 `SANDBOX_INVALID_TEMP_ROOT`）。
     ///
     /// **码域**：上游是两套窄码类型（`SandboxPreparationErrorCode` 2 值 /
-    /// `SandboxEscalationErrorCode` 4 值，另两个码各自单值），本仓按方案 §5.5 的
-    /// `SandboxErrorCode` **8 值统一**（公开签名仍是 8 值，不切窄类型），所以构造口用
-    /// `debug_assert!` 守住本类型的码域：收到别的码是调用方的 bug，不是可观察行为。
+    /// `SandboxEscalationErrorCode` 4 值，另两个码各自单值）；方案 §5.5 的码表是 **8 值统一**，
+    /// 构造口沿用同一个 `SandboxErrorCode`（R3 签名级决定，不切窄类型），所以用 `debug_assert!`
+    /// 在本类型的构造口守住它的码域：收到别的码是调用方的 bug，不是可观察行为。
     pub fn new(code: SandboxErrorCode, message: impl Into<String>) -> Self {
         debug_assert!(
             matches!(
@@ -592,9 +592,9 @@ pub struct SandboxEscalationError {
 impl SandboxEscalationError {
     /// 用升级码与消息造一个错误。
     ///
-    /// **码域**：上游是窄码类型 `SandboxEscalationErrorCode`（4 值）；本仓按方案 §5.5 的
-    /// `SandboxErrorCode` **8 值统一**（公开签名不切窄类型），构造口用 `debug_assert!`
-    /// 守住 4 个升级码的码域。
+    /// **码域**：上游是窄码类型 `SandboxEscalationErrorCode`（4 值）；方案 §5.5 的码表是
+    /// **8 值统一**，构造口沿用同一个 `SandboxErrorCode`（R3 签名级决定，不切窄类型），所以用
+    /// `debug_assert!` 在构造口守住 4 个升级码的码域。
     pub fn new(code: SandboxErrorCode, message: impl Into<String>) -> Self {
         debug_assert!(
             matches!(
