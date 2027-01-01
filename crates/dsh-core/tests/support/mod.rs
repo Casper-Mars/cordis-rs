@@ -10,6 +10,7 @@ pub mod diy_driver;
 pub mod exchange;
 pub mod faulty_data;
 pub mod fs_stub;
+pub mod fs_tmp;
 pub mod jsonl;
 pub mod loop_kit;
 pub mod loopback;
