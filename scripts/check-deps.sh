@@ -39,8 +39,11 @@
 #      系统；process / net 仍不许进）；crates/dsh-core/tests/ 放行 std::fs + std::process（真实跨进程
 #      用例要起子进程：P1-02 / T4，2026-12-26 用户签的 A 口径；std::net 仍禁）；P1-03 / T3 的白名单 ——
 #      crates/dsh-transport-ureq/tests/ 放行 std::net（真 ureq 打本机回环服务；**只有 tests/ 放行，src/ 仍禁**，
-#      这里的 std::fs / std::process 也仍禁）。五处之外的任何命中，以及 store 里的 process / net、dsh-core
-#      用例里的 net、transport-ureq 的 src/ 里的 fs / process / net，都判 FAIL。
+#      这里的 std::fs / std::process 也仍禁）；P1-07 §8 I8 的白名单 —— crates/dsh-core/src/sandbox/ 只放行
+#      std::fs（roots 的 canonical / stat 与诊断的 workdir 探测要碰文件系统；**process / net 仍不许进**，
+#      I8 明写「sandbox_local 不 use std::process」）。六处之外的任何命中，以及 store 里的 process / net、
+#      dsh-core 用例里的 net、transport-ureq 的 src/ 里的 fs / process / net、sandbox 里的 process / net，
+#      都判 FAIL。
 #   7. §9.1 / §5.2 的 hmr 插件包 tree 断言（工作项 4，M3 的最后一条正向断言）：cordis-plugin-hmr 的正常
 #      依赖只到 cordis-core / cordis-loader / cordis-plugin-timer / serde_json 这个范围 —— 深度 1 的直接
 #      依赖确实且只有这四个，整棵正常依赖树里没有别的 cordis-* 成员（不含 runtime / 其它插件），无
@@ -877,6 +880,8 @@ check_ureq_reverse
 # P1-02 / T4 的 A 口径）；两处的 std::net 都仍不许进 dsh-core。
 # 再加 P1-03 / T3 / ADR v1.1 的 G2 白名单：crates/dsh-transport-ureq/tests/ 放行 std::net（真 ureq 打本机
 # 回环服务；**只有 tests/ 放行，src/ 仍禁**，这里的 std::fs / std::process 也仍禁）。
+# 再加 P1-07 §8 I8 的白名单：crates/dsh-core/src/sandbox/ 只放行 std::fs（roots + 诊断两处要碰盘：
+# canonical / stat 与 workdir 探测），**std::process / std::net 仍禁**（I8：sandbox_local 不 use std::process）。
 PATTERN='std::(fs|process|net)|std::\{[^}]*\b(fs|process|net)\b'
 FORBIDDEN_KIND='std::(process|net)|std::\{[^}]*\b(process|net)\b'
 FS_PROC_KIND='std::(fs|process)|std::\{[^}]*\b(fs|process)\b'
@@ -885,16 +890,17 @@ hits=$(grep -rnE "$PATTERN" crates/ || true)
 others=$(printf '%s\n' "$hits" | grep -v '^crates/cordis-runtime/' | grep -v '^$' || true)
 store_forbidden=$(printf '%s\n' "$others" | grep '^crates/cordis-plugin-store/' | grep -E "$FORBIDDEN_KIND" || true)
 dsh_core_forbidden=$(printf '%s\n' "$others" | grep '^crates/dsh-core/src/session_persistence_jsonl/' | grep -E "$FORBIDDEN_KIND" || true)
+dsh_core_sandbox_forbidden=$(printf '%s\n' "$others" | grep '^crates/dsh-core/src/sandbox/' | grep -E "$FORBIDDEN_KIND" || true)
 dsh_core_tests_net=$(printf '%s\n' "$others" | grep '^crates/dsh-core/tests/' | grep -E "$NET_KIND" || true)
 transport_tests_forbidden=$(printf '%s\n' "$others" | grep '^crates/dsh-transport-ureq/tests/' | grep -E "$FS_PROC_KIND" || true)
 others=$(printf '%s\n' "$others" | grep -v '^crates/cordis-plugin-store/' | grep -v '^crates/rscordis/' \
-  | grep -v '^crates/dsh-core/src/session_persistence_jsonl/' | grep -v '^crates/dsh-core/tests/' \
-  | grep -v '^crates/dsh-transport-ureq/tests/' || true)
-if [ -n "$others" ] || [ -n "$store_forbidden" ] || [ -n "$dsh_core_forbidden" ] || [ -n "$dsh_core_tests_net" ] || [ -n "$transport_tests_forbidden" ]; then
-  ng "std::fs / std::process / std::net 出现在白名单之外（runtime 全部；store 只放行 std::fs；dsh-core 的 session_persistence_jsonl/ 只放行 std::fs、tests/ 放行 std::fs + std::process、std::net 仍禁；dsh-transport-ureq 的 tests/ 只放行 std::net、src/ 三者都禁；rscordis 三者都放行）："
-  printf '%s\n' "$others" "$store_forbidden" "$dsh_core_forbidden" "$dsh_core_tests_net" "$transport_tests_forbidden" | grep -v '^$' || true
+  | grep -v '^crates/dsh-core/src/session_persistence_jsonl/' | grep -v '^crates/dsh-core/src/sandbox/' \
+  | grep -v '^crates/dsh-core/tests/' | grep -v '^crates/dsh-transport-ureq/tests/' || true)
+if [ -n "$others" ] || [ -n "$store_forbidden" ] || [ -n "$dsh_core_forbidden" ] || [ -n "$dsh_core_sandbox_forbidden" ] || [ -n "$dsh_core_tests_net" ] || [ -n "$transport_tests_forbidden" ]; then
+  ng "std::fs / std::process / std::net 出现在白名单之外（runtime 全部；store 只放行 std::fs；dsh-core 的 session_persistence_jsonl/ 与 src/sandbox/ 各只放行 std::fs、tests/ 放行 std::fs + std::process、std::net 仍禁；dsh-transport-ureq 的 tests/ 只放行 std::net、src/ 三者都禁；rscordis 三者都放行）："
+  printf '%s\n' "$others" "$store_forbidden" "$dsh_core_forbidden" "$dsh_core_sandbox_forbidden" "$dsh_core_tests_net" "$transport_tests_forbidden" | grep -v '^$' || true
 else
-  ok "std::fs 只命中 crates/cordis-runtime/、crates/cordis-plugin-store/、crates/rscordis/ 与 crates/dsh-core/{src/session_persistence_jsonl,tests}/；std::process 只在 crates/cordis-runtime/、crates/rscordis/ 与 crates/dsh-core/tests/（真起第二个进程的跨进程用例，P1-02 / T4 的 A 口径）；std::net 只在 crates/cordis-runtime/、crates/rscordis/ 与 crates/dsh-transport-ureq/tests/（真 ureq 打本机回环服务，P1-03 / T3 的 G2；src/ 仍禁）（不变式 6 + M5 §9.2 第 2 条 + P1-02 §10.2 ① + ADR v1.1 G2）"
+  ok "std::fs 只命中 crates/cordis-runtime/、crates/cordis-plugin-store/、crates/rscordis/ 与 crates/dsh-core/{src/session_persistence_jsonl,src/sandbox,tests}/（sandbox 的 std::fs 是 P1-07 §8 I8 的允许面：roots + 诊断）；std::process 只在 crates/cordis-runtime/、crates/rscordis/ 与 crates/dsh-core/tests/（真起第二个进程的跨进程用例，P1-02 / T4 的 A 口径；sandbox 里仍禁 —— I8：sandbox_local 不 use std::process）；std::net 只在 crates/cordis-runtime/、crates/rscordis/ 与 crates/dsh-transport-ureq/tests/（真 ureq 打本机回环服务，P1-03 / T3 的 G2；src/ 仍禁）（不变式 6 + M5 §9.2 第 2 条 + P1-02 §10.2 ① + ADR v1.1 G2 + P1-07 §8 I8）"
 fi
 
 echo
