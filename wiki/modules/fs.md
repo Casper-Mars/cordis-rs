@@ -5,8 +5,8 @@
 > 与它的纯算法伴生模块 `fs_patch`（**4 个文件**：`mod` / `types` / `parse` / `apply`）。
 > 本地后端（`fs_local`）与写围栏（`fs_sandbox`）见同页后文「本地后端」一节；沙箱接缝见 [sandbox](sandbox.md)；
 > 策略服务见 [sandbox-policy](sandbox-policy.md)。
-> 行为项账本在 [docs/parity-p1.md](../../docs/parity-p1.md) 的 **P107 组 72 行**（B1–B72；本页的 fs 接缝 + `fs_patch`
-> 覆盖 B1–B6、B69–B71），差集门 `scripts/check-p1-parity-items.sh`（`EXPECTED_TOTAL=257`），
+> 行为项账本在 [docs/parity-p1.md](../../docs/parity-p1.md) 的 **P107 组 72 行**（B1–B72；本页 fs 四模块覆盖 B1–B33、B63–B72；
+> 其中 `fs` 接缝 + `fs_patch` 覆盖 B1–B6、B69–B71），差集门 `scripts/check-p1-parity-items.sh`（`EXPECTED_TOTAL=257`），
 > 逐条断言在 `crates/dsh-core/tests/` 的八个新目标里（本页的行落在 `p107_fs_seam` / `p107_fs_local` / `p107_fs_patch`）。
 
 ## 改哪儿
@@ -19,7 +19,7 @@
 | 四条产品层钩子链：`FsHookChain` + 注册 / 查询 / 派发 + label | `crates/dsh-core/src/fs/hooks.rs#FsHookChain` |
 | 补丁纯算法：`PatchHunk` / `PatchOperation` / `HunkApplyFailure` / `ApplyHunksResult` / `parse_patch` / `apply_hunks` | `crates/dsh-core/src/fs_patch/types.rs#PatchHunk`（`crates/dsh-core/src/fs_patch/parse.rs#parse_patch` / `crates/dsh-core/src/fs_patch/apply.rs#apply_hunks`） |
 | 本地后端 `LocalFileSystem`（目标解析 / 读写改删移补 / 原子发布 / 版本令牌 / 行尾 / 取消 / 配置两字段）+ 插件 `fs-local`（值为 `fs-local`） | `crates/dsh-core/src/fs_local/mod.rs#LocalFileSystem`（配置 `crates/dsh-core/src/fs_local/mod.rs#LocalFileSystemConfig`；插件 `crates/dsh-core/src/fs_local/mod.rs#FsLocalPlugin`；目标解析 `crates/dsh-core/src/fs_local/target.rs#resolve_target`；发布与写失败归码 `crates/dsh-core/src/fs_local/publish.rs#write_failure`） |
-| 行为项账本与例外 | `docs/parity-p1.md#行为项`（§9.7 的 P107 组 72 行）、`docs/parity-p1.md#例外与差异`（E1–E20） |
+| 行为项账本与例外 | `docs/parity-p1.md#行为项`（§9.7 的 P107 组 72 行）、`docs/parity-p1.md#例外与差异`（E1–E26） |
 
 ## fs 的 `use` 面：只有四处（v1.8 §1）
 
@@ -80,6 +80,8 @@
 - **版本令牌只有一份实现**（I12）；`stat` / `lstat` / 写后取版本共用。
 - **`fs/observed` 的 `Err` 是短路语义**（不是 best-effort）：别把监听者失败吞掉。
 - **`write_bytes` 在 trait 上有默认实现（`FS_IO_ERROR` 拒绝）**：只有 `fs_local` 覆写它；新后端不写它就有「不支持」的正确行为（D-P1-07-04）。
+- **坏 root 的码映射与包装是契约**（E22，v1.9 §2）：`fs_sandbox` 把坏追加根 / 坏 workspace root 呈递成 `FS_IO_ERROR` + `cannot write "<display>": <Invalid … 原文>`（16 码闭集装不下 `SANDBOX_INVALID_ROOT`）；别「修」回 `SANDBOX_INVALID_ROOT`（会破 B30 与 I13）。
+- **`write_bytes` 的 `before` / `after` 是「未报告」占位**（E23，v1.9 §4）：`before = None`、`after = ""`（与真空串不可区分）；P1-13 的消费方不得拿它做 diff（要 diff 先 `read_text`）。
 
 ## 为什么
 
@@ -93,19 +95,19 @@
 - **`fs_sandbox` 用组合而不是继承**（E13）：`SandboxedFileSystem` 持 `Rc<LocalFileSystem>`，读面直通，
   变更入口才判围栏 —— 与「装裸后端 = 无围栏」的分界同形。
 - **口径**：账本 `EXPECTED_TOTAL=257`（P101 29 + P102 22 + P103 39 + P104 29 + P105 33 + P106 33 + **P107 72**，零豁免）；
-  §10 例外区 **81 行**（P1-07 的 E1–E20）；`dsh-core` 的测试目标 **105**（P1-07 新增 8 个：`p107_fs_seam` /
+  §10 例外区 **87 行**（P1-07 的 E1–E26）；`dsh-core` 的测试目标 **105**（P1-07 新增 8 个：`p107_fs_seam` /
   `p107_fs_local` / `p107_fs_sandbox` / `p107_sandbox` / `p107_sandbox_local` / `p107_sandbox_policy` /
   `p107_fs_patch` / `p1_07_ac`）；`bash scripts/check-deps.sh` PASS 26（依赖面没动）。
 
 ## 例外（不在 §9 编号里）
 
-P1-07 的二十条（E1–E20）逐条记在 `docs/parity-p1.md#例外与差异`：`watch` 不做 / 走默认拒绝（E1 / E2）、
+P1-07 的二十六条（E1–E26）逐条记在 `docs/parity-p1.md#例外与差异`：`watch` 不做 / 走默认拒绝（E1 / E2）、
 `limits` 三件不做（E3）、`remoteSandboxPolicy` 不做（E4）、Landlock 档（E5）与 Windows ACL 档（E6）不做、
 `approveEscalation` 编排 + 三语文案不做（E7）、`list_dir` 名序 UTF-8 字节序（E8）、`file_url` 保守百分号编码（E9）、
 `is_runner_spawn_failure` 判据粗一档（E10）、Unix 版版本令牌 / 权限位（E11）、四条链形态替换（E12）、
 无锁 + 同步 IO + 组合（E13）、会话目录走端口（E14）、CRLF 采样按 UTF-16 码元（E15）、`probeTimeoutMs` 不探针（E16）、
 错误码不进 37 码表（E17）、`confine` / `describe` 不读 `cancel`（E18）、`register_writable_root` 的失败面（E19）、
-会话级 grants 的键 = `SessionId`（E20）。**P1-07 的 E 编号是它自己那一块的编号**，与 P1-04 / P1-05 / P1-06 的
+会话级 grants 的键 = `SessionId`（E20）、相对拼写一律拒（E21）、坏 root 在 `FsFault` 面落 `FS_IO_ERROR` + 包装（E22）、`write_bytes` 的占位 `before` / `after`（E23）、双故障保留主错码（E24）、`sandbox:policy` 段 `resolve` 失败 fail-soft（E25）、配置拒绝未知键（E26）。**P1-07 的 E 编号是它自己那一块的编号**，与 P1-04 / P1-05 / P1-06 的
 E1–E11 / E1–E13 各自独立，引用时看单元。
 
 ## 相关

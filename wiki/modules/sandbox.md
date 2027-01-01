@@ -21,7 +21,7 @@
 | bwrap profile 构造 | `crates/dsh-core/src/sandbox/bwrap.rs#bwrap_profile_args` |
 | 平台后端 `LocalSandboxProvider`（`confine` / `describe` / 平台链 / 方言与失败规则表）+ 插件 `sandbox-local` | `crates/dsh-core/src/sandbox_local/mod.rs#LocalSandboxProvider`（平台链 `crates/dsh-core/src/sandbox_local/mod.rs#platform_chain`；配置 `crates/dsh-core/src/sandbox_local/mod.rs#LocalSandboxConfig`；插件 `crates/dsh-core/src/sandbox_local/mod.rs#SandboxLocalPlugin`） |
 | Seatbelt profile 文本（`sandbox-exec -p "<SBPL>" --`） | `crates/dsh-core/src/sandbox_local/profiles.rs#seatbelt_profile_args` |
-| 行为项账本与例外 | `docs/parity-p1.md#行为项`（§9.7 的 P107 组）、`docs/parity-p1.md#例外与差异`（E1–E20；本页相关 E5 / E6 / E7 / E18） |
+| 行为项账本与例外 | `docs/parity-p1.md#行为项`（§9.7 的 P107 组）、`docs/parity-p1.md#例外与差异`（E1–E26；本页相关 E5 / E6 / E7 / E18 / E21） |
 
 ## 平台判定：只认 `std::env::consts::OS` 的拼写（v1.6 §3）
 
@@ -59,6 +59,7 @@
 - **只认 OS 拼写**（v1.6 §3）：别加 `darwin` / `win32` 别名、别建 `sandbox::platform` 模块。
 - **不落 Landlock（E5）与 Windows ACL（E6）**：`SANDBOX_RUNNERS` 闭集保留 4 个名字，但链只走 bwrap / seatbelt / 空。
 - **`SandboxUnavailableError` 的构造口只吃 confined mode（2 值）**（v1.4 裁定）：`danger-full-access` 在类型上构造不出这条错误（那消息本来就在劝调用方改用 danger-full-access）。
+- **追加根校验是四类坏根**（E21，v1.9 §1）：缺失 / 非目录 / 符号链 / **相对拼写一律拒**（`SandboxInvalidRootError`，`detail` 尾句 `relative grants are not accepted`，本仓新写、比上游严、fail-closed）；符号链那条的尾句仍是上游原文 `use the physical directory path "<…>"; symlinked grants are not supported`；别再把它「修」回上游的「相对拼写按 cwd 放行」。
 - **8 码闭集**（I13）：沙箱侧不借码表达取消、不加码（要加码走 ADR）。
 
 ## 为什么
@@ -71,13 +72,13 @@
   `SandboxUnavailableError` 的消息逐字（含「refusing to run the command unconfined」与平台提示），是给人与模型看的可用性提示。
 - **升级词汇现在定死**：它是本单元拒绝消息与 P1-13 工具面共用的契约（模型可见文案逐字），编排要等 P1-09 的审批服务。
 - **口径**：账本 `EXPECTED_TOTAL=257`（P101 29 + P102 22 + P103 39 + P104 29 + P105 33 + P106 33 + **P107 72**，零豁免）；
-  §10 例外区 **81 行**（P1-07 的 E1–E20）；`dsh-core` 的测试目标 **105**（P1-07 新增 8 个）；`bash scripts/check-deps.sh` PASS 26。
+  §10 例外区 **87 行**（P1-07 的 E1–E26）；`dsh-core` 的测试目标 **105**（P1-07 新增 8 个）；`bash scripts/check-deps.sh` PASS 26。
 
 ## 例外（不在 §9 编号里）
 
-P1-07 的二十条（E1–E20）逐条记在 `docs/parity-p1.md#例外与差异`；本页相关的是：E5（Landlock 档不做）、
+P1-07 的二十六条（E1–E26）逐条记在 `docs/parity-p1.md#例外与差异`；本页相关的是：E5（Landlock 档不做）、
 E6（Windows ACL 档不做）、E7（`approveEscalation` 编排 + 三语文案不做）、E10（`is_runner_spawn_failure` 判据按 `io::Error::kind`）、
-E16（`probeTimeoutMs` 不探针）、E18（`confine` / `describe` 不读 `cancel`）。**P1-07 的 E 编号是它自己那一块的编号**，
+E16（`probeTimeoutMs` 不探针；域是 `u64` 全域，v1.9 §6）、E18（`confine` / `describe` 不读 `cancel`）、E21（相对拼写一律拒、四类坏根）。**P1-07 的 E 编号是它自己那一块的编号**，
 与 P1-04 / P1-05 / P1-06 的 E1–E11 / E1–E13 各自独立，引用时看单元。
 
 ## 相关

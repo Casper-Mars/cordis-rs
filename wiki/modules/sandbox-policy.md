@@ -19,7 +19,7 @@
 | 事件 `sandbox/mode` 写入面（恰一条、非表面、载荷 `{ "mode": … }`，委托变体带 `"source": "delegation"`）+ `set_sandbox_mode` / `set_delegated_sandbox_mode` + `override_of` 的读法 | `crates/dsh-core/src/sandbox_policy/session_mode.rs#set_sandbox_mode`（`crates/dsh-core/src/sandbox_policy/session_mode.rs#set_delegated_sandbox_mode`） |
 | `sandboxMode` 投影定义（键 `sandboxMode` / `stateVersion 1` / init `None` = 上游的 `null` / 只认 `sandbox/mode`） | `crates/dsh-core/src/sandbox_policy/session_mode.rs#sandbox_mode_projection` |
 | 插件 `sandbox-policy`（配置三字段 + 投影注册 + `ctx.inject(["systemPrompt"], …)` 注册 `sandbox:policy` 段） | `crates/dsh-core/src/sandbox_policy/mod.rs#SandboxPolicyPlugin` |
-| 行为项账本与例外 | `docs/parity-p1.md#行为项`（§9.7 的 P107 组）、`docs/parity-p1.md#例外与差异`（本页相关 E14 / E19 / E20） |
+| 行为项账本与例外 | `docs/parity-p1.md#行为项`（§9.7 的 P107 组）、`docs/parity-p1.md#例外与差异`（本页相关 E14 / E19 / E20 / E25 / E26） |
 
 ## 两个注册口的签名（v1.7 §1 定稿）
 
@@ -79,6 +79,8 @@ disposer 只删自己那条，会话的 grants 表空了连表一起删（上游
 - **会话目录只走端口**（E14）：别再去读 `ctx.get('workingDirectory')`（上游那套；Rust 侧由 P1-10 提供 `SANDBOX_WORKSPACE_ROOT`）。
 - **两个注册口的 `ctx` 不许换成服务自己的 ctx**（v1.7 §1）：effect 归调用方是上游语义，换掉就会把「调用方 fiber 卸载 ⇒ 自动回收」变成「服务卸载才回收」。
 - **`resolve` 不套部署默认到 `override_of`**：`override_of` 只看会话投影（`None` = 无覆盖），默认在 `resolve` 里兜。
+- **日志只有 `sandbox_policy` 的三处 `warn`**（v1.9 §5 的 §4.4 ⑩ 新措辞）：本单元只在 `sandbox_policy` 的三处 `warn` 写日志（`override_of` 投影读失败 ⇒ 当无覆盖；`sandbox:policy` 段 `resolve` 失败 ⇒ 空串，E25；注入的上下文段注册失败 ⇒ 服务照给），其余模块**不写日志、不打 stdout**；诊断走 `Missing` 的返回值与错误消息。
+- **配置拒绝未知键**（E26，v1.9 §5）：`unexpected config key "<key>" …`（点名三个允许的键）—— 上游 zod 非严格、未知键被忽略；本仓更严（fail-closed），别「修」回忽略。
 - **段文案逐字**：三段文本与追加根句 / Windows 注记是模型可见契约（§6.7 / §4.4 ⑧），改文案就是改契约。
 - **`probeTimeoutMs` / 探针与本模块无关**：本模块不 spawn 任何进程（也不 `use std::process`）。
 
@@ -91,12 +93,12 @@ disposer 只删自己那条，会话的 grants 表空了连表一起删（上游
 - **`sandbox/mode` 走 `EventPayload::Opaque` + `surface: None`**：`sandbox/mode` 不是 66 词表里的表面类型，带 `surface` 会被 `EventInput::new` 拒成 `session.surface_metadata`（P1-01 既有语义）；
   读回校验拒绝的码沿用 `session.event_envelope`（与 P1-01 的载荷校验同口径）。
 - **口径**：账本 `EXPECTED_TOTAL=257`（P101 29 + P102 22 + P103 39 + P104 29 + P105 33 + P106 33 + **P107 72**，零豁免）；
-  §10 例外区 **81 行**（P1-07 的 E1–E20）；`dsh-core` 的测试目标 **105**（P1-07 新增 8 个）；`bash scripts/check-deps.sh` PASS 26。
+  §10 例外区 **87 行**（P1-07 的 E1–E26）；`dsh-core` 的测试目标 **105**（P1-07 新增 8 个）；`bash scripts/check-deps.sh` PASS 26。
 
 ## 例外（不在 §9 编号里）
 
-P1-07 的二十条（E1–E20）逐条记在 `docs/parity-p1.md#例外与差异`；本页相关的是：E14（会话目录走端口 `SANDBOX_WORKSPACE_ROOT`）、
-E19（`register_writable_root` 的失败面与上游不同：`RegisterWritableRootError` + 新写的 detail）、E20（会话级 grants 的键 = `SessionId`；resume / fork 的继承后果）。
+P1-07 的二十六条（E1–E26）逐条记在 `docs/parity-p1.md#例外与差异`；本页相关的是：E14（会话目录走端口 `SANDBOX_WORKSPACE_ROOT`）、
+E19（`register_writable_root` 的失败面与上游不同：`RegisterWritableRootError` + 新写的 detail）、E20（会话级 grants 的键 = `SessionId`；resume / fork 的继承后果）、E25（`sandbox:policy` 段 `resolve` 失败 fail-soft：warn + 空串）、E26（配置拒绝未知键）。
 **P1-07 的 E 编号是它自己那一块的编号**，与 P1-04 / P1-05 / P1-06 的 E1–E11 / E1–E13 各自独立，引用时看单元。
 
 ## 相关
