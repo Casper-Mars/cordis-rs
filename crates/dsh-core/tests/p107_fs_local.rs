@@ -36,13 +36,18 @@
 //! **码稳定 + 关键片段**（不整句比文案）；版本令牌只断言形状（`^\d+:\d+:\d+:\d+:\d+$`，手写判，不引正则依赖）；
 //! 路径断言用 `TmpDir` 拼，不硬写根。
 //!
-//! ## 两条平台依赖（CI 是 ubuntu-latest，容器是 Linux）
+//! ## 平台依赖（CI 是 ubuntu-latest，容器是 Linux）
 //!
-//! 容器里跑的是 root（`CAP_DAC_OVERRIDE`），`chmod 0555` 拦不住写 / 删 ⇒ 需要「真实 errno」的三处
-//! （B14 的增长检测、B27 的只读写失败、B64 / B66 的删除失败）用 Linux 的只读伪文件系统：
-//! `/proc/version`（普通文件、stat size 恒 0、unlink 恒 `EPERM`）与 `/sys/kernel/**`（只读 `EROFS`）。
-//! 它们**只读 / 只被尝试 unlink**，不会真的改到那份伪文件。环境里没有 `/proc/version` 时 B14 的
-//! 增长一段跳过（该段在 ubuntu / Linux 容器里恒在）；B64 / B66 依赖它，找不到就显式 panic（不静默变绿）。
+//! B27 的「其它 errno ⇒ `FS_IO_ERROR`」一例用 **ENAMETOOLONG**：250 字符的目标基名本身合法（resolve / 守卫
+//! 都能过），而 staging 目录名 `.<basename>.<counter>.<nonce>.tmpdir` 必超 `NAME_MAX` 255 ⇒ 建 staging 得
+//! E36 ⇒ `write_failure` 归 `FS_IO_ERROR` + 原错片段。**root 与非 root 同码同消息**（不依赖 uid、不依赖
+//! `/sys` 的挂载点权限 —— 那里 root 得 `EROFS`、非 root 的 CI runner 得 `EACCES`，换 uid 就翻）。
+//!
+//! 容器里跑的是 root（`CAP_DAC_OVERRIDE`），`chmod 0555` 拦不住写 / 删 ⇒ 另需「真实 errno」的三处
+//! （B14 的增长检测、B64 删除失败、B66 删源失败）用 Linux 的 `/proc/version`（普通文件、stat size 恒 0、
+//! unlink 恒 `EPERM`，root 与非 root 都是 `EPERM`）。它**只读 / 只被尝试 unlink**，不会真的改到那份伪文件。
+//! 环境里没有 `/proc/version` 时 B14 的增长一段跳过（该段在 ubuntu / Linux 容器里恒在）；B64 / B66 依赖它，
+//! 找不到就显式 panic（不静默变绿）。
 
 mod support;
 
@@ -1640,32 +1645,39 @@ fn p107_b27_write_failure_codes() {
         .message
         .starts_with("cannot write \"/tmp/p107/b27.txt\":"));
 
-    // ② 真实写失败：/sys 是只读的（root 也写不进去）⇒ FS_IO_ERROR + 原错片段。
+    // ② 真实写失败（与 uid 无关）：250 字符的**目标基名**本身合法（resolve / 守卫都过得去），但 staging 目录名
+    // 是 `.<basename>.<counter>.<nonce>.tmpdir`（≥262 字节 > NAME_MAX 255）⇒ 建 staging 得 ENAMETOOLONG
+    // （其它 errno，E36）⇒ `write_failure` 归 `FS_IO_ERROR` + 原错片段。root 与非 root 同码同消息。
     let tmp = TmpDir::new("b27");
     let fs = local_at(&tmp);
-    let sys_target = fs
-        .resolve("/sys/kernel/p107-fs-local-write-probe", None, None)
-        .expect("resolve the sysfs probe");
-    let err = fault(fs.write_text(&sys_target, "x", None, None, None));
+    let long_name = "a".repeat(250);
+    let long_target = resolved(&fs, &long_name);
+    assert_eq!(long_target.display_path, tmp.display(&long_name));
+    let err = fault(fs.write_text(&long_target, "x", None, None, None));
+    let prefix = format!("cannot write \"{}\": ", long_target.display_path);
     assert_eq!(
         err.code,
         FsErrorCode::FsIoError,
-        "an errno other than EACCES/EPERM maps to FS_IO_ERROR: {err}"
+        "a non-EACCES/EPERM errno (ENAMETOOLONG) maps to FS_IO_ERROR: {err}"
     );
     assert!(
-        err.message
-            .starts_with(&format!("cannot write \"{}\":", sys_target.display_path)),
-        "{}",
-        err.message
-    );
-    assert!(
-        err.message.contains("Read-only file system") || err.message.contains("os error 30"),
-        "{}",
+        err.message.starts_with(&prefix),
+        "the write failure names the target: {}",
         err.message
     );
     assert!(
-        stdfs::symlink_metadata("/sys/kernel/p107-fs-local-write-probe").is_err(),
-        "a failed write leaves nothing behind"
+        err.message.contains("File name too long") && err.message.contains("os error 36"),
+        "the original errno text is carried: {}",
+        err.message
+    );
+    assert!(
+        stdfs::symlink_metadata(tmp.path(&long_name)).is_err(),
+        "a failed write leaves no target behind"
+    );
+    assert!(
+        !tmp.names().iter().any(|name| name.ends_with(".tmpdir")),
+        "no staging directory is left behind: {:?}",
+        tmp.names()
     );
 
     // ③ FS_* 原样透传：写守卫的失败不被归成 FS_IO_ERROR。
