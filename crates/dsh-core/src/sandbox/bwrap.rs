@@ -37,7 +37,8 @@ pub static BWRAP_RUNNER_FAILURE_RULES: LazyLock<Vec<RunnerFailureRule>> = LazyLo
 
 /// 一份策略的 bwrap profile 参数（上游 `bwrapProfileArgs`）：末尾 `--` 分隔符与命令 argv 之前的那一段。
 ///
-/// 基础（**四件恒在**）：`--ro-bind / /`、`--dev /dev`、`--unshare-pid`、`--proc /proc`、
+/// 基础段（**五项恒在**，上游 `util/bwrap/src/index.ts:38` 是 5 个开关 / 9 个 token）：
+/// `--ro-bind / /`、`--dev /dev`、`--unshare-pid`、`--proc /proc`、
 /// `--die-with-parent`。`workspace-write` 追加 `--tmpfs /tmp`，然后对
 /// [`workspace_writable_roots`] 的每个 root 追加 `--bind <root> <root>`。
 ///

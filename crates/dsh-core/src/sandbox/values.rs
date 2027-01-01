@@ -410,6 +410,14 @@ pub struct SandboxUnavailableError {
 
 impl SandboxUnavailableError {
     /// 用被请求的模式造一条消息（不带 runner 失败明细）。
+    ///
+    /// **宽度口径（本仓与上游的唯一差异，只补 doc、不改签名）**：上游构造函数吃
+    /// `ConfinedSandboxMode`（2 值）；本仓按方案附录 A 的 **B41 判法**（「三种 mode 各构造一次，三份
+    /// 消息除模式值外相同」）保留 **3 值** `SandboxMode`，于是三种模式的文案都能直接断言。
+    ///
+    /// 真实调用路径**只应传 confined 模式**（`confine` 只在 confined 模式下抛它）：传
+    /// `DangerFullAccess` 会得到一条自相矛盾的消息（消息正文自己在劝调用方改用
+    /// `danger-full-access`）。要不要按上游收窄成 2 值，由 CTO 定（见 T3 交付回执的勘误建议）。
     pub fn new(mode: SandboxMode) -> Self {
         SandboxUnavailableError {
             message: Self::render(mode, None),
@@ -476,7 +484,19 @@ pub struct SandboxPreparationError {
 
 impl SandboxPreparationError {
     /// 用码与消息造一个错误（码取 `SANDBOX_PREPARATION_FAILED` 或 `SANDBOX_INVALID_TEMP_ROOT`）。
+    ///
+    /// **码域**：上游是两套窄码类型（`SandboxPreparationErrorCode` 2 值 /
+    /// `SandboxEscalationErrorCode` 4 值，另两个码各自单值），本仓按方案 §5.5 的
+    /// `SandboxErrorCode` **8 值统一**（公开签名仍是 8 值，不切窄类型），所以构造口用
+    /// `debug_assert!` 守住本类型的码域：收到别的码是调用方的 bug，不是可观察行为。
     pub fn new(code: SandboxErrorCode, message: impl Into<String>) -> Self {
+        debug_assert!(
+            matches!(
+                code,
+                SandboxErrorCode::SandboxPreparationFailed | SandboxErrorCode::SandboxInvalidTempRoot
+            ),
+            "SandboxPreparationError 的码域只有 SANDBOX_PREPARATION_FAILED / SANDBOX_INVALID_TEMP_ROOT，收到 {code}"
+        );
         SandboxPreparationError {
             code,
             message: message.into(),
@@ -571,7 +591,21 @@ pub struct SandboxEscalationError {
 
 impl SandboxEscalationError {
     /// 用升级码与消息造一个错误。
+    ///
+    /// **码域**：上游是窄码类型 `SandboxEscalationErrorCode`（4 值）；本仓按方案 §5.5 的
+    /// `SandboxErrorCode` **8 值统一**（公开签名不切窄类型），构造口用 `debug_assert!`
+    /// 守住 4 个升级码的码域。
     pub fn new(code: SandboxErrorCode, message: impl Into<String>) -> Self {
+        debug_assert!(
+            matches!(
+                code,
+                SandboxErrorCode::SandboxEscalationInvalidArgument
+                    | SandboxErrorCode::SandboxEscalationUnavailable
+                    | SandboxErrorCode::SandboxEscalationRejected
+                    | SandboxErrorCode::SandboxEscalationCancelled
+            ),
+            "SandboxEscalationError 的码域只有 4 个升级码，收到 {code}"
+        );
         SandboxEscalationError {
             code,
             message: message.into(),

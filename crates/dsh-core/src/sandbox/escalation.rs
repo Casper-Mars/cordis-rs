@@ -144,6 +144,9 @@ pub struct EscalationSchemaFields {
 /// - **command**：`sandbox_permissions` 的描述来自 [`sandbox_permissions_description`]（·command·）；
 /// - **operation**：同上，subject 用 `operation`；
 /// - **program**：PTC 的 `sandbox_permissions` 与 `justification` 描述是它自己那份固定文案。
+///
+/// 表中 `command` / `operation` 两族的 `sandbox_permissions_description` 与
+/// [`sandbox_permissions_description`] 函数**必须同步**（上游两处同源）；B43 的逐字断言兜底。
 pub const ESCALATION_SCHEMA_FIELDS: [EscalationSchemaFields; 3] = [
     EscalationSchemaFields {
         family: "command",

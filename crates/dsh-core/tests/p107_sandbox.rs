@@ -4,6 +4,9 @@
 //! （B38 / B39 / B40）/ 不可用消息（B41）/ 升级梯子与校验（B42）/ 三条模型可见文案与三族 schema
 //! 字段（B43）/ bwrap profile 与它的两张表（B44）。
 //!
+//! 末尾的 `p107_fault_conversion_and_error_code_domains` 是**覆盖债补的辅助断言**（不是账本行，不改 B34–B44
+//! 的口径）：准备 / 升级两个错误的码域与 `SandboxFault::from` 转码。
+//!
 //! 判法口径（方案 §9.5）：**码稳定 + 逐字文案** —— 沙箱侧的消息与升级文案是模型可见契约，所以整句比；
 //! canonical 与临时目录按「包含关系 + 去重」比，不假设宿主上 `/tmp` 一定是某个物理路径。
 
@@ -18,9 +21,10 @@ use dsh_core::sandbox::{
     sandbox_permissions_description, validate_escalation_args, wider_modes,
     workspace_writable_roots, writable_roots, ConfinedArgv, ConfinedSandboxMode,
     EscalationSchemaFields, RunnerFailureRule, SandboxEnforcement, SandboxErrorCode,
-    SandboxExecutionPolicy, SandboxFault, SandboxInvalidRootError, SandboxMode, SandboxPolicy,
-    SandboxProvider, SandboxUnavailableError, BWRAP_DENIAL_SIGNATURES, BWRAP_RUNNER_FAILURE_RULES,
-    ESCALATION_SCHEMA_FIELDS, ESCALATION_TARGETS, SANDBOX, SANDBOX_RUNNERS, WIDER_MODES,
+    SandboxEscalationError, SandboxExecutionPolicy, SandboxFault, SandboxInvalidRootError,
+    SandboxMode, SandboxPolicy, SandboxPreparationError, SandboxProvider, SandboxUnavailableError,
+    BWRAP_DENIAL_SIGNATURES, BWRAP_RUNNER_FAILURE_RULES, ESCALATION_SCHEMA_FIELDS,
+    ESCALATION_TARGETS, SANDBOX, SANDBOX_RUNNERS, WIDER_MODES,
 };
 
 /// 每个用例一个独立的临时根（用例名 + 进程 id；并行跑也不撞；上一次失败留下的残渣先清掉）。
@@ -74,6 +78,9 @@ fn strings(values: &[&str]) -> Vec<String> {
 // ---- P107-B34：模式与 runner 闭集（判法：三个闭集的规模与取值）+ I2 的源码断言 ----
 
 /// sandbox 模块的 7 个源文件（`include_str!` 编译期读入，测试期不碰盘）。
+///
+/// **新增 `src/sandbox/` 源文件必须同步此表**（数组长度写死）：漏加就是 I2 源码断言静默漏检，
+/// 所以改目录布局时先改这里。
 const SANDBOX_SOURCES: [(&str, &str); 7] = [
     ("mod.rs", include_str!("../src/sandbox/mod.rs")),
     ("values.rs", include_str!("../src/sandbox/values.rs")),
@@ -892,4 +899,71 @@ fn p107_b44_bwrap_profile() {
     );
     assert_eq!(rule.fatal_signatures, strings(&["bwrap: "]));
     assert_eq!(rule.informational_lines, None);
+}
+
+// ---- 覆盖债补的辅助断言（不是账本行）：准备 / 升级错误的码域与 SandboxFault 转码 ----
+
+#[test]
+fn p107_fault_conversion_and_error_code_domains() {
+    // ① SandboxPreparationError：码域 2 个（上游 SandboxPreparationErrorCode 2 值），code() / message()
+    //    齐备，转成 SandboxFault 后码与消息都不丢。
+    for code in [
+        SandboxErrorCode::SandboxPreparationFailed,
+        SandboxErrorCode::SandboxInvalidTempRoot,
+    ] {
+        let message = "sandbox-local: could not prepare a private temp directory";
+        let error = SandboxPreparationError::new(code, message);
+        assert_eq!(error.code(), code);
+        assert_eq!(error.message(), message);
+        assert_eq!(error.to_string(), message, "Display 就是消息");
+        let fault = SandboxFault::from(error.clone());
+        assert_eq!(fault.code, code, "转 SandboxFault 后码不变");
+        assert_eq!(fault.message, error.message());
+    }
+
+    // ② SandboxEscalationError：码域 4 个升级码（上游 SandboxEscalationErrorCode 4 值），同上。
+    for code in [
+        SandboxErrorCode::SandboxEscalationInvalidArgument,
+        SandboxErrorCode::SandboxEscalationUnavailable,
+        SandboxErrorCode::SandboxEscalationRejected,
+        SandboxErrorCode::SandboxEscalationCancelled,
+    ] {
+        let message = "the user rejected escalating this command to \"workspace-write\"";
+        let error = SandboxEscalationError::new(code, message);
+        assert_eq!(error.code(), code);
+        assert_eq!(error.message(), message);
+        assert_eq!(error.to_string(), message, "Display 就是消息");
+        let fault = SandboxFault::from(error.clone());
+        assert_eq!(fault.code, code, "转 SandboxFault 后码不变");
+        assert_eq!(fault.message, error.message());
+    }
+
+    // ③ 另外两个错误类型的 From 也在同一条链上（码不丢）：错误面四个类型都能进 SandboxFault。
+    let root = SandboxInvalidRootError::new("/x", "expected an existing directory", None);
+    let fault = SandboxFault::from(root.clone());
+    assert_eq!(fault.code, SandboxErrorCode::SandboxInvalidRoot);
+    assert_eq!(fault.message, root.message());
+
+    let unavailable = SandboxUnavailableError::new(SandboxMode::ReadOnly);
+    let fault = SandboxFault::from(unavailable.clone());
+    assert_eq!(fault.code, SandboxErrorCode::SandboxUnavailable);
+    assert_eq!(fault.message, unavailable.message());
+
+    // ④ 相对拼写的追加根拿到的是「相对变体」那句（不是 symlinked 那句）；符号链那句留给账本 B35 的第三类坏根。
+    let policy = execution_policy(
+        SandboxMode::WorkspaceWrite,
+        "/workspace",
+        Some(strings(&["relative/dir"])),
+    );
+    let error = workspace_writable_roots(&policy)
+        .expect_err("相对拼写一律拒（方案 §6.6 的拼写 == canonical）");
+    assert_eq!(error.code(), SandboxErrorCode::SandboxInvalidRoot);
+    assert_eq!(error.path(), "relative/dir", "被拒的是调用方拼写");
+    assert!(
+        error
+            .message()
+            .starts_with("Invalid additional writable directory \"relative/dir\": "),
+        "消息形状逐字：{}",
+        error.message()
+    );
 }

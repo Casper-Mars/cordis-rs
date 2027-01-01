@@ -41,7 +41,8 @@ pub trait SandboxProvider {
 
     /// 报告一个**已经选中**或**不探针就静态可知**的后端：只回事实，不包 argv、不准备状态、不跑探针。
     ///
-    /// 默认实现回 `Ok(None)`（= 「还没选定」），照上游基类。
+    /// 默认实现回 `Ok(None)`（= 「还没选定」）：与方案 §6.6 的 `Ok(None)` 默认体同形；上游基类另有
+    /// abort 检查，本接缝没有取消码（`cancel` 是 `Option<&CancelToken>` 的入参，不是错误码）故不查。
     fn describe(
         &self,
         _cancel: Option<&CancelToken>,
