@@ -59,6 +59,7 @@ pub mod error;
 pub mod fs;
 pub mod fs_local;
 pub mod fs_patch;
+pub mod fs_sandbox;
 pub mod llm;
 pub mod llm_checkpoint;
 pub mod llm_deepseek;
