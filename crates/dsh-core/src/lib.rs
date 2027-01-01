@@ -57,6 +57,7 @@ pub mod agent_loop;
 pub mod cancel;
 pub mod error;
 pub mod fs;
+pub mod fs_local;
 pub mod fs_patch;
 pub mod llm;
 pub mod llm_checkpoint;
