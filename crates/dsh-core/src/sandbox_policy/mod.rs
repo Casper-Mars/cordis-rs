@@ -32,7 +32,8 @@
 //! 两个注册口各把**调用方**的 `ctx: &Context` 传进来，`ctx.effect(...)` 挂在**调用方**的 fiber 上（与上游
 //! JSDoc「The calling context owns the effect; disposal removes only this registration」一致；本仓先例
 //! `SessionProjectionRegistry::register(&ctx, def)` / `SystemPrompt::context(&ctx, context)`）：
-//! **调用方 fiber 卸载 ⇒ grant / 执行令牌覆盖自动回收**。本服务的插件卸载不影响已经登记给调用方的条目。
+//! **调用方 fiber 卸载 ⇒ grant / 执行令牌覆盖自动回收**。插件卸载 / 重载后，已登记给调用方的条目不再生效
+//! （状态表不跨插件代际保留：重载会新建 `PolicyState`，旧条目随之失效）。
 //!
 //! ## 边界（方案 §4.2 规则 3 / 4，I4）
 //!

@@ -23,7 +23,8 @@ use dsh_core::error::ErrorCode as DshErrorCode;
 use dsh_core::sandbox::{SandboxErrorCode, SandboxMode};
 use dsh_core::sandbox_policy::{
     sandbox_mode_projection, set_delegated_sandbox_mode, set_sandbox_mode, ExecutionModeToken,
-    SandboxPolicyRequest, SandboxPolicyService, WorkspaceDirectoryPort, SANDBOX_WORKSPACE_ROOT,
+    RegisterWritableRootError, SandboxPolicyRequest, SandboxPolicyService, WorkspaceDirectoryPort,
+    SANDBOX_WORKSPACE_ROOT,
 };
 use dsh_core::session::{
     CoreEvent, EventInput, EventPayload, SessionId, SessionSeq, TurnStartEvent,
@@ -643,6 +644,51 @@ fn p107_b59_register_writable_root() {
     assert_eq!(
         err.to_string(),
         "Invalid additional writable directory \"/repo/\\u0000nul\": the writable directory must be an absolute execution-world path without NUL bytes"
+    );
+    // 错误链与两个码访问器的映射：`InvalidRoot` ⇒ 沙箱码有、内核码无、`source()` 给内部错。
+    assert_eq!(
+        err.sandbox_code(),
+        Some(SandboxErrorCode::SandboxInvalidRoot)
+    );
+    assert_eq!(
+        err.cordis_code(),
+        None,
+        "no kernel code on the InvalidRoot branch"
+    );
+    assert!(
+        std::error::Error::source(&err).is_some(),
+        "the inner SandboxInvalidRootError is the source"
+    );
+
+    // `Registration` 分支：调用方的 ctx 已 dispose ⇒ `ctx.effect` 的注册门拒绝
+    // （`lifecycle.inactive_effect`）—— 码访问器与错误链的另一支也钉住，且不留下任何 grant。
+    let (dead_caller, dead_ctx) = caller_fiber(&harness.root);
+    block_on(dead_caller.dispose());
+    let err = service
+        .register_writable_root(&dead_ctx, &session, "/dead-caller")
+        .expect_err("a disposed caller ctx refuses the effect");
+    assert!(
+        matches!(err, RegisterWritableRootError::Registration(_)),
+        "a refused effect registration is the Registration branch, got: {err:?}"
+    );
+    assert_eq!(
+        err.sandbox_code(),
+        None,
+        "no sandbox code on the Registration branch"
+    );
+    assert_eq!(
+        err.cordis_code(),
+        Some(cordis_core::ErrorCode::LifecycleInactiveEffect),
+        "the kernel code is the registration gate refusal"
+    );
+    assert!(
+        std::error::Error::source(&err).is_some(),
+        "the inner CordisError is the source"
+    );
+    assert_eq!(
+        resolve_with(&service, Some(&session), None, None).additional_writable_roots,
+        Some(vec!["/repo/.git".to_string()]),
+        "a refused registration leaves no grant behind"
     );
 
     // effect 归**调用方**的 ctx（上游 `registerWritableRoot` 的 JSDoc）：调用方 fiber 卸载 ⇒ grant 自动回收
