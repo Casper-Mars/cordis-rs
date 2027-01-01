@@ -24,7 +24,7 @@
 //! 上表里的 `<verb>` ∈ {read, stat, list, resolve, write, edit, delete, move}：调用点按自己那一段的动作取词。
 //! 归类**只认** `io::Error::raw_os_error()`（= 上游「`error.code` 是字符串 errno」的对应物）；
 //! 没有 errno 的 `io::Error`（例如 `io::Error::new(ErrorKind::NotFound, …)`）在 Rust 里不带 errno，
-//! 走「其它」那一档 —— 与上游「没有字符串 `code` 的值不归类」同一口径，要让归类生效就带上 errno。
+//! 走「其它」那一档 —— 两者都不给出更窄的码（差异见下段：上游原样返回、本仓落 `FS_IO_ERROR` + 消息前缀）；要让归类生效就带上 errno。
 //!
 //! **与上游的一处对账**：上游 `errno.ts` 对没有字符串 `code` 的值**原样返回**（不包成 `FsError`）；
 //! 本仓 `from_errno` 的入参是 `&io::Error`、返回必然是 `FsFault`，装不下「原样返回」 ⇒ 只认

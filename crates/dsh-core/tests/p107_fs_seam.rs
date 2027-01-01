@@ -21,6 +21,7 @@ use std::cell::{Cell, RefCell};
 use std::io;
 use std::rc::Rc;
 
+use cordis_core::ErrorCode as KernelErrorCode;
 use cordis_core::{Context, Inject};
 use dsh_core::error::{DshError, ErrorCode};
 use dsh_core::fs::{
@@ -403,7 +404,7 @@ fn p107_b3_write_intent_chain() {
         .expect_err("registration on a disposed ctx must fail");
     assert_eq!(
         write_err.code,
-        cordis_core::ErrorCode::LifecycleInactiveEffect,
+        KernelErrorCode::LifecycleInactiveEffect,
         "the rejection is the kernel's inactive-effect gate: {write_err}"
     );
     let observed_err = chain
@@ -411,7 +412,7 @@ fn p107_b3_write_intent_chain() {
         .expect_err("registration on a disposed ctx must fail");
     assert_eq!(
         observed_err.code,
-        cordis_core::ErrorCode::LifecycleInactiveEffect,
+        KernelErrorCode::LifecycleInactiveEffect,
         "the rejection is the kernel's inactive-effect gate: {observed_err}"
     );
     assert_eq!(
