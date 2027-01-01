@@ -812,10 +812,23 @@ fn first_line(text: &str) -> String {
     text.lines().next().unwrap_or("").trim().to_string()
 }
 
+/// 宿主侧 outside 路径的清理 guard：任何 panic（含 `output.status` 断言）展开时也把残留删掉，不留垃圾。
+/// 「外写竟然成功」正是最可能走 panic 的回归现场，清理不能排在断言之后。
+struct OutsideCleanup {
+    path: String,
+}
+
+impl Drop for OutsideCleanup {
+    fn drop(&mut self) {
+        let _ = stdfs::remove_file(&self.path);
+    }
+}
+
 /// AC5 ③ 的 Linux bwrap 真跑（方案 §9.4 ③）：探测 → 试探 → 真跑 → 断言。
 ///
-/// `Ok(summary)` = 真跑过并全部断言通过；`Err(reason)` = 环境不满足（无 bwrap / 建不了 mount
-/// namespace），**不 fail**，由调用方打印「未执行（reason）」并决定是否按 `DSH_AC5_REQUIRE_REAL_RUN` 升级。
+/// `Ok(summary)` = 真跑过并全部断言通过；`Err(reason)` = **环境不满足**（无 bwrap / 建不了 mount
+/// namespace），不 fail，由调用方打印「未执行（reason）」并决定是否按 `DSH_AC5_REQUIRE_REAL_RUN` 升级。
+/// 被测函数 `bwrap_profile_args` 自己失败（`SandboxInvalidRootError`）不算环境问题 —— 直接 panic。
 fn ac5_real_run_bwrap(policy: &SandboxPolicy, workspace: &str) -> Result<String, String> {
     // ① 探测：bwrap 在不在（spawn 失败 ⇒ 无 bwrap）。
     let version = match Command::new("bwrap").arg("--version").output() {
@@ -860,8 +873,13 @@ fn ac5_real_run_bwrap(policy: &SandboxPolicy, workspace: &str) -> Result<String,
     }
 
     // ③ 真跑：被测的 `bwrap_profile_args` 生 argv，末尾 `--` 后包一层 `/bin/bash -c`。
-    let profile =
-        bwrap_profile_args(policy).map_err(|err| format!("bwrap profile 生成失败：{err:?}"))?;
+    // 这里是**被测函数自己**的失败（不是环境不满足）：默认（无 env）跑法也必须红，不能混进 skip 分支。
+    let profile = match bwrap_profile_args(policy) {
+        Ok(profile) => profile,
+        Err(err) => panic!(
+            "workspace-write 的 bwrap_profile_args 应成功（被测函数的真实失败，不是环境不满足）：{err:?}"
+        ),
+    };
     let nonce = format!(
         "{}-{}",
         std::process::id(),
@@ -869,24 +887,34 @@ fn ac5_real_run_bwrap(policy: &SandboxPolicy, workspace: &str) -> Result<String,
     );
     let inside = Path::new(workspace).join(format!("ac5-inside-{nonce}.txt"));
     let outside = format!("/var/tmp/dsh-p1-07-ac5-outside-{nonce}");
+    // 宿主侧 outside 路径的清理 guard：建在 spawn 之前，任何 panic 展开都会删掉残留。
+    let _outside_cleanup = OutsideCleanup {
+        path: outside.clone(),
+    };
     // workspace 内写应成功；workspace 外写应失败（bash 把 redirection 的 EROFS 写去 stderr，不重定向掉）。
-    let script = format!(
-        "printf 'ac5-inside-ok' > '{inside}' || exit 11; \
-         if printf 'ac5-outside-ok' > '{outside}'; then exit 12; fi; \
-         exit 0",
-        inside = inside.display(),
-    );
+    // 路径走环境变量传进脚本（不拼进单引号串）：`TMPDIR` 带 `'` 也不会撇断引号。
+    let script = "printf 'ac5-inside-ok' > \"$AC5_INSIDE\" || exit 11; \
+         if printf 'ac5-outside-ok' > \"$AC5_OUTSIDE\"; then exit 12; fi; \
+         exit 0";
     let mut command = Command::new("bwrap");
     command.args(&profile);
     command.arg("--");
     command.arg("/bin/bash");
     command.arg("-c");
-    command.arg(&script);
+    command.arg(script);
+    command.env("AC5_INSIDE", &inside);
+    command.env("AC5_OUTSIDE", &outside);
     let output = command.output().map_err(|err| {
         println!("（bwrap 真跑 spawn 失败：{err}）");
         "无 bwrap".to_string()
     })?;
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    // 先核「宿主侧无残留」（在 ro-bind / 下写不到宿主的 /var/tmp）：外写真的成功时最先在这里红；
+    // 残留由上面的 Drop guard 清掉（panic 展开也会跑），不清在断言之后。
+    assert!(
+        !Path::new(&outside).exists(),
+        "workspace 外的写落到宿主了：{outside} 应被 read-only bind 拒掉（残留由 OutsideCleanup 清理）"
+    );
     assert!(
         output.status.success(),
         "bwrap 真跑应 exit 0（11 = workspace 内写失败，12 = workspace 外写竟然成功）：code={:?}，stderr={stderr}",
@@ -906,11 +934,6 @@ fn ac5_real_run_bwrap(policy: &SandboxPolicy, workspace: &str) -> Result<String,
             .any(|signature| lowered.contains(&signature.to_lowercase())),
         "workspace 外的写应被 ro-bind / 拒掉且 stderr 含 {BWRAP_DENIAL_SIGNATURES:?}：stderr={stderr}"
     );
-    // 宿主侧无残留（在 ro-bind / 下写不到宿主的 /var/tmp）：有就清掉再红，不留垃圾。
-    if Path::new(&outside).exists() {
-        let _ = stdfs::remove_file(&outside);
-        panic!("workspace 外的写落到宿主了：{outside} 应被 read-only bind 拒掉（已清理残留）");
-    }
     Ok(format!(
         "{version}；workspace 内写落地且内容对、workspace 外写被拒（stderr 含拒绝方言）、宿主侧无残留"
     ))
@@ -1002,6 +1025,9 @@ fn p1_07_ac5_backend_regression() {
 
     // ---- Linux bwrap ③ 真跑（方案 §9.4）：探测 → 试探 → 真跑 → 断言；环境不满足打印「未执行（原因）」 ----
     // `DSH_AC5_REQUIRE_REAL_RUN=1`（CI 上设）时任何 skip 都变 panic —— 不许静默退化；默认不设，本地低权环境跳过。
+    // 注意：下面两个 `println!` 标记被 libtest 捕获 —— 本地要看 `P1_07_AC5_REAL_RUN=executed` 标记要加
+    // `-- --nocapture`；CI 上不加（矩阵 cmd 由守卫锁死），真跑靠 `DSH_AC5_REQUIRE_REAL_RUN=1` 的
+    // fail-closed 保证（skip 即 panic，测试绿 == 真跑过）。
     let require_real_run = std::env::var("DSH_AC5_REQUIRE_REAL_RUN").as_deref() == Ok("1");
     match ac5_real_run_bwrap(&write_policy, &canonical_workspace) {
         Ok(summary) => println!("P1_07_AC5_REAL_RUN=executed {summary}"),

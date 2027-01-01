@@ -267,11 +267,13 @@ jobs:
       # 只装 Rust 工具链（cargo 会自动读 rust-toolchain.toml）；测试 job 不需要 clippy / rustfmt 组件。
       # 顺带装 bubblewrap：P1-07 AC5 的真跑用（bwrap 建 mount namespace；P1-07 / T9）。它放在这一步是因为
       # 门禁 scripts/check-test-shards.sh 把本 job 锁成 4 步 / run: 行 2 条（加独立 step 会红）。
+      # 这一步在 10 个分片上都跑、都装 bubblewrap（非疏漏）：每片是独立 runner，装好自己那片才用得上；
+      # 守卫把 test job 锁成 4 步，所以写进 Toolchain 步而不是另加一步。
       - name: Toolchain from rust-toolchain.toml
         run: |
           rustup show active-toolchain
           sudo apt-get update
-          sudo apt-get install -y bubblewrap
+          sudo apt-get install -y --no-install-recommends bubblewrap
           bwrap --version
 
       - name: actions/cache（cargo registry：按 Cargo.lock）
