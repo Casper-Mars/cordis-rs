@@ -93,7 +93,7 @@ fn write_mode(
 /// `sandboxMode` 的投影定义（方案 §5.4 + v1.2 修订页 §2 / §3）：键 `sandboxMode` / `stateVersion 1`。
 ///
 /// 状态类型 = `Option<SandboxMode>`：`init` 返回 `None`（= 上游的 `null`，即「没有覆盖」），`apply` 只认
-/// `sandbox/mode`（见 [`apply_sandbox_mode_event`]），其余事件原样返回。**没有 schema 槽位**（v1.2：
+/// `sandbox/mode`（见 `apply_sandbox_mode_event`），其余事件原样返回。**没有 schema 槽位**（v1.2：
 /// `ProjectionDefinition` 只有泛型 `S`）；`wire` 留 `None`（只保形不消费）。
 pub fn sandbox_mode_projection() -> ProjectionDefinition<Option<SandboxMode>> {
     ProjectionDefinition::new(
@@ -110,7 +110,7 @@ pub fn sandbox_mode_projection() -> ProjectionDefinition<Option<SandboxMode>> {
 ///
 /// `session.event_envelope`：`sandbox/mode` 的载荷不是 `{ "mode": <3 值之一>, "source"?: "delegation" }`
 /// 的形状（方案 §4.4 ⑨：读回时校验键集与取值）。
-pub fn apply_sandbox_mode_event(
+pub(crate) fn apply_sandbox_mode_event(
     state: Option<SandboxMode>,
     event: &SessionEvent,
 ) -> Result<Option<SandboxMode>, DshError> {

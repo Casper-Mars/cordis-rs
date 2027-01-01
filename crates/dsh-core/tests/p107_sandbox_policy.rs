@@ -6,9 +6,11 @@
 //! `p107_b59_register_writable_root` / `p107_b60_register_execution_mode` /
 //! `p107_b61_policy_context_text` / `p107_b62_resolved_policy_shape`。
 //!
-//! 判据口径（方案 §9.5）：
-//! - **逐字**断言的地方（改了就是改契约）：§5.3 的两条配置错误消息、§6.7 的四份策略上下文文本（三段 +
-//!   无会话空串）、`sandbox/mode` 的载荷、`Invalid <subject> "<path>": <detail>` 消息；
+//! 判据口径（方案 §9.5：**除 §6.5 / §6.7 的逐字文案外一律断言「码 + 关键片段」**）：
+//! - 方案要求**逐字**的地方：§6.7 的四份策略上下文文本（三段 + 无会话空串）、`workspace-write` 的追加根句
+//!   与 Windows 注记；
+//! - 本卡**比 §9.5 更严**的逐字钉（收紧只为防回归，不是方案要求）：§5.3 的两条配置错误消息、
+//!   `Invalid <subject> "<path>": <detail>` 消息、`sandbox/mode` 的载荷、`sandbox:policy` 的段名与位置；
 //! - 其余断言「码 + 关键片段 + 结果值」；
 //! - 夹具在 `tests/support/agent_session.rs`（**不是测试目标**）：带头 `cwd` 的会话 + 投影注册表的最小装配。
 
@@ -16,7 +18,7 @@ mod support;
 
 use std::rc::Rc;
 
-use cordis_core::Context;
+use cordis_core::{Context, Fiber, Inject};
 use dsh_core::error::ErrorCode as DshErrorCode;
 use dsh_core::sandbox::{SandboxErrorCode, SandboxMode};
 use dsh_core::sandbox_policy::{
@@ -70,6 +72,19 @@ fn resolve_with(
             parent,
         })
         .expect("resolve must succeed")
+}
+
+/// 起一个「调用方 fiber」（照本仓 `ctx.inject` → `fiber.dispose()` 的写法），回它的 fiber 与 ctx。
+///
+/// 两个注册口的 `ctx.effect` 挂在**调用方**的 ctx 上（上游 JSDoc「The calling context owns the effect」）：
+/// 卸载这个 fiber 就是「调用方 fiber 卸载 ⇒ 注册自动回收」的判据。
+fn caller_fiber(root: &Context) -> (Fiber, Context) {
+    let fiber = root
+        .inject(Inject::none(), |_ctx| Box::pin(async { Ok(()) }))
+        .expect("spawn the caller fiber");
+    block_on(fiber.await_settled()).expect("caller fiber active");
+    let ctx = fiber.ctx();
+    (fiber, ctx)
 }
 
 /// 工作目录端口桩（D-P1-07-17）：`get` 恒回同一个目录（`None` ⇒ 不覆盖）。
@@ -220,7 +235,8 @@ fn p107_b55_resolve_precedence() {
     set_sandbox_mode(&session, SandboxMode::WorkspaceWrite).expect("write the session mode");
     // 第二级：父执行令牌覆盖 = danger-full-access。
     let parent = ExecutionModeToken::next();
-    let token = service.register_execution_mode(parent, SandboxMode::DangerFullAccess);
+    let token =
+        service.register_execution_mode(&harness.root, parent, SandboxMode::DangerFullAccess);
 
     // 四级同时在场：显式 mode 赢。
     assert_eq!(
@@ -537,10 +553,10 @@ fn p107_b59_register_writable_root() {
 
     // 两条 grant 生效：配置根在前、grants 按注册序在后。
     let first = service
-        .register_writable_root(&session, "/scratch")
+        .register_writable_root(&harness.root, &session, "/scratch")
         .expect("register the first grant");
     let second = service
-        .register_writable_root(&session, "/tmp-extra")
+        .register_writable_root(&harness.root, &session, "/tmp-extra")
         .expect("register the second grant");
     assert_eq!(
         resolve_with(&service, Some(&session), None, None).additional_writable_roots,
@@ -571,7 +587,7 @@ fn p107_b59_register_writable_root() {
 
     // 与配置根重复 ⇒ 合并去重（不出现第二条）。
     let duplicate = service
-        .register_writable_root(&session, "/repo/.git")
+        .register_writable_root(&harness.root, &session, "/repo/.git")
         .expect("register a duplicate grant");
     assert_eq!(
         resolve_with(&service, Some(&session), None, None).additional_writable_roots,
@@ -607,7 +623,7 @@ fn p107_b59_register_writable_root() {
 
     // 非法目录拼写拒：相对 / 含 NUL ⇒ SANDBOX_INVALID_ROOT + 逐字消息。
     let err = service
-        .register_writable_root(&session, "relative/dir")
+        .register_writable_root(&harness.root, &session, "relative/dir")
         .expect_err("a relative grant is refused");
     assert_eq!(
         err.sandbox_code(),
@@ -618,7 +634,7 @@ fn p107_b59_register_writable_root() {
         "Invalid additional writable directory \"relative/dir\": the writable directory must be an absolute execution-world path without NUL bytes"
     );
     let err = service
-        .register_writable_root(&session, "/repo/\u{0}nul")
+        .register_writable_root(&harness.root, &session, "/repo/\u{0}nul")
         .expect_err("a NUL grant is refused");
     assert_eq!(
         err.sandbox_code(),
@@ -627,6 +643,23 @@ fn p107_b59_register_writable_root() {
     assert_eq!(
         err.to_string(),
         "Invalid additional writable directory \"/repo/\\u0000nul\": the writable directory must be an absolute execution-world path without NUL bytes"
+    );
+
+    // effect 归**调用方**的 ctx（上游 `registerWritableRoot` 的 JSDoc）：调用方 fiber 卸载 ⇒ grant 自动回收
+    // （不用有人去 dispose 返回的 disposer）。
+    let (caller, caller_ctx) = caller_fiber(&harness.root);
+    let _caller_owned = service
+        .register_writable_root(&caller_ctx, &session, "/caller-scoped")
+        .expect("register a grant owned by the caller fiber");
+    assert_eq!(
+        resolve_with(&service, Some(&session), None, None).additional_writable_roots,
+        Some(vec!["/repo/.git".to_string(), "/caller-scoped".to_string()])
+    );
+    block_on(caller.dispose());
+    assert_eq!(
+        resolve_with(&service, Some(&session), None, None).additional_writable_roots,
+        Some(vec!["/repo/.git".to_string()]),
+        "the grant dies with the caller fiber (the effect belongs to the caller ctx)"
     );
 }
 
@@ -642,7 +675,8 @@ fn p107_b60_register_execution_mode() {
     set_sandbox_mode(&session, SandboxMode::WorkspaceWrite).expect("write the session mode");
 
     let parent = ExecutionModeToken::next();
-    let parent_token = service.register_execution_mode(parent, SandboxMode::DangerFullAccess);
+    let parent_token =
+        service.register_execution_mode(&harness.root, parent, SandboxMode::DangerFullAccess);
     // 覆盖生效：压过会话 override（第三级），但低于显式 mode（第一级）。
     assert_eq!(
         resolve_with(&service, Some(&session), None, Some(parent)).mode,
@@ -661,7 +695,8 @@ fn p107_b60_register_execution_mode() {
 
     // 嵌套调用：子令牌有自己的覆盖，父令牌不受影响。
     let nested = ExecutionModeToken::next();
-    let nested_token = service.register_execution_mode(nested, SandboxMode::ReadOnly);
+    let nested_token =
+        service.register_execution_mode(&harness.root, nested, SandboxMode::ReadOnly);
     assert_eq!(
         resolve_with(&service, Some(&session), None, Some(nested)).mode,
         SandboxMode::ReadOnly
@@ -686,6 +721,21 @@ fn p107_b60_register_execution_mode() {
     assert_eq!(
         resolve_with(&service, Some(&session), None, Some(nested)).mode,
         SandboxMode::WorkspaceWrite
+    );
+
+    // effect 归**调用方**的 ctx：调用方 fiber 卸载 ⇒ 这条覆盖自动回收（没人调 disposer 也回收）。
+    let (caller, caller_ctx) = caller_fiber(&harness.root);
+    let scoped = ExecutionModeToken::next();
+    let _scoped_token = service.register_execution_mode(&caller_ctx, scoped, SandboxMode::ReadOnly);
+    assert_eq!(
+        resolve_with(&service, Some(&session), None, Some(scoped)).mode,
+        SandboxMode::ReadOnly
+    );
+    block_on(caller.dispose());
+    assert_eq!(
+        resolve_with(&service, Some(&session), None, Some(scoped)).mode,
+        SandboxMode::WorkspaceWrite,
+        "the execution-mode override dies with the caller fiber"
     );
 }
 
@@ -815,7 +865,7 @@ fn p107_b62_resolved_policy_shape() {
 
     // 会话再注册一条 grant：形状不变，追加根多一条。
     let grant = service
-        .register_writable_root(&session, "/scratch")
+        .register_writable_root(&harness.root, &session, "/scratch")
         .expect("register the grant");
     let policy = resolve_with(&service, Some(&session), None, None);
     assert_eq!(

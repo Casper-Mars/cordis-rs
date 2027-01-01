@@ -27,19 +27,36 @@
 //! NUL，否则 [`SandboxInvalidRootError`]，`subject = "sandbox workspace root"`）。**不缓存**（每次 `resolve`
 //! 现读投影状态 + 两张覆盖表 + 目录端口）；已解析的策略在调用方手里，注册只影响后续解析。
 //!
+//! ## 效果归属（两个注册口）
+//!
+//! 两个注册口各把**调用方**的 `ctx: &Context` 传进来，`ctx.effect(...)` 挂在**调用方**的 fiber 上（与上游
+//! JSDoc「The calling context owns the effect; disposal removes only this registration」一致；本仓先例
+//! `SessionProjectionRegistry::register(&ctx, def)` / `SystemPrompt::context(&ctx, context)`）：
+//! **调用方 fiber 卸载 ⇒ grant / 执行令牌覆盖自动回收**。本服务的插件卸载不影响已经登记给调用方的条目。
+//!
 //! ## 边界（方案 §4.2 规则 3 / 4，I4）
 //!
 //! 本模块**不 `use`** `fs` / `fs_local` / `fs_sandbox` / `fs_patch` / `tools` / `llm*` / `agent*`
 //! （`agent_loop` 也算 agent 面）；只依赖 `crate::sandbox`（值类型 + 值层里共用的 `quote`）、
 //! `session` / `session_store` / `session_projection` / `system_prompt` / `error`。
 //!
-//! ## 两处签名级口径（R3，回执里列清单）
+//! **会话级 grants 的键 = `SessionId`**（方案 §6.7 的 `&Session` 形状）：上游是 `WeakMap<Session, …>`，对象
+//! 身份在 resume / fork 之后换人 ⇒ 旧 grant 自然失效（上游 JSDoc：Grants are runtime-only and must be
+//! registered again after resume or fork）。本仓按方案的 `&Session` 拿不到稳定的会话对象身份，所以**同 id 的
+//! 新会话（resume / fork）在旧 disposer 未释放时会继承旧 grant** —— 这是方案形状的后果（不是本卡选的），
+//! 记给 T7 落 `docs/parity-p1.md` B59 / §10 例外。
+//!
+//! ## 签名级口径（R3，回执里列清单）
 //!
 //! 1. 上游的 `Symbol` 令牌 → [`ExecutionModeToken`]（本模块自持的自增 `u64`，与 `tools::execution::ExecutionToken`
 //!    同形但**不同型**）：I4 不许本模块碰 `tools` 面，而 `ExecutionToken` 是 P1-05 的私域值；
 //! 2. [`SandboxPolicyService::register_writable_root`] 的失败面 → [`RegisterWritableRootError`]（枚举），
 //!    而不是 `CordisError`：内核 `ErrorCode` 是闭集，装不下 `SANDBOX_INVALID_ROOT`（B59 的「码」判法要可
-//!    观察）；`ctx.effect` 的注册门拒绝仍是原 `CordisError`，包在 `Registration` 变体里。
+//!    观察）；`ctx.effect` 的注册门拒绝仍是原 `CordisError`，包在 `Registration` 变体里；
+//! 3. 两个注册口各加一个**调用方的** `ctx: &Context`（方案 §6.7 的签名没有它）：
+//!    `register_writable_root(&self, ctx, session, directory)` 与
+//!    `register_execution_mode(&self, ctx, token, mode)` —— effect 归调用方（上游 JSDoc 与仓内先例），
+//!    语义与上游一致，**不是口径变更**。
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -63,9 +80,8 @@ use crate::system_prompt::values::{ContextText, PromptContext};
 pub mod session_mode;
 
 pub use session_mode::{
-    apply_sandbox_mode_event, sandbox_mode_projection, set_delegated_sandbox_mode,
-    set_sandbox_mode, DELEGATION_SOURCE, SANDBOX_MODE_EVENT, SANDBOX_MODE_KEY,
-    SANDBOX_MODE_STATE_VERSION,
+    sandbox_mode_projection, set_delegated_sandbox_mode, set_sandbox_mode, DELEGATION_SOURCE,
+    SANDBOX_MODE_EVENT, SANDBOX_MODE_KEY, SANDBOX_MODE_STATE_VERSION,
 };
 
 /// 服务键：`sandboxPolicy`（方案 §6.7）。
@@ -304,12 +320,17 @@ pub struct SandboxPolicyRequest<'a> {
 
 /// `register_writable_root` 的失败面（**R3 签名级口径**：方案 §6.7 写的是 `CordisError`，但内核
 /// `ErrorCode` 是闭集、装不下 `SANDBOX_INVALID_ROOT`（B59 的「码」判法要可观察），所以分成两支）。
+///
+/// **错误链**：`Display` 给消息；`Error::source()` 给内部错（`InvalidRoot` ⇒ [`SandboxInvalidRootError`]，
+/// `Registration` ⇒ [`CordisError`]）；两个码各走各的访问器 —— 沙箱码 [`Self::sandbox_code`]（只有
+/// `InvalidRoot` 有）、内核码 [`Self::cordis_code`]（只有 `Registration` 有）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RegisterWritableRootError {
     /// 目录拼写不是绝对执行世界路径，或含 NUL（码 `SANDBOX_INVALID_ROOT`，消息
     /// `Invalid additional writable directory "<as spelled>": …`）。
     InvalidRoot(SandboxInvalidRootError),
-    /// `ctx.effect` 的注册门拒绝（注册方 fiber 正在卸载 / 已 dispose）。
+    /// 调用方的 `ctx.effect` 注册门拒绝（**调用方 fiber** 正在卸载 / 已 dispose，码
+    /// `lifecycle.inactive_effect` 等）。
     Registration(CordisError),
 }
 
@@ -319,6 +340,14 @@ impl RegisterWritableRootError {
         match self {
             RegisterWritableRootError::InvalidRoot(err) => Some(err.code()),
             RegisterWritableRootError::Registration(_) => None,
+        }
+    }
+
+    /// 内核错误码（`Registration` 分支才有）：`ctx.effect` 的注册门拒绝（`lifecycle.inactive_effect` 等）。
+    pub fn cordis_code(&self) -> Option<cordis_core::ErrorCode> {
+        match self {
+            RegisterWritableRootError::InvalidRoot(_) => None,
+            RegisterWritableRootError::Registration(err) => Some(err.code),
         }
     }
 }
@@ -332,7 +361,16 @@ impl fmt::Display for RegisterWritableRootError {
     }
 }
 
-impl std::error::Error for RegisterWritableRootError {}
+impl std::error::Error for RegisterWritableRootError {
+    /// 错误链：内部错原样作为 `source()`（`InvalidRoot` ⇒ [`SandboxInvalidRootError`]；`Registration` ⇒
+    /// [`CordisError`]）。
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            RegisterWritableRootError::InvalidRoot(err) => Some(err),
+            RegisterWritableRootError::Registration(err) => Some(err),
+        }
+    }
+}
 
 impl From<SandboxInvalidRootError> for RegisterWritableRootError {
     fn from(err: SandboxInvalidRootError) -> Self {
@@ -367,7 +405,10 @@ struct PolicyState {
 /// 每次 `resolve` 现读（投影状态 + 两张覆盖表 + 目录端口），**不缓存**：已解析的策略在调用方手里，注册
 /// 只影响后续解析。
 pub struct SandboxPolicyService {
-    /// 插件 fiber 的上下文（`ctx.effect` 注册口与目录端口的现读口；`Context` 是便宜句柄）。
+    /// 插件 fiber 的上下文（目录端口的现读口 + `sandbox-policy` 日志门面；`Context` 是便宜句柄）。
+    ///
+    /// **两个注册口的 effect 不挂在这里**：它们挂在调用方传进来的 `ctx` 上（见
+    /// [`Self::register_writable_root`] / [`Self::register_execution_mode`]）。
     ctx: Context,
     /// 共享状态。
     state: Rc<PolicyState>,
@@ -526,9 +567,11 @@ impl SandboxPolicyService {
         }
     }
 
-    /// 会话级的追加可写根注册（方案 §7.7）：先校验绝对 + 无 NUL，再挂一条 `ctx.effect`。
+    /// 会话级的追加可写根注册（方案 §7.7）：先校验绝对 + 无 NUL，再在**调用方的 `ctx`** 上挂一条 effect。
     ///
     /// - **会话级**：只进**该会话**的后续解析（别的会话与无会话调用不受影响）；
+    /// - **effect 归调用方**：`ctx.effect(...)` 挂在传进来的 `ctx` 上（与上游 JSDoc「The calling context owns
+    ///   the effect; disposal removes only this registration」一致）—— **调用方 fiber 卸载 ⇒ grant 自动回收**；
     /// - **随 effect 释放**：返回的 disposer 只删自己那条；该会话的 grants 表空了就连表一起删；
     /// - **只影响后续解析**：已经拿在手里的 [`SandboxExecutionPolicy`] 不变。
     ///
@@ -536,9 +579,11 @@ impl SandboxPolicyService {
     ///
     /// [`RegisterWritableRootError::InvalidRoot`]：`directory` 不是绝对路径或含 NUL（码
     /// `SANDBOX_INVALID_ROOT`，`subject = "additional writable directory"`）；
-    /// [`RegisterWritableRootError::Registration`]：`ctx.effect` 的注册门拒绝。
+    /// [`RegisterWritableRootError::Registration`]：**调用方**的 `ctx.effect` 注册门拒绝（调用方 fiber 正在
+    /// 卸载 / 已 dispose）。
     pub fn register_writable_root(
         &self,
+        ctx: &Context,
         session: &Session,
         directory: &str,
     ) -> Result<Disposer, RegisterWritableRootError> {
@@ -552,28 +597,27 @@ impl SandboxPolicyService {
         let state = Rc::clone(&self.state);
         let session_id = session.id().clone();
         let directory = directory.to_string();
-        let effect = self
-            .ctx
-            .effect("sandboxPolicy.registerWritableRoot", move |_scope| {
-                state
-                    .grants
-                    .borrow_mut()
-                    .entry(session_id.clone())
-                    .or_default()
-                    .insert(grant, directory);
-                let cleanup_state = Rc::clone(&state);
-                let cleanup_session = session_id.clone();
-                Ok(Disposer::from_fn(move || {
-                    let mut grants = cleanup_state.grants.borrow_mut();
-                    let Some(table) = grants.get_mut(&cleanup_session) else {
-                        return;
-                    };
-                    table.remove(&grant);
-                    if table.is_empty() {
-                        grants.remove(&cleanup_session);
-                    }
-                }))
-            });
+        // effect 挂在**调用方**的 ctx 上（不是本服务的 ctx）：调用方 fiber 卸载 ⇒ 这条 grant 自动回收。
+        let effect = ctx.effect("sandboxPolicy.registerWritableRoot", move |_scope| {
+            state
+                .grants
+                .borrow_mut()
+                .entry(session_id.clone())
+                .or_default()
+                .insert(grant, directory);
+            let cleanup_state = Rc::clone(&state);
+            let cleanup_session = session_id.clone();
+            Ok(Disposer::from_fn(move || {
+                let mut grants = cleanup_state.grants.borrow_mut();
+                let Some(table) = grants.get_mut(&cleanup_session) else {
+                    return;
+                };
+                table.remove(&grant);
+                if table.is_empty() {
+                    grants.remove(&cleanup_session);
+                }
+            }))
+        });
         effect.map_err(RegisterWritableRootError::Registration)
     }
 
@@ -581,36 +625,47 @@ impl SandboxPolicyService {
     ///
     /// `token` 由调用方铸（[`ExecutionModeToken::next`]）后传给 `resolve` 的 `parent`；嵌套调用按自己的
     /// `parent` 继承，两个令牌互不影响。
+    ///
+    /// **effect 归调用方**：`ctx.effect(...)` 挂在传进来的 `ctx` 上 ⇒ **调用方 fiber 卸载 ⇒ 覆盖自动回收**。
     pub fn register_execution_mode(
         &self,
+        ctx: &Context,
         token: ExecutionModeToken,
         mode: SandboxMode,
     ) -> Disposer {
         let state = Rc::clone(&self.state);
-        let effect = self
-            .ctx
-            .effect("sandboxPolicy.registerExecutionMode", move |_scope| {
-                state.execution_modes.borrow_mut().insert(token, mode);
-                let cleanup_state = Rc::clone(&state);
-                Ok(Disposer::from_fn(move || {
-                    cleanup_state.execution_modes.borrow_mut().remove(&token);
-                }))
-            });
-        // 注册门只在所属 fiber 正在卸载 / 已 dispose 时拒：这时覆盖本来就无处可挂（插件一卸载整张表
-        // 也随服务消失），回一个空操作 disposer —— 签名不带 Result（方案 §6.7），不 panic。
+        // effect 挂在**调用方**的 ctx 上（不是本服务的 ctx）：调用方 fiber 卸载 ⇒ 这条覆盖自动回收。
+        let effect = ctx.effect("sandboxPolicy.registerExecutionMode", move |_scope| {
+            state.execution_modes.borrow_mut().insert(token, mode);
+            let cleanup_state = Rc::clone(&state);
+            Ok(Disposer::from_fn(move || {
+                cleanup_state.execution_modes.borrow_mut().remove(&token);
+            }))
+        });
+        // 注册门只在调用方 fiber 正在卸载 / 已 dispose 时拒：**被拒 ⇒ 该 token 的覆盖不生效**（没进表），
+        // 且返回的 disposer 是空操作 —— 签名不带 Result（方案 §6.7 的 `-> Disposer`），不 panic、不静默
+        // 假装生效（调用方随后 `resolve` 会落回下一级优先序）。
         effect.unwrap_or_else(|_| Disposer::noop())
     }
 
     /// 会话最后一条 `sandbox/mode` 的模式覆盖（方案 §5.4 + v1.2 修订页 §3）：`state_of` 取回
     /// `Rc<Option<SandboxMode>>`，`Some(mode)` 即该值、`None` 即无覆盖（上游的 `null`）。
     ///
-    /// **不套部署默认**（默认在 [`Self::resolve`] 里兜）。状态转移失败（`sandbox/mode` 载荷不合法，见
-    /// [`apply_sandbox_mode_event`]）⇒ 视为**无覆盖**（fail-safe：落回父令牌 / 部署默认，不 panic）。
+    /// **不套部署默认**（默认在 [`Self::resolve`] 里兜）。读失败保持 **fail-soft**（回 `None`，不 panic），
+    /// 但会记一条 `warn` 把「读不了」与「本来就没有覆盖」分开 —— 两种读失败走这条：状态转移失败
+    /// （`sandbox/mode` 载荷不合法，见 `session_mode::apply_sandbox_mode_event`）与投影已被摘（`session.projection_removed`
+    /// / 注册已释放）。回 `None` ⇒ 落回父令牌 / 部署默认。
     pub fn override_of(&self, session: &Session) -> Option<SandboxMode> {
         let view = session.readonly_view();
         match self.projection.state_of(&*view) {
             Ok(state) => *state,
-            Err(_) => None,
+            Err(err) => {
+                self.ctx.logger(PLUGIN_NAME).warn(format!(
+                    "sandbox-policy: the \"{SANDBOX_MODE_KEY}\" projection cannot be read for session \"{}\": {err}; treating it as no override",
+                    session.id()
+                ));
+                None
+            }
         }
     }
 
@@ -618,7 +673,7 @@ impl SandboxPolicyService {
     /// `resolve({session})` 的三段文案之一（**逐字**）。
     ///
     /// 会话目录不合法（[`Self::resolve`] 回 `Err`）时该段不贡献（空串）—— 不 panic、不把坏 root 写进
-    /// 模型可见文本。
+    /// 模型可见文本；**但记一条 `warn`**（空串是回退，不是「策略这一段不存在」）。
     pub fn policy_context_text(&self, context: &AssembleContext) -> String {
         let Some(session) = context.session() else {
             return String::new();
@@ -630,7 +685,13 @@ impl SandboxPolicyService {
         };
         match self.resolve(&request) {
             Ok(policy) => render_policy_context(&policy),
-            Err(_) => String::new(),
+            Err(err) => {
+                self.ctx.logger(PLUGIN_NAME).warn(format!(
+                    "sandbox-policy: cannot resolve the policy for the \"{POLICY_CONTEXT_NAME}\" context of session \"{}\": {err}; the context stays empty",
+                    session.id()
+                ));
+                String::new()
+            }
         }
     }
 }
