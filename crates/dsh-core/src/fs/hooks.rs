@@ -119,7 +119,8 @@ impl FsHookChain {
 
     /// 挂一个 `fs/write-intent` 监听者（单槽；注册序即询问序）。
     ///
-    /// 注册挂到 `ctx` 的 fiber 上（`ctx.effect`）：注册方卸载 / HMR 重载时自动摘除。
+    /// 注册挂到 `ctx` 的 fiber 上（`ctx.effect`，label = `fs.onWriteIntent()`）：注册方卸载 / HMR 重载时
+    /// 自动摘除。
     ///
     /// # Errors
     ///
@@ -131,7 +132,7 @@ impl FsHookChain {
     ) -> Result<Disposer, CordisError> {
         let listener: Rc<WriteIntentListener> = Rc::new(listener);
         let chain = Rc::clone(&self.write_intent);
-        self.add_listener(ctx, WRITE_INTENT_EVENT, &chain, listener)
+        self.add_listener(ctx, "fs.onWriteIntent()", &chain, listener)
     }
 
     /// 挂一个 `fs/edit-intent` 监听者（单槽；注册序即询问序）。
@@ -146,7 +147,7 @@ impl FsHookChain {
     ) -> Result<Disposer, CordisError> {
         let listener: Rc<VersionIntentListener> = Rc::new(listener);
         let chain = Rc::clone(&self.edit_intent);
-        self.add_listener(ctx, EDIT_INTENT_EVENT, &chain, listener)
+        self.add_listener(ctx, "fs.onEditIntent()", &chain, listener)
     }
 
     /// 挂一个 `fs/delete-intent` 监听者（单槽；与 `fs/edit-intent` 同形：返回版本守卫）。
@@ -161,7 +162,7 @@ impl FsHookChain {
     ) -> Result<Disposer, CordisError> {
         let listener: Rc<VersionIntentListener> = Rc::new(listener);
         let chain = Rc::clone(&self.delete_intent);
-        self.add_listener(ctx, DELETE_INTENT_EVENT, &chain, listener)
+        self.add_listener(ctx, "fs.onDeleteIntent()", &chain, listener)
     }
 
     /// 挂一个 `fs/observed` 监听者（同步 emit；监听者返回 `Err` 让调用失败）。
@@ -177,7 +178,7 @@ impl FsHookChain {
     ) -> Result<Disposer, CordisError> {
         let listener: Rc<ObservedListener> = Rc::new(listener);
         let chain = Rc::clone(&self.observed);
-        self.add_listener(ctx, OBSERVED_EVENT, &chain, listener)
+        self.add_listener(ctx, "fs.onObserved()", &chain, listener)
     }
 
     /// 问这一次写该用的守卫：**首个返回 `Some` 的赢**，后面的不再问；都 `None` ⇒ `None`。

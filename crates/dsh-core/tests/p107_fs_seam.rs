@@ -21,7 +21,7 @@ use std::cell::{Cell, RefCell};
 use std::io;
 use std::rc::Rc;
 
-use cordis_core::Context;
+use cordis_core::{Context, Inject};
 use dsh_core::error::{DshError, ErrorCode};
 use dsh_core::fs::{
     from_errno, FileSystem, FsDeleteOutcome, FsDirEntry, FsEditOutcome, FsEditRequest, FsErrorCode,
@@ -381,6 +381,44 @@ fn p107_b3_write_intent_chain() {
         .expect("register actor probe");
     assert_eq!(chain.write_intent(&goal, Some(&actor)), None);
     assert!(seen_actor.get(), "the actor must reach the listener");
+
+    // (5) 已 dispose 的 ctx 上注册被拒（`lifecycle.inactive_effect`）且**不进表**（hooks.rs 口径第 6 条）。
+    let disposed_ctx: Rc<RefCell<Option<Context>>> = Rc::new(RefCell::new(None));
+    let slot = Rc::clone(&disposed_ctx);
+    let fiber = ctx
+        .inject(Inject::none(), move |ctx| {
+            *slot.borrow_mut() = Some(ctx);
+            Box::pin(async { Ok(()) })
+        })
+        .expect("inject ctx holder");
+    block_on(fiber.await_settled()).expect("holder active");
+    block_on(fiber.dispose());
+    let dead = disposed_ctx
+        .borrow()
+        .clone()
+        .expect("the inject closure captured its ctx");
+    let chain = FsHookChain::new();
+    let write_err = chain
+        .register_write_intent(&dead, |_target, _actor| Some(FsWriteIntent::CreateIfAbsent))
+        .expect_err("registration on a disposed ctx must fail");
+    assert_eq!(
+        write_err.code,
+        cordis_core::ErrorCode::LifecycleInactiveEffect,
+        "the rejection is the kernel's inactive-effect gate: {write_err}"
+    );
+    let observed_err = chain
+        .register_observed(&dead, |_target, _observation, _actor| Ok(()))
+        .expect_err("registration on a disposed ctx must fail");
+    assert_eq!(
+        observed_err.code,
+        cordis_core::ErrorCode::LifecycleInactiveEffect,
+        "the rejection is the kernel's inactive-effect gate: {observed_err}"
+    );
+    assert_eq!(
+        chain.listener_counts(),
+        [0, 0, 0, 0],
+        "a rejected registration leaves no listener behind"
+    );
 }
 
 /// P107-B4：`fs/edit-intent` 同形（返回版本守卫）—— 首个 `Some(version)` 赢、无监听者 ⇒ `None`。

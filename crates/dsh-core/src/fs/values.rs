@@ -16,9 +16,15 @@
 //!
 //! [`MoveOptions`] 的 `hunks` 借上游的 `PatchHunk`（[`crate::fs_patch::PatchHunk`]，v1.3 §1.2 允许的
 //! 三个值类型依赖之一）。
+//!
+//! **与方案的一处对账**：未落 `FsDisplayPath` newtype —— 方案 §5.1 第 212/213 行的表格自相矛盾（同
+//! 一行写 `FsTargetKey` / `FsDisplayPath` 两个 newtype，下一行的 `FsTarget` 形状却是
+//! `display_path: String`）；实现取 `display_path: String`，与 §6.1 的全部签名相容（T7 落账本 /
+//! wiki 时按这一句写）。
 
 use std::fmt;
 
+use crate::fs::error::FsErrorCode;
 use crate::fs_patch::PatchHunk;
 
 /// `FsTarget` 的不透明身份键（上游 `FsTargetKey` 的 branded string）。
@@ -47,6 +53,9 @@ impl fmt::Display for FsTargetKey {
 }
 
 /// 一次解析的产物（上游 `FsTarget`）：其它每个操作都吃它，不再吃裸路径串。
+///
+/// `Eq`（与 `Hash`）**含 `display_path`**：同一份文件的两种拼写（别名）彼此不等；**按身份索引请用
+/// `target_key`**（`FsTargetKey`），别拿 `FsTarget` 当 map 键（会把别名静默拆开）。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FsTarget {
     /// 不透明身份键（stale 守卫与按目标查找都按它）。
@@ -343,7 +352,7 @@ pub struct FsDeleteOutcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FsMoveSourceFailure {
     /// 删源失败的码（`FS_PERMISSION_DENIED` 或 `FS_IO_ERROR`）。
-    pub code: crate::fs::error::FsErrorCode,
+    pub code: FsErrorCode,
     /// 指明源与这次失败删除的诊断。
     pub message: String,
 }
