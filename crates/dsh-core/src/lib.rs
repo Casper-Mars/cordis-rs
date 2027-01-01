@@ -30,6 +30,13 @@
 //! | [`agent`] | **Agent 契约面**（P1-06 T1 / P1-06 AC1 的契约面）：值（`AgentOptions` / `LiveOptions` / `ModelSelection` / `AgentStatus` / `PreStepDecision` / `RequestFinishAction` + `RequestFinishPayload` / `AssistantStreamFrame` / `AgentCancelCause` / `AgentFailure` / `AgentInbox` / 执行器端口 `AgentSpawner` + `AGENT_SPAWNER`）、`agent/*` 的产品层钩子链 `AgentEventChain`（不走内核事件总线）、契约面 trait `AgentFace` / `Agent` / `agents_same`、服务键 `AGENTS`（`agents`）与 `AgentRegistry`（`create` / `resume` / `create_from_data` / `get` / `list` / `enter` / `announce` / `set_factory` / `track_handle`）/ `AgentHandle`（幂等 `dispose`）/ `AgentFactory`、`AgentModel` + `modelSelection` v3 投影、`turnBoundary` v2 投影、`fold_consumed_work`；`src/agent/` **8 个文件**；账本 P106-B1…B9 / B21 / B22 / B33，例外见 §10 的 E1–E11（本模块相关：E1 / E4 / E9） |
 //! | [`agent_loop`] | **默认 driver 的耐久面**（P1-06 T2–T5）：值（`InboxSplice` / `InboxState` / `Phase` / `PreparedStep`）、`inbox` 投影（键 `inbox` / v3）的纯 fold + 定义 + 命令面 `LoopInbox`、唤醒面 `LoopControl`（唤醒位 + 提交给 `AgentSpawner` + latch 重放 + `when_idle` 的 inline 兜底 + 维护期）、默认驱动 `ReactLoopAgent` / `ReactLoopFactory`（turn / step 主循环）、runtime-context 快照（一律 append）、assistant-stream 帧与结算、硬化面 `AgentLoop` 服务 + 插件（四个投影注册 / `{{provider}}` / `{{model}}` 变量 / 时钟与执行器两个现读端口；服务键 `AGENT_LOOP`）、内建监听者（模型切换通知 / 重试 `retry_listener`）、`RetryWait` 端口 + `RetryEngine`、失败补 tool result；`src/agent_loop/` **10 个文件 + `driver/`**；账本 P106-B10…B20 / B23…B32，例外 §10 的 E1 / E2 / E4 / E7 / E10 / E11 |
 //! | [`agent_default_model`] | **部署默认模型**（P1-06 T5，只读）：`AgentDefaultModelConfig`（`provider` / `model` 必填非空、`reasoning_effort` 可缺省）、`AgentDefaultModel`（`current_selection()` 构造时映射并缓存、`save_selection()` 空操作，例外 E3）、`AgentDefaultModelPlugin` 与服务键 `AGENT_DEFAULT_MODEL`（`agent_default_model`）；配置由部署装配注入，不读 env、无全局单例；账本 P106-B30 |
+//! | [`fs`] | 文件系统接缝（P1-07 T1）：值（`FsTarget` / `FsVersion` / `FsObservation` / `FsInfo` / `FsPathInfo` / `FsDirEntry` / `FsWriteIntent` / `FsWriteOutcome` / `FsEditOutcome` / `FsDeleteOutcome` / `FsMoveOutcome` / `FsRegularRead`）+ 16 个 `FS_*` 码与 `FsFault` + `FileSystem` trait（**21 个方法 = 16 必须实现 + 5 默认实现**；`watch` 走默认拒绝）+ 四条产品层钩子链（`fs/write-intent` / `fs/edit-intent` / `fs/delete-intent` / `fs/observed`；注册签名 `ctx: &Context` + `Result<Disposer, CordisError>`，label 形如 `fs.onWriteIntent()`）+ errno 归类 + 服务键 `FS`（`fs`）；`use` 面四处：`cancel::CancelToken` / `sandbox::{SandboxMode, SandboxExecutionPolicy}` / `fs_patch::PatchHunk` / `error::DshError`，不 `use` 任何服务模块；`FsHookChain` 的实例归属 **P1-13 定**（P1-07 的 `fs_local` / `fs_sandbox` 都不查询也不发射这四条链） |
+//! | [`fs_patch`] | 补丁纯算法（P1-07 T8）：统一 diff 文本 → `PatchOperation` / `PatchHunk`（`parse_patch`）、`PatchHunk` → 新文本（`apply_hunks`）与 `HunkApplyFailure` / `ApplyHunksResult`；不碰盘、不 `use` 任何服务模块（I17） |
+//! | [`fs_local`] | 本地后端（P1-07 T2）+ 插件 `fs-local`：目标解析（realpath 身份 + 缺失后缀 + `~` 展开）、读面（`read_text` / `stream_text` / `read_bytes` / `read_byte_range`）、`stat` / `lstat` / `list_dir`、写 / 改 / 删 / 移动 / 补丁（守卫先于动作 + 原子发布：同目录 staging + `rename` / `hard_link`）、版本令牌（`dev:ino:size:mtime_ns:ctime_ns`）、行尾归一、diff basis、取消检查点、配置两字段（`cwd` / `diffBasisMaxBytes`）；`watch` 走 trait 默认拒绝（E1） |
+//! | [`fs_sandbox`] | 写围栏装饰器（P1-07 T5）+ 插件 `fs-sandbox`（`inject = sandboxPolicy`）：包一个 `LocalFileSystem`，六个变更入口先 `checked_target`（`danger-full-access` 直通 / `read-only` 拒 / `workspace-write` fresh 重解析后按 `writable_roots` 判包含）；`sandbox_mode()` = 部署默认模式；`is_path_under`（词法快路径 + `(dev, ino)` 身份回溯）；读面直通（I5）；被拒 ⇒ `FS_SANDBOX_DENIED` + `cannot write "<display>": file access denied under <mode> mode` |
+//! | [`sandbox`] | 沙箱接缝（P1-07 T3）：`SandboxMode` 3 值 / `ConfinedSandboxMode` 2 值 / `SANDBOX_RUNNERS` 4 值闭集、`SandboxProvider` trait（`confine` / `describe`；P1 的两个方法都不读 `cancel`，E18）、`SandboxExecutionPolicy` / `SandboxPolicy` / `ConfinedArgv` / 四种错误类型、roots 三个函数（`canonical_path` / `workspace_writable_roots` / `writable_roots`）、三个诊断函数、升级词汇（`WIDER_MODES` / `validate_escalation_args` / 三条模型可见文案 / `ESCALATION_SCHEMA_FIELDS` / 4 码）、`bwrap_profile_args`；值 + trait + 纯函数，除 `crate::session::SessionId`（值类型，I2 例外）外不 `use` 任何 session 项、不 `use` 任何服务模块 |
+//! | [`sandbox_local`] | 平台后端（P1-07 T4）+ 插件 `sandbox-local`：平台链（`linux` ⇒ `[bwrap]`、`macos` ⇒ `[seatbelt]`、其余 ⇒ 空；只认 `std::env::consts::OS` 的拼写，不做 `darwin` / `win32` 别名、不建 `sandbox::platform`）、单候选链**不探针**且选择只缓存一次、`confine` 返回 argv（runner + profile + `--` + 调用方 argv）+ enforcement + 方言 + 失败规则、`describe`、Seatbelt profile、config 三字段校验（`runnerCommand` / `runnerFailureSignatures` / `probeTimeoutMs`）、`runnerCommand` 覆写；不引进程 API（P1 不 spawn，I8） |
+//! | [`sandbox_policy`] | 策略服务（P1-07 T6）+ 插件 `sandbox-policy`：`SandboxPolicyService`（服务键 `sandboxPolicy`）的 config 三字段（`mode` / `workspaceRoot` / `additionalWritableRoots`）、`resolve` 四级优先序（显式 mode > 执行令牌 > 会话最后一条 `sandbox/mode` > 部署默认）、会话目录来源（端口 `SANDBOX_WORKSPACE_ROOT` → 头 `cwd` → 配置 root）、`register_writable_root(ctx, session, dir)` / `register_execution_mode(ctx, token, mode)`（`ctx: &Context` 是**调用方**、`effect` 挂调用方 fiber；`ExecutionModeToken` / `RegisterWritableRootError`）、`set_sandbox_mode`（`sandbox/mode` 恰一条、非表面）+ `sandboxMode` 投影（v1）+ `sandbox:policy` 上下文段（order 110） |
 //!
 //! ## 边界
 //!
@@ -56,11 +63,18 @@ pub mod agent_default_model;
 pub mod agent_loop;
 pub mod cancel;
 pub mod error;
+pub mod fs;
+pub mod fs_local;
+pub mod fs_patch;
+pub mod fs_sandbox;
 pub mod llm;
 pub mod llm_checkpoint;
 pub mod llm_deepseek;
 pub mod llm_deepseek_api_key;
 pub mod llm_retry;
+pub mod sandbox;
+pub mod sandbox_local;
+pub mod sandbox_policy;
 pub mod scope;
 pub mod session;
 pub mod session_checkpoint_policy;
