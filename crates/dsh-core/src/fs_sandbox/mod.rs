@@ -140,7 +140,7 @@ impl SandboxedFileSystem {
             // danger-full-access：原样返回调用方的 target（不重解析、不判包含）。
             SandboxMode::DangerFullAccess => Ok(target.clone()),
             // read-only：拒一切变更。
-            SandboxMode::ReadOnly => Err(denied(target, "read-only")),
+            SandboxMode::ReadOnly => Err(denied(target, SandboxMode::ReadOnly)),
             // workspace-write：对 **fresh** 解析后的身份判包含；命中就用 fresh 委托。
             SandboxMode::WorkspaceWrite => {
                 let fresh = self.inner.resolve(&target.display_path, None, None)?;
@@ -156,7 +156,7 @@ impl SandboxedFileSystem {
                 if contained {
                     Ok(fresh)
                 } else {
-                    Err(denied(target, "workspace-write"))
+                    Err(denied(target, SandboxMode::WorkspaceWrite))
                 }
             }
         }
@@ -184,12 +184,17 @@ impl SandboxedFileSystem {
 }
 
 /// 围栏拒绝（不变式 I6）：码恒 `FS_SANDBOX_DENIED`，消息含 `file access denied under <mode> mode`。
-fn denied(target: &FsTarget, mode: &str) -> FsFault {
+///
+/// `mode` 收 [`SandboxMode`] 并由它出线上拼写（`as_str()`）—— 不写裸字面量：这条消息是模型可见
+/// 契约（I6），拼错不会编译失败，交给 `SandboxMode` 的闭集兜住（消息逐字仍是 `read-only` /
+/// `workspace-write`）。
+fn denied(target: &FsTarget, mode: SandboxMode) -> FsFault {
     FsFault::new(
         FsErrorCode::FsSandboxDenied,
         format!(
-            "cannot write \"{}\": file access denied under {mode} mode",
-            target.display_path
+            "cannot write \"{}\": file access denied under {} mode",
+            target.display_path,
+            mode.as_str()
         ),
     )
 }

@@ -1,12 +1,16 @@
 //! 路径包含判定（P1-07 / T5；方案 v1.0 §6.5 / §8 I5·I6·I8 + 账本 P107-B31；上游
 //! `packages/fs/fs-sandbox/src/containment.ts`，逐行为）。
 //!
-//! 一条函数：[`is_path_under`] —— 目标是不是某个可写根、或在它下面。两条路：
+//! **只支持 Unix**（方案 E11 已定 Unix 实现）：身份比较走 `std::os::unix::fs::MetadataExt` 的
+//! `(dev, ino)`，非 Unix 目标在编译期 `compile_error!` 拒绝 —— **不**退回词法近似，也**不**假装
+//! Windows 可用（上游的 Windows 大小写不敏感 / 8.3 名分支随 Windows 替换语义 E11 一起不做）。
 //!
-//! 1. **词法快路径**：`path == root` 或 `path` 以 `root + 分隔符` 开头 ⇒ `true`（大小写按平台：
-//!    Windows 不敏感、Linux / macOS 敏感 —— 与上游 `process.platform !== 'win32'` 同）。
-//! 2. **身份回溯**：拼写对不上时（别名：符号链祖先 / 8.3 名 / 大小写），从 `path` 逐级上溯，把每一级
-//!    的 `(dev, ino)` 与 `root` 的身份比较：相同 ⇒ `true`；到根仍不同 ⇒ `false`。
+//! 一条函数：[`is_path_under`] —— 目标是不是某个可写根、或在它下面。两条路（都不分配）：
+//!
+//! 1. **词法快路径**（无分配）：`path == root`，或 `path.strip_prefix(root)` 的余下部分以分隔符开头
+//!    （`root` 自带尾分隔符时直接 `starts_with`）；`/a/bc` 不在 `/a/b` 下面。大小写敏感（Unix）。
+//! 2. **身份回溯**：拼写对不上时（别名：符号链祖先 / 8.3 名这类等价身份），从 `path` 逐级上溯，把每
+//!    一级的 `(dev, ino)` 与 `root` 的身份比较：相同 ⇒ `true`；到根仍不同 ⇒ `false`。
 //!
 //! 失败口径与上游逐条同（`statIfPresent`）：
 //!
@@ -16,7 +20,7 @@
 //!
 //! 边界（I2 / I8）：本文件只 `use std::fs`（`metadata` 与身份位）—— 这是 `crates/dsh-core/src/fs_sandbox/`
 //! 的白名单面（`scripts/check-deps.sh` 第 6 条只放行 `std::fs`；进程与网络 API 仍禁）；
-//! 不 `use` 任何服务模块。身份比较用 Unix 的 `MetadataExt::{dev, ino}`（方案 E11：Unix 实现）。
+//! 不 `use` 任何服务模块。
 
 use std::fs;
 use std::io;
@@ -24,41 +28,33 @@ use std::path::MAIN_SEPARATOR;
 
 use crate::fs::{from_errno, FsFault};
 
+#[cfg(not(unix))]
+compile_error!(
+    "fs_sandbox::containment only supports Unix: path identity is (dev, ino) via std::os::unix::fs::MetadataExt (E11)"
+);
+
 /// `ENOENT`：没有那个文件或目录（与 `fs::error` 同一套 POSIX 数值）。
 const ENOENT: i32 = 2;
 /// `ENOTDIR`：路径上有非目录段（上游的 `MISSING_CODES` 把它也算「缺失」）。
 const ENOTDIR: i32 = 20;
-
-/// 词法比较是否区分大小写（与平台同：只有 Windows 不敏感；上游 `process.platform !== 'win32'`）。
-const CASE_SENSITIVE: bool = !cfg!(windows);
 
 /// 「缺失」= `ENOENT` / `ENOTDIR`（上游 `MISSING_CODES` 的两个码）。
 fn is_missing(error: &io::Error) -> bool {
     matches!(error.raw_os_error(), Some(ENOENT) | Some(ENOTDIR))
 }
 
-/// 大小写口径下的可比拼写（不区分大小写时走小写）。
-fn comparable(path: &str, case_sensitive: bool) -> String {
-    if case_sensitive {
-        path.to_string()
-    } else {
-        path.to_lowercase()
-    }
-}
-
-/// 词法快路径：相等，或以 `root + 分隔符` 开头（`/a/bc` 不在 `/a/b` 下面）。
-fn is_lexically_under(path: &str, root: &str, case_sensitive: bool) -> bool {
-    let comparable_target = comparable(path, case_sensitive);
-    let comparable_root = comparable(root, case_sensitive);
-    if comparable_target == comparable_root {
+/// 词法快路径（**零分配**）：相等，或以 `root + 分隔符` 开头（`/a/bc` 不在 `/a/b` 下面）。
+fn is_lexically_under(path: &str, root: &str) -> bool {
+    if path == root {
         return true;
     }
-    let prefix = if comparable_root.ends_with(MAIN_SEPARATOR) {
-        comparable_root
-    } else {
-        format!("{comparable_root}{MAIN_SEPARATOR}")
-    };
-    comparable_target.starts_with(&prefix)
+    if root.ends_with(MAIN_SEPARATOR) {
+        return path.starts_with(root);
+    }
+    match path.strip_prefix(root) {
+        Some(rest) => rest.starts_with(MAIN_SEPARATOR),
+        None => false,
+    }
 }
 
 /// 取元数据，但把「缺失」折成 `None`；其它失败按 errno 归类成 `FsFault`（上游 `statIfPresent`）。
@@ -82,22 +78,22 @@ fn parent_path(path: &str) -> String {
     match candidate.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent.to_string_lossy().into_owned(),
         Some(_) => ".".to_string(),
-        // 根（`/`、`C:\\`）：没有上一级 ⇒ 回自己（上溯循环靠 `parent == ancestor` 收口）。
+        // 根（`/`）：没有上一级 ⇒ 回自己（上溯循环靠 `parent == ancestor` 收口）。
         None => path.to_string(),
     }
 }
 
 /// `path` 是不是 `root` 本身、或在它下面（方案 §6.5；上游 `isPathUnder`）。
 ///
-/// 先走词法快路径，再对 `root` 与 `path` 的每一级「存在的祖先」比 `(dev, ino)` 身份。
+/// 先走词法快路径（零分配），再对 `root` 与 `path` 的每一级「存在的祖先」比 `(dev, ino)` 身份。
 /// `root` 缺失 ⇒ `Ok(false)`；其它 `stat` 失败 ⇒ `Err(FsFault)`（按 errno 归类，消息
-/// `cannot stat "<被读的那个路径>": …`）。
+/// `cannot stat "<被读的那个路径>": …`）。**只支持 Unix**（见模块文档）。
 ///
 /// # Errors
 ///
 /// `stat` 的非缺失失败（`EACCES` ⇒ `FS_PERMISSION_DENIED`、`ELOOP` / 其它 ⇒ `FS_IO_ERROR`）。
 pub fn is_path_under(path: &str, root: &str) -> Result<bool, FsFault> {
-    if is_lexically_under(path, root, CASE_SENSITIVE) {
+    if is_lexically_under(path, root) {
         return Ok(true);
     }
     let Some(root_info) = stat_if_present(root)? else {
