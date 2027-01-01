@@ -411,29 +411,27 @@ pub struct SandboxUnavailableError {
 impl SandboxUnavailableError {
     /// 用被请求的模式造一条消息（不带 runner 失败明细）。
     ///
-    /// **宽度口径（本仓与上游的唯一差异，只补 doc、不改签名）**：上游构造函数吃
-    /// `ConfinedSandboxMode`（2 值）；本仓按方案附录 A 的 **B41 判法**（「三种 mode 各构造一次，三份
-    /// 消息除模式值外相同」）保留 **3 值** `SandboxMode`，于是三种模式的文案都能直接断言。
-    ///
-    /// 真实调用路径**只应传 confined 模式**（`confine` 只在 confined 模式下抛它）：传
-    /// `DangerFullAccess` 会得到一条自相矛盾的消息（消息正文自己在劝调用方改用
-    /// `danger-full-access`）。要不要按上游收窄成 2 值，由 CTO 定（见 T3 交付回执的勘误建议）。
-    pub fn new(mode: SandboxMode) -> Self {
+    /// **构造口吃 confined mode（上游同，方案 v1.4 §0 / §4）**：`danger-full-access` 在类型上
+    /// 构造不出这条错误 —— 这条消息本来就在劝调用方改用 `danger-full-access`，让它能接受那个值
+    /// 就造得出自相矛盾的消息。真实调用点（`confine`）手里本来就是
+    /// [`ConfinedSandboxMode`]（[`SandboxPolicy::mode`] 的类型），无需放宽。
+    pub fn new(mode: ConfinedSandboxMode) -> Self {
         SandboxUnavailableError {
             message: Self::render(mode, None),
         }
     }
 
     /// 同 [`SandboxUnavailableError::new`]，但把 runner 失败的明细接在消息末尾（` Runner failure: …`）。
-    pub fn with_detail(mode: SandboxMode, detail: impl Into<String>) -> Self {
+    pub fn with_detail(mode: ConfinedSandboxMode, detail: impl Into<String>) -> Self {
         let detail = detail.into();
         SandboxUnavailableError {
             message: Self::render(mode, Some(&detail)),
         }
     }
 
-    /// `new` 与 `with_detail` 共用的一份拼装（逐字照上游）。
-    fn render(mode: SandboxMode, detail: Option<&str>) -> String {
+    /// `new` 与 `with_detail` 共用的一份拼装（逐字照上游；模式拼写取
+    /// [`ConfinedSandboxMode::as_str`]）。
+    fn render(mode: ConfinedSandboxMode, detail: Option<&str>) -> String {
         let mut message = format!(
             "sandbox mode \"{}\" is requested but no sandbox backend is usable on this host; \
              refusing to run the command unconfined. Install bubblewrap or run a Landlock-enforcing \

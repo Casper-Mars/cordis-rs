@@ -588,7 +588,8 @@ fn p107_b40_runner_spawn_failure() {
     assert!(!is_runner_spawn_failure(&not_found, None, &workdir));
 }
 
-// ---- P107-B41：SANDBOX_UNAVAILABLE 的消息逐字（判法：消息前缀与片段）----
+// ---- P107-B41：SANDBOX_UNAVAILABLE 的消息逐字（判法：两种 confined mode 各构造一次 + 一次 with_detail；
+// 方案 v1.4 §3 的 B41 行：构造口只吃 confined mode（2 值））----
 
 /// 上游 SandboxUnavailableError 的正文（模式值代入；引文里的平台提示在 P1 不改，E5 / E6）。
 const UNAVAILABLE_BODY: &str = "is requested but no sandbox backend is usable on this host; refusing to run the command unconfined. Install bubblewrap or run a Landlock-enforcing kernel (Linux), ensure sandbox-exec is usable (macOS), or ensure the ACL restricted-token runner can start (Windows) — otherwise switch the consumer to danger-full-access.";
@@ -604,15 +605,21 @@ impl SandboxProvider for StubSandbox {
         cancel: Option<&CancelToken>,
     ) -> Result<ConfinedArgv, SandboxFault> {
         let _ = (argv, cancel);
-        Err(SandboxUnavailableError::new(policy.mode.mode()).into())
+        Err(SandboxUnavailableError::new(policy.mode).into())
     }
 }
 
 #[test]
 fn p107_b41_unavailable_message() {
-    // ① 三种 mode 各构造一次：码恒 SANDBOX_UNAVAILABLE，消息除模式值外逐字相同。
+    // ① 两种 confined mode 各构造一次（构造口按上游收窄到 2 值，danger-full-access 在类型上构造不出这条
+    //    错误）：码恒 SANDBOX_UNAVAILABLE，消息除模式值外逐字相同。
+    assert_eq!(
+        ConfinedSandboxMode::ALL.len(),
+        2,
+        "B41 只构造两种 confined mode"
+    );
     let mut bodies: Vec<String> = Vec::new();
-    for mode in SandboxMode::ALL {
+    for mode in ConfinedSandboxMode::ALL {
         let error = SandboxUnavailableError::new(mode);
         assert_eq!(error.code(), SandboxErrorCode::SandboxUnavailable);
         let head = format!("sandbox mode \"{}\" ", mode.as_str());
@@ -634,15 +641,17 @@ fn p107_b41_unavailable_message() {
                 .to_string(),
         );
     }
-    assert_eq!(bodies.len(), 3);
+    assert_eq!(bodies.len(), 2, "两种 confined mode 各一条");
     assert!(
         bodies.iter().all(|body| body == &bodies[0]),
-        "三份消息除模式值外相同"
+        "两份消息除模式值外相同"
     );
 
     // ② 带 runner 失败明细的形态：末尾接 Runner failure: <detail>。
-    let with_detail =
-        SandboxUnavailableError::with_detail(SandboxMode::ReadOnly, "bwrap: no permissions");
+    let with_detail = SandboxUnavailableError::with_detail(
+        ConfinedSandboxMode::ReadOnly,
+        "bwrap: no permissions",
+    );
     assert_eq!(
         with_detail.message(),
         format!(
@@ -945,7 +954,7 @@ fn p107_fault_conversion_and_error_code_domains() {
     assert_eq!(fault.code, SandboxErrorCode::SandboxInvalidRoot);
     assert_eq!(fault.message, root.message());
 
-    let unavailable = SandboxUnavailableError::new(SandboxMode::ReadOnly);
+    let unavailable = SandboxUnavailableError::new(ConfinedSandboxMode::ReadOnly);
     let fault = SandboxFault::from(unavailable.clone());
     assert_eq!(fault.code, SandboxErrorCode::SandboxUnavailable);
     assert_eq!(fault.message, unavailable.message());
