@@ -4,7 +4,7 @@
 //! | 函数 | 规则 |
 //! |---|---|
 //! | [`version_of`] | **本 crate 唯一一份**版本令牌：`dev:ino:size:mtime_ns:ctime_ns`（Unix `MetadataExt`；I12） |
-//! | [`publish`] | 同目录 staging（目录 `0700` + 临时文件 `0600` `O_EXCL`）→ 写 → `sync_all` → `set_permissions(旧 mode & 0o777)` → `rename`（`createIfAbsent` 走 `hard_link`）；提交后 staging 清理失败**不改判**；失败先清 staging 再归码 |
+//! | [`publish`] | 同目录 staging（目录 `0700` + 临时文件 `0600` `O_EXCL`）→ 写 → `sync_all` → `set_permissions(旧 mode & 0o777)` → `rename`（`createIfAbsent` 走 `hard_link`）；提交后 staging 清理失败**不改判**（B18），失败先清 staging 再归码、**提交前**清理失败拼进主错消息（§11：主错消息 + `and temp cleanup failed (<err>)`，码保持主错的码） |
 //! | [`basis`] | `before` 的有界 LF 归一 basis：`diffBasisMaxBytes` **独占**上界；取不到（开不了 / 非普通 / 到界 / 变大 / 二进制 / 非法 UTF-8）⇒ `Ok(None)`，**不让可选 basis 弄失败已提交的变更**；取消照传 |
 //! | [`write_failure`] | 写路径的归码（B27）：`EACCES` / `EPERM` ⇒ `FS_PERMISSION_DENIED`，其它 errno ⇒ `FS_IO_ERROR`（消息 `cannot write "<display>": …`）；`FS_*` 原样透传 |
 //!
@@ -104,7 +104,9 @@ pub fn write_failure(display: &str, error: &io::Error) -> FsFault {
 /// `hard_link`（`create_if_absent`）或 `rename` → 清 staging（**提交后清理失败不改判**）。
 ///
 /// 任何一步失败 ⇒ 先清 staging 再返回该失败（`write_failure` 归码；`create_if_absent` 撞已有 /
-/// 目标非普通文件走 `guarded_create_failure` 的三档归码）。
+/// 目标非普通文件走 `guarded_create_failure` 的三档归码）；**提交前**清 staging 也失败时，把清理失败
+/// 拼进主错消息（§11：主错消息 + ` and temp cleanup failed (<清理错>)`，码保持主错误的码）——
+/// 只有**提交之后**的清理失败才降级为「不改判」。
 ///
 /// # Errors
 ///
@@ -116,6 +118,29 @@ pub fn publish(
     mode: Option<u32>,
     options: &PublishOptions,
     cancel: Option<&CancelToken>,
+) -> Result<(), FsFault> {
+    publish_with(
+        path,
+        display,
+        content,
+        mode,
+        options,
+        cancel,
+        &remove_staging_dir,
+    )
+}
+
+/// 一次发布的实现（[`publish`] 与「提交前清理失败合并」的单元测试共用）：`remove_staging` 是可注入的
+/// staging 清理口 —— 生产走 [`remove_staging_dir`]（`fs::remove_dir_all`），单元测试在这里注入失败以
+/// 覆盖「提交前双故障合并」分支。
+fn publish_with(
+    path: &Path,
+    display: &str,
+    content: PublishContent<'_>,
+    mode: Option<u32>,
+    options: &PublishOptions,
+    cancel: Option<&CancelToken>,
+    remove_staging: &dyn Fn(&Path) -> io::Result<()>,
 ) -> Result<(), FsFault> {
     check_publish(options, cancel)?;
     let directory = path.parent().unwrap_or_else(|| Path::new("/"));
@@ -171,15 +196,32 @@ pub fn publish(
         }
         Ok(())
     })();
-    if let Err(fault) = attempt {
+    if let Err(primary) = attempt {
         if staging_created {
-            let _ = stdfs::remove_dir_all(&staging_dir);
+            if let Err(cleanup) = remove_staging(&staging_dir) {
+                // 提交前的清理失败是主错误的一部分（§11：主错消息带两个错，残留的 0700 staging 可见）。
+                return Err(with_cleanup_failure(primary, &cleanup));
+            }
         }
-        return Err(fault);
+        return Err(primary);
     }
     // 目标已提交：staging 清理失败不改判（B18）。
-    let _ = stdfs::remove_dir_all(&staging_dir);
+    let _ = remove_staging(&staging_dir);
     Ok(())
+}
+
+/// 提交前双故障的合并失败（方案 §11；上游 `write failed (…) and temp cleanup failed (…)` 的同形口径）：
+/// 码保持主错误的码，消息 = 主错消息 + `and temp cleanup failed (<清理错>)`。
+fn with_cleanup_failure(primary: FsFault, cleanup: &io::Error) -> FsFault {
+    FsFault::new(
+        primary.code,
+        format!("{} and temp cleanup failed ({cleanup})", primary.message),
+    )
+}
+
+/// 生产用的 staging 清理口（[`publish`] 传它）：`fs::remove_dir_all`。
+fn remove_staging_dir(staging_dir: &Path) -> io::Result<()> {
+    stdfs::remove_dir_all(staging_dir)
 }
 
 /// 发布路径的取消检查：`cancellable` 为假时一次都不读令牌（提交点之后不回退）。
@@ -290,5 +332,122 @@ pub fn basis(
     match decode_text(&buffer[..total], "edit", &display) {
         Ok(text) => Ok(Some(normalize_lf(&text))),
         Err(_not_text) => Ok(None),
+    }
+}
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use super::*;
+
+    /// 单元计数器（临时根名唯一；不碰进程 API —— `fs_local` 的白名单只放行 `std::fs`）。
+    static UNIT_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    /// **提交前**的 staging 清理失败要拼进主错消息（§11：提交前是主错误、消息带两个错，残留的 0700
+    /// staging 不该悄悄消失）；**提交后**的清理失败降级为「不改判」（B18）。
+    ///
+    /// 清理口是可注入的（[`publish_with`] 的 `remove_staging`）：集成用例在 root 下没法让
+    /// `remove_dir_all` 稳定失败，这里用恒失败的清理口把合并分支跑到。
+    #[test]
+    fn pre_commit_cleanup_failure_merges_and_post_commit_cleanup_failure_is_ignored() {
+        let root = std::env::temp_dir().join(format!(
+            "dsh-core-publish-cleanup-{}-{}",
+            UNIT_COUNTER.fetch_add(1, Ordering::Relaxed),
+            staging_nonce()
+        ));
+        stdfs::create_dir_all(&root).expect("a temp root");
+        let stale_staging = |dir: &Path| -> bool {
+            stdfs::read_dir(dir)
+                .expect("list the temp root")
+                .any(|entry| {
+                    entry
+                        .expect("an entry")
+                        .file_name()
+                        .to_string_lossy()
+                        .ends_with(".tmpdir")
+                })
+        };
+
+        // ① 提交前失败 + 清理失败：主错（createIfAbsent 撞已有 ⇒ FS_NOT_OBSERVED）+ 合并的清理错。
+        let taken = root.join("taken.txt");
+        stdfs::write(&taken, b"old").expect("write the existing target");
+        let calls = Cell::new(0usize);
+        let failing_cleanup = |_staging: &Path| -> io::Result<()> {
+            calls.set(calls.get() + 1);
+            Err(io::Error::other("injected cleanup failure"))
+        };
+        let fault = publish_with(
+            &taken,
+            "taken.txt",
+            PublishContent::Text("new"),
+            None,
+            &PublishOptions {
+                create_if_absent: true,
+                cancellable: true,
+            },
+            None,
+            &failing_cleanup,
+        )
+        .expect_err("createIfAbsent on an existing target fails");
+        assert_eq!(calls.get(), 1, "the cleanup port ran once");
+        assert_eq!(
+            fault.code,
+            FsErrorCode::FsNotObserved,
+            "the merged fault keeps the primary code: {fault}"
+        );
+        assert!(
+            fault
+                .message
+                .starts_with("cannot overwrite existing \"taken.txt\" without reading it first"),
+            "{}",
+            fault.message
+        );
+        assert!(
+            fault
+                .message
+                .ends_with("and temp cleanup failed (injected cleanup failure)"),
+            "the cleanup failure is visible in the primary message: {}",
+            fault.message
+        );
+        assert_eq!(
+            stdfs::read(&taken).expect("read the target"),
+            b"old",
+            "the existing target is untouched"
+        );
+        assert!(
+            stale_staging(&root),
+            "the leftover staging directory stays visible (the injected cleaner did not remove it)"
+        );
+
+        // ② 提交成功 + 清理失败：目标已提交，清理失败不改判（B18 口径），仍回 Ok。
+        let fresh = root.join("fresh.txt");
+        let calls = Cell::new(0usize);
+        let failing_cleanup = |_staging: &Path| -> io::Result<()> {
+            calls.set(calls.get() + 1);
+            Err(io::Error::other("injected cleanup failure"))
+        };
+        publish_with(
+            &fresh,
+            "fresh.txt",
+            PublishContent::Text("made"),
+            None,
+            &PublishOptions {
+                create_if_absent: true,
+                cancellable: true,
+            },
+            None,
+            &failing_cleanup,
+        )
+        .expect("a committed publication ignores the staging cleanup failure");
+        assert_eq!(calls.get(), 1, "the cleanup port ran once");
+        assert_eq!(
+            stdfs::read(&fresh).expect("read the fresh target"),
+            b"made",
+            "the target is published"
+        );
+
+        // 注入的清理口没真清：残留的 staging 由测试自己收掉。
+        let _ = stdfs::remove_dir_all(&root);
     }
 }

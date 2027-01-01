@@ -1945,7 +1945,8 @@ fn p107_b66_move_publish_then_remove() {
     );
     assert!(proc_source.exists(), "the source is still there");
 
-    // 发布前（提交点）的取消检查：预置取消 ⇒ FS_ABORTED + move aborted，两侧都不动。
+    // 入口处拦截：预置取消 ⇒ FS_ABORTED + move aborted，两侧都不动（预置令牌在 `mutate.rs` 的入口
+    // `check_aborted("move", …)` 就已命中，提交点那次检查被短路 —— 提交点检查目前无用例覆盖）。
     tmp.write_text("a.txt", "alpha");
     let src = resolved(&fs, "a.txt");
     let dst = resolved(&fs, "b.txt");
