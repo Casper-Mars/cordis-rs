@@ -289,10 +289,10 @@ fn p107_b9_expand_home_and_cwd() {
     let rel_cwd = display_path("dir-a", "x.txt");
     assert!(rel_cwd.ends_with("dir-a/x.txt"), "{rel_cwd}");
 
-    // `~` 在解析里先展开：display 落在 home 之下。
-    let home_relative = resolved(&fs, "~/p107-b9-probe.txt");
+    // `~` 在解析里先展开：`expand_home` 与 `display_path` 都不碰盘 ⇒ 直接比 display 拼写，不依赖 `$HOME`
+    // 的权限 / 是否存在（非 root + `HOME=/root` 时对 `$HOME` 做 realpath 会得 FS_PERMISSION_DENIED）。
     assert_eq!(
-        home_relative.display_path,
+        display_path(&root_str(&tmp), &expand_home("~/p107-b9-probe.txt")),
         format!("{home}/p107-b9-probe.txt")
     );
 }
@@ -1646,6 +1646,7 @@ fn p107_b27_write_failure_codes() {
         .starts_with("cannot write \"/tmp/p107/b27.txt\":"));
 
     // ② 真实写失败（与 uid 无关）：250 字符的**目标基名**本身合法（resolve / 守卫都过得去），但 staging 目录名
+    // （改 publish 的 staging 名形状时要重看这一段 —— 它靠「staging 名 > NAME_MAX」拿到 E36）
     // 是 `.<basename>.<counter>.<nonce>.tmpdir`（≥262 字节 > NAME_MAX 255）⇒ 建 staging 得 ENAMETOOLONG
     // （其它 errno，E36）⇒ `write_failure` 归 `FS_IO_ERROR` + 原错片段。root 与非 root 同码同消息。
     let tmp = TmpDir::new("b27");
