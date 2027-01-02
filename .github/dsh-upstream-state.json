@@ -1,24 +1,24 @@
 {
   "repo": "deepseek-ai/deepseek-harness",
   "branch": "master",
-  "upstream_commit": "c66d0951286d8351e85186dc50d660ae2703ba4c",
-  "upstream_commit_date": "2026-12-29T12:29:57Z",
-  "upstream_commit_subject": "Merge pull request #11485 from deepseek-harness/worktree-release-vendor-0.4.1-alpha.1",
-  "vendor_tree": "955a3be60fcc82741c6c4dce49b69fccea86b3e5",
+  "upstream_commit": "361c7c02f1cdfd9afb63042cbbdf7f909d127754",
+  "upstream_commit_date": "2027-01-01T09:17:34Z",
+  "upstream_commit_subject": "Merge pull request #11653 from deepseek-harness/worktree-release-vendor-0.4.1-alpha.2",
+  "vendor_tree": "7e8c7ecacfaced443a8f851dd9b5db5007d3849d",
   "packages": {
-    "cordis": "489ec4b9338120d97d9e98cb69995e4dc3e91ee5",
-    "cosmokit": "54cdc39e12dd5785280d792ca71266782465717b",
-    "element": "18b1645d50b13b8ef8a898dfe97cb236c6feeeea",
-    "fetch-file": "a7ed61f2c63c9eb72823b9846eecc66234f769ca",
-    "group": "b66ae309f13dc69ba6ab64e90fbdc1fabc9208b6",
-    "hmr": "4e3a510b0adbe84e79fb525178bc99033cf824ff",
-    "http": "dbba7fa84f056ee7d7692e26127ed080f5ed14c3",
-    "im": "e24516915b84b2986b91ca20cef10564042aaa4d",
-    "include": "c52b1e11b93b0e674a55e366dc3c747d5f663f00",
-    "loader": "ef25165515f0fdeabcbe26b49c571470dee1f28d",
-    "logger-console": "cb1d8561df9488bd600d956e61de9417231b635f",
-    "schemastery": "a7da11a5f5719633bc46adb289e07403ee8d910a",
-    "timer": "d707a686400a777c70bae0c11ff9acd6488c2adf"
+    "cordis": "b8954dd49a9bd7d98ad8972ee2d32c6a7973930d",
+    "cosmokit": "8759cd3900426a3c4319fe171f857fe9ca6365b3",
+    "element": "938022847556654fb6088138e1c5f929f52d4ab4",
+    "fetch-file": "303b1b6600e40a68e21535ef1ee59b5cb315dbd1",
+    "group": "98680569ff3dc190cc86aad141d07cd60d5e86a6",
+    "hmr": "b35e4a494a97eeb54f8d8aafe4d64bea7b27e066",
+    "http": "8d948a5b14b72214d848c960630fcf7c3f795a5f",
+    "im": "00e76bdcb761684ea56e519246f784c99375e48e",
+    "include": "41296ab9f4543df7e018e963c8daac126cf343d1",
+    "loader": "8a1ffd4483be8c6dcf5c58bb00a59fcdf02769f0",
+    "logger-console": "3b3af82b6b176f4636989d5a9113525b831e95cf",
+    "schemastery": "53606023da79873a6109f57453d578b8ca6a3190",
+    "timer": "eb5b1a5a534b774646f091d0bd84e09904fbd51f"
   },
-  "checked_at": "2026-12-30T07:44:25+00:00"
+  "checked_at": "2027-01-02T07:37:35+00:00"
 }
